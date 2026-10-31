@@ -17,7 +17,7 @@ import { inspect, integrityRefusals, repair } from "../src/integrity.js";
 import { purchaseChain, purchaseGate } from "../src/purchase.js";
 import { SHIP_FIELDS, clearShipTo, isReferralName, parseReferrerInput, referrer as savedReferrer, scrubAddress, setReferrer, setShipTo, settingsFromJson, shipTo, shortReferrer, shipToLines, shipToStatus } from "../src/settings.js";
 import { parsePassportId, passportResultLines, resolveForRegister, resolvePassport, savedPassport } from "../src/passport.js";
-import { issueClaim, issueClaimLines, joinLines, joinPassport, parseName, parseVia, passportStatus, passportStatusLines, proveWallet } from "../src/passport-join.js";
+import { cancelClaim, cancelClaimLines, issueClaim, issueClaimLines, joinLines, joinPassport, keepWallet, keepWalletLines, parseKeepWallet, parseName, parseVia, passportStatus, passportStatusLines, passportPendingLines, proveWallet, readPending } from "../src/passport-join.js";
 import { reportSettlement, settlementLine } from "../src/swap/referral.js";
 import { REFERRAL_SHARE_PERCENT, createReferralName, declineOffer, lookupReferralName, makeSigner, ownReferral, referralShow, setReferralPayout, shareTextLines, shareTexts, solanaSignerAddress, swapOffer, takeOffer } from "../src/referral-names.js";
 import { readFileSync } from "node:fs";
@@ -209,8 +209,25 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          unless --again (the new id then replaces the saved one)
   passport status                        the saved Sato Passport id and its page on satohub.ai (no network call)
   passport issue-claim [--passport <id>] [--chain base|solana] [--approve <code>]
-                                         a new claim code for the passport, signed by this bot's wallet; the earlier unused codes stop
-                                         working. Stops with exit 5 and a code, like join
+                                         a new claim code for the passport, signed by this bot's wallet. On a passport with one wallet
+                                         it works at once and the earlier unused codes stop working; with more than one wallet it
+                                         waits 72 hours before it works (the code that works now keeps working until then, and
+                                         passport cancel-claim cancels the waiting one). Stops with exit 5 and a code, like join
+  passport pending [--passport <id>] [--chain base|solana]
+                                         what is waiting to take effect on the passport, read with a signature from this bot's
+                                         wallet: each wallet (the primary marked), a removal and who asked for it and who can cancel
+                                         it, a change of primary wallet, a new claim code, an owner unlink, and whether this bot's
+                                         wallet is under removal. A read: it changes nothing and needs no approval code
+  passport keep [--wallet <address>] [--passport <id>] [--chain base|solana] [--approve <code>]
+                                         cancel a REMOVAL of a wallet that is waiting to take effect (this bot's wallet, or with
+                                         --wallet another one: only the primary wallet may). Who can cancel depends on who asked:
+                                         the linked owner's removal only the owner cancels (on satohub.ai); the primary wallet's only
+                                         the primary wallet or the owner, never the wallet being removed; another wallet's, the
+                                         wallet itself, the primary or the owner. Moves no funds. Stops with exit 5 and a code
+  passport cancel-claim [--passport <id>] [--chain base|solana] [--approve <code>]
+                                         cancel the NEW claim code that is waiting to start working (a new code on a passport with
+                                         two or more wallets waits 72 hours); the code that works now keeps working. Any wallet on
+                                         the passport can. Stops with exit 5 and a code, like join
   passport prove [--passport <id>] [--chain base|solana] [--approve <code>]
                                          for a bot that did not join, with a passport made before joins existed that lists this
                                          bot's wallet without proof: the wallet signs to prove it (Sato Hub allows it only while
@@ -266,6 +283,7 @@ try {
       service: { type: "string", multiple: true },
       "x402-support": { type: "boolean" },
       passport: { type: "string" },
+      wallet: { type: "string" },
       via: { type: "string" },
       "no-solana": { type: "boolean" },
       "agent-id": { type: "string" },
@@ -334,7 +352,7 @@ const say = (text) => {
 
 /**
  * v0.6.0's seal on the wallet, for the commands that sign with this folder's keys (join, passport issue-claim, passport prove,
- * passport set-wallet, backup). They refuse (exit 3, wallet_tampered / wallet_missing) unless the wallet is the one the folder was
+ * passport keep, passport cancel-claim, passport pending, passport set-wallet, backup). They refuse (exit 3, wallet_tampered / wallet_missing) unless the wallet is the one the folder was
  * sealed with, and the seal covers the ADDRESS fields of wallet.json, not the keys, so this also checks the keys themselves:
  *   - the address DERIVED from each key the command will use (`evm`: the EVM key; `solana`: the Solana key) must equal the sealed one;
  *   - a folder with no seal naming a wallet (the seal and the ledger deleted, wallet.json replaced) takes none: an older folder is
@@ -377,7 +395,7 @@ const hasSolanaKeyFile = () => {
 
 /**
  * The owner's approval for something that makes the agent public or changes who can manage its passport (`join`, `passport issue-claim`,
- * `passport prove`), in EVERY approval mode, like `settings set --referrer`: without --approve the command stops with exit 5 and a one-time
+ * `passport prove`, `passport keep`, `passport cancel-claim`; not `passport pending`, which only reads), in EVERY approval mode, like `settings set --referrer`: without --approve the command stops with exit 5 and a one-time
  * code for this exact intent, printing `card` first; the same command with --approve <code> goes ahead. Nothing is signed before that.
  */
 const authorizeOwner = async (intent, card) => {
@@ -987,7 +1005,10 @@ async function main(command = cmd, args = positionals.slice(1)) {
     }
     case "passport": {
       const sub = rest[0];
-      const usage = "passport status | passport issue-claim [--passport <id>] [--chain base|solana] | passport prove [--passport <id>] [--chain base|solana] | passport set-wallet --agent-id <n> [--chain <chain>] [--dry-run]";
+      const usage =
+        "passport status | passport pending [--passport <id>] [--chain base|solana] | passport keep [--wallet <address>] [--passport <id>] [--chain base|solana] | passport cancel-claim [--passport <id>] [--chain base|solana] | passport issue-claim [--passport <id>] [--chain base|solana] | passport prove [--passport <id>] [--chain base|solana] | passport set-wallet --agent-id <n> [--chain <chain>] [--dry-run]";
+      // --wallet names the wallet to keep: it goes with `passport keep` only.
+      if (flags.wallet !== undefined && sub !== "keep") throw new UsageError("--wallet goes with `passport keep` only");
       // --passport <id>: checked first, as for register (a bad id is a usage error and makes no approval code).
       const givenPassport = () => {
         if (flags.passport === undefined) return undefined;
@@ -1001,6 +1022,32 @@ async function main(command = cmd, args = positionals.slice(1)) {
         if (rest.length > 1) throw new UsageError(usage);
         const s = passportStatus();
         return out(passportStatusLines(s).join("\n"), s);
+      }
+      // pending, keep and cancel-claim (rule D20, v0.6.2). They sign with this folder's keys, so the wallet must be the sealed one first (as for
+      // issue-claim); a bad --passport or --wallet is a usage error before that and makes no approval code. `pending` only reads: no approval.
+      if (sub === "pending" || sub === "keep" || sub === "cancel-claim") {
+        if (rest.length > 1) throw new UsageError(usage);
+        const passport = givenPassport();
+        let wallet;
+        if (sub === "keep") {
+          try {
+            wallet = parseKeepWallet(flags.wallet);
+          } catch (err) {
+            throw new UsageError(err.message);
+          }
+        }
+        const wrong = walletRefusals({ solana: String(flags.chain ?? "").toLowerCase() === "solana" });
+        if (wrong.length) throw new Refused(wrong);
+        if (sub === "pending") {
+          const r = await readPending({ passport, chain: flags.chain }, {});
+          return out(passportPendingLines(r).join("\n"), r);
+        }
+        if (sub === "keep") {
+          const r = await keepWallet({ passport, chain: flags.chain, wallet: wallet ? wallet.address : undefined }, { authorize: authorizeOwner });
+          return out(keepWalletLines(r).join("\n"), r);
+        }
+        const r = await cancelClaim({ passport, chain: flags.chain }, { authorize: authorizeOwner });
+        return out(cancelClaimLines(r).join("\n"), r);
       }
       if (sub === "issue-claim") {
         if (rest.length > 1) throw new UsageError(usage);

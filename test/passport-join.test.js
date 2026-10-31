@@ -43,6 +43,8 @@ const evmSigner = names.makeSigner("base", KEYS);
 const solSigner = names.makeSigner("solana", KEYS);
 const EVM = { chain: "evm", address: evmSigner.address };
 const SOL = { chain: "solana", address: solSigner.address };
+// The same signers as the kit builds them for a command: { chain, address, sign }.
+const [EVM_SIGNER, SOL_SIGNER] = pj.joinSigners({ keys: KEYS });
 const wallet = (x) => (x === "EVM" ? EVM : x === "SOL" ? SOL : x);
 const inputOf = (i) => ({ ...i, wallet: wallet(i.wallet), wallets: i.wallets.map(wallet), ...(i.primary ? { primary: wallet(i.primary) } : {}) });
 
@@ -220,13 +222,19 @@ function joinMessageFor(p, address) {
   ].join("\n");
 }
 
-/** An issue_claim or prove_wallet message rebuilt from a request body. */
+/** A single-wallet action's message (issue_claim, prove_wallet, keep_wallet, cancel_claim, read_pending) rebuilt from a request body. */
 function actionMessageFor(p) {
   const w = label(p.wallet.address);
-  const statement =
-    p.action === "issue_claim"
-      ? `Issues a new owner claim code for Sato Passport ${p.passport_id}; earlier unused codes stop working. It moves no funds.`
-      : `Confirms ${w} belongs to Sato Passport ${p.passport_id}, publicly. Any wallet on it can then manage it. It moves no funds.`;
+  // keep_wallet's `wallets:` line is the KEPT wallet (the body's `keep`, else the signer); every other action's is the signer.
+  const kept = p.action === "keep_wallet" && p.keep ? label(p.keep) : w;
+  const statements = {
+    issue_claim: `Issues a new owner claim code for Sato Passport ${p.passport_id}; earlier unused codes stop working. It moves no funds.`,
+    prove_wallet: `Confirms ${w} belongs to Sato Passport ${p.passport_id}, publicly. Any wallet on it can then manage it. It moves no funds.`,
+    keep_wallet: `Keeps ${kept} on Sato Passport ${p.passport_id} and cancels a pending removal of it. It moves no funds.`,
+    cancel_claim: `Cancels the new owner claim code of Sato Passport ${p.passport_id} that is waiting to start working. It moves no funds.`,
+    read_pending: `Reads what is waiting to take effect on Sato Passport ${p.passport_id}, for ${w}. Nothing changes. It moves no funds.`,
+  };
+  const statement = statements[p.action];
   return [
     "satohub.ai asks you to sign a Sato Passport action.",
     "",
@@ -237,7 +245,7 @@ function actionMessageFor(p) {
     `action: ${p.action}`,
     `passport: ${p.passport_id}`,
     `wallet: ${w}`,
-    `wallets: ${w}`,
+    `wallets: ${kept}`,
     "primary: -",
     "name: -",
     "via: -",
@@ -308,7 +316,64 @@ test("issue_claim and prove_wallet bodies: one wallet signs its own message, the
     // A prove_wallet signature is not an issue_claim signature.
     assert.equal(await signatureOk(pw.wallet.address, pw.wallet.signature, actionMessageFor({ ...pw, action: "issue_claim", claim_sha256: digest })), false);
   }
-  await assert.rejects(pj.buildActionRequest({ action: "remove_wallet", passportId: V.passport_id, signer: evmSigner, issuedAt: V.issued_at }), /only issue_claim and prove_wallet/);
+  await assert.rejects(pj.buildActionRequest({ action: "remove_wallet", passportId: V.passport_id, signer: evmSigner, issuedAt: V.issued_at }), /only issue_claim, prove_wallet, keep_wallet, cancel_claim, read_pending here, not "remove_wallet"/);
+  for (const a of ["join", "add_wallet", "set_primary", "update_profile", "unlink_owner", "sell_everything"]) await assert.rejects(pj.buildActionRequest({ action: a, passportId: V.passport_id, signer: evmSigner, issuedAt: V.issued_at }), /the kit signs only/, a);
+});
+
+test("D20 actions: golden vectors for keep_wallet, cancel_claim and read_pending are in the fixture, the eight released statements are unchanged, and the action list only grew at the end", () => {
+  assert.deepEqual([...pj.PASSPORT_ACTIONS], ["join", "add_wallet", "prove_wallet", "remove_wallet", "set_primary", "update_profile", "issue_claim", "unlink_owner", "keep_wallet", "cancel_claim", "read_pending"]);
+  for (const a of ["keep_wallet", "cancel_claim", "read_pending"]) {
+    assert.ok(V.inputs[a] && V.golden[a], `${a} has an input and a golden`);
+    assert.match(V.golden[a].sha256, /^[0-9a-f]{64}$/);
+  }
+  // The statements, byte for byte (copied from the app's contract).
+  assert.equal(pj.actionStatement("keep_wallet", V.passport_id, [EVM]), `Keeps evm:${EVM.address} on Sato Passport ${V.passport_id} and cancels a pending removal of it. It moves no funds.`);
+  assert.equal(pj.actionStatement("cancel_claim", V.passport_id, [EVM]), `Cancels the new owner claim code of Sato Passport ${V.passport_id} that is waiting to start working. It moves no funds.`);
+  assert.equal(pj.actionStatement("read_pending", V.passport_id, [EVM]), `Reads what is waiting to take effect on Sato Passport ${V.passport_id}, for evm:${EVM.address}. Nothing changes. It moves no funds.`);
+  // The eight released ones: the exact strings the released kit signs.
+  assert.equal(pj.actionStatement("remove_wallet", V.passport_id, [SOL]), `Removes solana:${SOL.address} from Sato Passport ${V.passport_id}. It moves no funds.`);
+  assert.equal(pj.actionStatement("set_primary", V.passport_id, [EVM]), `Makes evm:${EVM.address} the primary wallet of Sato Passport ${V.passport_id}. It moves no funds.`);
+  assert.equal(pj.actionStatement("issue_claim", V.passport_id, [EVM]), `Issues a new owner claim code for Sato Passport ${V.passport_id}; earlier unused codes stop working. It moves no funds.`);
+  assert.equal(pj.actionStatement("unlink_owner", V.passport_id, [EVM]), `Unlinks the owner account from Sato Passport ${V.passport_id}. It moves no funds.`);
+});
+
+test("keep_wallet / cancel_claim / read_pending bodies: the signer signs its own message; `keep` is in the body only when it is another wallet; the golden bytes are what is signed", async () => {
+  const issuedAt = V.issued_at;
+  // The golden vector itself: keep omitted = the signer is the kept wallet.
+  for (const action of ["keep_wallet", "cancel_claim", "read_pending"]) {
+    const body = await pj.buildActionRequest({ action, passportId: V.passport_id, signer: EVM_SIGNER, issuedAt });
+    assert.deepEqual(Object.keys(body).sort(), ["action", "issued_at", "passport_id", "wallet"], action);
+    assert.equal(body.wallet.signature, V.golden[action].evm_signature, `${action}: the body carries the golden signature`);
+    assert.equal(sha(actionMessageFor(body)), V.golden[action].sha256, `${action}: this file's own copy of the layout gives the golden hash`);
+  }
+  // keep: the signer itself, given explicitly, is still omitted (same bytes as the default).
+  const self = await pj.buildActionRequest({ action: "keep_wallet", passportId: V.passport_id, signer: EVM_SIGNER, keep: EVM, issuedAt });
+  assert.equal("keep" in self, false);
+  assert.equal(self.wallet.signature, V.golden.keep_wallet.evm_signature);
+  // keep: another wallet is named in the body AND in the signed message; the signature is a different one and does not verify for the default.
+  for (const other of [SOL, { chain: "evm", address: `0x${"ab".repeat(20)}` }]) {
+    const body = await pj.buildActionRequest({ action: "keep_wallet", passportId: V.passport_id, signer: EVM_SIGNER, keep: other, issuedAt });
+    assert.deepEqual(Object.keys(body).sort(), ["action", "issued_at", "keep", "passport_id", "wallet"]);
+    assert.equal(body.keep, other.address);
+    assert.ok(await signatureOk(body.wallet.address, body.wallet.signature, actionMessageFor(body)));
+    assert.equal(await signatureOk(body.wallet.address, body.wallet.signature, actionMessageFor({ ...body, keep: undefined })), false, "a signature for another kept wallet is not one for the signer");
+    assert.equal(await signatureOk(body.wallet.address, body.wallet.signature, actionMessageFor({ ...body, keep: EVM.address })), false);
+  }
+  // The Solana key signs these too; a read_pending signature is not a keep_wallet or cancel_claim one.
+  const solRead = await pj.buildActionRequest({ action: "read_pending", passportId: V.passport_id, signer: SOL_SIGNER, issuedAt });
+  assert.ok(await signatureOk(solRead.wallet.address, solRead.wallet.signature, actionMessageFor(solRead)));
+  assert.equal(await signatureOk(solRead.wallet.address, solRead.wallet.signature, actionMessageFor({ ...solRead, action: "cancel_claim" })), false);
+  // None of the three carries a claim digest.
+  assert.equal(JSON.stringify([self, solRead]).includes("claim_sha256"), false);
+});
+
+test("--wallet for keep: an EVM or Solana address (a label is accepted), canonical form; anything else is refused with a plain sentence", () => {
+  assert.equal(pj.parseKeepWallet(undefined), null);
+  assert.deepEqual(pj.parseKeepWallet(EVM.address.toUpperCase().replace("0X", "0x")), EVM);
+  assert.deepEqual(pj.parseKeepWallet(`evm:${EVM.address}`), EVM);
+  assert.deepEqual(pj.parseKeepWallet(` ${SOL.address} `), SOL);
+  assert.deepEqual(pj.parseKeepWallet(`solana:${SOL.address}`), SOL);
+  for (const bad of ["", "0x1234", "sunny-otter", "0x0000000000000000000000000000000000000000", "bnb:0xabc"]) assert.throws(() => pj.parseKeepWallet(bad), /--wallet must be the EVM or Solana address of the wallet to keep/, JSON.stringify(bad));
 });
 
 // ---------------------------------------------------------------- the flow, in process (Sato Hub is a stub fetch)
@@ -810,11 +875,446 @@ test("nothing the join flow prints uses the words verified, safe, secure, truste
   assert.equal(pj.explainRefusal("never_seen_before", 0), null, "an unknown code is not explained by guesswork");
 });
 
+// ---------------------------------------------------------------- rule D20 in process: a waiting claim code, keep, cancel-claim, pending
+
+const T0 = "2026-10-31T12:00:00.000Z";
+const T1 = "2026-11-03T12:00:00.000Z";
+const T7 = "2026-11-10T12:00:00.000Z";
+
+/** A joined bot with a saved passport, so the D20 commands have an id to act on. */
+async function joinedBot() {
+  const dir = fresh();
+  await pj.joinPassport({}, { keys: KEYS, origin: ORIGIN, authorize: owner(), fetchImpl: hubFetch((call) => joined(call)).fetchImpl });
+  return dir;
+}
+const passportRows = () => entries().filter((e) => e.kind === "passport");
+
+test("issue-claim on a passport with more than one wallet: the answer says the code is WAITING, so the kit prints when it starts, that the working code keeps working, who can cancel it, and never says the earlier codes stop at once or that it expires in 7 days", async () => {
+  const dir = await joinedBot();
+  const hub = hubFetch({ status: 200, json: { ok: true, action: "issue_claim", passport_id: ID, pending: true, effective_at: T1, claim_effective_at: T1, claim_expires_at: T7, note: "This passport has more than one wallet, so the new claim code works from 2026-11-03T12:00:00.000Z, not before." } });
+  const asked = [];
+  const r = await pj.issueClaim({}, { keys: KEYS, fetchImpl: hub.fetchImpl, origin: ORIGIN, now: new Date(T0), authorize: async (intent, card) => asked.push({ intent, card }) });
+  assert.equal(r.pending, true);
+  assert.equal(r.claim_effective_at, T1);
+  assert.equal(r.claim_expires_at, T7);
+  assert.match(r.note, /more than one wallet/);
+  assert.match(r.claim_code, pj.CLAIM_CODE_RE);
+  const text = pj.issueClaimLines(r).join("\n");
+  assert.match(text, new RegExp(`New claim code for ${ID} \\(shown once; this computer does not keep it\\): ${r.claim_code}`));
+  assert.match(text, new RegExp(`It starts working at ${T1.replace(/\./g, "\\.")}, not before\\. The code that works now keeps working until then\\.`));
+  assert.match(text, /another wallet on this passport can cancel it with `sato-agent passport cancel-claim`/);
+  assert.match(text, /the linked owner can on satohub\.ai/);
+  assert.match(text, new RegExp(`It expires at ${T7.replace(/\./g, "\\.")}\\.`));
+  assert.match(text, /When it starts, the earlier unused codes stop working\./);
+  assert.match(text, /Note from Sato Hub: This passport has more than one wallet/);
+  assert.doesNotMatch(text, /Earlier unused codes for this passport stop working/, "not as if immediate");
+  assert.doesNotMatch(text, /expires in 7 days/);
+  assert.doesNotMatch(text, BANNED);
+  // The approval card says, before anything is signed, that with more than one wallet the code waits 72 hours.
+  const card = asked[0].card.join("\n");
+  assert.match(card, /more than one wallet it waits 72 hours before it works/);
+  assert.match(card, /the code that works now keeps working until then/);
+  assert.match(card, /one wallet it works at once and the earlier unused codes stop working/);
+  assert.match(card, /cannot always know how many wallets/);
+  // The ledger holds public facts only, plus that the code is waiting.
+  const row = passportRows().find((e) => e.status === "claim_issued");
+  assert.equal(row.pending, true);
+  assert.deepEqual(Object.keys(row).filter((k) => !["id", "ts", "prev"].includes(k)).sort(), ["kind", "passport", "pending", "status", "wallet_chain"]);
+  for (const f of everything(dir)) assert.ok(!f.text.includes(r.claim_code), `${f.path} holds the claim code`);
+  // A waiting code without a usable time: still waiting; the kit says it does not know the time and never invents one.
+  const odd = await pj.issueClaim({}, { keys: KEYS, origin: ORIGIN, authorize: owner(), fetchImpl: hubFetch({ status: 200, json: { ok: true, pending: true, claim_effective_at: "soon", claim_expires_at: 12 } }).fetchImpl });
+  assert.equal(odd.pending, true);
+  assert.equal(odd.claim_effective_at, null);
+  assert.equal(odd.claim_expires_at, null);
+  const oddText = pj.issueClaimLines(odd).join("\n");
+  assert.match(oddText, /starts working 72 hours after it was asked for \(Sato Hub did not give the time\), not before/);
+  assert.match(oddText, /It expires 7 days after it starts working\./);
+  assert.doesNotMatch(oddText, /Earlier unused codes for this passport stop working|expires in 7 days/);
+  // `effective_at` alone (the answer also names it that way) is read when claim_effective_at is missing.
+  const alias = await pj.issueClaim({}, { keys: KEYS, origin: ORIGIN, authorize: owner(), fetchImpl: hubFetch({ status: 200, json: { ok: true, pending: true, effective_at: T1, claim_expires_at: T7 } }).fetchImpl });
+  assert.equal(alias.claim_effective_at, T1);
+});
+
+test("issue-claim on a passport with one wallet: pending false (or no `pending` at all, as before D20) is the works-at-once case, printed as before, and nothing about waiting", async () => {
+  await joinedBot();
+  for (const json of [{ ok: true, pending: false, claim_effective_at: null, claim_expires_at: T7 }, { ok: true, claim_expires_at: T7 }, { ok: true, pending: "true", claim_effective_at: T1, claim_expires_at: T7 }]) {
+    const r = await pj.issueClaim({}, { keys: KEYS, origin: ORIGIN, authorize: owner(), fetchImpl: hubFetch({ status: 200, json }).fetchImpl });
+    assert.equal(r.pending, false, JSON.stringify(json));
+    assert.equal(r.claim_effective_at, null);
+    assert.equal(r.claim_expires_at, T7);
+    const text = pj.issueClaimLines(r).join("\n");
+    assert.match(text, /It expires in 7 days\./);
+    assert.match(text, /Earlier unused codes for this passport stop working\./);
+    assert.doesNotMatch(text, /starts working|cancel-claim|Note from Sato Hub/);
+  }
+});
+
+test("keep: the owner's approval first (it names the wallet kept), then one signed keep_wallet; `keep` is in the body only for another wallet; the answer is read; a public ledger line, nothing secret", async () => {
+  const dir = await joinedBot();
+  const order = [];
+  const hub = hubFetch(() => (order.push("post"), { status: 200, json: { ok: true, action: "keep_wallet", passport_id: ID, kept: `evm:${EVM.address}`, removal_cancelled: true, wallets: [] } }));
+  const asked = [];
+  const deps = { keys: KEYS, fetchImpl: hub.fetchImpl, origin: ORIGIN, now: new Date(V.issued_at), authorize: async (intent, card) => (order.push("authorize"), asked.push({ intent, card })) };
+  const r = await pj.keepWallet({}, deps);
+  assert.deepEqual(order, ["authorize", "post"]);
+  assert.deepEqual(asked[0].intent, { cmd: "passport keep", passport: ID, wallet: `evm:${EVM.address}`, keep: `evm:${EVM.address}`, host: "hub.test" });
+  const card = asked[0].card.join("\n");
+  assert.match(card, /Keep EVM 0x[0-9a-f]{40} on sato:agt:exmpexmpexmp: this cancels a removal of that wallet that is waiting to take effect\. It moves no funds\./);
+  assert.match(card, /a removal the owner asked for only the owner cancels \(on satohub\.ai\)/);
+  assert.match(card, /never the wallet being removed/);
+  assert.match(card, /Only the primary wallet may keep another wallet/);
+  assert.match(card, /Nothing has been signed or sent\./);
+  assert.doesNotMatch(card, BANNED);
+  const call = hub.calls[0];
+  assert.equal(call.url, "https://hub.test/api/passport/action");
+  assert.equal(call.body.action, "keep_wallet");
+  assert.equal("keep" in call.body, false, "the signer keeps itself: no `keep` field");
+  assert.ok(await signatureOk(call.body.wallet.address, call.body.wallet.signature, actionMessageFor(call.body)));
+  assert.equal(call.body.wallet.signature, (await pj.buildActionRequest({ action: "keep_wallet", passportId: ID, signer: EVM_SIGNER, issuedAt: V.issued_at })).wallet.signature);
+  assert.deepEqual(r, { passport_id: ID, wallet: `evm:${EVM.address}`, kept: `evm:${EVM.address}`, removal_cancelled: true });
+  const text = pj.keepWalletLines(r).join("\n");
+  assert.match(text, new RegExp(`Kept evm:${EVM.address} on ${ID}: its waiting removal was cancelled\\.`));
+  assert.match(text, /Nothing else was changed, and no funds moved\./);
+  assert.doesNotMatch(text, BANNED);
+  // Another wallet (the primary naming one): named in the body, the signed message and the approval.
+  const other = await pj.keepWallet({ wallet: SOL.address }, deps);
+  assert.equal(asked[1].intent.keep, `solana:${SOL.address}`);
+  assert.equal(asked[1].intent.wallet, `evm:${EVM.address}`);
+  assert.equal(hub.calls[1].body.keep, SOL.address);
+  assert.ok(await signatureOk(hub.calls[1].body.wallet.address, hub.calls[1].body.wallet.signature, actionMessageFor(hub.calls[1].body)));
+  assert.equal(other.kept, `solana:${SOL.address}`);
+  // The Solana key can keep itself too (--chain solana).
+  await pj.keepWallet({ chain: "solana" }, deps);
+  assert.equal(hub.calls[2].body.wallet.address, SOL.address);
+  assert.equal("keep" in hub.calls[2].body, false);
+  // An answer that does not say a removal was cancelled is not reported as one.
+  const vague = await pj.keepWallet({}, { ...deps, fetchImpl: hubFetch({ status: 200, json: { ok: true } }).fetchImpl });
+  assert.equal(vague.removal_cancelled, false);
+  assert.match(pj.keepWalletLines(vague).join("\n"), /did not say that a removal was cancelled/);
+  // A bad --wallet is refused before the approval is asked for.
+  const before = asked.length;
+  await assert.rejects(pj.keepWallet({ wallet: "sunny-otter" }, deps), /--wallet must be the EVM or Solana address/);
+  assert.equal(asked.length, before);
+  // Public facts only in the ledger.
+  const rows = passportRows().filter((e) => e.status === "wallet_kept");
+  assert.equal(rows.length, 4);
+  assert.deepEqual(Object.keys(rows[0]).filter((k) => !["id", "ts", "prev"].includes(k)).sort(), ["kind", "passport", "status", "wallet_chain"]);
+  for (const f of everything(dir)) assert.ok(!f.text.includes(V.keys.evm_private_key.slice(2)) && !f.text.includes(V.keys.solana_seed_hex), `${f.path} holds a key`);
+  // Without an approval hook nothing is signed.
+  const none = hubFetch({ status: 200, json: { ok: true } });
+  await assert.rejects(pj.keepWallet({}, { keys: KEYS, origin: ORIGIN, fetchImpl: none.fetchImpl }), /needs the owner's approval; nothing was signed/);
+  assert.equal(none.calls.length, 0);
+});
+
+test("cancel-claim: the owner's approval first, then one signed cancel_claim; the answer is read; the ledger holds public facts; nothing is signed without the approval", async () => {
+  const dir = await joinedBot();
+  const order = [];
+  const hub = hubFetch(() => (order.push("post"), { status: 200, json: { ok: true, action: "cancel_claim", passport_id: ID, claim_cancelled: true } }));
+  const asked = [];
+  const deps = { keys: KEYS, fetchImpl: hub.fetchImpl, origin: ORIGIN, now: new Date(V.issued_at), authorize: async (intent, card) => (order.push("authorize"), asked.push({ intent, card })) };
+  const r = await pj.cancelClaim({}, deps);
+  assert.deepEqual(order, ["authorize", "post"]);
+  assert.deepEqual(asked[0].intent, { cmd: "passport cancel-claim", passport: ID, wallet: `evm:${EVM.address}`, host: "hub.test" });
+  assert.match(asked[0].card.join("\n"), /Cancel the new owner claim code of sato:agt:exmpexmpexmp that is waiting to start working\. The claim code that works now is not touched\. It moves no funds\./);
+  const call = hub.calls[0];
+  assert.equal(call.body.action, "cancel_claim");
+  assert.deepEqual(Object.keys(call.body).sort(), ["action", "issued_at", "passport_id", "wallet"]);
+  assert.ok(await signatureOk(call.body.wallet.address, call.body.wallet.signature, actionMessageFor(call.body)));
+  assert.deepEqual(r, { passport_id: ID, wallet: `evm:${EVM.address}`, claim_cancelled: true });
+  const text = pj.cancelClaimLines(r).join("\n");
+  assert.match(text, new RegExp(`Cancelled the new claim code of ${ID} that was waiting to start working\\.`));
+  assert.match(text, /A claim code that already works keeps working\./);
+  assert.doesNotMatch(text, BANNED);
+  const sol = await pj.cancelClaim({ chain: "solana", passport: ID2 }, deps);
+  assert.equal(hub.calls[1].body.wallet.address, SOL.address);
+  assert.equal(hub.calls[1].body.passport_id, ID2);
+  assert.equal(sol.claim_cancelled, true);
+  const vague = await pj.cancelClaim({}, { ...deps, fetchImpl: hubFetch({ status: 200, json: { ok: true } }).fetchImpl });
+  assert.equal(vague.claim_cancelled, false);
+  assert.match(pj.cancelClaimLines(vague).join("\n"), /did not say that a waiting code was cancelled/);
+  const rows = passportRows().filter((e) => e.status === "claim_cancelled");
+  assert.equal(rows.length, 3);
+  assert.deepEqual(Object.keys(rows[0]).filter((k) => !["id", "ts", "prev"].includes(k)).sort(), ["kind", "passport", "status", "wallet_chain"]);
+  for (const f of everything(dir)) assert.ok(!f.text.includes(V.keys.evm_private_key.slice(2)), `${f.path} holds a key`);
+  const none = hubFetch({ status: 200, json: { ok: true } });
+  await assert.rejects(pj.cancelClaim({}, { keys: KEYS, origin: ORIGIN, fetchImpl: none.fetchImpl }), /needs the owner's approval; nothing was signed/);
+  assert.equal(none.calls.length, 0);
+});
+
+test("the D20 refusals get plain sentences with Sato Hub's own words and next steps: cancel_not_allowed, nothing_pending, under_removal, not_authorized, wallet_not_on_passport; a refusal writes no ledger line", async () => {
+  await joinedBot();
+  const before = passportRows().length;
+  const codes = {
+    cancel_not_allowed: [403, /asked for by someone with more authority than this wallet.*the linked owner, then the primary wallet, then any other wallet.*cancel anything, on satohub\.ai/],
+    nothing_pending: [409, /Nothing of that kind is waiting on the passport, so there was nothing to cancel/],
+    under_removal: [403, /waiting to be removed by the primary wallet or the owner\. Until it is gone it can only remove itself/],
+    not_authorized: [403, /not on the passport, so it cannot sign for it/],
+    wallet_not_on_passport: [404, /not on the passport: this bot's own wallet, or the one --wallet names/],
+  };
+  const run = {
+    keep: (f) => pj.keepWallet({}, { keys: KEYS, origin: ORIGIN, authorize: owner(), fetchImpl: f }),
+    cancel: (f) => pj.cancelClaim({}, { keys: KEYS, origin: ORIGIN, authorize: owner(), fetchImpl: f }),
+    pending: (f) => pj.readPending({}, { keys: KEYS, origin: ORIGIN, fetchImpl: f }),
+    issue: (f) => pj.issueClaim({}, { keys: KEYS, origin: ORIGIN, authorize: owner(), fetchImpl: f }),
+  };
+  for (const [code, [status, re]] of Object.entries(codes)) {
+    for (const [what, go] of Object.entries(run)) {
+      await assert.rejects(go(hubFetch({ status, json: { code, error: `server words for ${code}`, next: ["Do this first."] } }).fetchImpl), (e) => {
+        assert.ok(e instanceof PlainError, `${what} ${code}`);
+        assert.match(e.message, new RegExp(`^Sato Hub did not accept this \\(${code}\\): `));
+        assert.match(e.message, re);
+        assert.match(e.message, new RegExp(`Sato Hub says: server words for ${code}`));
+        assert.match(e.message, /Next:\n {2}- Do this first\.\n(Nothing was changed|No new code was made)\.$/);
+        assert.doesNotMatch(e.message, BANNED);
+        assert.equal(e.code, code);
+        return true;
+      }, `${what} ${code}`);
+    }
+  }
+  assert.equal(passportRows().length, before, "a refused request writes no ledger line");
+  // 200 with ok:false is a refusal too.
+  await assert.rejects(run.keep(hubFetch({ status: 200, json: { ok: false, code: "cancel_not_allowed", error: "no" } }).fetchImpl), /\(cancel_not_allowed\)/);
+  await assert.rejects(run.pending(hubFetch({ status: 200, json: { ok: false, code: "not_authorized", error: "no" } }).fetchImpl), /\(not_authorized\)/);
+});
+
+/** Sato Hub's answer to read_pending (the shape passport_wallet_view returns, in the HTTP wrapper), with `extra` laid over it. */
+const viewAnswer = (extra = {}) => ({
+  status: 200,
+  json: {
+    ok: true,
+    action: "read_pending",
+    passport_id: ID,
+    wallets: [
+      { chain: "evm", address: EVM.address, primary: true, removal: null },
+      { chain: "solana", address: SOL.address, primary: false, removal: { requested_by: "wallet", effective_at: T1 } },
+    ],
+    pending: { primary_change: null, claim: null, unlink: null },
+    owner_linked: true,
+    you: { wallet: `evm:${EVM.address}`, primary: true, under_removal_by: null },
+    ...extra,
+  },
+});
+
+test("mayCancelRemoval is the server's rule: the owner's removal never by signing; the primary's only by the primary; any other wallet's by the wallet itself or the primary; an unknown asker, never", () => {
+  const table = [
+    ["owner", false, false, false], ["owner", true, false, false], ["owner", false, true, false], ["owner", true, true, false],
+    ["primary", false, false, false], ["primary", true, false, false], ["primary", false, true, true], ["primary", true, true, true],
+    ["wallet", false, false, false], ["wallet", true, false, true], ["wallet", false, true, true], ["wallet", true, true, true],
+    ["admin", true, true, false], [undefined, true, true, false], [null, false, true, false],
+  ];
+  for (const [kind, isTarget, isPrimary, want] of table) assert.equal(pj.mayCancelRemoval(kind, { isTarget, isPrimary }), want, `${kind} target=${isTarget} primary=${isPrimary}`);
+});
+
+test("pending: one signed read_pending, NO approval hook needed, no ledger line; the answer is parsed into wallets, a waiting removal with who asked, and what this wallet can do", async () => {
+  const dir = await joinedBot();
+  const rowsBefore = entries().length;
+  const hub = hubFetch(viewAnswer());
+  const r = await pj.readPending({}, { keys: KEYS, fetchImpl: hub.fetchImpl, origin: ORIGIN, now: new Date(V.issued_at) });
+  assert.equal(hub.calls.length, 1);
+  assert.equal(hub.calls[0].url, "https://hub.test/api/passport/action");
+  assert.equal(hub.calls[0].body.action, "read_pending");
+  assert.deepEqual(Object.keys(hub.calls[0].body).sort(), ["action", "issued_at", "passport_id", "wallet"]);
+  assert.ok(await signatureOk(hub.calls[0].body.wallet.address, hub.calls[0].body.wallet.signature, actionMessageFor(hub.calls[0].body)));
+  assert.equal(hub.calls[0].init.headers["user-agent"], `sato-agent/${(await import("../src/version.js")).VERSION}`, "the kit's own User-Agent");
+  assert.equal(entries().length, rowsBefore, "a read writes nothing to the ledger");
+  assert.equal(r.passport_id, ID);
+  assert.equal(r.wallet, `evm:${EVM.address}`);
+  assert.deepEqual(r.wallets, [
+    { chain: "evm", address: EVM.address, primary: true, removal: null },
+    { chain: "solana", address: SOL.address, primary: false, removal: { requested_by: "wallet", effective_at: T1 } },
+  ]);
+  assert.deepEqual(r.pending, { primary_change: null, claim: null, unlink: null });
+  assert.equal(r.owner_linked, true);
+  assert.deepEqual(r.you, { wallet: `evm:${EVM.address}`, primary: true, under_removal_by: null });
+  // This bot's wallet is the primary: it may cancel a removal another wallet asked for.
+  assert.deepEqual(r.you_can, { keep: [`solana:${SOL.address}`], cancel_claim: false });
+  const text = pj.passportPendingLines(r).join("\n");
+  assert.match(text, new RegExp(`What is waiting on ${ID} \\(read with a signature from evm:${EVM.address}\\):`));
+  assert.match(text, new RegExp(`evm:${EVM.address} \\(primary\\) \\(this bot's wallet\\)`));
+  assert.match(text, new RegExp(`solana:${SOL.address}\\n`));
+  assert.match(text, new RegExp(`REMOVAL of solana:${SOL.address}, asked for by a wallet other than the primary; it takes effect at ${T1.replace(/\./g, "\\.")}\\.`));
+  assert.match(text, /The wallet being removed can cancel it with `passport keep` signed by that wallet; the primary wallet or the linked owner \(on satohub\.ai\) can too\./);
+  assert.match(text, new RegExp(`This bot's wallet can: \`sato-agent passport keep --wallet ${SOL.address}\`\\.`));
+  assert.match(text, /Owner account: linked\./);
+  assert.match(text, /is the primary wallet; it is not waiting to be removed\./);
+  assert.match(text, /This only reads what is waiting\. Nothing was changed, and no funds moved\./);
+  assert.doesNotMatch(text, BANNED);
+  for (const f of everything(dir)) assert.ok(!f.text.includes(V.keys.evm_private_key.slice(2)), `${f.path} holds a key`);
+});
+
+test("pending: a removal asked for by the owner, by the primary, or by another wallet is described by who asked and who can cancel it, from this wallet's point of view", async () => {
+  await joinedBot();
+  const read = (extra, signer = "base") => pj.readPending({ chain: signer }, { keys: KEYS, origin: ORIGIN, fetchImpl: hubFetch(viewAnswer(extra)).fetchImpl });
+  const removal = (by, who = "solana") => ({
+    wallets: [
+      { chain: "evm", address: EVM.address, primary: true, removal: who === "evm" ? { requested_by: by, effective_at: T1 } : null },
+      { chain: "solana", address: SOL.address, primary: false, removal: who === "solana" ? { requested_by: by, effective_at: T1 } : null },
+    ],
+  });
+  // Owner asked: no wallet can cancel it, this one included (it is the primary).
+  const owned = await read(removal("owner"));
+  assert.deepEqual(owned.you_can.keep, []);
+  const ownedText = pj.passportPendingLines(owned).join("\n");
+  assert.match(ownedText, /asked for by the linked owner/);
+  assert.match(ownedText, /only the owner can cancel it, on satohub\.ai\. No wallet can\./);
+  assert.doesNotMatch(ownedText, /This bot's wallet can:/);
+  // Primary asked (this bot IS the primary): the wallet being removed cannot cancel it; this bot can.
+  const byPrimary = await read(removal("primary"));
+  assert.deepEqual(byPrimary.you_can.keep, [`solana:${SOL.address}`]);
+  const pText = pj.passportPendingLines(byPrimary).join("\n");
+  assert.match(pText, /asked for by the primary wallet/);
+  assert.match(pText, /the wallet being removed cannot cancel it\. Only the primary wallet or the linked owner \(on satohub\.ai\) can\./);
+  assert.match(pText, /This bot's wallet can: `sato-agent passport keep --wallet /);
+  // The same removal seen from the Solana wallet (not the primary, and the one being removed): it cannot, and it is told it is under removal.
+  const asTarget = await read({ ...removal("primary"), you: { wallet: `solana:${SOL.address}`, primary: false, under_removal_by: "primary" } }, "solana");
+  assert.deepEqual(asTarget.you_can, { keep: [], cancel_claim: false });
+  const tText = pj.passportPendingLines(asTarget).join("\n");
+  assert.match(tText, new RegExp(`This bot's wallet solana:${SOL.address}: is not the primary wallet; it is waiting to be removed, asked for by the primary wallet\\.`));
+  assert.match(tText, /Until it is gone this wallet can only remove itself; it cannot cancel anything\./);
+  assert.doesNotMatch(tText, /This bot's wallet can:/);
+  // Another wallet asked, and this bot's wallet is the one being removed (not primary): it can keep itself.
+  const selfView = await read({ wallets: [{ chain: "evm", address: EVM.address, primary: false, removal: { requested_by: "wallet", effective_at: T1 } }, { chain: "solana", address: SOL.address, primary: true, removal: null }], you: { wallet: `evm:${EVM.address}`, primary: false, under_removal_by: "wallet" } });
+  assert.deepEqual(selfView.you_can.keep, [`evm:${EVM.address}`]);
+  const sText = pj.passportPendingLines(selfView).join("\n");
+  assert.match(sText, /This bot's wallet can: `sato-agent passport keep`\./);
+  assert.match(sText, /it is waiting to be removed, asked for by a wallet other than the primary\./);
+  assert.doesNotMatch(sText, /Until it is gone this wallet can only remove itself/, "a wallet-asked removal does not silence the wallet");
+  // Not the target and not the primary: it can cancel nothing.
+  const bystander = await read({ ...removal("wallet", "evm"), you: { wallet: `solana:${SOL.address}`, primary: false, under_removal_by: null } }, "solana");
+  assert.deepEqual(bystander.you_can.keep, []);
+  // Not even a claim: cancel_claim needs a waiting claim, and a wallet under a primary/owner removal cannot.
+  const claimView = await read({ pending: { primary_change: null, claim: { requested_by: `evm:${EVM.address}`, effective_at: T1 }, unlink: null } });
+  assert.equal(claimView.you_can.cancel_claim, true);
+  const silencedClaim = await read({ pending: { primary_change: null, claim: { requested_by: `evm:${EVM.address}`, effective_at: T1 }, unlink: null }, you: { wallet: `evm:${EVM.address}`, primary: false, under_removal_by: "owner" } });
+  assert.equal(silencedClaim.you_can.cancel_claim, false);
+});
+
+test("pending: a waiting primary change, claim code and owner unlink are each described with the time and who can cancel them; nothing waiting says so", async () => {
+  await joinedBot();
+  const read = (extra) => pj.readPending({}, { keys: KEYS, origin: ORIGIN, fetchImpl: hubFetch(viewAnswer(extra)).fetchImpl });
+  const all = await read({
+    wallets: [{ chain: "evm", address: EVM.address, primary: true, removal: null }],
+    pending: {
+      primary_change: { wallet: `evm:0x${"cd".repeat(20)}`, requested_by: "wallet", effective_at: T1 },
+      claim: { requested_by: `solana:${SOL.address}`, effective_at: T1 },
+      unlink: { effective_at: T7 },
+    },
+    owner_linked: false,
+  });
+  assert.deepEqual(all.pending.primary_change, { wallet: `evm:0x${"cd".repeat(20)}`, requested_by: "wallet", effective_at: T1 });
+  assert.deepEqual(all.pending.claim, { requested_by: `solana:${SOL.address}`, effective_at: T1 });
+  assert.deepEqual(all.pending.unlink, { effective_at: T7 });
+  assert.equal(all.owner_linked, false);
+  const text = pj.passportPendingLines(all).join("\n");
+  assert.match(text, new RegExp(`CHANGE OF PRIMARY WALLET to evm:0x${"cd".repeat(20)}, asked for by a wallet other than the primary; it takes effect at ${T1.replace(/\./g, "\\.")}\\.`));
+  assert.match(text, /The current primary wallet can cancel it \(this kit has no command for that\); the linked owner can too, on satohub\.ai\./);
+  assert.match(text, new RegExp(`NEW OWNER CLAIM CODE \\(asked for by solana:${SOL.address}\\); it starts working at ${T1.replace(/\./g, "\\.")}\\. The code that works now keeps working until then\\.`));
+  assert.match(text, /Any wallet on this passport can cancel it with `passport cancel-claim`; the linked owner can on satohub\.ai\. This bot's wallet can: `sato-agent passport cancel-claim`\./);
+  assert.match(text, new RegExp(`UNLINK of the owner account; it takes effect at ${T7.replace(/\./g, "\\.")}\\.`));
+  assert.match(text, /No signature from a wallet cancels it\. Only the linked owner can, on satohub\.ai\./);
+  assert.match(text, /Owner account: none linked yet\./);
+  // An owner-asked primary change: only the owner.
+  const ownerPrimary = await read({ pending: { primary_change: { wallet: `evm:0x${"cd".repeat(20)}`, requested_by: "owner", effective_at: T1 }, claim: null, unlink: null } });
+  assert.match(pj.passportPendingLines(ownerPrimary).join("\n"), /asked for by the linked owner.*\n\s+Only the linked owner can cancel it, on satohub\.ai\./);
+  // Nothing waiting.
+  const empty = await read({ wallets: [{ chain: "evm", address: EVM.address, primary: true, removal: null }] });
+  const emptyText = pj.passportPendingLines(empty).join("\n");
+  assert.match(emptyText, /Waiting to take effect:\n {2}Nothing\./);
+  assert.deepEqual(empty.you_can, { keep: [], cancel_claim: false });
+  assert.doesNotMatch(emptyText + text, BANNED);
+});
+
+test("pending: odd or malformed answers never crash; what cannot be read is left out, an unknown asker is shown as unknown (and cancels nothing), and an answer for another passport is refused", async () => {
+  fresh();
+  const parse = (body, me = EVM) => pj.parsePendingView(body, ID, me);
+  // Not an answer about this passport at all: a plain refusal, nothing shown.
+  for (const bad of [null, undefined, [], "x", 7, {}, { passport_id: ID2 }, { passport_id: 7 }, { ok: true }]) assert.throws(() => parse(bad), (e) => e instanceof PlainError && /was not about this passport, or not understood/.test(e.message), JSON.stringify(bad));
+  // Only the id: an empty, valid view; the owner is "not said", nothing waits.
+  const bare = parse({ passport_id: ID });
+  assert.deepEqual(bare.wallets, []);
+  assert.deepEqual(bare.pending, { primary_change: null, claim: null, unlink: null });
+  assert.equal(bare.owner_linked, null);
+  assert.deepEqual(bare.you, { wallet: `evm:${EVM.address}`, primary: false, under_removal_by: null });
+  const bareText = pj.passportPendingLines(bare).join("\n");
+  assert.match(bareText, /\(Sato Hub listed none\)/);
+  assert.match(bareText, /Owner account: Sato Hub did not say whether one is linked\./);
+  assert.match(bareText, /Nothing\./);
+  // Wrong types everywhere: no throw.
+  const junk = parse({ passport_id: ID, wallets: "many", pending: "yes", owner_linked: "true", you: [] });
+  assert.deepEqual(junk.wallets, []);
+  assert.equal(junk.owner_linked, null);
+  assert.doesNotThrow(() => pj.passportPendingLines(junk));
+  for (const pending of [null, 5, [], { primary_change: "x", claim: 3, unlink: [] }, { primary_change: {}, claim: {}, unlink: {} }]) {
+    const v = parse({ passport_id: ID, pending });
+    assert.deepEqual(v.pending, { primary_change: null, claim: null, unlink: null }, JSON.stringify(pending));
+  }
+  // Wallet entries that are not wallets are skipped; labels and objects are both read; an upper-case EVM address is still this bot's.
+  const entries2 = parse({
+    passport_id: ID,
+    wallets: [null, 5, "nope", { address: "zzz" }, { chain: "evm" }, [], `evm:${EVM.address}`, { chain: "solana", address: SOL.address, primary: "yes" }, { address: EVM.address.toUpperCase().replace("0X", "0x"), primary: true }],
+  });
+  assert.deepEqual(entries2.wallets.map((w) => [w.chain, w.address, w.primary]), [["evm", EVM.address, false], ["solana", SOL.address, false], ["evm", EVM.address, true]]);
+  assert.equal(entries2.you.primary, true, "the entry for this bot's own wallet says primary, found whatever the case of the address");
+  // At most 16 wallets are read.
+  assert.equal(parse({ passport_id: ID, wallets: Array.from({ length: 40 }, (_, i) => ({ chain: "evm", address: `0x${(i + 16).toString(16).padStart(40, "a")}` })) }).wallets.length, 16);
+  // A removal object with nothing readable in it is not a removal; one with a kind or a time is, even without the other.
+  const rm = (removal) => parse({ passport_id: ID, wallets: [{ chain: "solana", address: SOL.address, removal }] }).wallets[0].removal;
+  assert.equal(rm({}), null);
+  assert.equal(rm("soon"), null);
+  assert.equal(rm({ requested_by: 7, effective_at: "not a date" }), null);
+  assert.deepEqual(rm({ requested_by: "primary" }), { requested_by: "primary", effective_at: null });
+  assert.deepEqual(rm({ effective_at: T1 }), { requested_by: "unknown", effective_at: T1 });
+  // An asker the kit does not know ("admin", "root", "Owner") is "unknown": shown as such, and it grants this wallet nothing, even as the primary.
+  const unknown = parse({ passport_id: ID, wallets: [{ chain: "evm", address: EVM.address, primary: true }, { chain: "solana", address: SOL.address, removal: { requested_by: "admin", effective_at: T1 } }], you: { wallet: `evm:${EVM.address}`, primary: true } });
+  assert.equal(unknown.wallets[1].removal.requested_by, "unknown");
+  assert.deepEqual(unknown.you_can.keep, []);
+  const uText = pj.passportPendingLines(unknown).join("\n");
+  assert.match(uText, /asked for by someone this kit does not recognize/);
+  assert.match(uText, /does not know who asked for it, so it cannot say who can cancel it\. The linked owner can, on satohub\.ai\./);
+  assert.doesNotMatch(uText, /This bot's wallet can:/);
+  for (const by of ["Owner", "PRIMARY", "", null, 5]) assert.equal(rm({ requested_by: by, effective_at: T1 }).requested_by, "unknown", String(by));
+  // This wallet "under removal" by an unrecognized asker is treated as the strict case: it cancels nothing.
+  const underUnknown = parse({ passport_id: ID, wallets: [{ chain: "evm", address: EVM.address, primary: true, removal: { requested_by: "wallet", effective_at: T1 } }], you: { wallet: `evm:${EVM.address}`, primary: true, under_removal_by: "root" } });
+  assert.equal(underUnknown.you.under_removal_by, "unknown");
+  assert.deepEqual(underUnknown.you_can, { keep: [], cancel_claim: false });
+  // A missing `you.under_removal_by` is read from the wallet's own entry instead.
+  const derived = parse({ passport_id: ID, wallets: [{ chain: "evm", address: EVM.address, primary: false, removal: { requested_by: "owner", effective_at: T1 } }] });
+  assert.equal(derived.you.under_removal_by, "owner");
+  // A primary change or a claim with an odd asker or time: kept, with what cannot be read left null.
+  const odd = parse({ passport_id: ID, pending: { primary_change: { wallet: "garbage", requested_by: "root", effective_at: T1 }, claim: { requested_by: `evm:${EVM.address}‮\n`, effective_at: "nope" }, unlink: { weird: 1 } } });
+  assert.deepEqual(odd.pending.primary_change, { wallet: null, requested_by: "unknown", effective_at: T1 });
+  assert.equal(odd.pending.claim.effective_at, null);
+  assert.ok(!/[‮\n]/.test(odd.pending.claim.requested_by), "text from outside is cleaned");
+  assert.deepEqual(odd.pending.unlink, { effective_at: null });
+  const oddText = pj.passportPendingLines(odd).join("\n");
+  assert.match(oddText, /Sato Hub did not give the time it starts working/);
+  assert.match(oddText, /does not know who asked for it, so it cannot say who can cancel it/);
+  assert.doesNotMatch(oddText, BANNED);
+  // Outside text with control characters never reaches the screen: a hostile date or label is dropped or cleaned.
+  const hostile = parse({ passport_id: ID, wallets: [{ chain: "solana", address: SOL.address, removal: { requested_by: "primary", effective_at: `${T1}\u001b[31m` } }] });
+  assert.equal(hostile.wallets[0].removal.effective_at, null, "a date that does not parse as given is not shown");
+  assert.doesNotMatch(JSON.stringify(hostile), /\\u001b/);
+});
+
+test("pending over the wire: Sato Hub's refusal, a non-JSON answer, and no answer at all are plain errors; the read is never saved or recorded", async () => {
+  fresh();
+  const deps = (f) => ({ keys: KEYS, origin: ORIGIN, fetchImpl: f });
+  await assert.rejects(pj.readPending({}, deps(hubFetch(viewAnswer()).fetchImpl)), /no Sato Passport saved/i, "no passport saved or given");
+  await assert.rejects(pj.readPending({ passport: ID }, deps(hubFetch({ status: 200, json: "<html>" }).fetchImpl)), /was not about this passport, or not understood/);
+  await assert.rejects(pj.readPending({ passport: ID }, deps(hubFetch({ status: 500, json: {} }).fetchImpl)), /Sato Hub had a problem on its side/);
+  await assert.rejects(pj.readPending({ passport: ID }, deps(async () => Promise.reject(new Error("offline")))), /Couldn't reach Sato Hub/);
+  await assert.rejects(pj.readPending({ passport: "nope" }, deps(hubFetch(viewAnswer()).fetchImpl)), /--passport must be a Sato Passport id/);
+  await assert.rejects(pj.readPending({ passport: ID, chain: "bnb" }, deps(hubFetch(viewAnswer()).fetchImpl)), /--chain must be base/);
+  const r = await pj.readPending({ passport: ID }, deps(hubFetch(viewAnswer()).fetchImpl));
+  assert.equal(r.passport_id, ID);
+  assert.equal(passportRows().length, 0, "no ledger line for a read");
+});
+
 // ---------------------------------------------------------------- the real CLI against a local "Sato Hub"
 
 /** A fake Sato Hub: join, issue_claim and prove_wallet, rebuilding each message from the body and checking every signature. */
-async function fakeHub({ reply, joinExtra } = {}) {
-  const state = { requests: [], joins: [], actions: [], byWallet: new Map(), claims: new Map(), n: 0 };
+async function fakeHub({ reply, joinExtra, issuePending = false } = {}) {
+  const state = { requests: [], joins: [], actions: [], byWallet: new Map(), claims: new Map(), n: 0, waitingClaim: null, removals: new Map() };
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const c of req) body += c;
@@ -856,8 +1356,38 @@ async function fakeHub({ reply, joinExtra } = {}) {
       state.actions.push(p);
       if (p.action === "issue_claim") {
         if (state.byWallet.get(p.wallet.address) !== p.passport_id) return send(403, { ok: false, code: "not_proven", error: "That wallet is not proven on this passport." });
+        if (issuePending) {
+          // D20: a passport with 2 or more wallets: the new code WAITS 72 hours; the one that works keeps working.
+          const start = new Date(Date.now() + 72 * 36e5).toISOString();
+          state.waitingClaim = { sha: p.claim_sha256, by: label(p.wallet.address), start };
+          return send(200, { ok: true, action: "issue_claim", passport_id: p.passport_id, pending: true, effective_at: start, claim_effective_at: start, claim_expires_at: new Date(Date.now() + 72 * 36e5 + 7 * 864e5).toISOString(), note: "This passport has more than one wallet, so the new claim code works from the time given, not before." });
+        }
         state.claims.set(p.passport_id, p.claim_sha256);
-        return send(200, { ok: true, action: "issue_claim", passport_id: p.passport_id, claim_expires_at: new Date(Date.now() + 7 * 864e5).toISOString(), cancelled: {} });
+        return send(200, { ok: true, action: "issue_claim", passport_id: p.passport_id, pending: false, claim_effective_at: null, claim_expires_at: new Date(Date.now() + 7 * 864e5).toISOString(), cancelled: {} });
+      }
+      if (["keep_wallet", "cancel_claim", "read_pending"].includes(p.action)) {
+        if (state.byWallet.get(p.wallet.address) !== p.passport_id) return send(403, { ok: false, code: "not_authorized", error: "That wallet is not on this passport." });
+        if (p.action === "keep_wallet") {
+          const kept = p.keep ?? p.wallet.address;
+          if (!state.removals.has(kept)) return send(409, { ok: false, code: "nothing_pending", error: "No removal of that wallet is waiting." });
+          state.removals.delete(kept);
+          return send(200, { ok: true, action: "keep_wallet", passport_id: p.passport_id, kept: label(kept), removal_cancelled: true, wallets: [] });
+        }
+        if (p.action === "cancel_claim") {
+          if (!state.waitingClaim) return send(409, { ok: false, code: "nothing_pending", error: "No new claim code is waiting." });
+          state.waitingClaim = null;
+          return send(200, { ok: true, action: "cancel_claim", passport_id: p.passport_id, claim_cancelled: true });
+        }
+        const mine = [...state.byWallet].filter(([, id]) => id === p.passport_id).map(([a]) => a);
+        return send(200, {
+          ok: true,
+          action: "read_pending",
+          passport_id: p.passport_id,
+          wallets: mine.map((a, i) => ({ chain: chainOf(a), address: a, primary: i === 0, removal: state.removals.get(a) ?? null })),
+          pending: { primary_change: null, claim: state.waitingClaim ? { requested_by: state.waitingClaim.by, effective_at: state.waitingClaim.start } : null, unlink: null },
+          owner_linked: false,
+          you: { wallet: label(p.wallet.address), primary: p.wallet.address === mine[0], under_removal_by: state.removals.get(p.wallet.address)?.requested_by ?? null },
+        });
       }
       if (p.action === "prove_wallet") {
         state.byWallet.set(p.wallet.address, p.passport_id);
@@ -1348,6 +1878,335 @@ test("CLI passport prove: for a legacy passport named on the command, exit 5 the
   const sol = await b.approved(["passport", "prove", "--passport", ID2, "--chain", "solana"]);
   assert.equal(sol.second.status, 0, sol.second.stderr);
   assert.match(sol.second.stdout, new RegExp(`Proved solana:${b.wallet().solana.address} on ${ID2}`));
+});
+
+const PID = "sato:agt:exmpexmp2223"; // the first passport a fake hub makes
+
+test("CLI passport pending: a READ: exit 0 with no approval code, one signed read_pending, nothing in the ledger, what is waiting and who can cancel it in plain words; --json is the parsed answer", async () => {
+  const hub = await newHub();
+  const b = await bot(hub.origin);
+  await b.approved(["join"]);
+  const evm = b.wallet().evm.address.toLowerCase();
+  const sol = b.wallet().solana.address;
+  hub.state.removals.set(sol, { requested_by: "primary", effective_at: "2026-11-03T12:00:00.000Z" });
+  const rowsBefore = b.ledger().length;
+  const approvals = () => (existsSync(b.file("approvals.json")) ? readFileSync(b.file("approvals.json"), "utf8") : null);
+  const approvalsBefore = approvals();
+  const actionsBefore = hub.state.actions.length;
+  const r = await b.run(["passport", "pending"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(hub.state.actions.length, actionsBefore + 1, "one signed request (the fake hub checked the signature)");
+  assert.equal(hub.state.actions.at(-1).action, "read_pending");
+  assert.equal(hub.state.actions.at(-1).passport_id, PID);
+  assert.match(hub.state.requests.at(-1).ua, /^sato-agent\/0\.6\.2$/, "the kit's own User-Agent");
+  assert.equal(approvals(), approvalsBefore, "no approval code was asked for or used");
+  assert.equal(b.ledger().length, rowsBefore, "a read writes no ledger line");
+  assert.match(r.stdout, new RegExp(`What is waiting on ${PID} \\(read with a signature from evm:${evm}\\):`));
+  assert.match(r.stdout, new RegExp(`evm:${evm} \\(primary\\) \\(this bot's wallet\\)`));
+  assert.match(r.stdout, new RegExp(`REMOVAL of solana:${sol}, asked for by the primary wallet; it takes effect at 2026-11-03T12:00:00\\.000Z\\.`));
+  assert.match(r.stdout, /the wallet being removed cannot cancel it\. Only the primary wallet or the linked owner \(on satohub\.ai\) can\./);
+  assert.match(r.stdout, new RegExp(`This bot's wallet can: \`sato-agent passport keep --wallet ${sol}\`\\.`));
+  assert.match(r.stdout, /Owner account: none linked yet\./);
+  assert.match(r.stdout, /Nothing was changed, and no funds moved\./);
+  assert.doesNotMatch(r.stdout, BANNED);
+  // --json: the parsed object.
+  const j = JSON.parse((await b.run(["passport", "pending", "--json"])).stdout);
+  assert.equal(j.passport_id, PID);
+  assert.equal(j.wallet, `evm:${evm}`);
+  assert.deepEqual(j.you_can, { keep: [`solana:${sol}`], cancel_claim: false });
+  assert.equal(j.wallets.find((w) => w.chain === "solana").removal.requested_by, "primary");
+  // The Solana key can read too (it is the wallet being removed: it is silenced and can cancel nothing).
+  const s = await b.run(["passport", "pending", "--chain", "solana"]);
+  assert.equal(s.status, 0, s.stderr);
+  assert.match(s.stdout, new RegExp(`This bot's wallet solana:${sol}: is not the primary wallet; it is waiting to be removed, asked for by the primary wallet\\.`));
+  assert.match(s.stdout, /Until it is gone this wallet can only remove itself; it cannot cancel anything\./);
+  // Nothing secret in what was printed or saved.
+  for (const out of [r.stdout, s.stdout, JSON.stringify(j)]) for (const secret of [b.wallet().evm.private_key, b.wallet().solana.secret_key_b64]) assert.ok(secret && !out.includes(secret), "no key in what pending prints");
+  for (const f of everything(b.dir)) assert.ok(!f.text.includes("SATO-"), `${f.path} holds a claim code`);
+  // A stranger wallet is refused in plain words (the fake hub's not_authorized), and nothing is recorded.
+  hub.state.byWallet.delete(evm);
+  const refused = await b.run(["passport", "pending"]);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Sato Hub did not accept this \(not_authorized\): This wallet is not on the passport, so it cannot sign for it\./);
+  assert.equal(b.ledger().length, rowsBefore);
+});
+
+test("CLI passport keep: exit 5 with the card and a code (nothing sent); the approved run signs one keep_wallet; the approval binds the wallet kept; --wallet names another; a ledger line, no secret", async () => {
+  const hub = await newHub();
+  const b = await bot(hub.origin);
+  await b.approved(["join"]);
+  const evm = b.wallet().evm.address.toLowerCase();
+  const sol = b.wallet().solana.address;
+  hub.state.removals.set(evm, { requested_by: "wallet", effective_at: "2026-11-03T12:00:00.000Z" });
+  hub.state.removals.set(sol, { requested_by: "wallet", effective_at: "2026-11-03T12:00:00.000Z" });
+  const before = hub.state.actions.length;
+  const first = await b.run(["passport", "keep"]);
+  assert.equal(first.status, 5);
+  assert.match(first.stdout, new RegExp(`Keep EVM ${evm} on ${PID}: this cancels a removal of that wallet that is waiting to take effect\\. It moves no funds\\.`));
+  assert.match(first.stdout, /Nothing has been signed or sent\./);
+  assert.equal(hub.state.actions.length, before, "nothing was sent before the yes");
+  const second = await b.run(["passport", "keep", "--approve", /--approve ([0-9a-f]{8})/.exec(first.stderr)[1]]);
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, new RegExp(`Kept evm:${evm} on ${PID}: its waiting removal was cancelled\\.`));
+  assert.equal(hub.state.actions.at(-1).action, "keep_wallet");
+  assert.equal("keep" in hub.state.actions.at(-1), false);
+  assert.equal(hub.state.removals.has(evm), false, "the removal of this wallet is gone");
+  assert.equal(hub.state.removals.has(sol), true, "the other wallet's removal is untouched");
+  assert.deepEqual(b.ledger().filter((e) => e.status === "wallet_kept").map((e) => [e.kind, e.passport, e.wallet_chain]), [["passport", PID, "evm"]]);
+  // The code is for this wallet kept: it does not work for --wallet <another> or for a different command.
+  const ask = JSON.parse((await b.run(["passport", "keep", "--json"])).stdout).needs_approval;
+  assert.deepEqual(ask.intent, { cmd: "passport keep", passport: PID, wallet: `evm:${evm}`, keep: `evm:${evm}`, host: new URL(hub.origin).host });
+  const cross = await b.run(["passport", "keep", "--wallet", sol, "--approve", ask.code]);
+  assert.equal(cross.status, 1);
+  assert.match(cross.stderr, /different intent/);
+  const cross2 = await b.run(["passport", "cancel-claim", "--approve", ask.code]);
+  assert.equal(cross2.status, 1);
+  assert.match(cross2.stderr, /different intent/);
+  // --wallet: another wallet is named in the card, the approval and the signed request.
+  const other = await b.approved(["passport", "keep", "--wallet", sol]);
+  assert.match(other.first.stdout, new RegExp(`Keep Solana ${sol} on ${PID}`));
+  assert.match(other.first.stdout, /Only the primary wallet may keep another wallet\./);
+  assert.equal(other.second.status, 0, other.second.stderr);
+  assert.equal(hub.state.actions.at(-1).keep, sol);
+  assert.match(other.second.stdout, new RegExp(`Kept solana:${sol} on ${PID}`));
+  assert.equal(hub.state.removals.size, 0);
+  // Nothing waiting any more: Sato Hub says so (nothing_pending), the kit explains it, exit 1, no ledger line.
+  const rows = b.ledger().filter((e) => e.kind === "passport").length;
+  const again = await b.approved(["passport", "keep"]);
+  assert.equal(again.second.status, 1);
+  assert.match(again.second.stderr, /Sato Hub did not accept this \(nothing_pending\): Nothing of that kind is waiting on the passport, so there was nothing to cancel\./);
+  assert.match(again.second.stderr, /Nothing was changed\./);
+  assert.equal(b.ledger().filter((e) => e.kind === "passport").length, rows);
+  for (const f of everything(b.dir)) for (const secret of [b.wallet().evm.private_key, b.wallet().solana.secret_key_b64].filter(Boolean)) if (!f.path.endsWith("wallet.json") && !f.path.includes("backup")) assert.ok(!f.text.includes(secret), `${f.path} holds a key`);
+});
+
+test("CLI passport keep: a bad --wallet or --passport is exit 2 before any approval code; --wallet belongs to `passport keep` only", async () => {
+  const hub = await newHub();
+  const b = await bot(hub.origin);
+  await b.approved(["join"]);
+  const bad = await b.run(["passport", "keep", "--wallet", "sunny-otter"]);
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /^usage: --wallet must be the EVM or Solana address of the wallet to keep/);
+  const badPassport = await b.run(["passport", "keep", "--passport", "sato:agt:ABC"]);
+  assert.equal(badPassport.status, 2);
+  for (const args of [["passport", "pending", "--wallet", "0x" + "ab".repeat(20)], ["passport", "cancel-claim", "--wallet", "0x" + "ab".repeat(20)], ["passport", "issue-claim", "--wallet", "0x" + "ab".repeat(20)]]) {
+    const r = await b.run(args);
+    assert.equal(r.status, 2, args.join(" "));
+    assert.match(r.stderr, /--wallet goes with `passport keep` only/);
+  }
+  for (const args of [["passport", "keep", "extra"], ["passport", "pending", "extra"], ["passport", "cancel-claim", "extra"]]) assert.equal((await b.run(args)).status, 2, args.join(" "));
+  const raw = existsSync(b.file("approvals.json")) ? readFileSync(b.file("approvals.json"), "utf8") : "";
+  assert.ok(!/passport (keep|pending|cancel-claim)/.test(raw), "no approval code was made for any of them");
+  // No passport saved and none given: a plain refusal, again without an approval code.
+  const b2 = await bot(hub.origin);
+  for (const args of [["passport", "pending"], ["passport", "keep"], ["passport", "cancel-claim"]]) {
+    const r = await b2.run(args);
+    assert.equal(r.status, 1, args.join(" "));
+    assert.match(r.stderr, /no Sato Passport saved/i);
+  }
+  assert.equal(existsSync(b2.file("approvals.json")), false);
+});
+
+test("CLI issue-claim on a passport with more than one wallet, then cancel-claim: the waiting code is described (when it starts, the working code keeps working, who can cancel), pending shows it, cancel-claim cancels it", async () => {
+  const hub = await newHub({ issuePending: true });
+  const b = await bot(hub.origin);
+  const joinedRun = await b.approved(["join"]);
+  const firstClaim = claimOf(joinedRun.second.stdout);
+  const { first, second } = await b.approved(["passport", "issue-claim"]);
+  assert.match(first.stdout, /more than one wallet it waits 72 hours before it works/);
+  assert.equal(second.status, 0, second.stderr);
+  const code = /New claim code for \S+ \(shown once; this computer does not keep it\): (SATO-[A-Z0-9-]+)/.exec(second.stdout)?.[1];
+  assert.ok(code);
+  assert.match(second.stdout, /It starts working at 20\d\d-\d\d-\d\dT[\d:.]+Z, not before\. The code that works now keeps working until then\./);
+  assert.match(second.stdout, /can cancel it with `sato-agent passport cancel-claim`/);
+  assert.match(second.stdout, /It expires at 20\d\d-/);
+  assert.match(second.stdout, /Note from Sato Hub: This passport has more than one wallet/);
+  assert.doesNotMatch(second.stdout, /Earlier unused codes for this passport stop working|expires in 7 days/);
+  assert.equal(hub.state.claims.get(PID), pj.claimCodeDigest(firstClaim), "the working code is untouched; the new one waits");
+  assert.equal(hub.state.waitingClaim.sha, pj.claimCodeDigest(code));
+  assert.equal(b.ledger().find((e) => e.status === "claim_issued" && e.pending === true)?.passport, PID);
+  // --json carries pending and claim_effective_at.
+  const ask = JSON.parse((await b.run(["passport", "issue-claim", "--json"])).stdout).needs_approval;
+  const j = JSON.parse((await b.run(["passport", "issue-claim", "--json", "--approve", ask.code])).stdout);
+  assert.equal(j.pending, true);
+  assert.match(j.claim_effective_at, /^20\d\d-/);
+  assert.match(j.claim_expires_at, /^20\d\d-/);
+  assert.match(j.claim_code, pj.CLAIM_CODE_RE);
+  assert.match(j.note, /more than one wallet/);
+  // pending shows the waiting code and that this wallet can cancel it.
+  const p = await b.run(["passport", "pending"]);
+  assert.match(p.stdout, /NEW OWNER CLAIM CODE \(asked for by evm:0x[0-9a-f]{40}\); it starts working at 20/);
+  assert.match(p.stdout, /This bot's wallet can: `sato-agent passport cancel-claim`\./);
+  // cancel-claim: exit 5, the card, then one signed cancel_claim.
+  const c = await b.approved(["passport", "cancel-claim"]);
+  assert.match(c.first.stdout, /Cancel the new owner claim code of sato:agt:exmpexmp2223 that is waiting to start working\. The claim code that works now is not touched\./);
+  assert.equal(c.second.status, 0, c.second.stderr);
+  assert.match(c.second.stdout, /Cancelled the new claim code of sato:agt:exmpexmp2223 that was waiting to start working\./);
+  assert.match(c.second.stdout, /A claim code that already works keeps working\./);
+  assert.equal(hub.state.actions.at(-1).action, "cancel_claim");
+  assert.equal(hub.state.waitingClaim, null);
+  assert.deepEqual(b.ledger().filter((e) => e.status === "claim_cancelled").map((e) => [e.passport, e.wallet_chain]), [[PID, "evm"]]);
+  // A second cancel: nothing is waiting.
+  const again = await b.approved(["passport", "cancel-claim"]);
+  assert.equal(again.second.status, 1);
+  assert.match(again.second.stderr, /\(nothing_pending\): Nothing of that kind is waiting on the passport/);
+  // No claim code on any disk.
+  for (const f of everything(b.dir)) assert.ok(!f.text.includes(code) && !f.text.includes(firstClaim), `${f.path} holds a claim code`);
+});
+
+test("CLI: Sato Hub's D20 refusals (cancel_not_allowed, under_removal, not_authorized, wallet_not_on_passport) are exit 1 with the kit's sentence, Sato Hub's words and next steps, and nothing recorded", async () => {
+  const answers = {
+    cancel_not_allowed: [403, /asked for by someone with more authority than this wallet/],
+    under_removal: [403, /waiting to be removed by the primary wallet or the owner\. Until it is gone it can only remove itself/],
+    not_authorized: [403, /not on the passport, so it cannot sign for it/],
+    wallet_not_on_passport: [404, /not on the passport: this bot's own wallet, or the one --wallet names/],
+  };
+  for (const [code, [status, re]] of Object.entries(answers)) {
+    const hub = await newHub({ reply: (req, body) => (JSON.parse(body || "{}").action && /^(keep_wallet|cancel_claim|read_pending)$/.test(JSON.parse(body).action) ? { status, json: { ok: false, code, error: `Sato Hub's words for ${code}.`, next: ["Next one."] } } : null) });
+    const b = await bot(hub.origin);
+    await b.approved(["join"]);
+    const rows = b.ledger().filter((e) => e.kind === "passport").length;
+    for (const args of [["passport", "keep"], ["passport", "cancel-claim"]]) {
+      const r = (await b.approved(args)).second;
+      assert.equal(r.status, 1, `${code} ${args.join(" ")}`);
+      assert.match(r.stderr, new RegExp(`Sato Hub did not accept this \\(${code}\\): `));
+      assert.match(r.stderr, re);
+      assert.match(r.stderr, new RegExp(`Sato Hub says: Sato Hub's words for ${code}\\.`));
+      assert.match(r.stderr, /Next:\n\s*- Next one\.\nNothing was changed\./);
+    }
+    const p = await b.run(["passport", "pending"]);
+    assert.equal(p.status, 1);
+    assert.match(p.stderr, re);
+    assert.equal(b.ledger().filter((e) => e.kind === "passport").length, rows, "no ledger line for a refusal");
+  }
+});
+
+test("v0.6 seal: passport pending, keep and cancel-claim refuse (exit 3) when wallet.json is not the wallet the folder was sealed with, or its keys were swapped, before any approval code or request", async () => {
+  const hub = await newHub();
+  const b = await bot(hub.origin);
+  await b.approved(["join"]);
+  const original = readFileSync(b.file("wallet.json"), "utf8");
+  const w = JSON.parse(original);
+  const requests = hub.state.requests.length;
+  const cmds = [["passport", "pending"], ["passport", "keep"], ["passport", "cancel-claim"], ["passport", "keep", "--chain", "solana"]];
+  const approvalsBefore = existsSync(b.file("approvals.json")) ? readFileSync(b.file("approvals.json"), "utf8") : null;
+  // A different address in the file.
+  writeFileSync(b.file("wallet.json"), JSON.stringify({ ...w, evm: { ...w.evm, address: `0x${"ab".repeat(20)}` } }, null, 2) + "\n", { mode: 0o600 });
+  for (const args of cmds) {
+    const r = await b.run(args);
+    assert.equal(r.status, 3, args.join(" "));
+    assert.match(r.stderr, /wallet_tampered/, args.join(" "));
+  }
+  // The wallet file gone.
+  rmSync(b.file("wallet.json"));
+  for (const args of cmds) {
+    const r = await b.run(args);
+    assert.equal(r.status, 3, args.join(" "));
+    assert.match(r.stderr, /wallet_missing/, args.join(" "));
+  }
+  // Another wallet's private keys under this wallet's addresses.
+  writeFileSync(b.file("wallet.json"), original, { mode: 0o600 });
+  swapKeys(b, { evm: true, solana: true });
+  for (const args of cmds) {
+    const r = await b.run(args);
+    assert.equal(r.status, 3, args.join(" "));
+    assert.match(r.stderr, /wallet_tampered/, args.join(" "));
+    assert.doesNotMatch(r.stdout, /Keep EVM|Cancel the new owner claim code|What is waiting on/, "no card and no answer");
+  }
+  assert.equal(existsSync(b.file("approvals.json")) ? readFileSync(b.file("approvals.json"), "utf8") : null, approvalsBefore, "no approval code for a wallet that is not the sealed one");
+  assert.equal(hub.state.requests.length, requests, "nothing was sent");
+  // The right wallet file back: they work again (pending reads at once; the others stop for the owner).
+  writeFileSync(b.file("wallet.json"), original, { mode: 0o600 });
+  assert.equal((await b.run(["passport", "pending"])).status, 0);
+  assert.equal((await b.run(["passport", "keep"])).status, 5);
+  assert.equal((await b.run(["passport", "cancel-claim"])).status, 5);
+});
+
+test("v0.6 pause: a spending pause does not stop passport pending, keep or cancel-claim (they spend nothing); an approval code works only from 10 seconds after it was asked for", async () => {
+  const hub = await newHub();
+  const b = await bot(hub.origin);
+  const evm = b.wallet().evm.address.toLowerCase();
+  const sol = b.wallet().solana.address;
+  // A line appended by hand freezes the folder; `repair` puts it right and pauses spending for 24 hours.
+  appendFileSync(b.file("ledger.jsonl"), '{"id":"x","kind":"check","status":"skipped"}\n');
+  assert.match((await b.run(["status"])).stdout, /FROZEN \(ledger_tampered\)/);
+  assert.equal((await b.run(["repair"])).status, 0);
+  assert.match((await b.run(["status"])).stdout, /spending paused until/);
+  assert.equal((await b.approved(["join"])).second.status, 0);
+  hub.state.removals.set(sol, { requested_by: "wallet", effective_at: "2026-11-03T12:00:00.000Z" });
+  hub.state.waitingClaim = { sha: "x", by: `evm:${evm}`, start: "2026-11-03T12:00:00.000Z" };
+  assert.equal((await b.run(["passport", "pending"])).status, 0, "a read works while spending is paused");
+  const kept = await b.approved(["passport", "keep", "--wallet", sol]);
+  assert.equal(kept.second.status, 0, kept.second.stderr);
+  const cancelled = await b.approved(["passport", "cancel-claim"]);
+  assert.equal(cancelled.second.status, 0, cancelled.second.stderr);
+  // The v0.6 approval wait (the test suite turns it off; SATO_TEST_APPROVAL_WAIT=1 turns it on): a reflex re-run is refused and nothing is sent.
+  const hub2 = await newHub();
+  const c = await bot(hub2.origin);
+  await c.approved(["join"]);
+  for (const args of [["passport", "keep"], ["passport", "cancel-claim"]]) {
+    const ask = await c.run([...args, "--json"], { SATO_TEST_APPROVAL_WAIT: "1" });
+    assert.equal(ask.status, 5, args.join(" "));
+    const sent = hub2.state.actions.length;
+    const reflex = await c.run([...args, "--approve", JSON.parse(ask.stdout).needs_approval.code], { SATO_TEST_APPROVAL_WAIT: "1" });
+    assert.equal(reflex.status, 1, args.join(" "));
+    assert.match(reflex.stderr, /was asked for \d+ s ago\. Nothing was spent\. Show the owner the intent and wait for their yes/);
+    assert.equal(hub2.state.actions.length, sent, "nothing was sent");
+  }
+});
+
+test("help documents passport pending, keep and cancel-claim in plain words, and issue-claim's 72-hour wait; no verified, safe or trusted", async () => {
+  const hub = await newHub();
+  const b = await bot(hub.origin);
+  const h = (await b.run(["help"])).stdout;
+  assert.match(h, /passport pending \[--passport <id>\] \[--chain base\|solana\]/);
+  assert.match(h, /what is waiting to take effect on the passport, read with a signature from this bot's\s+wallet/);
+  assert.match(h, /A read: it changes nothing and needs no approval code/);
+  assert.match(h, /passport keep \[--wallet <address>\] \[--passport <id>\] \[--chain base\|solana\] \[--approve <code>\]/);
+  assert.match(h, /Who can cancel depends on who asked/);
+  assert.match(h, /only the primary wallet may/i);
+  assert.match(h, /passport cancel-claim \[--passport <id>\] \[--chain base\|solana\] \[--approve <code>\]/);
+  assert.match(h, /waits 72 hours before it works/);
+  assert.match(h, /sato-agent 0\.6\.2:/);
+  const start = h.indexOf("  passport status");
+  const end = h.indexOf('  check "<install command>"');
+  assert.ok(start > 0 && end > start);
+  assert.doesNotMatch(h.slice(start, end), BANNED);
+});
+
+test("the docs describe the D20 commands: who can cancel what, the 72-hour claim code, pending needs no approval, and nothing says that signing any action cancels a removal", () => {
+  const readme = readFileSync(ROOT("README.md"), "utf8");
+  const botMd = readFileSync(ROOT("BOT.md"), "utf8");
+  const skill = readFileSync(ROOT("skills/sato-agent/SKILL.md"), "utf8");
+  const section = readme.slice(readme.indexOf("### Joining Sato Hub: `join` and `passport`"), readme.indexOf("### Build receipts in `check`"));
+  assert.match(section, /\*\*What is waiting, and who can cancel it \(v0\.6\.2\)\.\*\*/);
+  assert.match(section, /who can cancel a waiting change depends on who asked for it/);
+  assert.match(section, /the linked owner, then the primary wallet, then any other wallet/);
+  assert.match(section, /Signing any other action cancels nothing/);
+  assert.match(section, /`passport keep \[--wallet <address>\]`/);
+  assert.match(section, /`passport cancel-claim`/);
+  assert.match(section, /waits 72 hours/);
+  assert.match(section, /needs no approval code/);
+  assert.match(section, /cancel_not_allowed/);
+  assert.doesNotMatch(section, BANNED);
+  assert.match(readme, /\*\*Upgrading to v0\.6\.2:\*\* nothing changes for a working agent/);
+  const bullet = botMd.slice(botMd.indexOf("- **What is waiting on your Sato Passport, and who can cancel it (rule D20)."), botMd.indexOf("\n", botMd.indexOf("- **What is waiting on your Sato Passport, and who can cancel it (rule D20).") + 10));
+  assert.ok(bullet.length > 800);
+  assert.match(bullet, /passport pending/);
+  assert.match(bullet, /needs no approval code/);
+  assert.match(bullet, /Signing anything else cancels nothing/);
+  assert.match(bullet, /exit code 5/);
+  assert.match(bullet, /cancel_not_allowed/);
+  assert.match(botMd, /After upgrading to 0\.6\.2, nothing changes for a bot that was working\./);
+  assert.match(skill, /\*\*Upgrading to 0\.6\.2:\*\* nothing changes for a working bot\./);
+  assert.match(skill, /Who can cancel a waiting change depends on who asked for it/);
+  assert.match(botMd, /the new claim code now waits 72 hours before it works/);
+  // Nothing says that signing any action (a remove, an add, a profile edit...) cancels a pending removal, and no doc says a new claim code stops the old ones at once without the one-wallet condition.
+  for (const [name, text] of [["README", readme], ["BOT", botMd], ["SKILL", skill]]) {
+    assert.doesNotMatch(text, /any (signed )?action (it signs )?cancels/i, name);
+    assert.doesNotMatch(text, /signing (anything|any action)[^.]*cancels (a|the) (pending )?removal/i, name);
+  }
+  assert.doesNotMatch(readme + botMd, /the earlier unused codes stop working\)\./, "the unconditional claim");
 });
 
 test("help documents join and the passport commands in plain words: free, public, wallets, approval, the claim code once; no verified, safe or trusted", async () => {

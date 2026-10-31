@@ -85,6 +85,33 @@
         "EVM"
       ],
       "issued_at": "2026-10-21T18:00:00.000Z"
+    },
+    "keep_wallet": {
+      "action": "keep_wallet",
+      "passport_id": "sato:agt:xgfbgxth2qkg",
+      "wallet": "EVM",
+      "wallets": [
+        "EVM"
+      ],
+      "issued_at": "2026-10-21T18:00:00.000Z"
+    },
+    "cancel_claim": {
+      "action": "cancel_claim",
+      "passport_id": "sato:agt:xgfbgxth2qkg",
+      "wallet": "EVM",
+      "wallets": [
+        "EVM"
+      ],
+      "issued_at": "2026-10-21T18:00:00.000Z"
+    },
+    "read_pending": {
+      "action": "read_pending",
+      "passport_id": "sato:agt:xgfbgxth2qkg",
+      "wallet": "EVM",
+      "wallets": [
+        "EVM"
+      ],
+      "issued_at": "2026-10-21T18:00:00.000Z"
     }
   },
   "golden": {
@@ -119,6 +146,18 @@
     "unlink_owner": {
       "sha256": "e574193617b93110e9b2b78a0808519743537e2bfc7d3384df5551ee7c95f1ca",
       "evm_signature": "0xbc0592a43cbbaf9e767ad74eced8ffcbf068dd554186e92560f6fe36e0e1d26020283f50190a2f05fb83f4c9a56b47797dc99248cc8be5946df68c65a0a62df41b"
+    },
+    "keep_wallet": {
+      "sha256": "2299d4115a2c0582e305f380a9d625e1c40fd44e94b7ef56b11060255547a2ff",
+      "evm_signature": "0xddabf12e6f7b8cdf0f647087015c4c2dd656682b38274dc40702c54eb0bca47005df9946c7a3ff53f2cb81477c943ffa4f053070fbf93659524ea640934effd31b"
+    },
+    "cancel_claim": {
+      "sha256": "082d2a468b0f171ed427057cb582ea196e190b6895eb9c541df9f1076aa396a5",
+      "evm_signature": "0xa4fbf71e2b33913aac2d86c9e1cb120a00d96dd4a34d7d23cde1003a483eda3c3ede685635ae6a092e2610e0a97e4f2e6d5fa1120dbc66b4495332e3db6c4ac01b"
+    },
+    "read_pending": {
+      "sha256": "d3e54882673a6f035681ca16b84c3927aca91a006ce36f80c350b52ebec379c7",
+      "evm_signature": "0xf4c26f67d91c8b060bb311bf5a1f6dc44e18f0d8d309bf8770a87142a226ddbb5420cea6c5fba236a2aa91d707492b441f7b1b5a790999462461b46db818045e1c"
     }
   },
   "solana_join_signature": "4GCE3xPyfETynWzqy1MddGwA2pXwJBdrWoGws7V9XFHYGc68hsEdPvyKoDkKJPqcrNFY5fx2H73o9xa44XBZhZcS"

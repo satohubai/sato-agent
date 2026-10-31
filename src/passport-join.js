@@ -14,7 +14,11 @@
 //
 // What it never does: send a key, send the claim code (only its digest), log the claim code anywhere, or spend. Joining and issuing a code
 // make the agent more public or change who can manage its passport, so each stops for the owner's approval first (exit 5 and a one-time
-// code) in every approval mode, like `settings set --referrer`.
+// code) in every approval mode, like `settings set --referrer`. So do `passport keep` and `passport cancel-claim` (v0.6.2: they cancel
+// something that is waiting). `passport pending` only READS what is waiting, so it needs no approval.
+//
+// Rule D20 (leaked-key eviction): who can cancel a waiting change depends on who asked for it, in this order of authority: the linked owner,
+// then the primary wallet, then any other wallet. Signing any other action cancels nothing.
 
 import { createHash, randomBytes as nodeRandomBytes } from "node:crypto";
 import { MCP_URL } from "./satohub.js";
@@ -40,7 +44,7 @@ export const PASSPORT_MESSAGE_DOMAIN = "satohub.ai";
 export const PASSPORT_MESSAGE_VERSION = "1";
 
 /** Every action a wallet signature can authorize (the contract's list; added to, never changed). */
-export const PASSPORT_ACTIONS = Object.freeze(["join", "add_wallet", "prove_wallet", "remove_wallet", "set_primary", "update_profile", "issue_claim", "unlink_owner"]);
+export const PASSPORT_ACTIONS = Object.freeze(["join", "add_wallet", "prove_wallet", "remove_wallet", "set_primary", "update_profile", "issue_claim", "unlink_owner", "keep_wallet", "cancel_claim", "read_pending"]);
 
 /** How a join may say it came from: the contract's list without the web form's own path and "other". */
 export const JOIN_VIA = Object.freeze(["api", "mcp", "kit", "sato-bot", "create-sato-agent"]);
@@ -78,6 +82,13 @@ export function actionStatement(action, passportId, wallets) {
       return `Issues a new owner claim code for Sato Passport ${p}; earlier unused codes stop working. It moves no funds.`;
     case "unlink_owner":
       return `Unlinks the owner account from Sato Passport ${p}. It moves no funds.`;
+    // Appended by rule D20; the eight above stay byte for byte what the released kit signs.
+    case "keep_wallet":
+      return `Keeps ${list} on Sato Passport ${p} and cancels a pending removal of it. It moves no funds.`;
+    case "cancel_claim":
+      return `Cancels the new owner claim code of Sato Passport ${p} that is waiting to start working. It moves no funds.`;
+    case "read_pending":
+      return `Reads what is waiting to take effect on Sato Passport ${p}, for ${list}. Nothing changes. It moves no funds.`;
     default:
       throw new Error(`unknown passport action "${action}"`);
   }
@@ -221,13 +232,29 @@ export async function buildJoinRequest({ name = null, via = "kit", signers, clai
   };
 }
 
-/** A single-wallet action request body (`issue_claim`, `prove_wallet`), signed. `claimSha256` only for issue_claim. */
-export async function buildActionRequest({ action, passportId, signer, claimSha256 = null, issuedAt }) {
-  if (action !== "issue_claim" && action !== "prove_wallet") throw new Error(`the kit signs only issue_claim and prove_wallet here, not "${action}"`);
+/** The actions this kit signs with ONE wallet (the rest of the contract's list is for the site and for other tools). */
+export const SINGLE_WALLET_ACTIONS = Object.freeze(["issue_claim", "prove_wallet", "keep_wallet", "cancel_claim", "read_pending"]);
+
+/**
+ * A single-wallet action request body, signed. `claimSha256` only for issue_claim. `keep` only for keep_wallet: the wallet to keep
+ * ({ chain, address }), default the signer itself; it is the `wallets:` line of the signed message, so a signature cannot be re-aimed at
+ * another wallet. The body carries `keep` (the address) only when it is another wallet than the signer.
+ */
+export async function buildActionRequest({ action, passportId, signer, claimSha256 = null, keep = null, issuedAt }) {
+  if (!SINGLE_WALLET_ACTIONS.includes(action)) throw new Error(`the kit signs only ${SINGLE_WALLET_ACTIONS.join(", ")} here, not "${action}"`);
   const wallet = { chain: signer.chain, address: signer.address };
-  const message = passportMessage({ action, passport_id: passportId, wallet, wallets: [wallet], issued_at: issuedAt, claim_sha256: claimSha256 });
+  const kept = action === "keep_wallet" && keep ? { chain: keep.chain, address: keep.address } : wallet;
+  const message = passportMessage({ action, passport_id: passportId, wallet, wallets: [kept], issued_at: issuedAt, claim_sha256: claimSha256 });
   const signature = await signer.sign(message);
-  return { action, passport_id: passportId, wallet: { address: wallet.address, signature }, ...(claimSha256 ? { claim_sha256: claimSha256 } : {}), issued_at: issuedAt };
+  const other = action === "keep_wallet" && walletLabel(kept) !== walletLabel(wallet);
+  return {
+    action,
+    passport_id: passportId,
+    wallet: { address: wallet.address, signature },
+    ...(claimSha256 ? { claim_sha256: claimSha256 } : {}),
+    ...(other ? { keep: kept.address } : {}),
+    issued_at: issuedAt,
+  };
 }
 
 // ---------------------------------------------------------------- talking to Sato Hub
@@ -386,6 +413,17 @@ export function explainRefusal(code, status = 0, { retryAfterS = null } = {}) {
       return "That signed message was already used. Run the command again: it signs a fresh one.";
     case "claim_taken":
       return "That claim code is already in use. Run the command again: it makes a new one.";
+    // Rule D20 (v0.6.2): who may cancel a waiting change, and what a wallet under eviction may still do.
+    case "not_authorized":
+      return "This wallet is not on the passport, so it cannot sign for it. Only a wallet already on the passport can.";
+    case "wallet_not_on_passport":
+      return "A wallet in the request is not on the passport: this bot's own wallet, or the one --wallet names.";
+    case "cancel_not_allowed":
+      return "That change was asked for by someone with more authority than this wallet, so this wallet cannot cancel it. The order is: the linked owner, then the primary wallet, then any other wallet. The linked owner can cancel anything, on satohub.ai.";
+    case "nothing_pending":
+      return "Nothing of that kind is waiting on the passport, so there was nothing to cancel.";
+    case "under_removal":
+      return "This wallet is waiting to be removed by the primary wallet or the owner. Until it is gone it can only remove itself; the primary wallet or the linked owner can cancel its removal.";
     default:
   }
   if (status === 429 || (code && /rate|throttl/i.test(code))) return "Sato Hub is limiting requests from here right now. Try again later.";
@@ -469,8 +507,15 @@ export function passportStatusLines(s) {
 
 // ---------------------------------------------------------------- join
 
-/** The sentence under the claim code. */
+/** The sentence under a claim code that works at once (a join's, or a new code on a passport with one wallet). */
 export const CLAIM_INSTRUCTION = `Give this code to the agent's owner: signed in on satohub.ai, they enter it once to link the passport. It expires in ${CLAIM_TTL_DAYS} days.`;
+
+/**
+ * The sentence under a claim code that is WAITING to start working (a new code on a passport with 2 or more wallets): it is not "7 days
+ * from now", it is the time Sato Hub gives (7 days after the code starts working).
+ */
+export const claimInstructionWaiting = (expiresAt) =>
+  `Give this code to the agent's owner: once it works, signed in on satohub.ai, they enter it once to link the passport. ${expiresAt ? `It expires at ${expiresAt}.` : `It expires ${CLAIM_TTL_DAYS} days after it starts working.`}`;
 
 /** What joining does, once, in the words the owner reads under the approval and after the join. */
 export const JOIN_SCOPE_NOTE = "Joining proves control of this agent's wallet key and makes its passport public on satohub.ai. It says nothing else about the agent: not its code, not who owns it.";
@@ -657,10 +702,21 @@ function actionSigner(chain, keys) {
   return signerFor(c, keys);
 }
 
+/** A date Sato Hub gave, kept only when it is an ISO 8601 UTC time that parses (it is shown to the owner), else null. */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:?\d{2})$/;
+const dateOrNull = (v) => (typeof v === "string" && ISO_TIME.test(v) && Number.isFinite(Date.parse(v)) ? v : null);
+
+/** Sato Hub's own words (`note`) from an accepted answer, cleaned and cut, or null. */
+const noteOf = (b) => (typeof b?.note === "string" && b.note.trim() ? clean(b.note, 800) : null);
+
 /**
- * `passport issue-claim`: a new claim code for the passport, signed `issue_claim` by one of this bot's wallets. Earlier unused codes stop
- * working. The owner's approval first (any approval mode). Returns { passport_id, claim_code, claim_expires_at, wallet }. The code is
- * returned once to be printed and is never saved.
+ * `passport issue-claim`: a new claim code for the passport, signed `issue_claim` by one of this bot's wallets. The owner's approval first
+ * (any approval mode). Rule D20: on a passport with ONE wallet the new code works at once and the earlier unused codes stop; with 2 or
+ * more wallets the new code WAITS 72 hours before it works (the code that works now keeps working until then) and another wallet
+ * (`passport cancel-claim`) or the linked owner (on satohub.ai) can cancel it. The kit does not count the wallets: Sato Hub's answer says
+ * which happened (`pending`, `claim_effective_at`, `claim_expires_at`).
+ * Returns { passport_id, wallet, claim_code, claim_expires_at, pending, claim_effective_at, note }. The code is returned once to be printed
+ * and is never saved.
  * deps: authorize (required), fetchImpl, origin, keys, now, timeoutMs, randomBytes.
  */
 export async function issueClaim({ passport, chain } = {}, deps = {}) {
@@ -669,7 +725,7 @@ export async function issueClaim({ passport, chain } = {}, deps = {}) {
   const intent = { cmd: "passport issue-claim", passport: passportId, wallet: walletLabel(signer), ...hostIntent(customHost(deps)) };
   const card = [
     ...hostCard(customHost(deps)),
-    `A new owner claim code for ${passportId}: the earlier unused codes stop working.`,
+    `A new owner claim code for ${passportId}. On a passport with one wallet it works at once and the earlier unused codes stop working. On a passport with more than one wallet it waits 72 hours before it works: the code that works now keeps working until then, and another wallet on the passport (or the linked owner, on satohub.ai) can cancel the waiting one. This kit cannot always know how many wallets the passport has now; Sato Hub's answer says which applies.`,
     `${eachWallet(signer)} signs one message (no payment, no gas). Nothing has been signed or sent.`,
     "The code lets whoever holds it link the passport to their account on satohub.ai, once. Give it only to the agent's owner.",
   ];
@@ -679,16 +735,260 @@ export async function issueClaim({ passport, chain } = {}, deps = {}) {
   const res = await postJson(ACTION_PATH, body, deps, { what: NETWORK_HINT.action });
   if (res.status !== 200 && res.status !== 201) throw refusal(res, { saved: "No new code was made." });
   if (res.body?.ok === false) throw refusal({ ...res, status: 400 }, { saved: "No new code was made." });
-  // A 200 is a recorded code: Sato Hub answers { ok, action, passport_id, claim_expires_at, ... }.
-  const expires = typeof res.body?.claim_expires_at === "string" && Number.isFinite(Date.parse(res.body.claim_expires_at)) ? res.body.claim_expires_at : null;
-  record({ kind: "passport", status: "claim_issued", passport: passportId, wallet_chain: signer.chain });
-  return { passport_id: passportId, wallet: walletLabel(signer), claim_code: claimCode, claim_expires_at: expires };
+  // A 200 is a recorded code: Sato Hub answers { ok, action, passport_id, pending, claim_effective_at, claim_expires_at, note?, ... }. Only a
+  // plain `pending: true` makes it a waiting code (an answer without it is the one-wallet, works-at-once case, as before D20).
+  const expires = dateOrNull(res.body?.claim_expires_at);
+  const pending = res.body?.pending === true;
+  const effective = pending ? dateOrNull(res.body?.claim_effective_at) ?? dateOrNull(res.body?.effective_at) : null;
+  record({ kind: "passport", status: "claim_issued", passport: passportId, wallet_chain: signer.chain, ...(pending ? { pending: true } : {}) });
+  return { passport_id: passportId, wallet: walletLabel(signer), claim_code: claimCode, claim_expires_at: expires, pending, claim_effective_at: effective, note: noteOf(res.body) };
 }
 
-/** The lines `passport issue-claim` prints. */
+/** The lines `passport issue-claim` prints: a code that works at once, or a code that is waiting to start (and what can be done about that). */
 export function issueClaimLines(r) {
-  return [`New claim code for ${r.passport_id} (shown once; this computer does not keep it): ${r.claim_code}`, CLAIM_INSTRUCTION, "Earlier unused codes for this passport stop working."];
+  const head = `New claim code for ${r.passport_id} (shown once; this computer does not keep it): ${r.claim_code}`;
+  const lines = r.pending
+    ? [
+        head,
+        r.claim_effective_at ? `It starts working at ${r.claim_effective_at}, not before. The code that works now keeps working until then.` : "It starts working 72 hours after it was asked for (Sato Hub did not give the time), not before. The code that works now keeps working until then.",
+        "Until then another wallet on this passport can cancel it with `sato-agent passport cancel-claim` (this bot's wallet can too, if the passport has another wallet), and the linked owner can on satohub.ai. When it starts, the earlier unused codes stop working.",
+        claimInstructionWaiting(r.claim_expires_at),
+      ]
+    : [head, CLAIM_INSTRUCTION, "Earlier unused codes for this passport stop working."];
+  if (r.note) lines.push("", `Note from Sato Hub: ${r.note}`);
+  return lines;
 }
+
+// ---------------------------------------------------------------- keep, cancel-claim and pending (rule D20)
+
+/** A validated `--wallet` for `passport keep`: an EVM or Solana address (an `evm:` / `solana:` label is accepted too), in canonical form. */
+export function parseKeepWallet(raw) {
+  if (raw === undefined) return null;
+  const given = String(raw).trim();
+  const w = normalizeWallet(given.replace(/^(evm|solana):/, ""));
+  if (!w) throw new PlainError(`--wallet must be the EVM or Solana address of the wallet to keep (got "${clean(raw, 80)}")`);
+  return w;
+}
+
+/**
+ * `passport keep`: this bot's wallet signs `keep_wallet`, which cancels a REMOVAL of a wallet that is waiting to take effect (default: this
+ * bot's own wallet; the primary wallet may name another with `wallet`). Who may cancel depends on who asked for the removal: asked by the
+ * linked owner, only the owner can (on satohub.ai); asked by the primary wallet, only the primary wallet or the owner can (never the wallet
+ * being removed); asked by any other wallet, the wallet itself with this command, the primary wallet or the owner. Signing anything else
+ * cancels nothing. The owner's approval first (any approval mode). Returns { passport_id, wallet, kept, removal_cancelled }.
+ * deps: authorize (required), fetchImpl, origin, keys, now, timeoutMs.
+ */
+export async function keepWallet({ passport, chain, wallet } = {}, deps = {}) {
+  const passportId = passportForAction(passport);
+  const signer = actionSigner(chain, deps.keys);
+  const keep = parseKeepWallet(wallet);
+  const kept = keep ?? { chain: signer.chain, address: signer.address };
+  const intent = { cmd: "passport keep", passport: passportId, wallet: walletLabel(signer), keep: walletLabel(kept), ...hostIntent(customHost(deps)) };
+  const card = [
+    ...hostCard(customHost(deps)),
+    `Keep ${eachWallet(kept)} on ${passportId}: this cancels a removal of that wallet that is waiting to take effect. It moves no funds.`,
+    "It works only if the wallet signing is allowed to cancel that removal: a removal the owner asked for only the owner cancels (on satohub.ai); one the primary wallet asked for only the primary wallet or the owner cancels, never the wallet being removed; one another wallet asked for, the wallet itself, the primary wallet or the owner. Only the primary wallet may keep another wallet. Sato Hub refuses it otherwise.",
+    `${eachWallet(signer)} signs one message (no payment, no gas). Nothing has been signed or sent.`,
+  ];
+  await authorize(deps, intent, card);
+  const body = await buildActionRequest({ action: "keep_wallet", passportId, signer, keep: kept, issuedAt: issuedAtOf(deps.now ?? new Date()) });
+  const res = await postJson(ACTION_PATH, body, deps, { what: NETWORK_HINT.action });
+  if (res.status !== 200 && res.status !== 201) throw refusal(res, { saved: "Nothing was changed." });
+  if (res.body?.ok === false) throw refusal({ ...res, status: 400 }, { saved: "Nothing was changed." });
+  record({ kind: "passport", status: "wallet_kept", passport: passportId, wallet_chain: signer.chain });
+  return { passport_id: passportId, wallet: walletLabel(signer), kept: walletLabel(kept), removal_cancelled: res.body?.removal_cancelled === true };
+}
+
+/** The lines `passport keep` prints. */
+export function keepWalletLines(r) {
+  return [
+    r.removal_cancelled ? `Kept ${r.kept} on ${r.passport_id}: its waiting removal was cancelled.` : `Sato Hub accepted the request to keep ${r.kept} on ${r.passport_id}, but its answer did not say that a removal was cancelled. \`passport pending\` shows what is waiting.`,
+    "Nothing else was changed, and no funds moved.",
+  ];
+}
+
+/**
+ * `passport cancel-claim`: this bot's wallet signs `cancel_claim`, which cancels the NEW claim code that is waiting to start working (a
+ * code issued on a passport with 2 or more wallets). Any wallet on the passport can; the code that works now keeps working. The owner's
+ * approval first (any approval mode). Returns { passport_id, wallet, claim_cancelled }.
+ * deps: authorize (required), fetchImpl, origin, keys, now, timeoutMs.
+ */
+export async function cancelClaim({ passport, chain } = {}, deps = {}) {
+  const passportId = passportForAction(passport);
+  const signer = actionSigner(chain, deps.keys);
+  const intent = { cmd: "passport cancel-claim", passport: passportId, wallet: walletLabel(signer), ...hostIntent(customHost(deps)) };
+  const card = [
+    ...hostCard(customHost(deps)),
+    `Cancel the new owner claim code of ${passportId} that is waiting to start working. The claim code that works now is not touched. It moves no funds.`,
+    `${eachWallet(signer)} signs one message (no payment, no gas). Nothing has been signed or sent.`,
+  ];
+  await authorize(deps, intent, card);
+  const body = await buildActionRequest({ action: "cancel_claim", passportId, signer, issuedAt: issuedAtOf(deps.now ?? new Date()) });
+  const res = await postJson(ACTION_PATH, body, deps, { what: NETWORK_HINT.action });
+  if (res.status !== 200 && res.status !== 201) throw refusal(res, { saved: "Nothing was changed." });
+  if (res.body?.ok === false) throw refusal({ ...res, status: 400 }, { saved: "Nothing was changed." });
+  record({ kind: "passport", status: "claim_cancelled", passport: passportId, wallet_chain: signer.chain });
+  return { passport_id: passportId, wallet: walletLabel(signer), claim_cancelled: res.body?.claim_cancelled === true };
+}
+
+/** The lines `passport cancel-claim` prints. */
+export function cancelClaimLines(r) {
+  return [
+    r.claim_cancelled ? `Cancelled the new claim code of ${r.passport_id} that was waiting to start working.` : `Sato Hub accepted the request, but its answer did not say that a waiting code was cancelled. \`passport pending\` shows what is waiting.`,
+    "A claim code that already works keeps working. No funds moved. `passport issue-claim` makes a new one.",
+  ];
+}
+
+const REQUESTERS = Object.freeze(["owner", "primary", "wallet"]);
+const sameWallet = (a, b) => a.chain === b.chain && (a.chain === "evm" ? a.address.toLowerCase() === b.address.toLowerCase() : a.address === b.address);
+
+/** A wallet from Sato Hub's `evm:0x...` / `solana:...` label or an object with an address, in canonical form, else null. */
+function walletRef(raw) {
+  if (typeof raw === "string") return normalizeWallet(raw.replace(/^(evm|solana):/, ""));
+  return raw && typeof raw === "object" ? normalizeWallet(typeof raw.address === "string" ? raw.address : undefined) : null;
+}
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+/** Who asked, as Sato Hub names it: owner, primary or wallet; anything else is "unknown" (shown as not known, never guessed). */
+const requesterOf = (v) => (REQUESTERS.includes(v) ? v : "unknown");
+
+/**
+ * May a wallet that signs cancel a removal asked for by `kind`? The rule Sato Hub enforces (rule D20): the owner never by signing; a removal
+ * the primary wallet asked for, only the primary wallet; any other wallet's, the wallet itself or the primary. An unknown asker: no claim.
+ */
+export function mayCancelRemoval(kind, { isTarget, isPrimary }) {
+  if (kind === "primary") return Boolean(isPrimary);
+  if (kind === "wallet") return Boolean(isTarget || isPrimary);
+  return false;
+}
+
+/**
+ * Sato Hub's answer to `read_pending`, read tolerantly (a field that is missing or odd is left out, never a crash, and an odd "who asked"
+ * is "unknown": shown, and never taken to mean that anything may cancel it). Throws a PlainError only when the answer is not about this
+ * passport at all. Everything shown is cleaned. `me` is this bot's signing wallet ({ chain, address }).
+ */
+export function parsePendingView(body, passportId, me) {
+  if (!isObj(body) || body.passport_id !== passportId) throw new PlainError("Sato Hub's answer was not about this passport, or not understood, so nothing is shown. Run the command again.");
+  const wallets = (Array.isArray(body.wallets) ? body.wallets : []).slice(0, 16).flatMap((x) => {
+    const w = walletRef(x);
+    if (!w) return [];
+    const r = isObj(x.removal) ? x.removal : null;
+    const at = dateOrNull(r?.effective_at);
+    const by = r && (REQUESTERS.includes(r.requested_by) || at) ? requesterOf(r.requested_by) : null;
+    return [{ ...w, primary: x.primary === true, removal: by ? { requested_by: by, effective_at: at } : null }];
+  });
+  const pend = isObj(body.pending) ? body.pending : {};
+  const pp = isObj(pend.primary_change) ? pend.primary_change : null;
+  const ppWallet = walletRef(pp?.wallet);
+  const ppAt = dateOrNull(pp?.effective_at);
+  const pc = isObj(pend.claim) ? pend.claim : null;
+  const pcAt = dateOrNull(pc?.effective_at);
+  const pu = isObj(pend.unlink) ? pend.unlink : null;
+  const puAt = dateOrNull(pu?.effective_at);
+  const you = isObj(body.you) ? body.you : {};
+  const mine = wallets.filter((w) => sameWallet(w, me));
+  const under = REQUESTERS.includes(you.under_removal_by) ? you.under_removal_by : you.under_removal_by ? "unknown" : (mine.find((w) => w.removal)?.removal.requested_by ?? null);
+  const primary = you.primary === true || mine.some((w) => w.primary);
+  const view = {
+    passport_id: passportId,
+    wallet: walletLabel(me),
+    wallets,
+    pending: {
+      primary_change: pp && (ppWallet || ppAt) ? { wallet: ppWallet ? walletLabel(ppWallet) : null, requested_by: pp.requested_by === "owner" ? "owner" : pp.requested_by === "wallet" ? "wallet" : "unknown", effective_at: ppAt } : null,
+      claim: pc && (pcAt || typeof pc.requested_by === "string") ? { requested_by: typeof pc.requested_by === "string" ? clean(pc.requested_by, 90) : null, effective_at: pcAt } : null,
+      unlink: pu && (puAt || Object.keys(pu).length) ? { effective_at: puAt } : null,
+    },
+    owner_linked: typeof body.owner_linked === "boolean" ? body.owner_linked : null,
+    you: { wallet: walletLabel(me), primary, under_removal_by: under },
+  };
+  // What THIS wallet may do about what is waiting, by the same rule Sato Hub enforces. A wallet under a primary- or owner-asked removal can only remove itself.
+  const silenced = under === "owner" || under === "primary" || under === "unknown";
+  view.you_can = {
+    keep: silenced ? [] : wallets.filter((w) => w.removal && mayCancelRemoval(w.removal.requested_by, { isTarget: sameWallet(w, me), isPrimary: primary })).map(walletLabel),
+    cancel_claim: !silenced && view.pending.claim !== null,
+  };
+  return view;
+}
+
+/** Who can cancel a waiting removal of `w`, in plain words, and the command when this bot's wallet is the one that can. */
+function removalCancelWords(w, view) {
+  const label = walletLabel(w);
+  const mineIsTarget = label === view.wallet;
+  const can = view.you_can.keep.includes(label);
+  const how = can ? ` This bot's wallet can: \`sato-agent passport keep${mineIsTarget ? "" : ` --wallet ${w.address}`}\`.` : "";
+  switch (w.removal.requested_by) {
+    case "owner":
+      return "The linked owner asked for it, so only the owner can cancel it, on satohub.ai. No wallet can.";
+    case "primary":
+      return `The primary wallet asked for it, so the wallet being removed cannot cancel it. Only the primary wallet or the linked owner (on satohub.ai) can.${how}`;
+    case "wallet":
+      return `Another wallet asked for it. The wallet being removed can cancel it with \`passport keep\` signed by that wallet; the primary wallet or the linked owner (on satohub.ai) can too.${how}`;
+    default:
+      return "This kit does not know who asked for it, so it cannot say who can cancel it. The linked owner can, on satohub.ai.";
+  }
+}
+
+/** Who asked for a waiting change, in words ("wallet" is a wallet other than the primary; an asker this kit does not know is said so). */
+const askerWords = (kind) => (kind === "owner" ? "the linked owner" : kind === "primary" ? "the primary wallet" : kind === "wallet" ? "a wallet other than the primary" : "someone this kit does not recognize");
+
+/** The lines `passport pending` prints. */
+export function passportPendingLines(view) {
+  const lines = [`What is waiting on ${view.passport_id} (read with a signature from ${view.wallet}):`, "", "Wallets:"];
+  if (!view.wallets.length) lines.push("  (Sato Hub listed none)");
+  for (const w of view.wallets) lines.push(`  ${walletLabel(w)}${w.primary ? " (primary)" : ""}${walletLabel(w) === view.wallet ? " (this bot's wallet)" : ""}`);
+  const waiting = [];
+  for (const w of view.wallets.filter((x) => x.removal)) {
+    waiting.push(`REMOVAL of ${walletLabel(w)}, asked for by ${askerWords(w.removal.requested_by)}; ${w.removal.effective_at ? `it takes effect at ${w.removal.effective_at}` : "Sato Hub did not give the time it takes effect"}.`, `  ${removalCancelWords(w, view)}`);
+  }
+  const pc = view.pending.primary_change;
+  if (pc) {
+    const cancel =
+      pc.requested_by === "owner"
+        ? "Only the linked owner can cancel it, on satohub.ai."
+        : pc.requested_by === "wallet"
+          ? "The current primary wallet can cancel it (this kit has no command for that); the linked owner can too, on satohub.ai."
+          : "This kit does not know who asked for it, so it cannot say who can cancel it. The linked owner can, on satohub.ai.";
+    waiting.push(`CHANGE OF PRIMARY WALLET${pc.wallet ? ` to ${pc.wallet}` : ""}, asked for by ${askerWords(pc.requested_by)}; ${pc.effective_at ? `it takes effect at ${pc.effective_at}` : "Sato Hub did not give the time it takes effect"}.`, `  ${cancel}`);
+  }
+  const cl = view.pending.claim;
+  if (cl) {
+    const can = view.you_can.cancel_claim ? " This bot's wallet can: `sato-agent passport cancel-claim`." : "";
+    waiting.push(`NEW OWNER CLAIM CODE${cl.requested_by ? ` (asked for by ${cl.requested_by})` : ""}; ${cl.effective_at ? `it starts working at ${cl.effective_at}` : "Sato Hub did not give the time it starts working"}. The code that works now keeps working until then.`, `  Any wallet on this passport can cancel it with \`passport cancel-claim\`; the linked owner can on satohub.ai.${can}`);
+  }
+  const ul = view.pending.unlink;
+  if (ul) waiting.push(`UNLINK of the owner account; ${ul.effective_at ? `it takes effect at ${ul.effective_at}` : "Sato Hub did not give the time it takes effect"}.`, "  No signature from a wallet cancels it. Only the linked owner can, on satohub.ai.");
+  lines.push("", "Waiting to take effect:");
+  if (!waiting.length) lines.push("  Nothing.");
+  else lines.push(...waiting.map((l) => (l.startsWith("  ") ? `  ${l}` : `  - ${l}`)));
+  lines.push("", view.owner_linked === null ? "Owner account: Sato Hub did not say whether one is linked." : view.owner_linked ? "Owner account: linked." : "Owner account: none linked yet.");
+  const me = view.you;
+  const under = me.under_removal_by;
+  lines.push(
+    `This bot's wallet ${view.wallet}: ${me.primary ? "is the primary wallet" : "is not the primary wallet"}${
+      under ? `; it is waiting to be removed, asked for by ${askerWords(under)}` : "; it is not waiting to be removed"
+    }.`,
+  );
+  if (under === "owner" || under === "primary" || under === "unknown") lines.push("  Until it is gone this wallet can only remove itself; it cannot cancel anything. The primary wallet or the linked owner can cancel its removal.");
+  lines.push("", "This only reads what is waiting. Nothing was changed, and no funds moved.");
+  return lines;
+}
+
+/**
+ * `passport pending`: this bot's wallet signs `read_pending`, a READ of what is waiting to take effect on the passport (removals and who asked
+ * for them, a change of primary wallet, a new claim code, an owner unlink). It changes nothing and sends no secret, so it needs no owner
+ * approval and writes no ledger line. A wallet on the passport only: a stranger is refused (`not_authorized`).
+ * Returns the parsed view (see parsePendingView), `you_can` included.
+ * deps: fetchImpl, origin, keys, now, timeoutMs.
+ */
+export async function readPending({ passport, chain } = {}, deps = {}) {
+  const passportId = passportForAction(passport);
+  const signer = actionSigner(chain, deps.keys);
+  const body = await buildActionRequest({ action: "read_pending", passportId, signer, issuedAt: issuedAtOf(deps.now ?? new Date()) });
+  const res = await postJson(ACTION_PATH, body, deps, { what: NETWORK_HINT.action });
+  if (res.status !== 200 && res.status !== 201) throw refusal(res, { saved: "Nothing was changed." });
+  if (res.body?.ok === false) throw refusal({ ...res, status: 400 }, { saved: "Nothing was changed." });
+  return parsePendingView(res.body, passportId, normalizeWallet(signer.address) ?? { chain: signer.chain, address: signer.address });
+}
+
 
 /**
  * `passport prove`: for a passport made before joins existed, whose wallet was declared and never proven: this bot's wallet signs

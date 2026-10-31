@@ -142,3 +142,31 @@ test("nothing the passport adds uses the words verified, safe or trusted", () =>
   assert.ok(lines.length >= 3);
   for (const l of lines) assert.doesNotMatch(l.replace(/not a verification/, ""), /verified|\bsafe\b|trusted|audited/i, l);
 });
+
+test("v0.6.2: passport pending is a read (no approval code, no ledger line) that fails plainly when Sato Hub cannot be reached; keep and cancel-claim stop for the owner first (exit 5) and send nothing", () => {
+  const rowsBefore = ledger().length;
+  const approvalsFile = join(home, "approvals.json");
+  const before = existsSync(approvalsFile) ? readFileSync(approvalsFile, "utf8") : "";
+  const read = run("passport", "pending", "--passport", ID);
+  assert.equal(read.status, 1, read.stderr);
+  assert.match(read.stderr, /Couldn't reach Sato Hub, or its answer did not arrive, so nothing was saved here\. Run the command again\./);
+  assert.equal(ledger().length, rowsBefore, "a read writes no ledger line");
+  assert.equal(existsSync(approvalsFile) ? readFileSync(approvalsFile, "utf8") : "", before, "no approval code for a read");
+  for (const args of [["passport", "keep", "--passport", ID], ["passport", "keep", "--passport", ID, "--wallet", `0x${"ab".repeat(20)}`], ["passport", "cancel-claim", "--passport", ID]]) {
+    const r = run(...args);
+    assert.equal(r.status, 5, `${args.join(" ")}: ${r.stderr}`);
+    assert.match(r.stderr, /--approve [0-9a-f]{8}/);
+    assert.match(r.stdout, /Nothing has been signed or sent\./);
+  }
+  assert.equal(ledger().filter((e) => e.kind === "passport").length, 0, "nothing signed, nothing recorded");
+});
+
+test("v0.6.2: help lists passport pending, keep and cancel-claim and says who can cancel what, without verified, safe or trusted", () => {
+  const h = run("help").stdout;
+  assert.match(h, /passport pending \[--passport <id>\] \[--chain base\|solana\]/);
+  assert.match(h, /passport keep \[--wallet <address>\] \[--passport <id>\] \[--chain base\|solana\] \[--approve <code>\]/);
+  assert.match(h, /passport cancel-claim \[--passport <id>\] \[--chain base\|solana\] \[--approve <code>\]/);
+  assert.match(h, /the linked owner's removal only the owner cancels \(on satohub\.ai\)/);
+  assert.match(h, /sato-agent 0\.6\.2:/);
+  assert.equal(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version, "0.6.2");
+});

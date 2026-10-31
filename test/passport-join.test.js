@@ -902,8 +902,8 @@ test("issue-claim on a passport with more than one wallet: the answer says the c
   const text = pj.issueClaimLines(r).join("\n");
   assert.match(text, new RegExp(`New claim code for ${ID} \\(shown once; this computer does not keep it\\): ${r.claim_code}`));
   assert.match(text, new RegExp(`It starts working at ${T1.replace(/\./g, "\\.")}, not before\\. The code that works now keeps working until then\\.`));
-  assert.match(text, /another wallet on this passport can cancel it with `sato-agent passport cancel-claim`/);
-  assert.match(text, /the linked owner can on satohub\.ai/);
+  assert.match(text, new RegExp(`any wallet on this passport, this bot's included, can cancel it \\(here: \`sato-agent passport cancel-claim --passport ${ID}\`\\)`));
+  assert.match(text, /so can the linked owner on satohub\.ai/);
   assert.match(text, new RegExp(`It expires at ${T7.replace(/\./g, "\\.")}\\.`));
   assert.match(text, /When it starts, the earlier unused codes stop working\./);
   assert.match(text, /Note from Sato Hub: This passport has more than one wallet/);
@@ -1045,11 +1045,11 @@ test("the D20 refusals get plain sentences with Sato Hub's own words and next st
   await joinedBot();
   const before = passportRows().length;
   const codes = {
-    cancel_not_allowed: [403, /asked for by someone with more authority than this wallet.*the linked owner, then the primary wallet, then any other wallet.*cancel anything, on satohub\.ai/],
+    cancel_not_allowed: [403, /This wallet may not cancel that change\. Who may cancel depends on who asked.*a change the owner asked for only by the owner\. The linked owner can cancel anything, on satohub\.ai/],
     nothing_pending: [409, /Nothing of that kind is waiting on the passport, so there was nothing to cancel/],
     under_removal: [403, /waiting to be removed by the primary wallet or the owner\. Until it is gone it can only remove itself/],
     not_authorized: [403, /not on the passport, so it cannot sign for it/],
-    wallet_not_on_passport: [404, /not on the passport: this bot's own wallet, or the one --wallet names/],
+    wallet_not_on_passport: [404, /not on the passport \(this bot's own wallet, or for `passport keep` the one --wallet names\)/],
   };
   const run = {
     keep: (f) => pj.keepWallet({}, { keys: KEYS, origin: ORIGIN, authorize: owner(), fetchImpl: f }),
@@ -1134,7 +1134,7 @@ test("pending: one signed read_pending, NO approval hook needed, no ledger line;
   assert.match(text, new RegExp(`solana:${SOL.address}\\n`));
   assert.match(text, new RegExp(`REMOVAL of solana:${SOL.address}, asked for by a wallet other than the primary; it takes effect at ${T1.replace(/\./g, "\\.")}\\.`));
   assert.match(text, /The wallet being removed can cancel it with `passport keep` signed by that wallet; the primary wallet or the linked owner \(on satohub\.ai\) can too\./);
-  assert.match(text, new RegExp(`This bot's wallet can: \`sato-agent passport keep --wallet ${SOL.address}\`\\.`));
+  assert.match(text, new RegExp(`This bot's wallet can: \`sato-agent passport keep --wallet ${SOL.address} --passport ${ID}\`\\.`));
   assert.match(text, /Owner account: linked\./);
   assert.match(text, /is the primary wallet; it is not waiting to be removed\./);
   assert.match(text, /This only reads what is waiting\. Nothing was changed, and no funds moved\./);
@@ -1163,8 +1163,8 @@ test("pending: a removal asked for by the owner, by the primary, or by another w
   assert.deepEqual(byPrimary.you_can.keep, [`solana:${SOL.address}`]);
   const pText = pj.passportPendingLines(byPrimary).join("\n");
   assert.match(pText, /asked for by the primary wallet/);
-  assert.match(pText, /the wallet being removed cannot cancel it\. Only the primary wallet or the linked owner \(on satohub\.ai\) can\./);
-  assert.match(pText, /This bot's wallet can: `sato-agent passport keep --wallet /);
+  assert.match(pText, /the wallet being removed cannot cancel it\. Only the primary wallet or the (linked owner \(on satohub\.ai\)|owner \(none is linked yet; once one is, on satohub\.ai\)) can\./);
+  assert.match(pText, new RegExp(`This bot's wallet can: \`sato-agent passport keep --wallet ${SOL.address} --passport ${ID}\`\\.`), "the command names the passport it read");
   // The same removal seen from the Solana wallet (not the primary, and the one being removed): it cannot, and it is told it is under removal.
   const asTarget = await read({ ...removal("primary"), you: { wallet: `solana:${SOL.address}`, primary: false, under_removal_by: "primary" } }, "solana");
   assert.deepEqual(asTarget.you_can, { keep: [], cancel_claim: false });
@@ -1176,9 +1176,16 @@ test("pending: a removal asked for by the owner, by the primary, or by another w
   const selfView = await read({ wallets: [{ chain: "evm", address: EVM.address, primary: false, removal: { requested_by: "wallet", effective_at: T1 } }, { chain: "solana", address: SOL.address, primary: true, removal: null }], you: { wallet: `evm:${EVM.address}`, primary: false, under_removal_by: "wallet" } });
   assert.deepEqual(selfView.you_can.keep, [`evm:${EVM.address}`]);
   const sText = pj.passportPendingLines(selfView).join("\n");
-  assert.match(sText, /This bot's wallet can: `sato-agent passport keep`\./);
+  assert.match(sText, new RegExp(`This bot's wallet can: \`sato-agent passport keep --passport ${ID}\`\\.`));
   assert.match(sText, /it is waiting to be removed, asked for by a wallet other than the primary\./);
   assert.doesNotMatch(sText, /Until it is gone this wallet can only remove itself/, "a wallet-asked removal does not silence the wallet");
+  // The same, read with the Solana key: the suggested command signs with the Solana key too (the commands default to the EVM key).
+  const solSelf = await read({ wallets: [{ chain: "evm", address: EVM.address, primary: true, removal: null }, { chain: "solana", address: SOL.address, primary: false, removal: { requested_by: "wallet", effective_at: T1 } }], pending: { primary_change: null, claim: { requested_by: `evm:${EVM.address}`, effective_at: T1 }, unlink: null }, you: { wallet: `solana:${SOL.address}`, primary: false, under_removal_by: "wallet" } }, "solana");
+  assert.deepEqual(solSelf.you_can, { keep: [`solana:${SOL.address}`], cancel_claim: true });
+  const solText = pj.passportPendingLines(solSelf).join("\n");
+  assert.match(solText, new RegExp(`This bot's wallet can: \`sato-agent passport keep --passport ${ID} --chain solana\`\\.`));
+  assert.match(solText, new RegExp(`This bot's wallet can: \`sato-agent passport cancel-claim --passport ${ID} --chain solana\`\\.`));
+  assert.equal(pj.sameTargetFlags(ID, `evm:${EVM.address}`), ` --passport ${ID}`);
   // Not the target and not the primary: it can cancel nothing.
   const bystander = await read({ ...removal("wallet", "evm"), you: { wallet: `solana:${SOL.address}`, primary: false, under_removal_by: null } }, "solana");
   assert.deepEqual(bystander.you_can.keep, []);
@@ -1209,7 +1216,7 @@ test("pending: a waiting primary change, claim code and owner unlink are each de
   assert.match(text, new RegExp(`CHANGE OF PRIMARY WALLET to evm:0x${"cd".repeat(20)}, asked for by a wallet other than the primary; it takes effect at ${T1.replace(/\./g, "\\.")}\\.`));
   assert.match(text, /The current primary wallet can cancel it \(this kit has no command for that\); the linked owner can too, on satohub\.ai\./);
   assert.match(text, new RegExp(`NEW OWNER CLAIM CODE \\(asked for by solana:${SOL.address}\\); it starts working at ${T1.replace(/\./g, "\\.")}\\. The code that works now keeps working until then\\.`));
-  assert.match(text, /Any wallet on this passport can cancel it with `passport cancel-claim`; the linked owner can on satohub\.ai\. This bot's wallet can: `sato-agent passport cancel-claim`\./);
+  assert.match(text, new RegExp(`Any wallet on this passport can cancel it with \`passport cancel-claim\`; so can the owner \\(none is linked yet; once one is, on satohub\\.ai\\)\\. This bot's wallet can: \`sato-agent passport cancel-claim --passport ${ID}\`\\.`));
   assert.match(text, new RegExp(`UNLINK of the owner account; it takes effect at ${T7.replace(/\./g, "\\.")}\\.`));
   assert.match(text, /No signature from a wallet cancels it\. Only the linked owner can, on satohub\.ai\./);
   assert.match(text, /Owner account: none linked yet\./);
@@ -1904,8 +1911,8 @@ test("CLI passport pending: a READ: exit 0 with no approval code, one signed rea
   assert.match(r.stdout, new RegExp(`What is waiting on ${PID} \\(read with a signature from evm:${evm}\\):`));
   assert.match(r.stdout, new RegExp(`evm:${evm} \\(primary\\) \\(this bot's wallet\\)`));
   assert.match(r.stdout, new RegExp(`REMOVAL of solana:${sol}, asked for by the primary wallet; it takes effect at 2026-11-03T12:00:00\\.000Z\\.`));
-  assert.match(r.stdout, /the wallet being removed cannot cancel it\. Only the primary wallet or the linked owner \(on satohub\.ai\) can\./);
-  assert.match(r.stdout, new RegExp(`This bot's wallet can: \`sato-agent passport keep --wallet ${sol}\`\\.`));
+  assert.match(r.stdout, /the wallet being removed cannot cancel it\. Only the primary wallet or the (linked owner \(on satohub\.ai\)|owner \(none is linked yet; once one is, on satohub\.ai\)) can\./);
+  assert.match(r.stdout, new RegExp(`This bot's wallet can: \`sato-agent passport keep --wallet ${sol} --passport ${PID}\`\\.`));
   assert.match(r.stdout, /Owner account: none linked yet\./);
   assert.match(r.stdout, /Nothing was changed, and no funds moved\./);
   assert.doesNotMatch(r.stdout, BANNED);
@@ -2018,7 +2025,7 @@ test("CLI issue-claim on a passport with more than one wallet, then cancel-claim
   const code = /New claim code for \S+ \(shown once; this computer does not keep it\): (SATO-[A-Z0-9-]+)/.exec(second.stdout)?.[1];
   assert.ok(code);
   assert.match(second.stdout, /It starts working at 20\d\d-\d\d-\d\dT[\d:.]+Z, not before\. The code that works now keeps working until then\./);
-  assert.match(second.stdout, /can cancel it with `sato-agent passport cancel-claim`/);
+  assert.match(second.stdout, new RegExp(`can cancel it \\(here: \`sato-agent passport cancel-claim --passport ${PID}\`\\)`));
   assert.match(second.stdout, /It expires at 20\d\d-/);
   assert.match(second.stdout, /Note from Sato Hub: This passport has more than one wallet/);
   assert.doesNotMatch(second.stdout, /Earlier unused codes for this passport stop working|expires in 7 days/);
@@ -2036,7 +2043,7 @@ test("CLI issue-claim on a passport with more than one wallet, then cancel-claim
   // pending shows the waiting code and that this wallet can cancel it.
   const p = await b.run(["passport", "pending"]);
   assert.match(p.stdout, /NEW OWNER CLAIM CODE \(asked for by evm:0x[0-9a-f]{40}\); it starts working at 20/);
-  assert.match(p.stdout, /This bot's wallet can: `sato-agent passport cancel-claim`\./);
+  assert.match(p.stdout, new RegExp(`This bot's wallet can: \`sato-agent passport cancel-claim --passport ${PID}\`\\.`));
   // cancel-claim: exit 5, the card, then one signed cancel_claim.
   const c = await b.approved(["passport", "cancel-claim"]);
   assert.match(c.first.stdout, /Cancel the new owner claim code of sato:agt:exmpexmp2223 that is waiting to start working\. The claim code that works now is not touched\./);
@@ -2056,10 +2063,10 @@ test("CLI issue-claim on a passport with more than one wallet, then cancel-claim
 
 test("CLI: Sato Hub's D20 refusals (cancel_not_allowed, under_removal, not_authorized, wallet_not_on_passport) are exit 1 with the kit's sentence, Sato Hub's words and next steps, and nothing recorded", async () => {
   const answers = {
-    cancel_not_allowed: [403, /asked for by someone with more authority than this wallet/],
+    cancel_not_allowed: [403, /This wallet may not cancel that change/],
     under_removal: [403, /waiting to be removed by the primary wallet or the owner\. Until it is gone it can only remove itself/],
     not_authorized: [403, /not on the passport, so it cannot sign for it/],
-    wallet_not_on_passport: [404, /not on the passport: this bot's own wallet, or the one --wallet names/],
+    wallet_not_on_passport: [404, /not on the passport \(this bot's own wallet, or for `passport keep` the one --wallet names\)/],
   };
   for (const [code, [status, re]] of Object.entries(answers)) {
     const hub = await newHub({ reply: (req, body) => (JSON.parse(body || "{}").action && /^(keep_wallet|cancel_claim|read_pending)$/.test(JSON.parse(body).action) ? { status, json: { ok: false, code, error: `Sato Hub's words for ${code}.`, next: ["Next one."] } } : null) });

@@ -417,9 +417,9 @@ export function explainRefusal(code, status = 0, { retryAfterS = null } = {}) {
     case "not_authorized":
       return "This wallet is not on the passport, so it cannot sign for it. Only a wallet already on the passport can.";
     case "wallet_not_on_passport":
-      return "A wallet in the request is not on the passport: this bot's own wallet, or the one --wallet names.";
+      return "A wallet in the request is not on the passport (this bot's own wallet, or for `passport keep` the one --wallet names).";
     case "cancel_not_allowed":
-      return "That change was asked for by someone with more authority than this wallet, so this wallet cannot cancel it. The order is: the linked owner, then the primary wallet, then any other wallet. The linked owner can cancel anything, on satohub.ai.";
+      return "This wallet may not cancel that change. Who may cancel depends on who asked: a removal is cancelled only by the wallet being removed (when another non-primary wallet asked) or by the primary wallet (unless the owner asked), and a change the owner asked for only by the owner. The linked owner can cancel anything, on satohub.ai.";
     case "nothing_pending":
       return "Nothing of that kind is waiting on the passport, so there was nothing to cancel.";
     case "under_removal":
@@ -751,7 +751,7 @@ export function issueClaimLines(r) {
     ? [
         head,
         r.claim_effective_at ? `It starts working at ${r.claim_effective_at}, not before. The code that works now keeps working until then.` : "It starts working 72 hours after it was asked for (Sato Hub did not give the time), not before. The code that works now keeps working until then.",
-        "Until then another wallet on this passport can cancel it with `sato-agent passport cancel-claim` (this bot's wallet can too, if the passport has another wallet), and the linked owner can on satohub.ai. When it starts, the earlier unused codes stop working.",
+        `Until then any wallet on this passport, this bot's included, can cancel it (here: \`sato-agent passport cancel-claim${sameTargetFlags(r.passport_id, r.wallet)}\`), and so can the linked owner on satohub.ai. When it starts, the earlier unused codes stop working.`,
         claimInstructionWaiting(r.claim_expires_at),
       ]
     : [head, CLAIM_INSTRUCTION, "Earlier unused codes for this passport stop working."];
@@ -909,19 +909,28 @@ export function parsePendingView(body, passportId, me) {
   return view;
 }
 
+/**
+ * The flags a suggested command repeats so it acts on the same passport with the same key as the command that suggested it: always
+ * `--passport`, and `--chain solana` when the Solana key signed (the commands default to the EVM key).
+ */
+export const sameTargetFlags = (passportId, walletLabelText) => ` --passport ${passportId}${String(walletLabelText).startsWith("solana:") ? " --chain solana" : ""}`;
+
+/** The owner, in a sentence about who can cancel: said plainly when no owner is linked yet. */
+const ownerOn = (view) => (view.owner_linked === false ? "the owner (none is linked yet; once one is, on satohub.ai)" : "the linked owner (on satohub.ai)");
+
 /** Who can cancel a waiting removal of `w`, in plain words, and the command when this bot's wallet is the one that can. */
 function removalCancelWords(w, view) {
   const label = walletLabel(w);
   const mineIsTarget = label === view.wallet;
   const can = view.you_can.keep.includes(label);
-  const how = can ? ` This bot's wallet can: \`sato-agent passport keep${mineIsTarget ? "" : ` --wallet ${w.address}`}\`.` : "";
+  const how = can ? ` This bot's wallet can: \`sato-agent passport keep${mineIsTarget ? "" : ` --wallet ${w.address}`}${sameTargetFlags(view.passport_id, view.wallet)}\`.` : "";
   switch (w.removal.requested_by) {
     case "owner":
       return "The linked owner asked for it, so only the owner can cancel it, on satohub.ai. No wallet can.";
     case "primary":
-      return `The primary wallet asked for it, so the wallet being removed cannot cancel it. Only the primary wallet or the linked owner (on satohub.ai) can.${how}`;
+      return `The primary wallet asked for it, so the wallet being removed cannot cancel it. Only the primary wallet or ${ownerOn(view)} can.${how}`;
     case "wallet":
-      return `Another wallet asked for it. The wallet being removed can cancel it with \`passport keep\` signed by that wallet; the primary wallet or the linked owner (on satohub.ai) can too.${how}`;
+      return `Another wallet asked for it. The wallet being removed can cancel it with \`passport keep\` signed by that wallet; the primary wallet or ${ownerOn(view)} can too.${how}`;
     default:
       return "This kit does not know who asked for it, so it cannot say who can cancel it. The linked owner can, on satohub.ai.";
   }
@@ -951,8 +960,8 @@ export function passportPendingLines(view) {
   }
   const cl = view.pending.claim;
   if (cl) {
-    const can = view.you_can.cancel_claim ? " This bot's wallet can: `sato-agent passport cancel-claim`." : "";
-    waiting.push(`NEW OWNER CLAIM CODE${cl.requested_by ? ` (asked for by ${cl.requested_by})` : ""}; ${cl.effective_at ? `it starts working at ${cl.effective_at}` : "Sato Hub did not give the time it starts working"}. The code that works now keeps working until then.`, `  Any wallet on this passport can cancel it with \`passport cancel-claim\`; the linked owner can on satohub.ai.${can}`);
+    const can = view.you_can.cancel_claim ? ` This bot's wallet can: \`sato-agent passport cancel-claim${sameTargetFlags(view.passport_id, view.wallet)}\`.` : "";
+    waiting.push(`NEW OWNER CLAIM CODE${cl.requested_by ? ` (asked for by ${cl.requested_by})` : ""}; ${cl.effective_at ? `it starts working at ${cl.effective_at}` : "Sato Hub did not give the time it starts working"}. The code that works now keeps working until then.`, `  Any wallet on this passport can cancel it with \`passport cancel-claim\`; so can ${ownerOn(view)}.${can}`);
   }
   const ul = view.pending.unlink;
   if (ul) waiting.push(`UNLINK of the owner account; ${ul.effective_at ? `it takes effect at ${ul.effective_at}` : "Sato Hub did not give the time it takes effect"}.`, "  No signature from a wallet cancels it. Only the linked owner can, on satohub.ai.");

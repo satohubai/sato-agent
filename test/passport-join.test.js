@@ -1163,7 +1163,7 @@ test("pending: a removal asked for by the owner, by the primary, or by another w
   assert.deepEqual(byPrimary.you_can.keep, [`solana:${SOL.address}`]);
   const pText = pj.passportPendingLines(byPrimary).join("\n");
   assert.match(pText, /asked for by the primary wallet/);
-  assert.match(pText, /the wallet being removed cannot cancel it\. Only the primary wallet or the (linked owner \(on satohub\.ai\)|owner \(none is linked yet; once one is, on satohub\.ai\)) can\./);
+  assert.match(pText, /the wallet being removed cannot cancel it\. Only the primary wallet or the linked owner \(on satohub\.ai\) can\./);
   assert.match(pText, new RegExp(`This bot's wallet can: \`sato-agent passport keep --wallet ${SOL.address} --passport ${ID}\`\\.`), "the command names the passport it read");
   // The same removal seen from the Solana wallet (not the primary, and the one being removed): it cannot, and it is told it is under removal.
   const asTarget = await read({ ...removal("primary"), you: { wallet: `solana:${SOL.address}`, primary: false, under_removal_by: "primary" } }, "solana");
@@ -1911,7 +1911,7 @@ test("CLI passport pending: a READ: exit 0 with no approval code, one signed rea
   assert.match(r.stdout, new RegExp(`What is waiting on ${PID} \\(read with a signature from evm:${evm}\\):`));
   assert.match(r.stdout, new RegExp(`evm:${evm} \\(primary\\) \\(this bot's wallet\\)`));
   assert.match(r.stdout, new RegExp(`REMOVAL of solana:${sol}, asked for by the primary wallet; it takes effect at 2026-11-03T12:00:00\\.000Z\\.`));
-  assert.match(r.stdout, /the wallet being removed cannot cancel it\. Only the primary wallet or the (linked owner \(on satohub\.ai\)|owner \(none is linked yet; once one is, on satohub\.ai\)) can\./);
+  assert.match(r.stdout, /the wallet being removed cannot cancel it\. Only the primary wallet or the owner \(none is linked yet; once one is, on satohub\.ai\) can\./);
   assert.match(r.stdout, new RegExp(`This bot's wallet can: \`sato-agent passport keep --wallet ${sol} --passport ${PID}\`\\.`));
   assert.match(r.stdout, /Owner account: none linked yet\./);
   assert.match(r.stdout, /Nothing was changed, and no funds moved\./);

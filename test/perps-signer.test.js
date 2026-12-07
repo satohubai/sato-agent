@@ -1,0 +1,238 @@
+// Hyperliquid signing: byte-exact against the official Python SDK, and the closed list.
+// Vectors: test/fixtures/hl-vectors.json (SDK commit pinned inside; the key is the SDK's own
+// documented test key, not a wallet). Nothing here touches the network.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { privateKeyToAccount } from "viem/accounts";
+import { toHex } from "viem";
+import { packb } from "../src/perps/msgpack.js";
+import {
+  signAction, actionHash, l1TypedData, userTypedData, splitSignature,
+  HL_MAINNET_ENABLED, HL_BUILDER_ADDRESS, HL_BUILDER_TENTHS_BPS, HL_BUILDER_MAX_FEE_RATE,
+  TRADING_ACTIONS, MAIN_ACTIONS, NEVER_SIGNED,
+} from "../src/perps/signer.js";
+import { hlClient, HL_API, HlUnknownOutcome, nextNonce } from "../src/perps/hl.js";
+import { SATO_FEE_RECIPIENT } from "../src/swap/evm.js";
+import { Refused } from "../src/errors.js";
+
+const V = JSON.parse(readFileSync(new URL("./fixtures/hl-vectors.json", import.meta.url), "utf8"));
+const account = privateKeyToAccount(V.private_key);
+const ruleOf = (e) => (e instanceof Refused ? e.refusals[0].rule : `not refused: ${e?.message}`);
+
+test("fixture: pinned SDK commit, the SDK's test key, both networks", () => {
+  assert.match(V.sdk_commit, /^[0-9a-f]{40}$/);
+  assert.equal(V.source, "hyperliquid-dex/hyperliquid-python-sdk");
+  assert.equal(account.address, V.address);
+  assert.equal(V.private_key, "0x0123456789012345678901234567890123456789012345678901234567890123"); // the SDK's tests/signing_test.py key
+  assert.ok(V.l1.length >= 20 && V.user_signed.length >= 12);
+});
+
+test("constants: mainnet off; builder is the kit's pinned fee recipient; 3 bps", () => {
+  assert.equal(HL_MAINNET_ENABLED, false);
+  assert.equal(HL_BUILDER_ADDRESS, SATO_FEE_RECIPIENT);
+  assert.equal(HL_BUILDER_TENTHS_BPS, 30);
+  assert.equal(HL_BUILDER_MAX_FEE_RATE, "0.003%");
+  assert.equal(HL_API.testnet, "https://api.hyperliquid-testnet.xyz");
+});
+
+for (const v of V.l1) {
+  test(`L1 ${v.name}: msgpack, action hash and signature match the SDK`, async () => {
+    assert.equal(toHex(packb(v.action)).slice(2), v.msgpack_hex);
+    const h = actionHash(v.action, v.nonce, { vaultAddress: v.vaultAddress, expiresAfter: v.expiresAfter });
+    assert.equal(h, v.action_hash);
+    // The payload builder, for both networks (signed directly so the mainnet vectors are checked too).
+    const raw = await account.signTypedData(l1TypedData(h, v.isMainnet));
+    assert.deepEqual(splitSignature(raw), v.signature);
+    if (v.isMainnet) return;
+    // The guarded entry point: same bytes on testnet, via the closed list.
+    const role = TRADING_ACTIONS.includes(v.action.type) ? "trading" : "main";
+    if (v.action.type === "updateLeverage" && v.action.isCross) {
+      await assert.rejects(signAction({ account, role, network: "testnet", action: v.action, nonce: v.nonce }), (e) => ruleOf(e) === "hl_action_not_allowed");
+      return;
+    }
+    const body = await signAction({ account, role, network: "testnet", action: v.action, nonce: v.nonce, expiresAfter: v.expiresAfter });
+    assert.deepEqual(body.action, v.action);
+    assert.equal(JSON.stringify(body.action), JSON.stringify(v.action)); // key order too
+    assert.equal(body.nonce, v.nonce);
+    assert.deepEqual(body.signature, v.signature);
+    assert.equal("vaultAddress" in body, false);
+    assert.equal(body.expiresAfter ?? null, v.expiresAfter);
+  });
+}
+
+for (const v of V.user_signed) {
+  test(`user-signed ${v.name}: typed data and signature match the SDK`, async () => {
+    const type = v.input.type;
+    if (type === "usdSend") {
+      // Never signed by the kit, on either key.
+      for (const role of ["main", "trading"]) {
+        await assert.rejects(signAction({ account, role, network: "testnet", action: v.input }), (e) => ruleOf(e) === "hl_action_not_allowed");
+      }
+      return;
+    }
+    const raw = await account.signTypedData(userTypedData(type, v.signed_action));
+    assert.deepEqual(splitSignature(raw), v.signature);
+    if (v.isMainnet) return;
+    let input = v.input;
+    if (type === "withdraw3") assert.equal(input.destination, account.address);
+    const body = await signAction({ account, role: "main", network: "testnet", action: input });
+    assert.deepEqual(body.signature, v.signature);
+    assert.deepEqual(body.action, v.posted_action);
+    assert.equal(body.nonce, v.input.nonce ?? v.input.time);
+  });
+}
+
+// ---------- the closed list ----------
+const testnet = (role, action, extra = {}) => signAction({ account, role, network: "testnet", action, nonce: 1733500000000, ...extra });
+const rejectsWith = (p, rule) => assert.rejects(p, (e) => (assert.equal(ruleOf(e), rule), true));
+
+const order = (over = {}, builder = { b: HL_BUILDER_ADDRESS.toLowerCase(), f: 30 }) => ({
+  type: "order",
+  orders: [{ a: 0, b: true, p: "60000", s: "0.001", r: false, t: { limit: { tif: "Gtc" } }, ...over }],
+  grouping: "na",
+  ...(builder ? { builder } : {}),
+});
+
+test("every type off the list is refused on both keys before signing", async () => {
+  let signed = 0;
+  const spy = { address: account.address, signTypedData: async (x) => (signed++, account.signTypedData(x)) };
+  const others = [...NEVER_SIGNED, "modify", "batchModify", "twapCancel", "updateIsolatedMargin", "setReferrer", "createSubAccount", "agentSendAsset", "spotUser", "cDeposit", "noop", "evmUserModify", "", "ORDER", undefined, 42];
+  for (const type of others) {
+    for (const role of ["trading", "main"]) {
+      await rejectsWith(signAction({ account: spy, role, network: "testnet", action: { type, vaultAddress: "0x1111111111111111111111111111111111111111", isDeposit: true, usd: 1 }, nonce: 1 }), "hl_action_not_allowed");
+    }
+  }
+  await rejectsWith(signAction({ account: spy, role: "trading", network: "testnet", action: null, nonce: 1 }), "hl_action_not_allowed");
+  assert.equal(signed, 0);
+  for (const t of ["vaultTransfer", "usdSend", "spotSend", "sendAsset", "twapOrder"]) assert.ok(NEVER_SIGNED.includes(t), t);
+});
+
+test("each key signs only its own list", async () => {
+  for (const t of MAIN_ACTIONS) await rejectsWith(testnet("trading", { type: t }), "hl_action_not_allowed");
+  for (const t of TRADING_ACTIONS) await rejectsWith(testnet("main", { type: t }), "hl_action_not_allowed");
+  await rejectsWith(testnet("owner", order()), "hl_role_unknown");
+});
+
+test("mainnet is refused (HL_MAINNET_ENABLED = false), for signing and for sending", async () => {
+  let signed = 0;
+  const spy = { address: account.address, signTypedData: async () => (signed++, "0x") };
+  await rejectsWith(signAction({ account: spy, role: "trading", network: "mainnet", action: order(), nonce: 1 }), "hl_mainnet_disabled");
+  await rejectsWith(signAction({ account: spy, role: "main", network: "mainnet", action: { type: "approveBuilderFee", maxFeeRate: "0.003%", builder: HL_BUILDER_ADDRESS, nonce: 1 } }), "hl_mainnet_disabled");
+  await rejectsWith(signAction({ account: spy, role: "trading", network: "Mainnet", action: order(), nonce: 1 }), "hl_network_unknown");
+  let fetched = 0;
+  const hl = hlClient({ network: "mainnet", fetchImpl: async () => (fetched++, new Response("{}")) });
+  await rejectsWith(hl.send({ account: spy, role: "trading", action: order(), nonce: 1 }), "hl_mainnet_disabled");
+  await rejectsWith(hl.exchange({ action: order(), nonce: 1, signature: {} }), "hl_mainnet_disabled");
+  assert.equal(signed, 0);
+  assert.equal(fetched, 0);
+});
+
+test("orders: never without Sato Hub's builder, never another builder or rate", async () => {
+  await rejectsWith(testnet("trading", order({}, null)), "builder_not_pinned");
+  await rejectsWith(testnet("trading", order({}, { b: "0x1111111111111111111111111111111111111111", f: 30 })), "builder_not_pinned");
+  await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: 31 })), "builder_fee_mismatch");
+  await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: 0 })), "builder_fee_mismatch");
+  await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: "30" })), "builder_fee_mismatch");
+  // A checksummed builder is accepted and signed lowercase, as the SDK does.
+  const body = await testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: 30 }));
+  assert.equal(body.action.builder.b, HL_BUILDER_ADDRESS.toLowerCase());
+});
+
+test("orders: shape is closed (no trigger orders, no floats, no extra fields, no vault)", async () => {
+  const bad = [
+    order({ p: 60000 }), order({ s: "1e-3" }), order({ s: "0" }), order({ p: "-1" }), order({ s: "0.10" }),
+    order({ t: { trigger: { isMarket: true, triggerPx: "1", tpsl: "sl" } } }), order({ t: { limit: { tif: "FrontendMarket" } } }),
+    order({ c: "0xABC" }), order({ extra: 1 }), order({ a: -1 }), order({ a: 1.5 }),
+    { ...order(), grouping: "normalTpsl" }, { ...order(), vaultAddress: "0x1111111111111111111111111111111111111111" },
+    { ...order(), orders: [] },
+  ];
+  for (const a of bad) await rejectsWith(testnet("trading", a), "hl_action_not_allowed");
+});
+
+test("expiresAfter: after the nonce, at most 60 s; never on user-signed actions", async () => {
+  const n = 1733500000000;
+  await testnet("trading", order(), { expiresAfter: n + 60_000 });
+  await rejectsWith(testnet("trading", order(), { expiresAfter: n + 60_001 }), "hl_expires_after_invalid");
+  await rejectsWith(testnet("trading", order(), { expiresAfter: n }), "hl_expires_after_invalid");
+  await rejectsWith(signAction({ account, role: "main", network: "testnet", action: { type: "approveBuilderFee", maxFeeRate: "0.003%", builder: HL_BUILDER_ADDRESS, nonce: n }, expiresAfter: n + 1 }), "hl_action_not_allowed");
+});
+
+test("updateLeverage: isolated only", async () => {
+  await testnet("trading", { type: "updateLeverage", asset: 0, isCross: false, leverage: 3 });
+  await rejectsWith(testnet("trading", { type: "updateLeverage", asset: 0, isCross: true, leverage: 3 }), "hl_action_not_allowed");
+  await rejectsWith(testnet("trading", { type: "updateLeverage", asset: 0, isCross: false, leverage: 0 }), "hl_action_not_allowed");
+});
+
+test("approveBuilderFee: exactly the kit's rate or 0%, only to the pinned builder", async () => {
+  const a = (over) => signAction({ account, role: "main", network: "testnet", action: { type: "approveBuilderFee", maxFeeRate: "0.003%", builder: HL_BUILDER_ADDRESS, nonce: 1, ...over } });
+  await a({});
+  await a({ maxFeeRate: "0%" });
+  for (const r of ["0.1%", "0.0030%", "0.03%", "0.004%", "1%", 0.003]) await rejectsWith(a({ maxFeeRate: r }), "builder_fee_mismatch");
+  await rejectsWith(a({ builder: "0x1111111111111111111111111111111111111111" }), "builder_not_pinned");
+});
+
+test("approveAgent: a new address only; withdraw3: back to the signer's own address only", async () => {
+  const ag = (over) => signAction({ account, role: "main", network: "testnet", action: { type: "approveAgent", agentAddress: "0x1111111111111111111111111111111111111111", agentName: "sato", nonce: 1, ...over } });
+  await ag({});
+  await rejectsWith(ag({ agentAddress: account.address }), "hl_action_not_allowed");
+  await rejectsWith(ag({ agentAddress: "0x0000000000000000000000000000000000000000" }), "hl_action_not_allowed");
+  await rejectsWith(ag({ agentName: "x".repeat(65) }), "hl_action_not_allowed");
+  const wd = (over) => signAction({ account, role: "main", network: "testnet", action: { type: "withdraw3", destination: account.address, amount: "5", time: 1, ...over } });
+  await wd({});
+  await wd({ destination: account.address.toLowerCase() });
+  await rejectsWith(wd({ destination: "0x1111111111111111111111111111111111111111" }), "hl_action_not_allowed");
+  await rejectsWith(wd({ amount: "5.0" }), "hl_action_not_allowed");
+});
+
+test("msgpack: integer and string boundaries, floats refused", () => {
+  const hex = (v) => toHex(packb(v)).slice(2);
+  assert.equal(hex(127), "7f");
+  assert.equal(hex(128), "cc80");
+  assert.equal(hex(65536), "ce00010000");
+  assert.equal(hex(2 ** 32), "cf0000000100000000");
+  assert.equal(hex(-1), "ff");
+  assert.equal(hex(-33), "d0df");
+  assert.equal(hex("a".repeat(31)).slice(0, 2), "bf");
+  assert.equal(hex("a".repeat(32)).slice(0, 4), "d920");
+  assert.equal(hex("a".repeat(256)).slice(0, 6), "da0100");
+  assert.throws(() => packb(1.5));
+  assert.throws(() => packb({ a: undefined }));
+  assert.throws(() => packb(new Uint8Array(1)));
+});
+
+// ---------- the HTTP client (no network) ----------
+test("client: timeouts, user-agent, unknown outcome on a failed write, nonces increase", async () => {
+  const seen = [];
+  const ok = async (url, init) => (seen.push({ url, init }), new Response(JSON.stringify({ status: "ok", response: { type: "default" } })));
+  const hl = hlClient({ network: "testnet", fetchImpl: ok });
+  await hl.meta();
+  await hl.maxBuilderFee(account.address);
+  const r = await hl.send({ account, role: "trading", action: order({ c: "0x00000000000000000000000000000001" }), nonce: nextNonce(), expiresAfter: null });
+  assert.equal(r.status, "ok");
+  assert.equal(seen[0].url, "https://api.hyperliquid-testnet.xyz/info");
+  assert.equal(seen[2].url, "https://api.hyperliquid-testnet.xyz/exchange");
+  for (const s of seen) {
+    assert.ok(s.init.signal instanceof AbortSignal);
+    assert.match(s.init.headers["user-agent"], /^sato-agent\//);
+  }
+  assert.deepEqual(JSON.parse(seen[1].init.body), { type: "maxBuilderFee", user: account.address.toLowerCase(), builder: HL_BUILDER_ADDRESS.toLowerCase() });
+
+  const down = hlClient({ network: "testnet", fetchImpl: async () => { throw new DOMException("timed out", "TimeoutError"); } });
+  await assert.rejects(down.send({ account, role: "trading", action: order(), nonce: nextNonce() }), HlUnknownOutcome);
+  await assert.rejects(down.meta(), (e) => !(e instanceof HlUnknownOutcome));
+
+  const a = nextNonce(5), b = nextNonce(5), c = nextNonce(4);
+  assert.ok(a < b && b < c);
+});
+
+test("source: every fetch in src/perps has a timeout; no published-package UA; no key material", () => {
+  for (const f of ["hl.js", "signer.js", "msgpack.js"]) {
+    const src = readFileSync(new URL(`../src/perps/${f}`, import.meta.url), "utf8");
+    const fetches = src.match(/fetchImpl\(/g)?.length ?? 0;
+    const timeouts = src.match(/AbortSignal\.timeout\(/g)?.length ?? 0;
+    assert.ok(timeouts >= fetches, `${f}: ${fetches} fetches, ${timeouts} timeouts`);
+    assert.doesNotMatch(src, /@nktkas|hyperliquid-python-sdk\//);
+    assert.doesNotMatch(src, /0x[0-9a-fA-F]{64}/, `${f} holds a 32-byte hex literal`);
+  }
+});

@@ -214,11 +214,16 @@ test("CLI: a Solana-only agent gets a plain explanation for gift cards", () => {
   assert.match(r.stderr, /available through the Sato Base Bot/);
 });
 
-test("only the Bitrefill sign-in, the referral name request (v0.3.2) and the one ERC-8004 typed message of `passport set-wallet` sign a message anywhere in the kit", () => {
+test("only the Bitrefill sign-in, the referral name request (v0.3.2) and the one ERC-8004 typed message of `passport set-wallet` and the closed list of Hyperliquid actions (perps/signer.js) sign a message anywhere in the kit", () => {
   const src = fileURLToPath(new URL("../src/", import.meta.url));
   const files = readdirSync(src, { recursive: true }).filter((f) => f.endsWith(".js"));
   const signing = files.filter((f) => /signMessage\(|signTypedData\(/.test(readFileSync(join(src, f), "utf8"))).sort();
-  assert.deepEqual(signing, ["base.js", "bitrefill.js", "referral-names.js"]);
+  assert.deepEqual(signing, ["base.js", "bitrefill.js", join("perps", "signer.js"), "referral-names.js"]);
+  // perps/signer.js signs exactly two typed messages, both Hyperliquid's (an L1 action's "Agent" hash, or a user-signed action from
+  // its closed list), never a text; what may reach them is the closed list tested in test/perps-signer.test.js.
+  const perpsSrc = readFileSync(join(src, "perps", "signer.js"), "utf8");
+  assert.doesNotMatch(perpsSrc, /signMessage\(/);
+  assert.deepEqual([...perpsSrc.matchAll(/signTypedData\(([^;]*)\);/g)].map((m) => m[1]), ["l1TypedData(hash, isMainnet)", "userTypedData(type, signed)"]);
   // base.js signs exactly one typed message: the registry's AgentWalletSet for this wallet (src/passport-onchain.js builds it), never a text.
   const baseSrc = readFileSync(join(src, "base.js"), "utf8");
   assert.doesNotMatch(baseSrc, /signMessage\(/);

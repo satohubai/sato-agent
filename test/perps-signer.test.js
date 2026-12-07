@@ -9,7 +9,7 @@ import { toHex } from "viem";
 import { packb } from "../src/perps/msgpack.js";
 import {
   signAction, actionHash, l1TypedData, userTypedData, splitSignature,
-  HL_MAINNET_ENABLED, HL_BUILDER_ADDRESS, HL_BUILDER_TENTHS_BPS, HL_BUILDER_MAX_FEE_RATE,
+  HL_MAINNET_ENABLED, HL_BUILDER_ADDRESS, HL_BUILDER_TENTHS_BPS, HL_BUILDER_MAX_FEE_RATE, tenthsBpsToPercent, percentToTenthsBps,
   TRADING_ACTIONS, MAIN_ACTIONS, NEVER_SIGNED,
 } from "../src/perps/signer.js";
 import { hlClient, HL_API, HlUnknownOutcome, nextNonce } from "../src/perps/hl.js";
@@ -28,11 +28,23 @@ test("fixture: pinned SDK commit, the SDK's test key, both networks", () => {
   assert.ok(V.l1.length >= 20 && V.user_signed.length >= 12);
 });
 
-test("constants: mainnet off; builder is the kit's pinned fee recipient; 3 bps", () => {
+test("constants: mainnet off; builder is the kit's pinned fee recipient; 5 bps = f 50 = \"0.05%\"", () => {
   assert.equal(HL_MAINNET_ENABLED, false);
   assert.equal(HL_BUILDER_ADDRESS, SATO_FEE_RECIPIENT);
-  assert.equal(HL_BUILDER_TENTHS_BPS, 30);
-  assert.equal(HL_BUILDER_MAX_FEE_RATE, "0.003%");
+  assert.equal(HL_BUILDER_TENTHS_BPS, 50);
+  assert.equal(HL_BUILDER_MAX_FEE_RATE, "0.05%");
+  // The approval and the order fee are one number: approve% <-> f agree both ways.
+  assert.equal(percentToTenthsBps(HL_BUILDER_MAX_FEE_RATE), HL_BUILDER_TENTHS_BPS);
+  assert.equal(tenthsBpsToPercent(HL_BUILDER_TENTHS_BPS), HL_BUILDER_MAX_FEE_RATE);
+  // Hyperliquid's units: f=10 is 1 bp = 0.01%; the docs' example "0.001%" is f=1; the venue's perps cap 0.1% is f=100.
+  for (const [t, pct] of [[0, "0%"], [1, "0.001%"], [10, "0.01%"], [30, "0.03%"], [50, "0.05%"], [100, "0.1%"], [1000, "1%"], [1234, "1.234%"]]) {
+    assert.equal(tenthsBpsToPercent(t), pct);
+    assert.equal(percentToTenthsBps(pct), t);
+  }
+  for (const bad of ["0.0005%", "0.05", "5bps", ".05%", "0.050%x", 0.05]) assert.equal(percentToTenthsBps(bad), null, String(bad));
+  // The vectors embed the same fee.
+  for (const v of V.l1.filter((x) => x.action.type === "order")) assert.equal(v.action.builder.f, HL_BUILDER_TENTHS_BPS, v.name);
+  assert.ok(V.user_signed.some((x) => x.input.maxFeeRate === HL_BUILDER_MAX_FEE_RATE));
   assert.equal(HL_API.testnet, "https://api.hyperliquid-testnet.xyz");
 });
 
@@ -87,7 +99,7 @@ for (const v of V.user_signed) {
 const testnet = (role, action, extra = {}) => signAction({ account, role, network: "testnet", action, nonce: 1733500000000, ...extra });
 const rejectsWith = (p, rule) => assert.rejects(p, (e) => (assert.equal(ruleOf(e), rule), true));
 
-const order = (over = {}, builder = { b: HL_BUILDER_ADDRESS.toLowerCase(), f: 30 }) => ({
+const order = (over = {}, builder = { b: HL_BUILDER_ADDRESS.toLowerCase(), f: HL_BUILDER_TENTHS_BPS }) => ({
   type: "order",
   orders: [{ a: 0, b: true, p: "60000", s: "0.001", r: false, t: { limit: { tif: "Gtc" } }, ...over }],
   grouping: "na",
@@ -118,7 +130,7 @@ test("mainnet is refused (HL_MAINNET_ENABLED = false), for signing and for sendi
   let signed = 0;
   const spy = { address: account.address, signTypedData: async () => (signed++, "0x") };
   await rejectsWith(signAction({ account: spy, role: "trading", network: "mainnet", action: order(), nonce: 1 }), "hl_mainnet_disabled");
-  await rejectsWith(signAction({ account: spy, role: "main", network: "mainnet", action: { type: "approveBuilderFee", maxFeeRate: "0.003%", builder: HL_BUILDER_ADDRESS, nonce: 1 } }), "hl_mainnet_disabled");
+  await rejectsWith(signAction({ account: spy, role: "main", network: "mainnet", action: { type: "approveBuilderFee", maxFeeRate: HL_BUILDER_MAX_FEE_RATE, builder: HL_BUILDER_ADDRESS, nonce: 1 } }), "hl_mainnet_disabled");
   await rejectsWith(signAction({ account: spy, role: "trading", network: "Mainnet", action: order(), nonce: 1 }), "hl_network_unknown");
   let fetched = 0;
   const hl = hlClient({ network: "mainnet", fetchImpl: async () => (fetched++, new Response("{}")) });
@@ -130,12 +142,13 @@ test("mainnet is refused (HL_MAINNET_ENABLED = false), for signing and for sendi
 
 test("orders: never without Sato Hub's builder, never another builder or rate", async () => {
   await rejectsWith(testnet("trading", order({}, null)), "builder_not_pinned");
-  await rejectsWith(testnet("trading", order({}, { b: "0x1111111111111111111111111111111111111111", f: 30 })), "builder_not_pinned");
-  await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: 31 })), "builder_fee_mismatch");
+  await rejectsWith(testnet("trading", order({}, { b: "0x1111111111111111111111111111111111111111", f: HL_BUILDER_TENTHS_BPS })), "builder_not_pinned");
+  await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: HL_BUILDER_TENTHS_BPS + 1 })), "builder_fee_mismatch");
   await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: 0 })), "builder_fee_mismatch");
-  await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: "30" })), "builder_fee_mismatch");
+  await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: 30 })), "builder_fee_mismatch"); // the old 3 bps
+  await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: String(HL_BUILDER_TENTHS_BPS) })), "builder_fee_mismatch");
   // A checksummed builder is accepted and signed lowercase, as the SDK does.
-  const body = await testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: 30 }));
+  const body = await testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: HL_BUILDER_TENTHS_BPS }));
   assert.equal(body.action.builder.b, HL_BUILDER_ADDRESS.toLowerCase());
 });
 
@@ -155,7 +168,7 @@ test("expiresAfter: after the nonce, at most 60 s; never on user-signed actions"
   await testnet("trading", order(), { expiresAfter: n + 60_000 });
   await rejectsWith(testnet("trading", order(), { expiresAfter: n + 60_001 }), "hl_expires_after_invalid");
   await rejectsWith(testnet("trading", order(), { expiresAfter: n }), "hl_expires_after_invalid");
-  await rejectsWith(signAction({ account, role: "main", network: "testnet", action: { type: "approveBuilderFee", maxFeeRate: "0.003%", builder: HL_BUILDER_ADDRESS, nonce: n }, expiresAfter: n + 1 }), "hl_action_not_allowed");
+  await rejectsWith(signAction({ account, role: "main", network: "testnet", action: { type: "approveBuilderFee", maxFeeRate: HL_BUILDER_MAX_FEE_RATE, builder: HL_BUILDER_ADDRESS, nonce: n }, expiresAfter: n + 1 }), "hl_action_not_allowed");
 });
 
 test("updateLeverage: isolated only", async () => {
@@ -165,11 +178,25 @@ test("updateLeverage: isolated only", async () => {
 });
 
 test("approveBuilderFee: exactly the kit's rate or 0%, only to the pinned builder", async () => {
-  const a = (over) => signAction({ account, role: "main", network: "testnet", action: { type: "approveBuilderFee", maxFeeRate: "0.003%", builder: HL_BUILDER_ADDRESS, nonce: 1, ...over } });
+  const a = (over) => signAction({ account, role: "main", network: "testnet", action: { type: "approveBuilderFee", maxFeeRate: HL_BUILDER_MAX_FEE_RATE, builder: HL_BUILDER_ADDRESS, nonce: 1, ...over } });
   await a({});
   await a({ maxFeeRate: "0%" });
-  for (const r of ["0.1%", "0.0030%", "0.03%", "0.004%", "1%", 0.003]) await rejectsWith(a({ maxFeeRate: r }), "builder_fee_mismatch");
+  for (const r of ["0.1%", "0.050%", "0.06%", "1%", 0.05, "0.05"]) await rejectsWith(a({ maxFeeRate: r }), "builder_fee_mismatch");
   await rejectsWith(a({ builder: "0x1111111111111111111111111111111111111111" }), "builder_not_pinned");
+});
+
+test("an approval below the order's fee is refused before signing (it would leave every order unfillable)", async () => {
+  let signed = 0;
+  const spy = { address: account.address, signTypedData: async (x) => (signed++, account.signTypedData(x)) };
+  const a = (maxFeeRate) => signAction({ account: spy, role: "main", network: "testnet", action: { type: "approveBuilderFee", maxFeeRate, builder: HL_BUILDER_ADDRESS, nonce: 1 } });
+  // Every nonzero rate below f (in Hyperliquid's units), including the old "0.003%" (0.3 bp) and 3 bps "0.03%".
+  for (let t = 1; t < HL_BUILDER_TENTHS_BPS; t++) await rejectsWith(a(tenthsBpsToPercent(t)), "builder_fee_mismatch");
+  for (const r of ["0.003%", "0.03%", "0.049%"]) await rejectsWith(a(r), "builder_fee_mismatch");
+  assert.equal(signed, 0);
+  // The one rate approved is exactly the order's f; 0% (revoke) is the only other.
+  const ok = await a(HL_BUILDER_MAX_FEE_RATE);
+  assert.equal(percentToTenthsBps(ok.action.maxFeeRate), HL_BUILDER_TENTHS_BPS);
+  await a("0%");
 });
 
 test("approveAgent: a new address only; withdraw3: back to the signer's own address only", async () => {

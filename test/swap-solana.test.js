@@ -424,7 +424,8 @@ test("plan: a stop on unbuildable routes carries a rule id, so the owner and Sat
   // A re-quote that fails for another reason (a rate limit) is that error, not "no other route".
   const limited = unbuildableFirst(SOL_BONK);
   const fetch429 = async (url, init) => (String(url).includes("excludeDexes") ? new Response("busy", { status: 503 }) : limited.fetch(url, init));
-  await assert.rejects(planFrom(SOL_BONK, { fetch: fetch429 }), (e) => /Jupiter answered HTTP 503/.test(e.message) && e.code === undefined);
+  // v0.6.3: it carries its own rule id (Jupiter unavailable), never no_buildable_route.
+  await assert.rejects(planFrom(SOL_BONK, { fetch: fetch429 }), (e) => /Jupiter answered HTTP 503/.test(e.message) && e.code === "solana_swap.jupiter_unavailable");
   // A real no-route answer says so, with its rule id.
   const none = unbuildableFirst(SOL_BONK);
   // Jupiter's live answer (read 2026-10-19), with the message reworded so the code alone must match.
@@ -453,6 +454,181 @@ test("plan: only that answer, and only for a token swap, is re-quoted", async ()
   const other = unbuildableFirst(SOL_BONK, { body: JSON.stringify({ error: "Insufficient liquidity", errorCode: "ROUTE_NOT_FOUND" }) });
   await assert.rejects(planFrom(SOL_BONK, { fetch: other.fetch }), /Jupiter answered HTTP 400/);
   assert.equal(other.quotes.length, 1);
+});
+
+// ---------------------------------------------------------------- v0.6.3: Jupiter's new venues (2026-12-07)
+
+// Real route instructions from api.jup.ag/swap/v1, built read-only on 2026-12-07 (nothing signed or sent), for routes through
+// venues the 2026-10-09 copy of Jupiter's interface did not know (ScorchV2, GoonFiV4, BisonFiMarketBackedV3). v0.6.2 refused
+// seven of these nine as jupiter_instruction_unrecognized.
+const LIVE_ROUTES = fixture("jupiter-routes-2026-12-07");
+
+test("v0.6.3: the route instructions Jupiter built on 2026-12-07 decode to the end, with the quote's own numbers", () => {
+  assert.equal(LIVE_ROUTES.builds.length, 9);
+  let newVenues = 0;
+  for (const b of LIVE_ROUTES.builds) {
+    const data = Buffer.from(b.data, "hex");
+    const r = S.decodeJupiterRoute(data);
+    // USDC <-> SOL is built as the plain route; a long-tail token with shared accounts (as the kit asks).
+    assert.equal(r.instruction, /^(usdc-sol|sol-usdc|usdc-sol-big)$/.test(b.case) ? "route" : "shared_accounts_route", b.case);
+    assert.equal(r.inAmount, BigInt(b.inAmount), b.case);
+    assert.equal(r.slippageBps, b.slippageBps, b.case);
+    assert.equal(r.platformFeeBps, b.platformFeeBps, b.case);
+    assert.ok(r.quotedOut > 0n, b.case);
+    assert.equal(r.steps, b.route.length, b.case);
+    // The first step's venue number: 197 or more is a venue added after 2026-10-09.
+    const tag = data[8 + (r.instruction === "shared_accounts_route" ? 1 : 0) + 4];
+    if (tag >= 197) newVenues++;
+  }
+  assert.equal(newVenues, 7, "seven of the nine go through a venue the old copy did not know");
+  // A tampered tail is still read where the route plan ends: one byte more is refused, and a changed fee is read as changed.
+  const scorch = Buffer.from(LIVE_ROUTES.builds.find((b) => b.case === "usdc-sol").data, "hex");
+  assert.throws(() => S.decodeJupiterRoute(Buffer.concat([scorch, Buffer.of(0)])), /extra or missing bytes/);
+  const cheaper = Buffer.from(scorch); cheaper[cheaper.length - 1] = 0;
+  assert.equal(S.decodeJupiterRoute(cheaper).platformFeeBps, 0);
+  // A venue newer than this copy says which step it is in, so the planner can route around it.
+  const unknown = Buffer.from(scorch); unknown[12] = S.ROUTE_LAYOUT.enums.Swap.variants;
+  assert.throws(() => S.decodeJupiterRoute(unknown), (e) => e instanceof S.UnknownVenueError && e.step === 0 && e.tag === S.ROUTE_LAYOUT.enums.Swap.variants && /nothing was signed/.test(e.message));
+});
+
+test("v0.6.3: the embedded tables are the IDL copy's (221 Swap venues, 23 CandidateSwap) and the v2 / attestation forms are named, not read", () => {
+  const { enums } = compile(JUP_IDL.types);
+  assert.equal(enums.Swap.variants, 221);
+  assert.equal(enums.CandidateSwap.variants, 23);
+  assert.deepEqual(S.ROUTE_LAYOUT.enums, enums);
+  for (const [name, hex] of Object.entries(JUP_IDL.instructions)) {
+    if (/route/.test(name)) assert.equal(S.JUPITER_INSTRUCTION_NAMES[hex], name, name);
+  }
+});
+
+/** A /swap reply whose route's first step is a venue this kit does not know, for the first `rounds` builds. */
+function unknownVenueFirst(fx, { rounds = 1, labels = null } = {}) {
+  let n = 0;
+  const relabel = (path, text) => {
+    if (!path.startsWith("/quote")) return text;
+    const q = JSON.parse(text);
+    n += 1;
+    q.contextSlot = 2_000_000 + n;
+    for (const r of q.routePlan ?? []) r.swapInfo.label = labels?.[n - 1] ?? `Venue${n}`; // each quote its own venue unless told
+    return JSON.stringify(q);
+  };
+  const inner = fakeFetch(fx, { edit: relabel });
+  const quotes = [];
+  const swaps = [];
+  let left = rounds;
+  const fetch = async (url, init) => {
+    const path = String(url).replace(S.JUPITER_API, "");
+    if (path.startsWith("/quote")) quotes.push(new URL(String(url)).searchParams);
+    const res = await inner.fetch(url, init);
+    if (path !== "/swap") return res;
+    swaps.push(JSON.parse(init.body));
+    if (left-- <= 0) return res;
+    const j = JSON.parse(await res.text());
+    j.swapTransaction = mutate(j.swapTransaction, (c) => {
+      for (const ix of c.instructions) {
+        if (c.staticAccounts[ix.programAddressIndex] !== S.JUPITER_PROGRAM) continue;
+        const d = Uint8Array.from(ix.data);
+        const shared = Buffer.from(d.subarray(0, 8)).toString("hex") === S.JUPITER_SHARED_ROUTE_DISCRIMINATOR;
+        d[8 + (shared ? 1 : 0) + 4] = S.ROUTE_LAYOUT.enums.Swap.variants; // the first step: one past the last venue this kit knows
+        ix.data = d;
+      }
+    });
+    return new Response(JSON.stringify(j), { status: 200 });
+  };
+  return { fetch, quotes, swaps };
+}
+
+test("v0.6.3 plan: a build through a venue the kit cannot read is re-quoted around that venue, with the same fee, and the new route is checked in full", async () => {
+  for (const fx of [USDC_SOL, SOL_BONK]) {
+    const f = unknownVenueFirst(fx, { labels: ["Scorch"] });
+    const plan = await planFrom(fx, { fetch: f.fetch });
+    assert.equal(f.quotes.length, 2, fx.request.to);
+    assert.equal(f.quotes[0].has("excludeDexes"), false);
+    assert.equal(f.quotes[1].get("excludeDexes"), "Scorch", "only the step's own venue is left out");
+    assert.equal(f.quotes[1].get("platformFeeBps"), String(fx.request.satoFeeBps), "the re-quote carries the same fee");
+    assert.equal(f.swaps.length, 2);
+    for (const s of f.swaps) assert.equal(s.feeAccount, S.SATO_FEE_ACCOUNTS[fx.request.from === "USDC" ? USDC_MINT : WSOL], "never without the pinned fee account");
+    assert.equal(plan.quote.context_slot, 2_000_002, "the NEW quote is what the plan shows");
+    assert.deepEqual(plan.excluded_venues, ["Scorch"]);
+    assert.deepEqual(plan.unreadable_venues, ["Scorch"]);
+    assert.match(plan.disclosure.join("\n"), /Jupiter's best route \(through Scorch\) goes through a venue newer than this kit's copy of Jupiter's program interface, so the kit cannot check it, so this is the next best route/);
+    assert.equal(S.unknownVenueStep(plan.swap_transaction), null);
+    assert.equal((await S.verifySolanaSwapPlan(plan, intentOf(fx), verifyDeps(fx))).ok, true);
+  }
+});
+
+test("v0.6.3 plan: when every route goes through venues the kit cannot read, it stops with a rule id and builds nothing it cannot check", async () => {
+  // The same venue comes back each time: nothing left to exclude.
+  const same = unknownVenueFirst(USDC_SOL, { rounds: 99, labels: ["Scorch", "Scorch", "Scorch"] });
+  await assert.rejects(planFrom(USDC_SOL, { fetch: same.fetch }), (e) => e.code === "solana_swap.venue_unreadable" && /nothing was signed/.test(e.message) && /do not swap another way/.test(e.message));
+  // A new unreadable venue each time: three rounds, then it stops.
+  const fresh = unknownVenueFirst(USDC_SOL, { rounds: 99 });
+  await assert.rejects(planFrom(USDC_SOL, { fetch: fresh.fetch }), (e) => e.code === "solana_swap.venue_unreadable");
+  assert.equal(fresh.swaps.length, 4);
+  const none = unknownVenueFirst(USDC_SOL, { labels: ["Scorch"] });
+  const fetchNone = async (url, init) => (String(url).includes("excludeDexes") ? new Response(JSON.stringify({ error: "Nothing routable", errorCode: "NO_ROUTES_FOUND" }), { status: 400 }) : none.fetch(url, init));
+  // Jupiter has no other route: still venue_unreadable (told apart from the order-book case in the outcome notes).
+  await assert.rejects(planFrom(USDC_SOL, { fetch: fetchNone }), (e) => e.code === "solana_swap.venue_unreadable" && /found no other route/.test(e.message));
+  // An unreadable venue first, then a token route Jupiter cannot build: the disclosure says the BEST route was the unreadable one.
+  const mixed = unknownVenueFirst(SOL_BONK, { labels: ["Scorch", "Manifest", "Whirlpool"] });
+  let builds = 0;
+  const mixedFetch = async (url, init) => {
+    if (String(url).endsWith("/swap") && ++builds === 2) return new Response(NOT_SUPPORTED, { status: 400 });
+    return mixed.fetch(url, init);
+  };
+  const plan2 = await planFrom(SOL_BONK, { fetch: mixedFetch });
+  assert.deepEqual(plan2.excluded_venues, ["Scorch", "Manifest"]);
+  assert.match(plan2.disclosure.at(-1), /^Jupiter's best route \(through Scorch\) goes through a venue newer.*, and a route \(through Manifest\) cannot be built/);
+  // And a build through such a venue that reached verification anyway is refused there, never signed.
+  const once = unknownVenueFirst(USDC_SOL);
+  const raw = await (await once.fetch(`${S.JUPITER_API}/swap`, { method: "POST", body: "{}" })).json();
+  const plan = await planFrom(USDC_SOL);
+  assert.ok(S.unknownVenueStep(raw.swapTransaction));
+  assert.deepEqual(await refusedBy(withTx(plan, raw.swapTransaction), USDC_SOL), ["solana_swap.jupiter_instruction_unrecognized"]);
+});
+
+test("v0.6.3: Jupiter's answers that stop a swap carry a rule id, and the likely reason for a failed simulation is said in words", async () => {
+  const answer = (status, body) => async (url) => (String(url).includes("/quote") ? new Response(typeof body === "string" ? body : JSON.stringify(body), { status }) : new Response("{}", { status: 500 }));
+  const code = async (fetch) => planFrom(USDC_SOL, { fetch, sleep: async () => {} }).then(() => assert.fail("expected an error"), (e) => e.code);
+  assert.equal(await code(answer(400, { error: "The token X is not tradable", errorCode: "TOKEN_NOT_TRADABLE" })), "solana_swap.token_not_tradable");
+  assert.equal(await code(answer(400, { error: "No routes found", errorCode: "NO_ROUTES_FOUND" })), "solana_swap.no_route");
+  assert.equal(await code(answer(429, "slow down")), "solana_swap.jupiter_rate_limited");
+  assert.equal(await code(answer(502, "bad gateway")), "solana_swap.jupiter_unavailable");
+  assert.equal(await code(answer(400, { error: "something else" })), "solana_swap.jupiter_refused");
+  assert.equal(await code(async () => { throw new TypeError("fetch failed"); }), "solana_swap.jupiter_unavailable");
+  // A quote that does not match the request.
+  assert.equal(await code(fakeFetch(USDC_SOL, { edit: (p, t) => (p.startsWith("/quote") ? JSON.stringify({ ...JSON.parse(t), inAmount: "1" }) : t) }).fetch), "solana_swap.quote_mismatch");
+  // Jupiter's own simulation: the code names the likely reason.
+  const jupSim = (simulationError) => fakeFetch(USDC_SOL, { edit: (p, t) => (p === "/swap" ? JSON.stringify({ ...JSON.parse(t), simulationError }) : t) }).fetch;
+  await assert.rejects(planFrom(USDC_SOL, { fetch: jupSim({ errorCode: "TRANSACTION_ERROR", error: "Error processing Instruction 3: custom program error: 0x1788" }) }), (e) => e.code === "solana_swap.jupiter_sim_insufficient_funds" && /does not hold enough/.test(e.message) && /about 0\.00203928 SOL each/.test(e.message) && !/\$\{/.test(e.message));
+  for (const k of [{ Custom: 6001 }, { Custom: 1 }, { Custom: 17 }]) assert.doesNotMatch(S.simFailureReason({ InstructionError: [0, k] }).words, /\$\{/);
+  await assert.rejects(planFrom(USDC_SOL, { fetch: jupSim({ error: "custom program error: 0x1771" }) }), (e) => e.code === "solana_swap.jupiter_sim_slippage" && /--slippage-bps/.test(e.message));
+  await assert.rejects(planFrom(USDC_SOL, { fetch: jupSim({ error: "custom program error: 0x11" }) }), (e) => e.code === "solana_swap.jupiter_sim_account_frozen" && /frozen/.test(e.message));
+  await assert.rejects(planFrom(USDC_SOL, { fetch: jupSim({ error: "custom program error: 0x26" }) }), (e) => e.code === "solana_swap.jupiter_sim_failed" && /Jupiter's own simulation/.test(e.message));
+  // The kit's own simulation: the rule stays sim_failed; the reason is a second id.
+  const plan = await planFrom(USDC_SOL);
+  for (const [err, kind] of [[{ InstructionError: [2, { Custom: 6001 }] }, "slippage"], [{ InstructionError: [2, { Custom: "6001" }] }, "slippage"], [{ InstructionError: [3, { Custom: 1 }] }, "insufficient_funds"], ["InsufficientFundsForRent", "insufficient_funds"], [{ InstructionError: [2, { Custom: 6010 }] }, null]]) {
+    try {
+      await S.verifySolanaSwapPlan(plan, intentOf(USDC_SOL), verifyDeps(USDC_SOL, { editSim: (v) => (v.err = err) }));
+      assert.fail("expected a refusal");
+    } catch (e) {
+      assert.ok(e instanceof Refused, e.stack);
+      assert.deepEqual(rules(e), ["solana_swap.sim_failed"]);
+      assert.equal(e.code, kind ? `solana_swap.sim_${kind}` : undefined, JSON.stringify(err));
+    }
+  }
+  assert.equal(S.simFailureReason({ InstructionError: ["2", { Custom: "17" }] }).kind, "account_frozen"); // the live answer for a frozen USDC account, 2026-12-07
+  assert.equal(S.simFailureReason({ InstructionError: [0, { Custom: 170 }] }), null);
+});
+
+test("v0.6.3: an address that is not a mint is refused with what to pass instead", async () => {
+  const mint = await randomAddress();
+  const why = async (entry) => S.resolveSolanaToken(mint, { rpc: rpcFor(mint, entry) }).then(() => assert.fail("expected a refusal"), (e) => (assert.equal(rules(e)[0], "solana_swap.token_not_a_mint"), e.message));
+  assert.match(await why({ ...mintEntry(), owner: "11111111111111111111111111111111" }), /a wallet, not a token.*Pass the token's mint address instead.*"CA" on DexScreener/);
+  assert.match(await why({ ...mintEntry(), owner: "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8" }), /a Raydium pool, not the token.*not the pair address/);
+  assert.match(await why({ ...mintEntry(), owner: "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P" }), /pump\.fun bonding curve/);
+  assert.match(await why(tokenAccountEntry({ mint: USDC_MINT, owner: WALLET })), /a token account: one wallet's balance of a token, not the token itself.*Pass the token's mint/);
+  assert.match(await why(null), /nothing exists at that address.*Pass the token's mint/);
 });
 
 test("a swap with no Sato Hub fee is never verified, dry-run or signed: fee_bps is required, and 0 is refused", async () => {
@@ -1234,7 +1410,16 @@ test("inspect: a typical fresh-wallet SOL -> USDC build (create accounts, wrap, 
   await check(withJup(slots({ 5: [S.WSOL_MINT, R] }), routeData()), "solana_swap.jupiter_account_mismatch");
   await check(withJup(slots(), [...routeData(), 0]), "solana_swap.jupiter_instruction_unrecognized"); // a byte after the arguments
   await check(withJup(slots(), routeData().slice(0, -1)), "solana_swap.jupiter_instruction_unrecognized"); // a byte short
-  await check(withJup(slots(), routeData({ swaps: [197] })), "solana_swap.jupiter_instruction_unrecognized"); // a venue this kit's copy of the interface does not know
+  await check(withJup(slots(), routeData({ swaps: [S.ROUTE_LAYOUT.enums.Swap.variants] })), "solana_swap.jupiter_instruction_unrecognized"); // a venue this kit's copy of the interface does not know
+  // v0.6.3: a venue the 2026-10-09 copy did not know (it knew 197; 220 is LendReferralRedeemToFToken, no payload) is read,
+  // and held to every check like any other.
+  const newVenue = (o = {}) => routeData({ swaps: [220], ...o });
+  assert.deepEqual((await S.inspectSolanaSwapTransaction(await synthetic(agent, withJup(slots(), newVenue())), opts, {})).refusals, []);
+  await check(withJup(slots(), newVenue({ quotedOut: 1n })), "solana_swap.min_out_not_enforced");
+  await check(withJup(slots(), newVenue({ slippageBps: 10_000 })), "solana_swap.min_out_not_enforced");
+  await check(withJup(slots(), newVenue({ inAmount: 99_999_999n })), "solana_swap.jupiter_amount_mismatch");
+  await check(withJup(slots(), newVenue({ feeBps: 15 })), "solana_swap.fee_not_as_disclosed");
+  await check(withJup(slots({ 3: [other, W] }), newVenue()), "solana_swap.recipient_not_agent");
   await check([...good, good[6]], "solana_swap.jupiter_route_count");
   await check(good.filter((_x, n) => n !== 6), "solana_swap.jupiter_route_count"); // no route at all
   // With a disclosed fee: the pinned account, the disclosed rate.
@@ -1244,6 +1429,12 @@ test("inspect: a typical fresh-wallet SOL -> USDC build (create accounts, wrap, 
   await check(withJup(slots(), routeData({ feeBps: 15 })), "solana_swap.fee_not_as_disclosed", { ...opts, feeAccount: fee, feeBps: 15 }); // the fee account left out (None) while a fee is disclosed
   const withFee = await S.inspectSolanaSwapTransaction(await synthetic(agent, withJup(slots({ 6: [fee, W] }), routeData({ feeBps: 15 }))), { ...opts, feeAccount: fee, feeBps: 15 }, {});
   assert.deepEqual(withFee.refusals, []);
+  // The same through a new venue: the pinned account and the disclosed rate, or refused.
+  const feeOpts = { ...opts, feeAccount: fee, feeBps: 15 };
+  assert.deepEqual((await S.inspectSolanaSwapTransaction(await synthetic(agent, withJup(slots({ 6: [fee, W] }), newVenue({ feeBps: 15 }))), feeOpts, {})).refusals, []);
+  await check(withJup(slots({ 6: [other, W] }), newVenue({ feeBps: 15 })), "solana_swap.fee_not_as_disclosed", feeOpts);
+  await check(withJup(slots({ 6: [fee, W] }), newVenue({ feeBps: 16 })), "solana_swap.fee_not_as_disclosed", feeOpts);
+  await check(withJup(slots(), newVenue({ feeBps: 15 })), "solana_swap.fee_not_as_disclosed", feeOpts);
 });
 
 test("balanceDeltas: wrapping, unwrapping and closing net to zero; new USDC accounts' rent is counted; other tokens are watched", () => {

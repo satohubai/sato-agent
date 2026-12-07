@@ -308,18 +308,34 @@ function readExtension(name, data) {
   }
 }
 
+/** What to pass instead of an address that is not a mint. */
+const PASS_THE_MINT = "Pass the token's mint address instead: the \"Token\" or \"Mint\" address on Solscan, the \"CA\" on DexScreener or Birdeye (not the pair address in the page's link), or the address that usually ends in \"pump\" on pump.fun; or pass USDC or SOL";
+/** Owners of accounts often passed in place of a mint, named in the refusal (program ids, public). */
+const NOT_A_MINT_OWNERS = Object.freeze({
+  "11111111111111111111111111111111": "a wallet, not a token",
+  "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P": "a pump.fun bonding curve, not the token",
+  pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA: "a PumpSwap pool, not the token",
+  "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8": "a Raydium pool, not the token",
+  CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK: "a Raydium pool, not the token",
+  CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C: "a Raydium pool, not the token",
+  whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc: "an Orca pool, not the token",
+  LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo: "a Meteora pool, not the token",
+  Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB: "a Meteora pool, not the token",
+});
+
 /**
  * Parse a mint account (an RPC `getAccountInfo` entry, base64) into the facts the kit
  * needs. Throws Refused when it is not a readable, initialised mint.
  */
 export function parseMintAccount(entry, mint) {
-  const unreadable = (why) => new Refused([refuse("solana_swap.token_not_a_mint", `${mint} is ${why}; the kit swaps SPL and Token-2022 mints only`)]);
+  // Telemetry (2026-11, v0.6.2): most of these were an address that is not the token itself, so the refusal says what to pass.
+  const unreadable = (why) => new Refused([refuse("solana_swap.token_not_a_mint", `${mint} is ${why}; the kit swaps SPL and Token-2022 mints only. ${PASS_THE_MINT}`)]);
   if (!entry) throw unreadable("not an account on Solana (nothing exists at that address)");
   const program = entry.owner;
-  if (program !== TOKEN_PROGRAM_ADDRESS && program !== TOKEN_2022_PROGRAM) throw unreadable(`not a token mint (its account is owned by ${program})`);
+  if (program !== TOKEN_PROGRAM_ADDRESS && program !== TOKEN_2022_PROGRAM) throw unreadable(`not a token mint (its account is owned by ${program}${NOT_A_MINT_OWNERS[program] ? `: ${NOT_A_MINT_OWNERS[program]}` : ""})`);
   const raw = Buffer.from(String(entry.data?.[0] ?? ""), "base64");
   if (raw.length < 82) throw unreadable("not a token mint (the account is too short)");
-  if (program === TOKEN_PROGRAM_ADDRESS && raw.length !== 82) throw unreadable("not a token mint (it is a token account or something else)");
+  if (program === TOKEN_PROGRAM_ADDRESS && raw.length !== 82) throw unreadable(`not a token mint (${raw.length === 165 ? "it is a token account: one wallet's balance of a token, not the token itself" : "it is a token account or something else"})`);
   if (raw[45] !== 1) throw unreadable("a mint that was never initialised");
   let mintAuthority;
   let freezeAuthority;
@@ -497,7 +513,7 @@ async function parseIntent({ from, to, amount, slippageBps }, d) {
 // They sit in the instruction data, so the kit reads them out of it.
 //
 // Source: Jupiter v6's Anchor IDL, read from the program's on-chain IDL account
-// C88XWfp26heEmDkmfSzeXP7Fd7GQJ2j9dDTUsyiZbUTa on 2026-10-09 (a copy is kept in
+// C88XWfp26heEmDkmfSzeXP7Fd7GQJ2j9dDTUsyiZbUTa on 2026-10-09, read again on 2026-12-07 (a copy is kept in
 // test/fixtures/swap-solana/jupiter-idl.json; `node test/fixtures/swap-solana/idl.mjs`
 // re-derives the tables below from the chain; the older github.com/jup-ag/jupiter-cpi
 // idl.json has the same `route` but no *_v2 instructions).
@@ -530,8 +546,24 @@ async function parseIntent({ from, to, amount, slippageBps }, d) {
 // long-tail tokens asked for with useSharedAccounts. Those two are the only variants
 // decoded, and `shared_accounts_route` only for a swap with a long-tail token (USDC <-> SOL
 // keeps the direct, non-shared path). Anything else, the *_with_token_ledger,
-// exact_out_* forms and the newer *_v2 ones included, is refused by name rather than
-// guessed at.
+// exact_out_* forms and the newer *_v2 / *_with_attestation ones included, is refused by
+// name rather than guessed at.
+//
+// 2026-12-07 (v0.6.3): Solana swaps were refused as `jupiter_instruction_unrecognized`
+// from about 2026-11-18. The instruction form had NOT changed: nine read-only builds from
+// api.jup.ag/swap/v1 that day (USDC <-> SOL at $25, $500 and 0.1 SOL; USDC, SOL and BONK
+// to and from BONK, WIF, GOAT) all came back as `route` (USDC <-> SOL) or
+// `shared_accounts_route` (a long-tail token), never a *_v2 form. What had changed is
+// the venue list: Jupiter's Swap enum grew from 197 variants (the 2026-10-09 copy) to 221,
+// and the best route now often goes through one of the new ones (ScorchV2 = 207 on five of
+// the nine builds, GoonFiV4 = 204 and BisonFiMarketBackedV3 = 205 on USDC <-> SOL). The
+// old table cannot find the end of such a route plan, so it refused seven of the nine. The
+// tables below are re-derived from the on-chain IDL read that day, and planSolanaSwap now
+// re-quotes around a venue the kit's copy does not know (excludeDexes), so the next new
+// venue costs a slightly worse route, not a refused swap. Nothing it cannot read is signed.
+// The v2 forms (route_v2, shared_accounts_route_v2) carry the fee rate as a u16, take no
+// platform fee account and add positive_slippage_bps; they stay refused until Jupiter's
+// API returns them and their fee flow is checked against live builds.
 //
 // Why the whole route plan is walked and not just the last 19 bytes: Anchor ignores
 // bytes left over after the arguments, so data can end with a harmless-looking copy of
@@ -552,6 +584,8 @@ export const JUPITER_INSTRUCTION_NAMES = {
   d19853937cfed8e9: "shared_accounts_route_v2",
   "9d8ab85215f4f324": "exact_out_route_v2",
   "3560e5cad8bbfa18": "shared_accounts_exact_out_route_v2",
+  a0752c34dc4d5140: "route_with_attestation",
+  "252ef97ec9a238ca": "shared_accounts_route_with_attestation",
 };
 const JUPITER_ROUTE_ARGS_TAIL = 8 + 8 + 2 + 1;
 /**
@@ -571,12 +605,24 @@ export const ROUTE_ACCOUNTS = Object.freeze({
 // Generated by test/fixtures/swap-solana/idl.mjs from the on-chain IDL above, and
 // checked against that IDL variant by variant in test/swap-solana.test.js.
 const ROUTE_STEP = ["t", ["e", "Swap"], 3];
-const ROUTE_ENUMS = {"CandidateSwap":{"variants":19,"payloads":{"0":9,"1":1,"2":9,"5":1,"7":1,"8":1,"9":1,"10":["t",1,["o",["v",2]]],"12":1,"14":1,"15":57,"16":65,"17":81}},"Swap":{"variants":197,"payloads":{"8":1,"12":1,"15":1,"16":1,"17":1,"18":1,"21":1,"23":1,"24":1,"27":1,"28":1,"29":16,"33":4,"39":1,"41":4,"42":3,"43":10,"44":5,"45":5,"47":["t",1,["o",["v",2]]],"58":1,"60":1,"61":1,"64":1,"71":2,"75":["v",2],"81":8,"82":8,"85":1,"86":2,"87":9,"89":1,"94":1,"95":1,"103":["t",1,["o",["v",2]]],"104":1,"106":1,"107":1,"110":1,"111":["t",["v",["e","CandidateSwap"]],["o",1]],"116":1,"117":1,"118":9,"119":1,"120":["t",1,["v",1]],"121":1,"122":16,"123":48,"125":1,"126":17,"127":1,"129":1,"132":1,"135":10,"136":1,"141":1,"145":1,"146":["t",["v",["t",["e","CandidateSwap"],4]],2],"151":1,"152":1,"153":1,"155":2,"157":9,"159":8,"160":1,"161":5,"162":1,"164":1,"165":1,"166":1,"167":2,"168":1,"170":1,"171":1,"172":1,"174":1,"177":1,"178":1,"181":1,"182":1,"183":["t",1,["o",1]],"184":1,"185":57,"186":65,"187":2,"189":1,"190":81,"191":2,"192":1,"193":1,"194":1,"196":1}}};
+const ROUTE_ENUMS = {"CandidateSwap":{"variants":23,"payloads":{"0":9,"1":1,"2":9,"5":1,"7":1,"8":1,"9":1,"10":["t",1,["o",["v",2]]],"12":1,"14":1,"15":57,"16":65,"17":81,"19":1,"20":1,"21":1,"22":1}},"Swap":{"variants":221,"payloads":{"8":1,"12":1,"15":1,"16":1,"17":1,"18":1,"21":1,"23":1,"24":1,"27":1,"28":1,"29":16,"33":4,"39":1,"41":4,"42":3,"43":10,"44":5,"45":5,"47":["t",1,["o",["v",2]]],"58":1,"60":1,"61":1,"64":1,"71":2,"75":["v",2],"81":8,"82":8,"85":1,"86":2,"87":9,"89":1,"94":1,"95":1,"103":["t",1,["o",["v",2]]],"104":1,"106":1,"107":1,"110":1,"111":["t",["v",["e","CandidateSwap"]],["o",1]],"116":1,"117":1,"118":9,"119":1,"120":["t",1,["v",1]],"121":1,"122":16,"123":48,"125":1,"126":17,"127":1,"129":1,"132":1,"135":10,"136":1,"141":1,"145":1,"146":["t",["v",["t",["e","CandidateSwap"],4]],2],"151":1,"152":1,"153":1,"155":2,"157":9,"159":8,"160":1,"161":5,"162":1,"164":1,"165":1,"166":1,"167":2,"168":1,"170":1,"171":1,"172":1,"174":1,"177":1,"178":1,"181":1,"182":1,"183":["t",1,["o",1]],"184":1,"185":57,"186":65,"187":2,"189":1,"190":81,"191":2,"192":1,"193":1,"194":1,"196":1,"197":1,"199":1,"203":1,"204":1,"205":1,"206":1,"207":16,"208":1,"209":1,"210":["v",2],"213":1,"215":1}}};
 
 export const ROUTE_LAYOUT = Object.freeze({ step: ROUTE_STEP, enums: ROUTE_ENUMS });
 
 /** The route data is not something this kit can read to its end. */
 class RouteLayoutError extends Error {}
+/**
+ * The route goes through a venue (an enum variant) newer than this kit's copy of Jupiter's interface. `step` is the index of
+ * the route-plan step it was found in (set by decodeJupiterRoute), `tag` the variant number.
+ */
+export class UnknownVenueError extends RouteLayoutError {
+  constructor(message, enumName, tag) {
+    super(message);
+    this.enumName = enumName;
+    this.tag = tag;
+    this.step = null;
+  }
+}
 
 /** Position just after one value of type `t` starting at `pos`. */
 function skipValue(t, buf, pos, depth = 0) {
@@ -607,7 +653,7 @@ function skipValue(t, buf, pos, depth = 0) {
       const e = ROUTE_ENUMS[t[1]];
       const tag = buf[pos];
       if (tag >= e.variants) {
-        throw new RouteLayoutError(`the route goes through a ${t[1]} variant (${tag}) that is newer than this kit's copy of Jupiter's program interface (it knows ${e.variants}); update the kit`);
+        throw new UnknownVenueError(`the route goes through a ${t[1]} variant (${tag}), a venue newer than this kit's copy of Jupiter's program interface (it knows ${e.variants}); nothing was signed. Try the swap again (the kit asks Jupiter for a route around such a venue), or update the kit to its latest release`, t[1], tag);
       }
       const payload = e.payloads[tag];
       return payload === undefined ? pos + 1 : skipValue(payload, buf, pos + 1, depth + 1);
@@ -633,7 +679,14 @@ export function decodeJupiterRoute(data) {
   const steps = new DataView(buf.buffer, buf.byteOffset + 8 + lead, 4).getUint32(0, true);
   if (steps < 1) throw new RouteLayoutError("the route has no steps");
   let pos = 12 + lead;
-  for (let i = 0; i < steps; i++) pos = skipValue(ROUTE_STEP, buf, pos);
+  for (let i = 0; i < steps; i++) {
+    try {
+      pos = skipValue(ROUTE_STEP, buf, pos);
+    } catch (err) {
+      if (err instanceof UnknownVenueError && err.step === null) err.step = i;
+      throw err;
+    }
+  }
   if (buf.length - pos !== JUPITER_ROUTE_ARGS_TAIL) {
     throw new RouteLayoutError(`the route plan ends at byte ${pos} of ${buf.length}, which does not leave exactly the ${JUPITER_ROUTE_ARGS_TAIL} bytes of arguments (extra or missing bytes)`);
   }
@@ -647,6 +700,54 @@ export function decodeJupiterRoute(data) {
     slippageBps: view.getUint16(16, true),
     platformFeeBps: view.getUint8(18),
   };
+}
+
+/**
+ * The likely reason a simulated swap failed, in plain words, or null when the error is not one of these. Read from the
+ * error as the RPC or Jupiter reported it (an object or a string). Jupiter's program errors are its IDL's: 6001
+ * SlippageToleranceExceeded (0x1771), 6024 InsufficientFunds (0x1788); custom error 1 is the token program's
+ * InsufficientFunds. A venue called by Jupiter can use the same numbers for something else, hence "most likely".
+ */
+export function simFailureReason(err) {
+  const s = typeof err === "string" ? err : jsonSafe(err ?? "");
+  // The RPC's Custom code arrives as a number or, read through @solana/kit, a bigint that jsonSafe writes as "6001".
+  if (/"Custom":\s*"?6001\b|0x1771\b|SlippageToleranceExceeded/i.test(s)) {
+    return { kind: "slippage", words: "Most likely the price moved past the slippage limit between the quote and the simulation, so nothing would have been swapped. Try again; if it keeps failing, allow more slippage with --slippage-bps (up to the owner's cap) or swap a smaller amount" };
+  }
+  // Token program error 17 (0x11) is AccountFrozen: seen live on 2026-12-07 for a wallet whose USDC account the issuer froze.
+  if (/"Custom":\s*"?17\b|custom program error: 0x11\b|AccountFrozen/i.test(s)) {
+    return { kind: "account_frozen", words: "Most likely one of the wallet's token accounts in this swap is frozen by the token's issuer (a frozen account cannot send or receive); check the wallet's accounts on Solscan. The kit cannot unfreeze it" };
+  }
+  if (/"Custom":\s*"?(1|6024)\b|0x1788\b|custom program error: 0x1\b|InsufficientFunds|insufficient (funds|lamports)/i.test(s)) {
+    return { kind: "insufficient_funds", words: `Most likely the wallet does not hold enough of the token it is selling, or enough SOL for the network fee and a new token account (about ${Number(TOKEN_ACCOUNT_RENT) / 1e9} SOL each); check the balance (sato-agent balance) and swap a smaller amount or top up` };
+  }
+  return null;
+}
+
+/** A venue label from Jupiter's quote that may be sent back in excludeDexes. */
+const VENUE_LABEL = /^[\w .()+-]{1,40}$/;
+
+/**
+ * For a built swap transaction: the route-plan step of a Jupiter route instruction that goes through a venue newer than this
+ * kit's copy of Jupiter's interface, as { step, tag, enumName }, or null. Reads only instruction data (no lookup tables);
+ * anything else wrong with the transaction is left to verifySolanaSwapPlan, which checks it in full.
+ */
+export function unknownVenueStep(swapTransaction) {
+  let compiled;
+  try {
+    compiled = getCompiledTransactionMessageDecoder().decode(decodeTxBase64(swapTransaction).messageBytes);
+  } catch {
+    return null;
+  }
+  for (const ix of compiled.instructions ?? []) {
+    if (compiled.staticAccounts[ix.programAddressIndex] !== JUPITER_PROGRAM || !ix.data) continue;
+    try {
+      decodeJupiterRoute(ix.data);
+    } catch (err) {
+      if (err instanceof UnknownVenueError) return { step: err.step, tag: err.tag, enumName: err.enumName };
+    }
+  }
+  return null;
 }
 
 /** The least a swap with this much quoted output and slippage will accept as output (rounded down). */
@@ -679,18 +780,31 @@ async function jupiter(path, { method = "GET", body }, d) {
     try {
       res = await d.fetch(`${d.jupiterBase}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
     } catch (err) {
-      throw new Error(`Jupiter did not answer (${err.name === "TimeoutError" ? `timed out after ${HTTP_TIMEOUT_MS / 1000} s` : err.message}); nothing was signed`);
+      throw coded("solana_swap.jupiter_unavailable", `Jupiter did not answer (${err.name === "TimeoutError" ? `timed out after ${HTTP_TIMEOUT_MS / 1000} s` : err.message}); nothing was signed`);
     }
     const text = await res.text();
     if (res.status === 429 && attempt === 0) {
       await d.sleep(Math.min(10_000, Math.max(3_000, Number(res.headers?.get?.("retry-after") ?? 0) * 1000)));
       continue;
     }
-    if (!res.ok) throw new Error(`Jupiter answered HTTP ${res.status}: ${text.slice(0, 200)}${res.status === 429 ? " (keyless Jupiter allows about one request every 2 s; wait and try again)" : ""}`);
+    if (!res.ok) {
+      // The rule id (sent in the kit's outcome note) says which kind of answer stopped the swap; the text stays local.
+      const message = `Jupiter answered HTTP ${res.status}: ${text.slice(0, 200)}${res.status === 429 ? " (keyless Jupiter allows about one request every 2 s; wait and try again)" : ""}`;
+      const code = res.status === 429 ? "solana_swap.jupiter_rate_limited"
+        : res.status >= 500 ? "solana_swap.jupiter_unavailable"
+          : NO_ROUTE.test(message) ? "solana_swap.no_route"
+            : /TOKEN_NOT_TRADABLE|not tradable/i.test(text) ? "solana_swap.token_not_tradable"
+              : SHARED_NOT_SUPPORTED.test(message) ? "solana_swap.route_unbuildable"
+                : "solana_swap.jupiter_refused";
+      const hint = code === "solana_swap.no_route" ? " Jupiter found no route for this pair at this size; check the mint address and try a smaller amount. Nothing was signed."
+        : code === "solana_swap.token_not_tradable" ? " Jupiter does not trade this token (it may be too new, have no pool yet, or be a mint Jupiter does not list); check that you passed the token's mint address. Nothing was signed."
+          : "";
+      throw coded(code, `${message}${hint}`);
+    }
     try {
       return JSON.parse(text);
     } catch {
-      throw new Error(`Jupiter answered something that is not JSON: ${text.slice(0, 120)}`);
+      throw coded("solana_swap.jupiter_unavailable", `Jupiter answered something that is not JSON: ${text.slice(0, 120)}`);
     }
   }
 }
@@ -829,35 +943,64 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
   // quote is what the plan shows and what verification checks.
   // Order books are excluded first (they are what Jupiter cannot build this way); only when the failing
   // route names none of them is every venue on it excluded.
+  //
+  // The same way out serves a route through a venue newer than this kit's copy of Jupiter's
+  // interface (2026-12-07, see the route instruction notes above): the built transaction is read
+  // here, and if a route-plan step is a venue the kit does not know, that step's venue is left out
+  // and the quote asked for again. Nothing is decided here: the transaction that comes out is
+  // still decoded and checked in full by verifySolanaSwapPlan before anything is signed.
   const excluded = [];
+  const unreadable = [];
   const firstOut = quote.outAmount;
+  const labelsOf = (q) => [...new Set((q.routePlan ?? []).map((r) => r?.swapInfo?.label).filter((l) => typeof l === "string" && VENUE_LABEL.test(l) && !excluded.includes(l)))];
+  // Which kind of venue was left out first: the best route (firstOut) went through that one.
+  let firstKind = null;
+  const requote = async (what, code) => {
+    try {
+      quote = await quoteWithout(excluded);
+    } catch (again) {
+      // Only Jupiter saying there is no route means there is none; a rate limit, a timeout or a
+      // quote that does not match the request is that error, as it would be on a first quote.
+      if (!NO_ROUTE.test(String(again.message))) throw again;
+      throw coded(code, `${what} (through ${excluded.join(", ")}), and Jupiter found no other route; nothing was signed. Tell the owner; do not swap another way.`);
+    }
+  };
   let built;
   for (let round = 0; ; round++) {
     try {
       built = await jupiter("/swap", { method: "POST", body: bodyFor(quote) }, d);
-      break;
     } catch (err) {
       if (!tail || !SHARED_NOT_SUPPORTED.test(String(err.message))) throw err;
-      const labels = [...new Set((quote.routePlan ?? []).map((r) => r?.swapInfo?.label).filter((l) => typeof l === "string" && /^[\w .()+-]{1,40}$/.test(l) && !excluded.includes(l)))];
+      const labels = labelsOf(quote);
       const books = labels.filter((l) => ORDER_BOOK_VENUES.test(l));
       const venues = books.length ? books : labels;
       if (!venues.length || round >= MAX_UNBUILDABLE_ROUNDS) {
-        throw coded("solana_swap.route_unbuildable", `Jupiter cannot build this token's routes (through ${[...excluded, ...venues].join(", ") || "an unnamed venue"}) with the accounts this kit uses; nothing was signed. Tell the owner; do not swap another way.`);
+        throw coded("solana_swap.route_unbuildable", `Jupiter cannot build this token's routes (through ${[...excluded.filter((v) => !unreadable.includes(v)), ...venues].join(", ") || "an unnamed venue"}) with the accounts this kit uses; nothing was signed. Tell the owner; do not swap another way.`);
       }
       excluded.push(...venues);
-      try {
-        quote = await quoteWithout(excluded);
-      } catch (again) {
-        // Only Jupiter saying there is no route means there is none; a rate limit, a timeout or a
-        // quote that does not match the request is that error, as it would be on a first quote.
-        if (!NO_ROUTE.test(String(again.message))) throw again;
-        throw coded("solana_swap.no_buildable_route", `Jupiter cannot build this token's best routes (through ${excluded.join(", ")}) with the accounts this kit uses, and found no other route; nothing was signed. Tell the owner; do not swap another way.`);
-      }
+      firstKind ??= "unbuildable";
+      await requote("Jupiter cannot build this token's best routes with the accounts this kit uses", "solana_swap.no_buildable_route");
+      continue;
     }
+    const unknown = typeof built?.swapTransaction === "string" ? unknownVenueStep(built.swapTransaction) : null;
+    if (!unknown) break;
+    // The step's own venue when the quote names it; otherwise every venue on the route.
+    const stepLabel = Number.isInteger(unknown.step) ? quote.routePlan?.[unknown.step]?.swapInfo?.label : undefined;
+    const venues = typeof stepLabel === "string" && VENUE_LABEL.test(stepLabel) && !excluded.includes(stepLabel) ? [stepLabel] : labelsOf(quote);
+    if (!venues.length || round >= MAX_UNBUILDABLE_ROUNDS) {
+      throw coded("solana_swap.venue_unreadable", `Jupiter's routes for this swap go through venues newer than this kit's copy of Jupiter's program interface (${[...unreadable, ...venues].join(", ") || `variant ${unknown.tag}`}), so the kit cannot check them; nothing was signed. Update the kit to its latest release; do not swap another way.`);
+    }
+    excluded.push(...venues);
+    unreadable.push(...venues);
+    firstKind ??= "unreadable";
+    await requote("Jupiter's routes for this swap go through venues this kit cannot read or build", "solana_swap.venue_unreadable");
   }
-  if (typeof built?.swapTransaction !== "string" || !built.swapTransaction) throw new Error("Jupiter returned no transaction");
-  if (built.simulationError) throw new Error(`Jupiter's own simulation of the swap failed: ${jsonSafe(built.simulationError).slice(0, 200)}`);
-  if (!Number.isFinite(built.lastValidBlockHeight)) throw new Error("Jupiter returned no lastValidBlockHeight");
+  if (typeof built?.swapTransaction !== "string" || !built.swapTransaction) throw coded("solana_swap.jupiter_bad_build", "Jupiter returned no transaction; nothing was signed");
+  if (built.simulationError) {
+    const why = simFailureReason(built.simulationError);
+    throw coded(why ? `solana_swap.jupiter_sim_${why.kind}` : "solana_swap.jupiter_sim_failed", `Jupiter's own simulation of the swap failed: ${jsonSafe(built.simulationError).slice(0, 200)}${why ? `. ${why.words}` : ""}; nothing was signed`);
+  }
+  if (!Number.isFinite(built.lastValidBlockHeight)) throw coded("solana_swap.jupiter_bad_build", "Jupiter returned no lastValidBlockHeight; nothing was signed");
 
   const outAmount = big(quote.outAmount);
   // Jupiter's own threshold is the same number rounded up by one at most (checkQuote); the
@@ -937,14 +1080,23 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
     // The best route could not be built with the accounts this kit uses: say what was left out and what it cost.
     plan.excluded_venues = [...excluded];
     plan.first_quote_out_amount = String(firstOut);
-    plan.disclosure.push(`Jupiter's best route (through ${excluded.join(", ")}) cannot be built with the accounts this kit uses, so this is the next best route. Jupiter's estimate for the best route was ${formatUnits(big(firstOut), b.decimals)} ${b.label}.`);
+    const unbuildable = excluded.filter((v) => !unreadable.includes(v));
+    if (unreadable.length) plan.unreadable_venues = [...unreadable];
+    // "Jupiter's best route" names the kind that was left out first (firstOut is that route's estimate); the other is "a route".
+    const parts = {
+      unbuildable: unbuildable.length ? `(through ${unbuildable.join(", ")}) cannot be built with the accounts this kit uses` : null,
+      unreadable: unreadable.length ? `(through ${unreadable.join(", ")}) goes through a venue newer than this kit's copy of Jupiter's program interface, so the kit cannot check it` : null,
+    };
+    const order = firstKind === "unreadable" ? ["unreadable", "unbuildable"] : ["unbuildable", "unreadable"];
+    const why = order.filter((k) => parts[k]).map((k, i) => `${i === 0 ? "Jupiter's best route" : "a route"} ${parts[k]}`).join(", and ");
+    plan.disclosure.push(`${why}, so this is the next best route. Jupiter's estimate for the best route was ${formatUnits(big(firstOut), b.decimals)} ${b.label}.`);
   }
   return plan;
 }
 
 function checkQuote(quote, { a, b, units, slip, feeBps }) {
   const bad = (m) => {
-    throw new Error(`Jupiter's quote does not match the request (${m}); nothing was signed`);
+    throw coded("solana_swap.quote_mismatch", `Jupiter's quote does not match the request (${m}); nothing was signed`);
   };
   if (!quote || typeof quote !== "object") bad("no quote");
   if (quote.inputMint !== a.mint || quote.outputMint !== b.mint) bad("different assets");
@@ -1510,7 +1662,13 @@ export async function verifySolanaSwapPlan(plan, intent, deps = {}) {
   } catch (err) {
     throw new Refused([refuse("solana_swap.sim_unavailable", `the simulation could not run (${String(err.message).slice(0, 160)}); a swap is not signed without one`)]);
   }
-  if (sim.err) throw new Refused([refuse("solana_swap.sim_failed", `the simulation failed: ${jsonSafe(sim.err).slice(0, 200)}`)]);
+  if (sim.err) {
+    // The rule stays sim_failed; the likely reason, when there is one, is told in words and as a second id in the outcome note.
+    const why = simFailureReason(sim.err);
+    const refused = new Refused([refuse("solana_swap.sim_failed", `the simulation failed: ${jsonSafe(sim.err).slice(0, 200)}${why ? `. ${why.words}` : ""}; nothing was signed`)]);
+    if (why) refused.code = `solana_swap.sim_${why.kind}`;
+    throw refused;
+  }
   if (!sim.preBalances || !sim.postBalances || !sim.preTokenBalances || !sim.postTokenBalances) {
     throw new Refused([refuse("solana_swap.sim_unavailable", "the simulation returned no balances; a swap is not signed without them")]);
   }
@@ -1728,7 +1886,7 @@ export async function executeSolanaSwap(plan, deps = {}) {
     const msg = `${err.message} ${jsonSafe(err.context ?? {})}`;
     if (/PREFLIGHT_FAILURE|preflight|-32002|Blockhash not found|insufficient (funds|lamports)/i.test(msg)) {
       release(entry, "rejected by the RPC preflight; never sent", { tx: signature, error: String(err.message) });
-      throw new Rejected(`the RPC refused ${signature}: ${err.message}`);
+      throw Object.assign(new Rejected(`the RPC refused ${signature}: ${err.message}`), { code: "solana_swap.rpc_rejected" });
     }
     throw new Pending(`broadcast of ${signature} reported an error (${err.message}).`, { tx: signature, explorer: explorer(signature) });
   }
@@ -1744,7 +1902,7 @@ export async function executeSolanaSwap(plan, deps = {}) {
     }
     if (s?.err) {
       release(entry, "transaction failed onchain", { tx: signature });
-      throw new Error(`transaction failed onchain: ${explorer(signature)}`);
+      throw Object.assign(new Error(`transaction failed onchain: ${explorer(signature)}`), { code: "solana_swap.failed_onchain" });
     }
     if (s && (s.confirmationStatus === "confirmed" || s.confirmationStatus === "finalized")) {
       const out = await actualOutput(signature, plan, r);

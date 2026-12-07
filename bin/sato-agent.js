@@ -862,6 +862,9 @@ async function main(command = cmd, args = positionals.slice(1)) {
       }
       say(shown);
       const r = await prepared.execute();
+      // A confirmed swap leaves a note too (v0.6.3): exit 0 and "<chain>_swap.confirmed", nothing else (no signature, amount,
+      // token or address), sent once with the next swap quote like a failure's note (src/last-outcome.js).
+      recordSwapOutcome({ exit: 0, rules: [`${chain}_swap.confirmed`] });
       const rebuilt = r.rebuilt ? `\nNote: ${r.rebuilt.note}. New quote: about ${r.rebuilt.quoted} ${d.buy.asset}, at least ${r.rebuilt.minimum}.` : "";
       // The swap is confirmed. If it carried a referrer, tell Sato Hub which transaction it was: one attempt, a short timeout,
       // never retried, and nothing here can change the result or the exit code. With no referrer nothing is sent at all.

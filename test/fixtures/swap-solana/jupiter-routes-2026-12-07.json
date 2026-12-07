@@ -1,0 +1,108 @@
+{
+ "source": "api.jup.ag/swap/v1 /quote + /swap, read-only, 2026-12-07 (nothing signed or sent). Only the Jupiter route instruction's data and the quote numbers are kept.",
+ "builds": [
+  {
+   "case": "sol-bonk",
+   "route": [
+    "Scorch"
+   ],
+   "inAmount": "30000000",
+   "outAmount": "90982475000",
+   "slippageBps": 50,
+   "platformFeeBps": 75,
+   "data": "c1209b3341d69c810301000000cfe0aad4889a9a8113000000000c00050064000180c3c90100000000f864fa2e1500000032004b"
+  },
+  {
+   "case": "bonk-sol",
+   "route": [
+    "Scorch",
+    "PancakeSwap"
+   ],
+   "inAmount": "50000000000",
+   "outAmount": "16238623",
+   "slippageBps": 50,
+   "platformFeeBps": 75,
+   "data": "c1209b3341d69c810002000000cf90c4d4883450ea979e78b6000c0005006400011a64010200743ba40b0000001fc8f7000000000032004b"
+  },
+  {
+   "case": "usdc-sol",
+   "route": [
+    "Scorch"
+   ],
+   "inAmount": "25000000",
+   "outAmount": "419789370",
+   "slippageBps": 50,
+   "platformFeeBps": 15,
+   "data": "e517cb977ae3ad2a01000000cfb022d5885ae659d80d0000000c00050064000140787d01000000003a7a05190000000032000f"
+  },
+  {
+   "case": "sol-usdc",
+   "route": [
+    "GoonFi V2"
+   ],
+   "inAmount": "100000000",
+   "outAmount": "5940594",
+   "slippageBps": 50,
+   "platformFeeBps": 15,
+   "data": "e517cb977ae3ad2a01000000cc0064000100e1f5050000000072a55a000000000032000f"
+  },
+  {
+   "case": "usdc-sol-big",
+   "route": [
+    "BisonFi"
+   ],
+   "inAmount": "500000000",
+   "outAmount": "8389926788",
+   "slippageBps": 50,
+   "platformFeeBps": 15,
+   "data": "e517cb977ae3ad2a01000000cd006400010065cd1d00000000841f14f40100000032000f"
+  },
+  {
+   "case": "usdc-bonk",
+   "route": [
+    "Scorch"
+   ],
+   "inAmount": "5000000",
+   "outAmount": "254695350000",
+   "slippageBps": 50,
+   "platformFeeBps": 75,
+   "data": "c1209b3341d69c810001000000cfd06ed5889e4d2901000000000c000500640001404b4c0000000000f09e064d3b00000032004b"
+  },
+  {
+   "case": "usdc-wif",
+   "route": [
+    "Manifest",
+    "Whirlpool",
+    "Whirlpool"
+   ],
+   "inAmount": "5000000",
+   "outAmount": "39753860",
+   "slippageBps": 50,
+   "platformFeeBps": 75,
+   "data": "c1209b3341d69c81000300000074006400012f00006401022f0100640203404b4c000000000084985e020000000032004b"
+  },
+  {
+   "case": "goat-usdc",
+   "route": [
+    "Raydium",
+    "Meteora DLMM"
+   ],
+   "inAmount": "1000000",
+   "outAmount": "10264",
+   "slippageBps": 50,
+   "platformFeeBps": 75,
+   "data": "c1209b3341d69c810702000000696400012664010240420f0000000000182800000000000032004b"
+  },
+  {
+   "case": "bonk-usdc",
+   "route": [
+    "Scorch"
+   ],
+   "inAmount": "50000000000",
+   "outAmount": "967390",
+   "slippageBps": 50,
+   "platformFeeBps": 75,
+   "data": "c1209b3341d69c810301000000cfc0bcd5889419b6fe1b3fb6000c00050064000100743ba40b000000dec20e000000000032004b"
+  }
+ ]
+}

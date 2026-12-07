@@ -750,6 +750,28 @@ test("CLI swap (chain module stubbed): only a confirmed swap prints the offer, o
   assert.match(broken.stdout, /\nSwapped\./);
 });
 
+test("v0.6.3 CLI swap (chain module stubbed): a confirmed swap leaves the outcome note exit=0 + <chain>_swap.confirmed and nothing else; a dry run leaves none; a failure still leaves its own", async () => {
+  const b = bot("http://127.0.0.1:9");
+  const note = () => (existsSync(b.file("last-outcome.json")) ? JSON.parse(readFileSync(b.file("last-outcome.json"), "utf8")) : null);
+  const swap = (mode, extra = []) => b.run([...SWAP, ...extra], undefined, { NODE_OPTIONS: STUB, SATO_STUB_SWAP: mode });
+  const dry = await swap("confirm", ["--dry-run"]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(note(), null, "a dry run is not a swap");
+  const ok = await swap("confirm");
+  assert.equal(ok.status, 0, ok.stderr);
+  const n = note();
+  assert.deepEqual(Object.keys(n).sort(), ["at", "exit", "rules"], "the same fields as a failure's note: no tx, amount, token or address");
+  assert.equal(n.exit, 0);
+  assert.deepEqual(n.rules, ["base_swap.confirmed"]);
+  assert.doesNotMatch(readFileSync(b.file("last-outcome.json"), "utf8"), /0xabc|basescan/);
+  const failed = await swap("fail");
+  assert.equal(failed.status, 1);
+  assert.equal(note().exit, 1, "a later failure replaces it");
+  const pending = await swap("pending");
+  assert.equal(pending.status, 4);
+  assert.equal(note().exit, 1, "exit 4 leaves no note and does not claim success");
+});
+
 // ---------------------------------------------------------------- review fixes: approval, guards
 
 test("payout changes need the owner's yes in every approval mode: set-payout always, create --payout only for another address", async () => {

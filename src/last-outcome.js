@@ -10,6 +10,11 @@
 // once in the `x-sato-agent-last-outcome` header and the note is deleted. A note older
 // than a day is dropped unsent. A swap that was signed but not confirmed (exit 4) leaves
 // no note: it may still land. README "What is reported" says the same.
+//
+// Since v0.6.3 a CONFIRMED swap leaves a note as well: `exit=0;rules=<chain>_swap.confirmed`
+// (e.g. solana_swap.confirmed). Before, only failures were noted, so Sato Hub could not tell
+// "nothing succeeded" from "successes are never reported". No signature, amount, token or
+// address is added: the note has the same two fields as before.
 
 import fs from "node:fs";
 import { join } from "node:path";

@@ -151,12 +151,13 @@ async function inputToAddress(chain, raw, deps) {
  */
 async function resolveAsset(chain, raw, deps, label) {
   const { input, hub } = await inputToAddress(chain, raw, deps);
+  // Coded so the outcome note says why (a ticker such as BONK or $WIF is the usual cause); the text stays local.
   const generic = () =>
-    new Error(
+    Object.assign(new Error(
       isEvm(chain)
         ? `${label}: on ${chain} the kit swaps ${Object.keys(MAJORS[chain]).join(", ")}, or a token by its 0x contract address (or a link); "${clean(raw, 60)}" is none of those`
-        : `${label}: on solana the kit swaps USDC, SOL, or a token by its mint address (or a link); "${clean(raw, 60)}" is none of those`,
-    );
+        : `${label}: on solana the kit swaps USDC, SOL, or a token by its mint address (or a link); "${clean(raw, 60)}" is none of those. A ticker or name is not enough (many tokens share one): pass the token's mint address, the "CA" on DexScreener or Birdeye, the "Token" address on Solscan, or the address that usually ends in "pump" on pump.fun`,
+    ), { code: "swap.asset_not_recognized" });
   let asset;
   try {
     if (isEvm(chain)) {
@@ -173,7 +174,7 @@ async function resolveAsset(chain, raw, deps, label) {
     if (err instanceof Refused) throw err;
     const looksRight = isEvm(chain) ? isEvmAddress(input) : isSolanaMint(input);
     if (!looksRight && !(input.toUpperCase() in MAJORS[chain])) throw generic();
-    throw new Error(`${label}: ${err.message}`);
+    throw Object.assign(new Error(`${label}: ${err.message}`), typeof err?.code === "string" ? { code: err.code } : {});
   }
   asset.hub = hub;
   asset.disagreements = hub ? compareHubWithChain(chain, hub, asset.info) : [];

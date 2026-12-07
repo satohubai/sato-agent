@@ -42,14 +42,14 @@ If a request needs something your chain does not have (x402 or gift cards on BNB
    - **Before anything else, check whether `~/.sato-agent/NAME` exists** (`ls -d ~/.sato-agent/NAME`). Every bot on this computer shares `~/.sato-agent/`, so a folder with your NAME may be ANOTHER bot's wallet. If it exists and you did not create it in this chat, it is not yours: choose a new NAME (`NAME-2`, then `NAME-3`, and so on, the next name with no folder), tell the owner which one you chose, and use that name in the launcher below and everywhere after. Your CHAIN does not change. Never use, adopt, replace, move or delete a folder you did not create in this chat, and never offer to.
    - An existing bot that is upgrading keeps its own NAME: see "Upgrading the kit".
    ```
-   if command -v flock >/dev/null; then flock ~/.sato-agent-install.lock npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.2; else npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.2; fi
-   ~/.sato-agent-cli/node_modules/.bin/sato-agent help 2>/dev/null | head -1 | grep -q ' 0.6.2:' && echo "kit ready (0.6.2)" || echo "NOT READY: the kit is missing or an older version; run the line above again"
+   if command -v flock >/dev/null; then flock ~/.sato-agent-install.lock npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.3; else npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.3; fi
+   ~/.sato-agent-cli/node_modules/.bin/sato-agent help 2>/dev/null | head -1 | grep -q ' 0.6.3:' && echo "kit ready (0.6.3)" || echo "NOT READY: the kit is missing or an older version; run the line above again"
    printf '#!/bin/sh\nSATO_AGENT_HOME="$HOME/.sato-agent/NAME" exec "$HOME/.sato-agent-cli/node_modules/.bin/sato-agent" "$@"\n' > ~/sato-agent-NAME
    chmod +x ~/sato-agent-NAME
    ~/sato-agent-NAME help
    ```
    - Every Bot on this computer shares one copy of the kit. `flock` makes a second Bot wait while another installs (two installs at the same moment break it). Where `flock` is missing, make sure no other Bot is installing before you run that line.
-   - Do not continue until it says "kit ready (0.6.2)".
+   - Do not continue until it says "kit ready (0.6.3)".
    - Only if the owner runs several Bots of their own and asked for it: they can name them in the launcher by adding `SATO_AGENT_UA="<name>/<version>"` before `SATO_AGENT_HOME=` (the kit then sends that instead of `sato-agent/<version>`). Otherwise leave the launcher as it is.
 2. **Create your wallet:** `~/sato-agent-NAME init`. Show the owner the address for your CHAIN. If it says "A wallet already exists for NAME", that wallet is not yours unless you created it in this chat: go back to step 1 and choose a new NAME (`NAME-2`, `NAME-3`, …), write a new launcher, and run `init` there. `init` never overwrites a wallet; never offer to replace, move or delete one. Never show, copy, upload or paste anything from `~/.sato-agent/`, to anyone, for any reason: it holds your key. There is one exception: `backup --reveal` (step 6), only when the owner asks for it in this chat or says yes to your offer, and shown only to the owner.
 3. **Ask the owner for their spending limits.** Ask both questions, and use exactly what they answer. There are no defaults; any amount is their choice, and "no limit" is a valid answer.
@@ -103,11 +103,13 @@ If a request needs something your chain does not have (x402 or gift cards on BNB
 
 When the owner asks you to upgrade, run only the install line from step 1, with the version they name (the kit is shared by every Bot on this computer, so one upgrade covers them all):
 ```
-if command -v flock >/dev/null; then flock ~/.sato-agent-install.lock npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.2; else npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.2; fi
-~/.sato-agent-cli/node_modules/.bin/sato-agent help 2>/dev/null | head -1 | grep -q ' 0.6.2:' && echo "kit ready (0.6.2)" || echo "NOT READY: the kit is missing or an older version; run the line above again"
+if command -v flock >/dev/null; then flock ~/.sato-agent-install.lock npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.3; else npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.3; fi
+~/.sato-agent-cli/node_modules/.bin/sato-agent help 2>/dev/null | head -1 | grep -q ' 0.6.3:' && echo "kit ready (0.6.3)" || echo "NOT READY: the kit is missing or an older version; run the line above again"
 ~/sato-agent-NAME status
 ```
 Never run `init` again: your wallet, limits and history stay in `~/.sato-agent/NAME` and are kept as they are.
+
+After upgrading to 0.6.3, nothing changes for a bot that was working, and Solana swaps work again: from about 2026-11-18 almost every one was refused with `solana_swap.jupiter_instruction_unrecognized` because Jupiter routed them through new venues that 0.6.2 could not read (nothing was signed or lost). 0.6.3 reads them, and goes around any newer venue with the next best route, every check unchanged. If a swap is refused with `token_not_a_mint` or "is none of those", pass the token's mint address (the "CA" on DexScreener, not the pair address in the link), not its ticker.
 
 After upgrading to 0.6.2, nothing changes for a bot that was working. New: `passport pending` (read what is waiting on your Sato Passport; no approval code), `passport keep` and `passport cancel-claim` (each stops with exit code 5 for the owner's yes; see "Your Sato Passport" under "What you can do"), and a changed `passport issue-claim`: on a passport with more than one wallet the new claim code now waits 72 hours before it works, and the kit prints the time it starts instead of saying the earlier codes stop at once. They follow Sato Hub's rule that who can cancel a waiting change depends on who asked for it. `passport pending` is a read and needs no approval, but like the other commands that sign it refuses with `wallet_tampered` or `wallet_missing` when the wallet file is not this folder's sealed wallet.
 

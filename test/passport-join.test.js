@@ -1905,7 +1905,7 @@ test("CLI passport pending: a READ: exit 0 with no approval code, one signed rea
   assert.equal(hub.state.actions.length, actionsBefore + 1, "one signed request (the fake hub checked the signature)");
   assert.equal(hub.state.actions.at(-1).action, "read_pending");
   assert.equal(hub.state.actions.at(-1).passport_id, PID);
-  assert.match(hub.state.requests.at(-1).ua, /^sato-agent\/0\.6\.2$/, "the kit's own User-Agent");
+  assert.match(hub.state.requests.at(-1).ua, /^sato-agent\/0\.6\.3$/, "the kit's own User-Agent");
   assert.equal(approvals(), approvalsBefore, "no approval code was asked for or used");
   assert.equal(b.ledger().length, rowsBefore, "a read writes no ledger line");
   assert.match(r.stdout, new RegExp(`What is waiting on ${PID} \\(read with a signature from evm:${evm}\\):`));
@@ -2174,7 +2174,7 @@ test("help documents passport pending, keep and cancel-claim in plain words, and
   assert.match(h, /only the primary wallet may/i);
   assert.match(h, /passport cancel-claim \[--passport <id>\] \[--chain base\|solana\] \[--approve <code>\]/);
   assert.match(h, /waits 72 hours before it works/);
-  assert.match(h, /sato-agent 0\.6\.2:/);
+  assert.match(h, /sato-agent 0\.6\.3:/);
   const start = h.indexOf("  passport status");
   const end = h.indexOf('  check "<install command>"');
   assert.ok(start > 0 && end > start);

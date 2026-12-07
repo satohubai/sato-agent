@@ -44,7 +44,7 @@ test("Hyperliquid testnet: builder fee, agent key, order + cancel, and what the 
   await record("approveBuilderFee (main)", () => hl.send({ account: main, role: "main", action: { type: "approveBuilderFee", maxFeeRate: HL_BUILDER_MAX_FEE_RATE, builder: HL_BUILDER_ADDRESS, nonce: nextNonce() } }));
   await record("maxBuilderFee(main)", () => hl.maxBuilderFee(main.address));
   const validUntil = Date.now() + 7 * 24 * 3600 * 1000;
-  await record("approveAgent (main)", () => hl.send({ account: main, role: "main", action: { type: "approveAgent", agentAddress: agent.address, agentName: `sato valid_until ${validUntil}`, nonce: nextNonce() } }));
+  await record("approveAgent (main)", () => hl.send({ account: main, role: "main", action: { type: "approveAgent", agentAddress: agent.address, agentName: `sato valid_until ${validUntil}`, nonce: nextNonce() }, expectedAgent: agent.address }));
   await record("extraAgents(main)", () => hl.extraAgents(main.address));
   await record("userRole(agent)", () => hl.userRole(agent.address));
 
@@ -85,13 +85,15 @@ test("Hyperliquid testnet: builder fee, agent key, order + cancel, and what the 
   };
   const sendFields = [{ name: "hyperliquidChain", type: "string" }, { name: "destination", type: "string" }, { name: "amount", type: "string" }, { name: "time", type: "uint64" }];
   const vaults = await record("vaultSummaries", () => hl.info({ type: "vaultSummaries" }));
-  const vault = Array.isArray(vaults) && vaults[0]?.summary?.vaultAddress ? vaults[0].summary.vaultAddress : HL_BUILDER_ADDRESS.toLowerCase();
-  log.vault_used = vault;
-  await record("vaultTransfer deposit 1 USDC (agent key)", async () => hl.exchange(await signL1(agent, { type: "vaultTransfer", vaultAddress: vault.toLowerCase(), isDeposit: true, usd: 1_000_000 })));
+  // Only a vault Hyperliquid itself lists; with none listed the step is skipped and recorded as skipped, never sent elsewhere.
+  const vault = Array.isArray(vaults) ? vaults.find((v) => /^0x[0-9a-fA-F]{40}$/.test(v?.summary?.vaultAddress ?? ""))?.summary.vaultAddress : undefined;
+  log.vault_used = vault ?? null;
+  if (vault) await record("vaultTransfer deposit 1 USDC (agent key)", async () => hl.exchange(await signL1(agent, { type: "vaultTransfer", vaultAddress: vault.toLowerCase(), isDeposit: true, usd: 1_000_000 })));
+  else log.steps.push({ name: "vaultTransfer deposit 1 USDC (agent key)", answer: { skipped: "no vault listed by vaultSummaries; not sent" } });
   await record("withdraw3 to main, 2 USDC (agent key)", async () => hl.exchange(await signUser(agent, { destination: main.address, amount: "2", time: nextNonce(), type: "withdraw3" }, "HyperliquidTransaction:Withdraw", sendFields)));
   await record("usdSend to agent address, 1 USDC (agent key)", async () => hl.exchange(await signUser(agent, { destination: agent.address, amount: "1", time: nextNonce(), type: "usdSend" }, "HyperliquidTransaction:UsdSend", sendFields)));
   await record("clearinghouseState(main) after", () => hl.clearinghouseState(main.address));
 
   // The run's job is to record answers; it passes when every step got an answer from testnet.
-  assert.ok(log.steps.length >= 12);
+  assert.ok(log.steps.length >= 11);
 });

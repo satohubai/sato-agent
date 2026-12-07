@@ -88,7 +88,13 @@ for (const v of V.user_signed) {
     if (v.isMainnet) return;
     let input = v.input;
     if (type === "withdraw3") assert.equal(input.destination, account.address);
-    const body = await signAction({ account, role: "main", network: "testnet", action: input });
+    const extra = type === "approveAgent" ? { expectedAgent: input.agentAddress, now: input.nonce } : {};
+    if (type === "approveAgent" && !/ valid_until \d{13}$/.test(input.agentName)) {
+      // The SDK signs an agent with no expiry; the kit never does.
+      await rejectsWith(signAction({ account, role: "main", network: "testnet", action: input, ...extra }), "hl_agent_expiry_invalid");
+      return;
+    }
+    const body = await signAction({ account, role: "main", network: "testnet", action: input, ...extra });
     assert.deepEqual(body.signature, v.signature);
     assert.deepEqual(body.action, v.posted_action);
     assert.equal(body.nonce, v.input.nonce ?? v.input.time);
@@ -199,12 +205,37 @@ test("an approval below the order's fee is refused before signing (it would leav
   await a("0%");
 });
 
-test("approveAgent: a new address only; withdraw3: back to the signer's own address only", async () => {
-  const ag = (over) => signAction({ account, role: "main", network: "testnet", action: { type: "approveAgent", agentAddress: "0x1111111111111111111111111111111111111111", agentName: "sato", nonce: 1, ...over } });
-  await ag({});
-  await rejectsWith(ag({ agentAddress: account.address }), "hl_action_not_allowed");
-  await rejectsWith(ag({ agentAddress: "0x0000000000000000000000000000000000000000" }), "hl_action_not_allowed");
-  await rejectsWith(ag({ agentName: "x".repeat(65) }), "hl_action_not_allowed");
+test("approveAgent: only the kit's own trading key, always with an expiry in (now, now + 180 days]; nothing signed otherwise", async () => {
+  const NOW = 1733500000000, DAY = 24 * 3600 * 1000;
+  const AGENT = "0x1111111111111111111111111111111111111111";
+  let signed = 0;
+  const spy = { address: account.address, signTypedData: async (x) => (signed++, account.signTypedData(x)) };
+  const ag = (over = {}, opts = {}) => signAction({ account: spy, role: "main", network: "testnet", now: NOW, expectedAgent: AGENT, ...opts,
+    action: { type: "approveAgent", agentAddress: AGENT, agentName: `sato valid_until ${NOW + 7 * DAY}`, nonce: NOW, ...over } });
+  const before = signed;
+  // wrong address (another address, the main key, zero), or no expected key given at all
+  await rejectsWith(ag({ agentAddress: "0x2222222222222222222222222222222222222222" }), "hl_agent_key_mismatch");
+  await rejectsWith(ag({}, { expectedAgent: null }), "hl_agent_key_mismatch");
+  await rejectsWith(ag({}, { expectedAgent: "0x2222222222222222222222222222222222222222" }), "hl_agent_key_mismatch");
+  await rejectsWith(ag({ agentAddress: account.address }, { expectedAgent: account.address }), "hl_action_not_allowed");
+  await rejectsWith(ag({ agentAddress: "0x0000000000000000000000000000000000000000" }, { expectedAgent: "0x0000000000000000000000000000000000000000" }), "hl_action_not_allowed");
+  // no expiry, a malformed one, seconds instead of ms
+  for (const agentName of ["", "sato", undefined, `sato valid_until ${Math.floor((NOW + DAY) / 1000)}`, `sato valid_until ${NOW + DAY} `, `sato valid_until=${NOW + DAY}`, `${"x".repeat(41)} valid_until ${NOW + DAY}`, `bad\n valid_until ${NOW + DAY}`]) {
+    await rejectsWith(ag({ agentName }), "hl_agent_expiry_invalid");
+  }
+  // over 180 days, in the past, exactly now
+  await rejectsWith(ag({ agentName: `sato valid_until ${NOW + 180 * DAY + 1}` }), "hl_agent_expiry_invalid");
+  await rejectsWith(ag({ agentName: `sato valid_until ${NOW - 1}` }), "hl_agent_expiry_invalid");
+  await rejectsWith(ag({ agentName: `sato valid_until ${NOW}` }), "hl_agent_expiry_invalid");
+  assert.equal(signed, before, "nothing was signed");
+  // the edges that pass: 180 days exactly, a checksummed expected key, an empty name before the expiry
+  await ag({ agentName: `sato valid_until ${NOW + 180 * DAY}` });
+  await ag({}, { expectedAgent: AGENT.toUpperCase().replace("0X", "0x") });
+  const body = await ag({ agentName: ` valid_until ${NOW + DAY}` });
+  assert.equal(body.action.agentName, ` valid_until ${NOW + DAY}`);
+});
+
+test("withdraw3: back to the signer's own address only", async () => {
   const wd = (over) => signAction({ account, role: "main", network: "testnet", action: { type: "withdraw3", destination: account.address, amount: "5", time: 1, ...over } });
   await wd({});
   await wd({ destination: account.address.toLowerCase() });
@@ -248,6 +279,17 @@ test("client: timeouts, user-agent, unknown outcome on a failed write, nonces in
   const down = hlClient({ network: "testnet", fetchImpl: async () => { throw new DOMException("timed out", "TimeoutError"); } });
   await assert.rejects(down.send({ account, role: "trading", action: order(), nonce: nextNonce() }), HlUnknownOutcome);
   await assert.rejects(down.meta(), (e) => !(e instanceof HlUnknownOutcome));
+
+  // The status line arrives, then the body stream fails (a timeout or reset mid-body).
+  const cutOff = async () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"status":')); c.error(new DOMException("timed out", "TimeoutError")); } }), { status: 200 });
+  const cut = hlClient({ network: "testnet", fetchImpl: cutOff });
+  const nn = nextNonce();
+  await assert.rejects(cut.send({ account, role: "trading", action: order(), nonce: nn }), (e) => {
+    assert.ok(e instanceof HlUnknownOutcome, e?.constructor?.name);
+    assert.deepEqual(e.details, { network: "testnet", nonce: nn, status: 200 });
+    return true;
+  });
+  await assert.rejects(cut.meta(), (e) => !(e instanceof HlUnknownOutcome) && e.status === 200);
 
   const a = nextNonce(5), b = nextNonce(5), c = nextNonce(4);
   assert.ok(a < b && b < c);

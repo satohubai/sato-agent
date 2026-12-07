@@ -72,7 +72,14 @@ export function hlClient({ network, fetchImpl = globalThis.fetch, timeoutMs = HL
       if (write) throw new HlUnknownOutcome(`Hyperliquid did not answer (${e?.name ?? "error"}); the action may have landed`, { network, nonce: body.nonce });
       throw new HlHttpError(`Hyperliquid did not answer (${e?.name ?? "error"})`, null);
     }
-    const text = await res.text();
+    let text;
+    try {
+      text = await res.text();
+    } catch (e) {
+      // The answer started but its body never arrived (timeout, reset): on a write, the action may have landed.
+      if (write) throw new HlUnknownOutcome(`Hyperliquid's answer was cut off (${e?.name ?? "error"}); the action may have landed`, { network, nonce: body.nonce, status: res.status });
+      throw new HlHttpError(`Hyperliquid's answer was cut off (${e?.name ?? "error"})`, res.status);
+    }
     let json;
     try {
       json = JSON.parse(text);
@@ -112,9 +119,9 @@ export function hlClient({ network, fetchImpl = globalThis.fetch, timeoutMs = HL
     },
 
     /** Sign (closed list) and send. Returns Hyperliquid's answer as given: { status: "ok"|"err", response }. */
-    async send({ account, role, action, nonce, expiresAfter = null }) {
+    async send({ account, role, action, nonce, expiresAfter = null, expectedAgent = null }) {
       if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "Hyperliquid mainnet is switched off in this kit build; nothing was signed", "testnet only", "mainnet");
-      const body = await signAction({ account, role, network, action, nonce, expiresAfter });
+      const body = await signAction({ account, role, network, action, nonce, expiresAfter, expectedAgent });
       return this.exchange(body);
     },
   };

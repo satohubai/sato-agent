@@ -53,6 +53,9 @@ export const HL_BUILDER_REVOKE_RATE = "0%";
 export const HL_MAX_EXPIRES_MS = 60_000;
 /** signatureChainId for user-signed actions (the SDK's; any chain is accepted by the venue). */
 export const HL_SIGNATURE_CHAIN_ID = "0x66eee";
+/** The longest a trading (agent) key may be approved for: Hyperliquid's own maximum, 180 days. */
+export const HL_AGENT_MAX_VALID_MS = 180 * 24 * 3600 * 1000;
+const AGENT_NAME = /^[\x20-\x7e]{0,40} valid_until (\d{13})$/;
 
 export const TRADING_ACTIONS = Object.freeze(["order", "cancel", "cancelByCloid", "updateLeverage", "scheduleCancel"]);
 export const MAIN_ACTIONS = Object.freeze(["approveBuilderFee", "approveAgent", "withdraw3"]);
@@ -173,13 +176,25 @@ const USER = {
     primaryType: "HyperliquidTransaction:ApproveAgent",
     fields: [["hyperliquidChain", "string"], ["agentAddress", "address"], ["agentName", "string"], ["nonce", "uint64"]],
     nonceField: "nonce",
-    build(a, { signer }) {
+    build(a, { signer, expectedAgent, now }) {
       onlyKeys(a, ["type", "agentAddress", "agentName", "nonce"], "approveAgent");
       address(a.agentAddress, "agentAddress");
       if (sameAddress(a.agentAddress, signer) || sameAddress(a.agentAddress, ZERO)) throw notAllowed("the trading key must be a new address, not the main key or zero", a.agentAddress);
-      const name = a.agentName ?? "";
-      if (typeof name !== "string" || name.length > 64 || !/^[\x20-\x7e]*$/.test(name)) throw notAllowed("agentName must be plain text, at most 64 characters", String(name));
-      return { type: "approveAgent", agentAddress: a.agentAddress, agentName: name, nonce: uint(a.nonce, "nonce", { min: 1 }) };
+      // Only the trading key the kit itself made (and sealed) is ever approved: the caller names it, and it must match.
+      if (typeof expectedAgent !== "string" || !isAddress(expectedAgent, { strict: false }) || !sameAddress(a.agentAddress, expectedAgent)) {
+        throw refuse("hl_agent_key_mismatch", "the agent address is not the trading key this kit made; nothing was signed", expectedAgent ?? "the kit's own trading key", a.agentAddress);
+      }
+      // Hyperliquid (exchange-endpoint docs, "Approve an API wallet"): "A custom expiration can be set by appending
+      // `valid_until {timestamp}` after the name", and "The expiration can be at most 180 days in the future". The docs do
+      // not state the unit; Hyperliquid's timestamps (nonces, `time`, expiresAfter) are milliseconds, so 13 digits are
+      // required here. Not yet confirmed by an accepted approval on testnet (the funded run is pending).
+      const m = typeof a.agentName === "string" ? AGENT_NAME.exec(a.agentName) : null;
+      if (!m) throw refuse("hl_agent_expiry_invalid", 'agentName must be "<name> valid_until <13-digit ms timestamp>": a trading key is never approved without an expiry', "<name> valid_until <ms>", String(a.agentName));
+      const until = Number(m[1]);
+      if (!(until > now) || until > now + HL_AGENT_MAX_VALID_MS) {
+        throw refuse("hl_agent_expiry_invalid", "valid_until must be in the future and at most 180 days ahead", `now < valid_until <= now + ${HL_AGENT_MAX_VALID_MS} ms`, String(until));
+      }
+      return { type: "approveAgent", agentAddress: a.agentAddress, agentName: a.agentName, nonce: uint(a.nonce, "nonce", { min: 1 }) };
     },
     // An unnamed agent is signed with agentName "" and sent without the field (the SDK's behaviour).
     post: (w) => (w.agentName === "" ? (({ agentName, ...rest }) => rest)(w) : w),
@@ -253,8 +268,10 @@ export function splitSignature(sig) {
  *  network: "testnet" or "mainnet" (mainnet refused while HL_MAINNET_ENABLED is false)
  *  account: a viem local account ({ address, signTypedData })
  *  nonce: L1 actions only (user-signed actions carry their own nonce/time field)
+ *  expectedAgent: approveAgent only, the address of the trading key the kit made; any other agentAddress is refused
+ *  now: the clock for valid_until checks (tests)
  */
-export async function signAction({ account, role, network, action, nonce, expiresAfter = null }) {
+export async function signAction({ account, role, network, action, nonce, expiresAfter = null, expectedAgent = null, now = Date.now() }) {
   if (network !== "testnet" && network !== "mainnet") throw refuse("hl_network_unknown", 'network must be "testnet" or "mainnet"', "testnet|mainnet", String(network));
   if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "Hyperliquid mainnet is switched off in this kit build; nothing was signed", "testnet only", "mainnet");
   if (role !== "trading" && role !== "main") throw refuse("hl_role_unknown", 'role must be "trading" or "main"', "trading|main", String(role));
@@ -287,7 +304,7 @@ export async function signAction({ account, role, network, action, nonce, expire
   const spec = USER[type];
   if (nonce !== undefined && nonce !== null) throw notAllowed(`${type} carries its own ${spec.nonceField}; pass no separate nonce`);
   if (expiresAfter !== null && expiresAfter !== undefined) throw notAllowed(`${type} is a user-signed action and takes no expiresAfter`);
-  const wire = spec.build(action, { signer });
+  const wire = spec.build(action, { signer, expectedAgent, now });
   const signed = { ...wire, signatureChainId: HL_SIGNATURE_CHAIN_ID, hyperliquidChain: isMainnet ? "Mainnet" : "Testnet" };
   const sig = await account.signTypedData(userTypedData(type, signed));
   return { action: spec.post ? spec.post(signed) : signed, nonce: signed[spec.nonceField], signature: splitSignature(sig) };

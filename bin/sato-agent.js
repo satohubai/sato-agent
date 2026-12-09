@@ -10,7 +10,8 @@ import { isAddress as isEvmAddress } from "viem";
 import { createHash } from "node:crypto";
 import { addressFor, addresses, backupKeys, initWallet, loadWallet, restoreWallet, solanaSecret, walletExists } from "../src/wallet.js";
 import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, defaultStable, evmChain, evmChainKeys, explorerAddress, getChain, isEvm, isKnownChain, labelList, labelOf, majorSymbols, orList, pipeList, stableBySymbol, stablesOf } from "../src/chains.js";
-import { RAISE_DELAY_MS, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX, allowedChains, bridgesEnabled, cancelPending, endPause, evaluate, evmChainFor, isLegacyBridgesOff, isLegacySwapsOff, loadPolicy, pendingRaises, purchasesAsk, setPolicy, swapsEnabled, unpausePlan } from "../src/policy.js";
+import { RAISE_DELAY_MS, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX, allowedChains, bridgesEnabled, cancelPending, endPause, evaluate, evmChainFor, isLegacyBridgesOff, isLegacySwapsOff, loadPolicy, pendingRaises, perpsOn, purchasesAsk, setPolicy, swapsEnabled, unpausePlan } from "../src/policy.js";
+import { PERPS_HELP, perpsEnable, perpsRevoke, perpsRevokeLines, perpsStatus, perpsStatusLines } from "../src/perps/setup.js";
 import { NeedsApproval, Pending, PlainError, Refused } from "../src/errors.js";
 import { VALUE_KINDS, actions, read, record, recordCheckEvent, spentLast24h } from "../src/ledger.js";
 import { PAUSE_ENDED, UNPAUSE_HINT, inspect, integrityRefusals, lastLedgerRepair, pauseCauseText, repair } from "../src/integrity.js";
@@ -101,6 +102,8 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
              [--swaps on|off] [--swap-slippage-bps <1-500>|none] [--max-trades-per-day <n|none>]
              [--bridges on|off]
              [--purchases ask|auto]
+             [--perps on|off --perp-markets <BTC,ETH> --perp-max-order <usd|none> --perp-max-day <usd|none>
+              --perp-max-leverage <n> --perp-max-orders-per-day <n|none>]
                                          the owner's choices; nothing is spent until chains and both limits are set.
                                          --purchases: gift cards, Amazon orders, checkouts and links paid through buy ask
                                          the owner first unless BOTH --purchases and --approval are auto (auto is a raise).
@@ -256,6 +259,7 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
   status                                 choices, spend in the last 24 h, changes, recent spends
   history [--since 24h|7d|30d|all]       every action, one row each, with its explorer link
   proof                                  a shareable card: this agent's wallet, onchain id and every action with its tx link
+${PERPS_HELP}
 
 Add --dry-run to send, pay, swap, bridge, order or checkout to run every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.
 
@@ -335,6 +339,13 @@ try {
       wait: { type: "string" },
       reveal: { type: "boolean" },
       import: { type: "boolean" },
+      perps: { type: "string" },
+      "perp-markets": { type: "string" },
+      "perp-max-order": { type: "string" },
+      "perp-max-day": { type: "string" },
+      "perp-max-leverage": { type: "string" },
+      "perp-max-orders-per-day": { type: "string" },
+      "key-days": { type: "string" },
     },
   }));
 } catch (err) {
@@ -420,6 +431,16 @@ const authorizeOwner = async (intent, card) => {
   });
 };
 
+// Perps (Hyperliquid) show in the choices only once the owner set any perps part: an agent that never chose perps hears nothing of them.
+const PERP_KEYS = ["perps_off", "perp_markets", "max_perp_notional_per_order", "max_perp_notional_per_day", "max_perp_leverage", "max_perp_orders_per_day"];
+const perpsLine = (p) => {
+  const usd = (v) => (v === undefined ? "not set" : v === null ? "no limit" : `$${v}`);
+  const lev = Number.isInteger(p.max_perp_leverage) && p.max_perp_leverage >= 1 ? `${p.max_perp_leverage}x` : "not set";
+  const markets = Array.isArray(p.perp_markets) ? p.perp_markets.join(", ") || "none" : "not set";
+  const orders = p.max_perp_orders_per_day === undefined ? "not set" : p.max_perp_orders_per_day === null ? "no cap" : p.max_perp_orders_per_day;
+  return `perps:           ${perpsOn(p) ? "on" : "off"} (Hyperliquid, \`perps status\`) · markets ${markets} · notional per order ${usd(p.max_perp_notional_per_order)} · opened per 24 hours ${usd(p.max_perp_notional_per_day)} · leverage ${lev === "not set" ? lev : `up to ${lev}`} (isolated) · orders per 24 hours ${orders}`;
+};
+
 function policyText(p) {
   return [
     `chains:          ${p.chains ? p.chains.join(", ") || "none (until a pending change takes effect)" : "base, solana (not chosen yet: a v0.1 policy)"}`,
@@ -430,6 +451,7 @@ function policyText(p) {
     `approval:        ${p.approval === "ask" ? "ask the owner before every spend" : "act within the limits"}`,
     `purchases:       ${purchasesAsk(p) ? `ask the owner first${p.purchase_approval === "auto" ? " (because approval is ask: purchases buy on their own only when both are auto)" : p.purchase_approval ? "" : " (the default)"}` : "buy within the limits"} (gift cards, checkouts, and links paid through buy)`,
     `bridges:         ${bridgesEnabled(p) ? "on (the agent's own funds, between its own chains; shares the spending limits)" : `off${isLegacyBridgesOff(p) ? " (this policy is from before v0.5; bridging was never turned on)" : ""} (\`policy set --bridges on\` turns them on)`}`,
+    ...(PERP_KEYS.some((k) => Object.hasOwn(p, k)) ? [perpsLine(p)] : []),
     `swaps:           ${!swapsEnabled(p) ? `off${isLegacySwapsOff(p) ? " (this policy is from before v0.3 and never had swaps on; \`policy set --swaps on\` turns them on)" : ""}` : `on · ${Number.isInteger(p.max_slippage_bps) ? `slippage up to ${p.max_slippage_bps} bps` : "slippage chosen per trade"} · ${Number.isInteger(p.max_trades_per_day) ? `${p.max_trades_per_day} per 24 hours` : "no trade cap"}`}`,
   ].join("\n");
 }
@@ -724,11 +746,17 @@ async function main(command = cmd, args = positionals.slice(1)) {
               swaps: flags.swaps,
               bridges: flags.bridges,
               purchases: flags.purchases,
+              perps: flags.perps,
+              perpMarkets: flags["perp-markets"],
+              perpMaxOrder: flags["perp-max-order"],
+              perpMaxDay: flags["perp-max-day"],
+              perpMaxLeverage: flags["perp-max-leverage"],
+              perpMaxOrdersPerDay: flags["perp-max-orders-per-day"],
             }),
           { name: "policy" },
         );
         const announce = queued.length ? raiseAnnouncement(queued) : null;
-        const head = first
+        const head = first && !queued.length
           ? "Set."
           : queued.length
             ? [
@@ -1646,6 +1674,31 @@ async function main(command = cmd, args = positionals.slice(1)) {
         }
       }
       return out(rows.map((o) => (o.status_now ? statusLines(o.status_now).join("\n") : `Order ${o.order_id} (${o.chain}): paid ${o.usd} USDC; status unavailable (${o.error})`)).join("\n"), { orders: rows });
+    }
+    case "perps": {
+      // Perps on Hyperliquid (opt-in, self-run kit only): owner setup, a read-only status, and revoke. No trading here.
+      if (rest[0] === "enable") {
+        const r = await perpsEnable({ approve: flags.approve ?? null, keyDays: flags["key-days"] });
+        return out(
+          [
+            `Perps set up on Hyperliquid ${r.network}.`,
+            ...r.done.map((d) => `  ${d}`),
+            `  trading key ${r.trading_key.address}, valid until ${r.trading_key.valid_until}`,
+            r.perps_in_force ? "Perps limits are in force." : `Perps limits are not in force yet${r.waiting_until ? `: perps turn on at ${r.waiting_until}` : ""}. Nothing is opened before then.`,
+            "Fund only what perps may use on Hyperliquid: that amount is the real limit.",
+          ].join("\n"),
+          r,
+        );
+      }
+      if (rest[0] === "status") {
+        const s = await perpsStatus();
+        return out(perpsStatusLines(s).join("\n"), s);
+      }
+      if (rest[0] === "revoke") {
+        const r = await perpsRevoke();
+        return out(perpsRevokeLines(r).join("\n"), r);
+      }
+      throw new UsageError("perps enable --key-days <1-180> [--approve <code>] | perps status | perps revoke");
     }
     case "help":
       return console.log(HELP);

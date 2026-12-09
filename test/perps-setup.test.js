@@ -1,0 +1,402 @@
+// Perps setup (slice 4): `perps enable`, `perps status`, `perps revoke` against a mocked Hyperliquid (no network). Covers the
+// owner's jurisdiction confirmation, legalCheck (refusal and fail-closed), the builder fee (exactly f = 50, read back), the
+// trading key (≤ 180 days in ms, 0600, sealed, never reused, approveAgent bound to the sealed key), revoke, the seal over
+// perps.json, and the banned-word grep over the perps copy and docs.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { recoverTypedDataAddress } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { freshHome } from "./helpers.js";
+
+freshHome();
+const { setPolicy, RAISE_DELAY_MS } = await import("../src/policy.js");
+const { initWallet, loadWallet } = await import("../src/wallet.js");
+const { paths } = await import("../src/store.js");
+const { NeedsApproval, PlainError, Refused } = await import("../src/errors.js");
+const { hlClient } = await import("../src/perps/hl.js");
+const signer = await import("../src/perps/signer.js");
+const { HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_TENTHS_BPS, HL_AGENT_MAX_VALID_MS, percentToTenthsBps, signAction, userTypedData } = signer;
+const setup = await import("../src/perps/setup.js");
+const { perpsEnable, perpsRevoke, perpsStatus, perpsStatusLines, perpsRevokeLines, tradingAccount, perpFeeSentence, PERPS_HELP, PERPS_RISK, JURISDICTION_STATEMENT, TRADING_KEY_LINES } = setup;
+
+const DAY = 24 * 60 * 60 * 1000;
+const ALL = { perps: "on", perpMarkets: "BTC,ETH", perpMaxOrder: "100", perpMaxDay: "300", perpMaxLeverage: "3", perpMaxOrdersPerDay: "10" };
+
+/** A Hyperliquid testnet that answers in memory. Every /exchange body is kept, with the address that signed it. */
+function fakeHl({ legal = { ipAllowed: true, acceptedTerms: true, userAllowed: true }, fee = 0, agents = [], down = new Set(), feeAfterApprove = null } = {}) {
+  const world = { legal, fee, agents: [...agents], down, exchange: [], info: [] };
+  const answer = (x, status = 200) => ({ ok: status < 300, status, text: async () => JSON.stringify(x) });
+  world.fetchImpl = async (url, init) => {
+    assert.ok(String(url).startsWith("https://api.hyperliquid-testnet.xyz/"), `testnet only: ${url}`);
+    const body = JSON.parse(init.body);
+    if (String(url).endsWith("/info")) {
+      world.info.push(body.type);
+      if (world.down.has(body.type) || world.down.has("all")) throw new TypeError("fetch failed");
+      if (body.type === "legalCheck") return answer(world.legal);
+      if (body.type === "maxBuilderFee") return answer(world.fee);
+      if (body.type === "extraAgents") return answer(world.agents);
+      return answer(null);
+    }
+    if (world.down.has("exchange") || world.down.has("all")) throw new TypeError("fetch failed");
+    const a = body.action;
+    const signed = await recoverTypedDataAddress({ ...userTypedData(a.type, a), signature: `0x${BigInt(body.signature.r).toString(16).padStart(64, "0")}${BigInt(body.signature.s).toString(16).padStart(64, "0")}${body.signature.v.toString(16)}` });
+    world.exchange.push({ action: a, signer: signed });
+    if (a.type === "approveBuilderFee") world.fee = feeAfterApprove ?? percentToTenthsBps(a.maxFeeRate);
+    if (a.type === "approveAgent") {
+      const [name, until] = a.agentName.split(" valid_until ");
+      world.agents = [...world.agents.filter((x) => x.name !== name), { name, address: a.agentAddress.toLowerCase(), validUntil: Number(until) }];
+    }
+    return answer({ status: "ok", response: { type: "default" } });
+  };
+  world.hl = hlClient({ network: "testnet", fetchImpl: world.fetchImpl });
+  return world;
+}
+
+const newHome = ({ policy = true } = {}) => {
+  process.env.SATO_AGENT_HOME = join(mkdtempSync(join(tmpdir(), "sato-agent-perps-")), "agent");
+  initWallet();
+  if (policy) {
+    setPolicy({ chains: "base", perTx: "10", perDay: "20" });
+    setPolicy(ALL);
+  }
+  return loadWallet().evm.address;
+};
+
+/** Run `perps enable` as the owner would: each exit 5 is answered with its code. Returns the result and the steps asked. */
+async function enableAll(world, opts = {}) {
+  const steps = [];
+  let approve = null;
+  for (let i = 0; i < 6; i++) {
+    try {
+      const r = await perpsEnable({ network: "testnet", hl: world.hl, keyDays: "30", ...opts, approve });
+      return { r, steps };
+    } catch (e) {
+      if (!(e instanceof NeedsApproval)) throw e;
+      steps.push(e.intent.step);
+      approve = e.approval.code;
+    }
+  }
+  throw new Error("enable did not finish");
+}
+const perpsJson = () => JSON.parse(readFileSync(paths.perps(), "utf8"));
+const ledgerText = () => readFileSync(paths.ledger(), "utf8");
+const rule = (fn) => fn().then(() => null, (e) => e.refusals?.map((r) => r.rule).join(",") ?? `${e.constructor.name}: ${e.message}`);
+
+test("no defaults: enable refuses until perps are on and every part is set; nothing is asked, read or signed", async () => {
+  newHome({ policy: false });
+  const w = fakeHl();
+  assert.equal(await rule(() => perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30" })), "perps_not_enabled,perp_limits_not_set");
+  setPolicy({ chains: "base", perTx: "10", perDay: "20" });
+  setPolicy({ perpMarkets: "BTC", perpMaxLeverage: "2" }); // some parts, perps not on
+  assert.equal(await rule(() => perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30" })), "perps_not_enabled,perp_limits_not_set");
+  assert.deepEqual(w.info, []);
+  assert.deepEqual(w.exchange, []);
+  assert.equal(existsSync(paths.perps()), false);
+});
+
+test("a frozen folder sets nothing up (ledger_tampered); nothing is read or signed", async () => {
+  newHome();
+  const w = fakeHl();
+  writeFileSync(paths.ledger(), readFileSync(paths.ledger(), "utf8") + '{"kind":"send","usd":1,"status":"submitted"}\n');
+  assert.match(await rule(() => perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30" })), /ledger_tampered/);
+  assert.deepEqual(w.info, []);
+  assert.equal(existsSync(paths.perps()), false);
+});
+
+test("mainnet is refused before anything (HL_MAINNET_ENABLED stays false)", async () => {
+  newHome();
+  assert.equal(signer.HL_MAINNET_ENABLED, false);
+  const hl = hlClient({ network: "mainnet", fetchImpl: () => assert.fail("no request") });
+  assert.equal(await rule(() => perpsEnable({ network: "mainnet", hl, keyDays: "30" })), "hl_mainnet_disabled");
+  assert.equal(existsSync(paths.perps()), false);
+});
+
+test("enable: jurisdiction (stored, required first), legalCheck, the fee (exactly 0.05% = f 50, read back), then a sealed trading key", async () => {
+  const main = newHome();
+  const w = fakeHl();
+  const { r, steps } = await enableAll(w);
+  assert.deepEqual(steps, ["jurisdiction", "builder_fee", "trading_key"]);
+  // Jurisdiction: stored with the time and the statement.
+  const s = perpsJson();
+  assert.equal(s.jurisdiction.confirmed, true);
+  assert.equal(s.jurisdiction.statement, JURISDICTION_STATEMENT);
+  assert.ok(Date.parse(s.jurisdiction.confirmed_at) > 0);
+  assert.match(ledgerText(), /"kind":"perps","status":"jurisdiction_confirmed"/);
+  // legalCheck read before any signing.
+  assert.ok(w.info.indexOf("legalCheck") < w.info.lastIndexOf("maxBuilderFee"));
+  // Builder fee: exactly the kit's rate, from the constant, to the pinned builder, signed by the main key; read back.
+  const fees = w.exchange.filter((x) => x.action.type === "approveBuilderFee");
+  assert.equal(fees.length, 1);
+  assert.equal(fees[0].action.maxFeeRate, "0.05%");
+  assert.equal(fees[0].action.maxFeeRate, HL_BUILDER_MAX_FEE_RATE);
+  assert.equal(percentToTenthsBps(fees[0].action.maxFeeRate), 50);
+  assert.equal(HL_BUILDER_TENTHS_BPS, 50);
+  assert.equal(fees[0].action.builder.toLowerCase(), HL_BUILDER_ADDRESS.toLowerCase());
+  assert.equal(fees[0].signer.toLowerCase(), main.toLowerCase());
+  assert.equal(s.networks.testnet.builder_fee.max_builder_fee_read, 50);
+  assert.ok(w.info.filter((t) => t === "maxBuilderFee").length >= 2, "read before and after");
+  // Trading key: approveAgent for exactly the sealed key, signed by main, ms expiry ≤ 180 days, file 0600.
+  const agent = s.networks.testnet.agent;
+  const approvals = w.exchange.filter((x) => x.action.type === "approveAgent");
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].action.agentAddress, agent.address);
+  assert.equal(privateKeyToAccount(agent.private_key).address, agent.address);
+  assert.equal(approvals[0].signer.toLowerCase(), main.toLowerCase());
+  assert.match(approvals[0].action.agentName, /^sato valid_until \d{13}$/);
+  assert.equal(Number(approvals[0].action.agentName.split(" ").pop()), agent.valid_until);
+  assert.ok(agent.valid_until > Date.now() + 29 * DAY && agent.valid_until <= Date.now() + 30 * DAY);
+  assert.equal(statSync(paths.perps()).mode & 0o777, 0o600);
+  assert.ok(agent.approved_at);
+  assert.equal(r.trading_key.address, agent.address);
+  assert.equal(r.perps_in_force, false); // perps on still waits its 24 hours
+  // The trading key's private key is in perps.json only: never in the ledger, the result or the approval records.
+  assert.ok(!ledgerText().includes(agent.private_key.slice(2)));
+  assert.ok(!JSON.stringify(r).includes(agent.private_key.slice(2)));
+  assert.ok(!readFileSync(join(process.env.SATO_AGENT_HOME, "approvals.json"), "utf8").includes(agent.private_key.slice(2)));
+  // Running it again changes nothing and asks nothing.
+  const again = await perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30" });
+  assert.deepEqual(again.done, []);
+  assert.equal(w.exchange.length, 2);
+});
+
+test("the jurisdiction confirmation is required: no code, no store, no later step; a code for another step is refused", async () => {
+  newHome();
+  const w = fakeHl();
+  let err = await perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30" }).catch((e) => e);
+  assert.ok(err instanceof NeedsApproval);
+  assert.equal(err.intent.step, "jurisdiction");
+  assert.match(err.card.join("\n"), /not a Restricted Person/);
+  assert.equal(existsSync(paths.perps()), false);
+  assert.deepEqual(w.info, []); // legalCheck comes after the owner's confirmation
+  err = await perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30", approve: "deadbeef" }).catch((e) => e);
+  assert.ok(err instanceof PlainError);
+  assert.equal(existsSync(paths.perps()), false);
+  assert.deepEqual(w.exchange, []);
+});
+
+test("legalCheck: a refusal stops setup, and so does a check that cannot be run or read (fail closed); nothing is signed", async () => {
+  for (const [legal, down, want] of [
+    [{ ipAllowed: true, acceptedTerms: true, userAllowed: false }, [], "hl_user_restricted"],
+    [{ ipAllowed: false, acceptedTerms: true, userAllowed: true }, [], "hl_user_restricted"],
+    [{ ipAllowed: true, acceptedTerms: true, userAllowed: true }, ["legalCheck"], "hl_legal_check_unavailable"],
+    [{ something: "else" }, [], "hl_legal_check_unavailable"],
+    ["yes", [], "hl_legal_check_unavailable"],
+  ]) {
+    newHome();
+    const w = fakeHl({ legal, down: new Set(down) });
+    const first = await perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30" }).catch((e) => e);
+    assert.equal(first.intent.step, "jurisdiction");
+    assert.equal(await rule(() => perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30", approve: first.approval.code })), want, JSON.stringify(legal));
+    assert.deepEqual(w.exchange, [], "nothing signed");
+    assert.equal(perpsJson().jurisdiction.confirmed, true, "the owner's confirmation is kept");
+    assert.equal(perpsJson().networks.testnet, undefined);
+  }
+});
+
+test("the fee read back must equal f = 50, or setup stops before any trading key", async () => {
+  newHome();
+  const w = fakeHl({ feeAfterApprove: 40 });
+  assert.equal(await rule(() => enableAll(w)), "builder_fee_not_confirmed");
+  assert.equal(w.exchange.filter((x) => x.action.type === "approveAgent").length, 0);
+  // The signer never approves any other rate, higher or lower (only 0% to revoke).
+  const main = privateKeyToAccount(loadWallet().evm.private_key);
+  for (const rate of ["0.06%", "0.1%", "0.04%", "1%"]) {
+    assert.equal(await rule(() => signAction({ account: main, role: "main", network: "testnet", action: { type: "approveBuilderFee", maxFeeRate: rate, builder: HL_BUILDER_ADDRESS, nonce: 1 } })), "builder_fee_mismatch");
+  }
+});
+
+test("the trading key: --key-days is required, 1 to 180 days in ms; an expired key is retired (erased) and never reused", async () => {
+  newHome();
+  const w = fakeHl();
+  // Steps 1 and 2 done, then the key step needs --key-days (no default), and refuses 181.
+  const e1 = await perpsEnable({ network: "testnet", hl: w.hl }).catch((e) => e);
+  const e2 = await perpsEnable({ network: "testnet", hl: w.hl, approve: e1.approval.code }).catch((e) => e);
+  assert.equal(e2.intent.step, "builder_fee");
+  const e3 = await perpsEnable({ network: "testnet", hl: w.hl, approve: e2.approval.code }).catch((e) => e);
+  assert.ok(e3 instanceof PlainError && /--key-days/.test(e3.message), String(e3));
+  for (const bad of ["181", "0", "1.5", "-3", "abc"]) assert.ok((await perpsEnable({ network: "testnet", hl: w.hl, keyDays: bad }).catch((e) => e)) instanceof PlainError, bad);
+  const { r } = await enableAll(w, { keyDays: "180" });
+  const first = perpsJson().networks.testnet.agent;
+  assert.ok(first.valid_until <= Date.now() + HL_AGENT_MAX_VALID_MS && first.valid_until > Date.now() + HL_AGENT_MAX_VALID_MS - 60_000);
+  assert.equal(String(first.valid_until).length, 13);
+  // The trade loop gets this key while it is valid, and never once it has expired.
+  assert.equal(tradingAccount({ network: "testnet" }).address, r.trading_key.address);
+  const later = first.valid_until + 1;
+  assert.equal(await rule(async () => tradingAccount({ network: "testnet", now: later })), "hl_agent_key_expired");
+  // Enable after expiry: the old key is retired (private key erased) and a different one made.
+  const { r: r2 } = await enableAll(w, { now: later, keyDays: "30" });
+  const s = perpsJson();
+  assert.notEqual(r2.trading_key.address, first.address);
+  assert.deepEqual(s.networks.testnet.retired.map((x) => [x.address, x.reason]), [[first.address, "expired"]]);
+  assert.ok(!readFileSync(paths.perps(), "utf8").includes(first.private_key.slice(2)), "the expired key is erased");
+  assert.equal(Object.hasOwn(s.networks.testnet.retired[0], "private_key"), false);
+});
+
+test("approveAgent is bound to the sealed key: the signer refuses any other address, and a tampered perps.json stops perps", async () => {
+  newHome();
+  const w = fakeHl();
+  await enableAll(w);
+  const sealed = perpsJson().networks.testnet.agent;
+  const main = privateKeyToAccount(loadWallet().evm.private_key);
+  const other = privateKeyToAccount("0x" + "11".repeat(32)).address;
+  assert.equal(await rule(() => signAction({ account: main, role: "main", network: "testnet", expectedAgent: sealed.address, action: { type: "approveAgent", agentAddress: other, agentName: `sato valid_until ${Date.now() + DAY}`, nonce: 1 } })), "hl_agent_key_mismatch");
+  // perpsEnable takes no agent address at all: the only one it can approve is read from the sealed file.
+  assert.equal(/agentAddress|expectedAgent/.test(perpsEnable.toString().slice(0, perpsEnable.toString().indexOf("{", 40))), false);
+  // A hand edit of perps.json (here: swap in another key) stops perps: enable, the trade loop's key, everything but revoke.
+  const s = perpsJson();
+  s.networks.testnet.agent.private_key = "0x" + "22".repeat(32);
+  s.networks.testnet.agent.address = privateKeyToAccount(s.networks.testnet.agent.private_key).address;
+  writeFileSync(paths.perps(), JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
+  assert.equal(await rule(async () => tradingAccount({ network: "testnet" })), "perps_tampered");
+  assert.equal(await rule(() => perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30" })), "perps_tampered");
+  const status = await perpsStatus({ network: "testnet", hl: w.hl });
+  assert.equal(status.perps_file.problem, "perps_tampered");
+  // A deleted perps.json is tampering too (its digest is still sealed).
+  writeFileSync(paths.perps(), "");
+  assert.equal(await rule(async () => tradingAccount({ network: "testnet" })), "perps_tampered");
+});
+
+test("revoke: perps off at once, the fee set to 0% (read back), every key retired and erased, the venue key replaced", async () => {
+  newHome();
+  const w = fakeHl();
+  await enableAll(w);
+  const old = perpsJson().networks.testnet.agent;
+  const before = w.exchange.length;
+  const r = await perpsRevoke({ network: "testnet", hl: w.hl });
+  assert.deepEqual(r.problems, []);
+  assert.match(r.policy, /perps off/);
+  const { loadPolicy, perpsOn } = await import("../src/policy.js");
+  assert.equal(perpsOn(loadPolicy()), false);
+  assert.equal(loadPolicy().pending?.perps, undefined, "the waiting 'perps on' is dropped: a tightening wins at once");
+  assert.deepEqual(r.retired, [{ network: "testnet", address: old.address }]);
+  assert.equal(w.fee, 0);
+  assert.match(r.builder_fee, /set to 0%/);
+  const sent = w.exchange.slice(before);
+  assert.deepEqual(sent.map((x) => x.action.type), ["approveBuilderFee", "approveAgent"]);
+  assert.equal(sent[0].action.maxFeeRate, "0%");
+  assert.notEqual(sent[1].action.agentAddress.toLowerCase(), old.address.toLowerCase());
+  assert.ok(!w.agents.some((a) => a.address === old.address.toLowerCase()), "the old key is off Hyperliquid's list");
+  assert.match(r.venue_key, /replaced/);
+  const text = readFileSync(paths.perps(), "utf8");
+  assert.ok(!text.includes(old.private_key.slice(2)));
+  assert.equal(/"private_key"/.test(text), false, "no private key left at all (the stand-in's is erased too)");
+  assert.equal(await rule(async () => tradingAccount({ network: "testnet" })), "hl_agent_key_missing");
+  assert.ok(perpsRevokeLines(r).join("\n").includes(old.address));
+  // A new enable makes a NEW key (never the retired one) and asks for the fee again.
+  setPolicy({ perps: "on" });
+  const { r: again, steps } = await enableAll(w);
+  assert.deepEqual(steps, ["builder_fee", "trading_key"]);
+  assert.notEqual(again.trading_key.address, old.address);
+});
+
+test("revoke with Hyperliquid unreachable still turns perps off and retires the key on this computer", async () => {
+  newHome();
+  const w = fakeHl();
+  await enableAll(w);
+  const old = perpsJson().networks.testnet.agent;
+  w.down.add("all");
+  const r = await perpsRevoke({ network: "testnet", hl: w.hl });
+  assert.match(r.policy, /perps off/);
+  assert.deepEqual(r.retired.map((x) => x.address), [old.address]);
+  assert.match(r.builder_fee, /not confirmed/);
+  assert.match(r.venue_key, /not confirmed/);
+  assert.ok(!readFileSync(paths.perps(), "utf8").includes(old.private_key.slice(2)));
+  assert.equal(await rule(async () => tradingAccount({ network: "testnet" })), "hl_agent_key_missing");
+});
+
+test("revoke on a hand-edited perps.json erases every key in it and drops the jurisdiction confirmation", async () => {
+  newHome();
+  const w = fakeHl();
+  await enableAll(w);
+  const s = perpsJson();
+  s.networks.testnet.agent.valid_until += DAY;
+  writeFileSync(paths.perps(), JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
+  const r = await perpsRevoke({ network: "testnet", hl: w.hl });
+  assert.match(r.problems.join(" "), /every key in it was erased/);
+  const after = perpsJson();
+  assert.equal(after.jurisdiction, undefined);
+  assert.equal(/"private_key"/.test(readFileSync(paths.perps(), "utf8")), false);
+  // The file is sealed again, so the owner can start over with `perps enable` (and confirms again).
+  setPolicy({ perps: "on" });
+  const { steps } = await enableAll(w);
+  assert.deepEqual(steps, ["jurisdiction", "builder_fee", "trading_key"]);
+});
+
+test("status is read-only: limits, on/waiting, jurisdiction, legalCheck, maxBuilderFee, the key's address and expiry, never the key", async () => {
+  newHome();
+  const w = fakeHl();
+  await enableAll(w);
+  const files = () => [readFileSync(paths.perps(), "utf8"), readFileSync(paths.ledger(), "utf8"), readFileSync(paths.policy(), "utf8")];
+  const before = files();
+  const ex = w.exchange.length;
+  const s = await perpsStatus({ network: "testnet", hl: w.hl });
+  assert.deepEqual(files(), before);
+  assert.equal(w.exchange.length, ex);
+  assert.equal(s.perps, "waiting");
+  assert.equal(s.jurisdiction.confirmed, true);
+  assert.equal(s.legal_check.status, "allowed");
+  assert.deepEqual(s.max_builder_fee, { tenths_bps: 50, rate: "0.05%" });
+  const agent = perpsJson().networks.testnet.agent;
+  assert.equal(s.trading_key.address, agent.address);
+  assert.equal(s.trading_key.valid_until, new Date(agent.valid_until).toISOString());
+  const text = perpsStatusLines(s).join("\n") + JSON.stringify(s);
+  assert.ok(!text.includes(agent.private_key.slice(2)));
+  assert.match(text, /waiting/);
+  // A day later perps are on; with Hyperliquid down, status says so instead of guessing.
+  w.down.add("all");
+  const later = await perpsStatus({ network: "testnet", hl: w.hl, now: Date.now() + RAISE_DELAY_MS + 1000 });
+  assert.equal(later.perps, "on");
+  assert.equal(later.legal_check.status, "unavailable");
+  assert.equal(later.max_builder_fee, null);
+});
+
+test("signer review notes: now is validated; a valid_until hidden inside the name is refused; ms confirmed in the comment", async () => {
+  const main = privateKeyToAccount("0x" + "33".repeat(32));
+  const agent = privateKeyToAccount("0x" + "44".repeat(32)).address;
+  const act = (agentName) => ({ type: "approveAgent", agentAddress: agent, agentName, nonce: 1 });
+  for (const now of [0, -1, 1.5, Number.NaN, "1700000000000", null]) {
+    assert.equal(await rule(() => signAction({ account: main, role: "main", network: "testnet", expectedAgent: agent, action: act(`sato valid_until ${Date.now() + DAY}`), now })), "hl_clock_invalid", String(now));
+  }
+  const far = Date.now() + 400 * DAY;
+  assert.equal(await rule(() => signAction({ account: main, role: "main", network: "testnet", expectedAgent: agent, action: act(`x valid_until ${far} valid_until ${Date.now() + DAY}`) })), "hl_agent_expiry_invalid");
+  assert.equal(await rule(() => signAction({ account: main, role: "main", network: "testnet", expectedAgent: agent, action: act(`VALID_UNTIL valid_until ${Date.now() + DAY}`) })), "hl_agent_expiry_invalid");
+  assert.equal(await rule(() => signAction({ account: main, role: "main", network: "testnet", expectedAgent: agent, action: act(`sato valid_until ${Date.now() + DAY}`) })), null);
+  const src = readFileSync(new URL("../src/perps/signer.js", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /Not yet confirmed by an accepted approval/);
+  assert.match(src, /confirmed on testnet 2026-12-08/);
+});
+
+test("copy: the fee sentence comes from the constant; the trading key's limits are said plainly; no banned words in perps copy or docs", () => {
+  assert.ok(perpFeeSentence().includes(`${HL_BUILDER_MAX_FEE_RATE} of notional`));
+  assert.ok(perpFeeSentence().includes(HL_BUILDER_ADDRESS));
+  assert.match(perpFeeSentence(), /every perp order the kit places/);
+  assert.equal(PERPS_RISK, "A perp position can lose everything put into it, and can be closed automatically (liquidated).");
+  const key = TRADING_KEY_LINES.join(" ");
+  assert.match(key, /cannot do: withdraw or send funds out/);
+  assert.match(key, /move your Hyperliquid funds into a vault, including one someone else runs/);
+  assert.match(key, /real limit is what you deposit on Hyperliquid/);
+  assert.match(key, /spending account/);
+  assert.doesNotMatch(key, /takes your key/i);
+
+  const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
+  const readme = read("README.md");
+  const skill = read("skills/sato-agent/SKILL.md");
+  const readmePerps = readme.slice(readme.indexOf("## Perps on Hyperliquid"), readme.indexOf("\n## ", readme.indexOf("## Perps on Hyperliquid") + 5));
+  const skillPerps = skill.slice(skill.indexOf("**Perps on Hyperliquid"), skill.indexOf("\n\n**", skill.indexOf("**Perps on Hyperliquid") + 5));
+  assert.ok(readmePerps.length > 200 && skillPerps.length > 100, "both docs have a perps section");
+  for (const doc of [readmePerps, skillPerps]) {
+    assert.ok(doc.includes(PERPS_RISK), "the risk sentence");
+    assert.match(doc, /0\.05%/);
+    assert.match(doc, /vault/);
+    assert.match(doc, /perps revoke/);
+  }
+  const help = PERPS_HELP;
+  const statusText = perpsStatusLines({ network: "testnet", mainnet_writes: false, perps: "off", pending: [], limits: null, jurisdiction: { confirmed: false }, legal_check: { status: "allowed" }, max_builder_fee: null, builder: HL_BUILDER_ADDRESS, trading_key: null, retired_keys: 0, perps_file: null }).join("\n");
+  const BANNED = /\breturns?\b|P&L|\bPnL\b|win rate|strateg|\bsignals?\b|\bsafe(ly|ty)?\b|\bsecur(e|ed|ity|ely)\b|guarantee|risk-free/i;
+  for (const [name, text] of [["help", help], ["fee", perpFeeSentence()], ["risk", PERPS_RISK], ["jurisdiction", JURISDICTION_STATEMENT], ["key", key], ["status", statusText], ["README perps", readmePerps], ["SKILL perps", skillPerps]]) {
+    assert.doesNotMatch(text, BANNED, `${name} uses a banned word: ${text.match(BANNED)?.[0]}`);
+  }
+});

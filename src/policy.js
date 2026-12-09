@@ -122,7 +122,27 @@ function parsePolicyText(text) {
 /** The first line of `raises` on a policy set in a folder with a history and no limits. */
 export const FROM_NOTHING_RAISE = "no limits were in force; this folder has a history (a repair, a restore or the upgrade), so they wait like a raise";
 
-const NOTHING_ALLOWED = Object.freeze({ max_usd_per_tx: 0, max_usd_per_day: 0, allow_recipients: [], chains: [], check_gate: "caution", on_check_unavailable: "refuse", approval: "ask", purchase_approval: "ask", swaps_off: true, bridges_off: true, max_slippage_bps: 1, max_trades_per_day: 0 });
+const NOTHING_ALLOWED = Object.freeze({
+  max_usd_per_tx: 0,
+  max_usd_per_day: 0,
+  allow_recipients: [],
+  chains: [],
+  check_gate: "caution",
+  on_check_unavailable: "refuse",
+  approval: "ask",
+  purchase_approval: "ask",
+  swaps_off: true,
+  bridges_off: true,
+  max_slippage_bps: 1,
+  max_trades_per_day: 0,
+  // Perps (Hyperliquid): off, no market, and every cap at 0, a value no owner can type (each counts as "not set").
+  perps_off: true,
+  perp_markets: Object.freeze([]),
+  max_perp_notional_per_order: 0,
+  max_perp_notional_per_day: 0,
+  max_perp_leverage: 0,
+  max_perp_orders_per_day: 0,
+});
 
 /** Apply the queued raises that are due at `now`. An entry whose time cannot be read never takes effect. */
 export function fold(p, now = Date.now()) {
@@ -173,7 +193,12 @@ export function policyShapeProblems(p) {
   if (!oneOf(n.approval, APPROVAL_MODES)) bad.push("approval");
   if (!oneOf(n.on_check_unavailable, UNAVAILABLE_MODES)) bad.push("on_check_unavailable");
   if (!oneOf(n.purchase_approval, PURCHASE_MODES)) bad.push("purchase_approval");
-  for (const k of ["swaps_off", "bridges_off"]) if (!(n[k] === undefined || typeof n[k] === "boolean")) bad.push(k);
+  for (const k of ["swaps_off", "bridges_off", "perps_off"]) if (!(n[k] === undefined || typeof n[k] === "boolean")) bad.push(k);
+  // Perps: a missing part is "not set" (never "no limit"); null ("none") is allowed for the USD caps and the order count only.
+  if (!(n.perp_markets === undefined || (stringList(n.perp_markets) && n.perp_markets.every((m) => PERP_MARKET.test(m))))) bad.push("perp_markets");
+  for (const k of ["max_perp_notional_per_order", "max_perp_notional_per_day"]) if (!(n[k] === undefined || isLimit(n[k]))) bad.push(k);
+  if (!(n.max_perp_leverage === undefined || (Number.isInteger(n.max_perp_leverage) && n.max_perp_leverage >= 0 && n.max_perp_leverage <= PERP_MAX_LEVERAGE_INPUT))) bad.push("max_perp_leverage");
+  if (!isCount(n.max_perp_orders_per_day)) bad.push("max_perp_orders_per_day");
   if (!(n.pending === undefined || (n.pending && typeof n.pending === "object" && !Array.isArray(n.pending)))) bad.push("pending");
   return bad;
 }
@@ -208,7 +233,89 @@ export function raisesBetween(prev, next) {
     if (Number.isInteger(prev.max_slippage_bps) && !(Number.isInteger(next.max_slippage_bps) && next.max_slippage_bps <= prev.max_slippage_bps)) r.push("max_slippage_bps");
     if (Number.isInteger(prev.max_trades_per_day) && !(Number.isInteger(next.max_trades_per_day) && next.max_trades_per_day <= prev.max_trades_per_day)) r.push("max_trades_per_day");
   }
+  // Perps (Hyperliquid): turning them on, a new market, and any higher cap let the agent do more, whether perps are on yet or not
+  // (limits chosen while perps are off still wait, so the owner meets every one of them as pending). A part never set reads as
+  // "nothing allowed", so setting it the first time is a raise too.
+  if (perpsOn(next) && !perpsOn(prev)) r.push("perps turned on");
+  const prevMarkets = Array.isArray(prev.perp_markets) ? prev.perp_markets : [];
+  if (Array.isArray(next.perp_markets) && next.perp_markets.some((m) => !prevMarkets.includes(m))) r.push("perp_markets widened");
+  for (const k of ["max_perp_notional_per_order", "max_perp_notional_per_day", "max_perp_leverage", "max_perp_orders_per_day"]) if (perpRank(next[k]) > perpRank(prev[k])) r.push(k);
   return r;
+}
+
+/** A perps cap as "how much it allows": never set (or 0) allows nothing, null ("none") allows anything. */
+const perpRank = (v) => (v === null ? Infinity : typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+// ---------- perps (Hyperliquid) ----------
+/** A Hyperliquid perp market name on the main perp DEX, as Hyperliquid writes it (BTC, ETH, kPEPE): letters and digits only. */
+export const PERP_MARKET = /^[A-Za-z0-9]{1,20}$/;
+/** The highest leverage `--perp-max-leverage` takes: the signer's own bound (src/perps/signer.js updateLeverage). Not a kit ceiling. */
+export const PERP_MAX_LEVERAGE_INPUT = 100;
+/** Each perps part, its policy field and the flag that sets it. All are required before perps can be turned on. */
+export const PERP_PARTS = Object.freeze([
+  { field: "perp_markets", flag: "--perp-markets" },
+  { field: "max_perp_notional_per_order", flag: "--perp-max-order" },
+  { field: "max_perp_notional_per_day", flag: "--perp-max-day" },
+  { field: "max_perp_leverage", flag: "--perp-max-leverage" },
+  { field: "max_perp_orders_per_day", flag: "--perp-max-orders-per-day" },
+]);
+
+/** Perps are switched on in this policy (`perps_off: false`). Absent, or anything else, is off: perps are off unless set. */
+export const perpsOn = (p) => Boolean(p) && p.perps_off === false;
+
+/** The flags of the perps parts this policy has not set. A cap of 0 (the "nothing allowed" value) counts as not set. */
+export function perpPartsMissing(p) {
+  const set = {
+    perp_markets: (v) => Array.isArray(v),
+    max_perp_notional_per_order: (v) => v === null || (typeof v === "number" && Number.isFinite(v) && v > 0),
+    max_perp_notional_per_day: (v) => v === null || (typeof v === "number" && Number.isFinite(v) && v > 0),
+    max_perp_leverage: (v) => Number.isInteger(v) && v >= 1,
+    max_perp_orders_per_day: (v) => v === null || (Number.isInteger(v) && v >= 1),
+  };
+  return PERP_PARTS.filter(({ field }) => !set[field](p?.[field])).map(({ flag }) => flag);
+}
+
+/** Perps are on AND every perps part is set, in this policy (pass the policy in force for "now"). */
+export const perpsEnabled = (p) => perpsOn(p) && perpPartsMissing(p).length === 0;
+
+const PERPS_SET_LINE = "`sato-agent policy set --perps on --perp-markets <BTC,ETH,...> --perp-max-order <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day <n|none>`";
+
+/**
+ * Why perps cannot be used under this policy, as refusals (empty = they can): `perps_not_enabled` (off, or still waiting) and
+ * `perp_limits_not_set` (a part missing). `requested: true` reads every queued raise as if it were in force: what the owner has ASKED
+ * for, used by `perps enable` (setup may run while the 24-hour wait runs; opening a position never does).
+ */
+export function perpsRefusals(p, { now = Date.now(), requested = false } = {}) {
+  const pol = p ? fold(p, requested ? Infinity : now) : p;
+  const out = [];
+  if (!perpsOn(pol)) {
+    const waiting = !requested && p?.pending?.perps ? ` Turning them on was asked for and takes effect at ${p.pending.perps.effective_at}.` : "";
+    out.push({ rule: "perps_not_enabled", limit: null, observed: null, message: `perps are off for this agent.${waiting || ` The owner turns them on with ${PERPS_SET_LINE} (a raise: it takes effect 24 hours later).`}` });
+  }
+  const missing = perpPartsMissing(pol);
+  if (missing.length) out.push({ rule: "perp_limits_not_set", limit: PERP_PARTS.map((x) => x.flag), observed: missing, message: `every perps limit must be set by the owner first (no defaults); missing: ${missing.join(", ")}` });
+  return out;
+}
+
+function parsePerpsMarkets(raw) {
+  if (raw === undefined) return undefined;
+  const list = [...new Set(String(raw).split(",").map((s) => s.trim()).filter(Boolean))];
+  if (!list.length || list.some((m) => !PERP_MARKET.test(m))) throw new Error("--perp-markets must be one or more Hyperliquid perp market names as Hyperliquid writes them, comma-separated (like BTC,ETH)");
+  return list.sort();
+}
+
+function parsePerpLeverage(raw) {
+  if (raw === undefined) return undefined;
+  if (typeof raw === "string" && raw.toLowerCase() === "none") throw new Error("--perp-max-leverage can never be \"none\": choose a whole number (1 = no leverage)");
+  if (typeof raw !== "string" || !/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > PERP_MAX_LEVERAGE_INPUT) throw new Error(`--perp-max-leverage must be a whole number from 1 to ${PERP_MAX_LEVERAGE_INPUT} (each market also has its own maximum)`);
+  return Number(raw);
+}
+
+function parsePerpOrders(raw) {
+  if (raw === undefined) return undefined;
+  if (typeof raw === "string" && raw.toLowerCase() === "none") return null;
+  if (typeof raw !== "string" || !/^\d+$/.test(raw) || Number(raw) < 1) throw new Error("--perp-max-orders-per-day must be a whole number of perp orders per 24 hours (1 or more), or \"none\"");
+  return Number(raw);
 }
 
 /**
@@ -258,6 +365,13 @@ function parseTrades(raw) {
 const limitText = (v) => (v === null || v === undefined ? "no limit" : `$${v}`);
 const gateText = (p) => (p.check_gate === "no" || p.check_gate === "caution" ? `stop on "${p.check_gate === "caution" ? "caution or no" : "no"}"${p.on_check_unavailable ? ` (if a check can't run: ${p.on_check_unavailable})` : ""}` : "inform only");
 const listText = (l) => (Array.isArray(l) ? (l.length ? l.join(", ") : "none") : "any");
+// Perps parts: an unset part is "not set", never "any" or "no limit".
+const marketsText = (l) => (Array.isArray(l) ? (l.length ? l.join(", ") : "none") : "not set");
+const perpUsdText = (v) => (v === undefined ? "not set" : v === null ? "no limit" : `$${v}`);
+const leverageText = (v) => (Number.isInteger(v) && v >= 1 ? `${v}x` : "not set");
+const countText = (v) => (v === undefined ? "not set" : v === null ? "no cap" : String(v));
+/** While a raise of this field waits, the old value stays in force (a field never set stays unset: its key is dropped). */
+const keepOld = (field) => (_n, c) => ({ [field]: c?.[field] });
 
 /**
  * The parts of the policy a raise can loosen, with the fields each covers. A change that loosens a part is queued for
@@ -291,6 +405,20 @@ export const PARTS = [
   { key: "slippage", fields: ["max_slippage_bps"], opts: ["swapSlippageBps"], raise: ["max_slippage_bps"], text: (c, n) => `swap slippage cap: ${c.max_slippage_bps ?? "none"} bps → ${Number.isInteger(n.max_slippage_bps) ? `${n.max_slippage_bps} bps` : "no cap"}` },
   { key: "trades", fields: ["max_trades_per_day"], opts: ["maxTradesPerDay"], raise: ["max_trades_per_day"], text: (c, n) => `swaps per 24 hours: ${c.max_trades_per_day ?? "no cap"} → ${Number.isInteger(n.max_trades_per_day) ? n.max_trades_per_day : "no cap"}` },
   { key: "bridges", fields: ["bridges_off"], opts: ["bridges"], raise: ["bridges turned on"], meet: (_n, c) => ({ bridges_off: !bridgesEnabled(c) }), text: () => "bridges: off → on" },
+  // Perps (Hyperliquid). While a raise waits, a part keeps its old value, and a part never set stays unset (never "no limit").
+  { key: "perps", fields: ["perps_off"], opts: ["perps"], raise: ["perps turned on"], meet: (_n, c) => ({ perps_off: !perpsOn(c) }), text: () => "perps: off → on" },
+  {
+    key: "perp_markets",
+    fields: ["perp_markets"],
+    opts: ["perpMarkets"],
+    raise: ["perp_markets widened"],
+    meet: (n, c) => ({ perp_markets: Array.isArray(c.perp_markets) ? c.perp_markets.filter((m) => (n.perp_markets ?? []).includes(m)) : c.perp_markets }),
+    text: (c, n) => `perp markets: ${marketsText(c.perp_markets)} → ${marketsText(n.perp_markets)}`,
+  },
+  { key: "perp_order", fields: ["max_perp_notional_per_order"], opts: ["perpMaxOrder"], raise: ["max_perp_notional_per_order"], meet: keepOld("max_perp_notional_per_order"), text: (c, n) => `perp notional per order: ${perpUsdText(c.max_perp_notional_per_order)} → ${perpUsdText(n.max_perp_notional_per_order)}` },
+  { key: "perp_day", fields: ["max_perp_notional_per_day"], opts: ["perpMaxDay"], raise: ["max_perp_notional_per_day"], meet: keepOld("max_perp_notional_per_day"), text: (c, n) => `perp notional opened per 24 hours: ${perpUsdText(c.max_perp_notional_per_day)} → ${perpUsdText(n.max_perp_notional_per_day)}` },
+  { key: "perp_leverage", fields: ["max_perp_leverage"], opts: ["perpMaxLeverage"], raise: ["max_perp_leverage"], meet: keepOld("max_perp_leverage"), text: (c, n) => `perp leverage: ${leverageText(c.max_perp_leverage)} → ${leverageText(n.max_perp_leverage)}` },
+  { key: "perp_orders", fields: ["max_perp_orders_per_day"], opts: ["perpMaxOrdersPerDay"], raise: ["max_perp_orders_per_day"], meet: keepOld("max_perp_orders_per_day"), text: (c, n) => `perp orders per 24 hours: ${countText(c.max_perp_orders_per_day)} → ${countText(n.max_perp_orders_per_day)}` },
 ];
 
 const pickFields = (p, fields) => Object.fromEntries(fields.map((f) => [f, p?.[f] ?? null]));
@@ -330,7 +458,7 @@ export function setPolicy(opts, o = {}) {
 }
 
 function setPolicyLocked(opts, { now = Date.now() } = {}) {
-  const { perTx, perDay, allowRecipients, chains, checkGate, approval, onCheckUnavailable, swapSlippageBps, maxTradesPerDay, swaps, purchases, bridges } = opts;
+  const { perTx, perDay, allowRecipients, chains, checkGate, approval, onCheckUnavailable, swapSlippageBps, maxTradesPerDay, swaps, purchases, bridges, perps, perpMarkets, perpMaxOrder, perpMaxDay, perpMaxLeverage, perpMaxOrdersPerDay } = opts;
   const { stored, rows } = verifiedStored();
   // If policy.json is gone (removed by a repair, or never written after a crash) but the
   // ledger recorded one, compare against that: starting over must still show up as a raise,
@@ -380,6 +508,28 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
   const nextTrades = trades !== undefined ? trades : prev?.max_trades_per_day;
   if (Number.isInteger(nextBps)) next.max_slippage_bps = nextBps;
   if (Number.isInteger(nextTrades)) next.max_trades_per_day = nextTrades;
+  // Perps (Hyperliquid): off unless the owner turns them on, and no part has a default. A part is written only once the owner sets
+  // it (absent = not set), and `perps_off` only once perps were ever mentioned, so a policy that never touched perps is unchanged.
+  const perpsChoice = parseChoice(perps, ["on", "off"], "--perps");
+  if (perpsChoice !== undefined || (prev && Object.hasOwn(prev, "perps_off"))) next.perps_off = perpsChoice === "on" ? false : perpsChoice === "off" ? true : !perpsOn(prev);
+  const perpValues = {
+    perp_markets: parsePerpsMarkets(perpMarkets),
+    max_perp_notional_per_order: perpMaxOrder === undefined ? undefined : parseLimit(perpMaxOrder, "--perp-max-order"),
+    max_perp_notional_per_day: perpMaxDay === undefined ? undefined : parseLimit(perpMaxDay, "--perp-max-day"),
+    max_perp_leverage: parsePerpLeverage(perpMaxLeverage),
+    max_perp_orders_per_day: parsePerpOrders(perpMaxOrdersPerDay),
+  };
+  for (const [k, v] of Object.entries(perpValues)) {
+    const value = v !== undefined ? v : prev?.[k];
+    if (value !== undefined) next[k] = value;
+  }
+  // Turning perps on needs every part chosen first (counting a value still waiting for its 24 hours): no defaults.
+  if (perpsChoice === "on") {
+    const asked = { ...fold(prev ?? {}, Infinity) };
+    for (const [k, v] of Object.entries(perpValues)) if (v !== undefined) asked[k] = v;
+    const missing = perpPartsMissing(asked);
+    if (missing.length) throw new Error(`--perps on needs every perps limit set first (no defaults); also set: ${missing.join(" ")}. ${PERPS_SET_LINE.replaceAll("`", "")}`);
+  }
   // "If a check can't run" only means something while a check can stop a spend. With the gate
   // off it is cleared, so status never shows a choice that does nothing (live test, 2026-10-09),
   // and turning the gate back on asks for it again (no default).
@@ -388,6 +538,9 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
     throw new Error("with --check-gate on, also choose --on-check-unavailable allow|refuse: what to do when the check can't run (no default)");
   }
   const raises = raisesBetween(cmp, next);
+  // A first policy takes effect at once, except perps: turning them on and each perps part wait 24 hours even in a new folder.
+  const perpRaises = PARTS.filter((x) => x.key.startsWith("perp")).flatMap((x) => x.raise);
+  if (!cmp) for (const r of raisesBetween(NOTHING_ALLOWED, next)) if (perpRaises.includes(r)) raises.push(r);
   // Which parts loosen. "purchases: ask -> auto" with no change to the purchase choice itself is the approval part's doing.
   const loosened = new Set();
   for (const r of raises) {
@@ -407,7 +560,9 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
       const values = pickFields(next, part.fields);
       // Asking again for the same raise keeps its clock; anything else starts a new one.
       if (!(pending[part.key] && canon(pending[part.key].values) === canon(values))) pending[part.key] = { values, requested_at: iso(now), effective_at: iso(now + RAISE_DELAY_MS) };
-      Object.assign(out, part.meet ? part.meet(next, cmp) : pickFields(cmp, part.fields));
+      // (With no policy before, only a perps part can loosen, and it starts from "nothing allowed".)
+      const from = cmp ?? NOTHING_ALLOWED;
+      Object.assign(out, part.meet ? part.meet(next, from) : pickFields(from, part.fields));
     } else if (touched.has(part.key)) delete pending[part.key];
   }
   if (Object.keys(pending).length) out.pending = pending;

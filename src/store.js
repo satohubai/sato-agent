@@ -8,6 +8,10 @@
 //                 Each line carries the SHA-256 of the line before it (src/integrity.js).
 //   integrity.json the seal: the wallet's addresses, the SHA-256 of policy.json and
 //                 the ledger's last line. Anything that does not match stops spending.
+//                 With perps set up it also holds the SHA-256 of perps.json.
+//   perps.json    only after `perps enable` (opt-in): the Hyperliquid trading key (0600),
+//                 the owner's jurisdiction confirmation and the builder-fee approval.
+//                 A hand edit stops perps (perps_tampered) until `perps revoke`.
 //   spend.lock    held while a spend is checked and reserved, so two commands
 //                 running at once cannot both fit under the same limit.
 //
@@ -27,6 +31,8 @@ export const paths = {
   policy: () => join(home(), "policy.json"),
   ledger: () => join(home(), "ledger.jsonl"),
   integrity: () => join(home(), "integrity.json"),
+  // Perps (Hyperliquid, opt-in): the trading key, the owner's jurisdiction confirmation and the builder-fee approval (0600, sealed).
+  perps: () => join(home(), "perps.json"),
   lock: (name = "spend") => join(home(), `${name}.lock`),
 };
 

@@ -119,9 +119,10 @@ export function hlClient({ network, fetchImpl = globalThis.fetch, timeoutMs = HL
     },
 
     /** Sign (closed list) and send. Returns Hyperliquid's answer as given: { status: "ok"|"err", response }. */
-    async send({ account, role, action, nonce, expiresAfter = null, expectedAgent = null }) {
+    async send({ account, role, action, nonce, expiresAfter = null, expectedAgent = null, now = undefined }) {
       if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "Hyperliquid mainnet is switched off in this kit build; nothing was signed", "testnet only", "mainnet");
-      const body = await signAction({ account, role, network, action, nonce, expiresAfter, expectedAgent });
+      // `now`: the clock the caller used to choose a valid_until, so both checks read the same time (signAction validates it).
+      const body = await signAction({ account, role, network, action, nonce, expiresAfter, expectedAgent, ...(now !== undefined ? { now } : {}) });
       return this.exchange(body);
     },
   };

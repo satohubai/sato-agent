@@ -5,6 +5,9 @@
 //                   added by hand breaks the chain.
 //   integrity.json  the seal: this folder's wallet (its two addresses), the SHA-256 of policy.json and the ledger's head (how
 //                   many lines it has and the hash of the last one). The kit moves it forward with every write it makes.
+//                   policy.json carries the perps parts too (perps_off, perp_markets, the perps caps), so its digest covers
+//                   them. With perps set up, the seal also holds `perps_sha256`, the SHA-256 of perps.json (the trading key):
+//                   a hand edit there stops perps (perps_tampered), not other spending.
 //
 // If anything is missing, cut short, out of order or does not match, every spend is refused (ledger_tampered, policy_tampered,
 // wallet_tampered, wallet_missing) until the owner asks for `sato-agent repair`. Deleting a file never unlocks spending: a wallet
@@ -469,6 +472,44 @@ export function commitWallet(addresses, row) {
   });
 }
 
+/**
+ * Write (or, with `text` null, remove) perps.json (the Hyperliquid trading key, the jurisdiction confirmation and the builder-fee
+ * approval), record `row` and seal the new digest as `perps_sha256`: one step under the ledger lock, like commitPolicy. A folder with
+ * no readable seal takes no perps file: perps need a sealed wallet first.
+ */
+export function commitPerps(text, row) {
+  return withLedgerLock(() => {
+    const integ = readJsonOr(paths.integrity());
+    if (!integ || integ === UNREADABLE) throw new PlainError("This folder has no readable seal (integrity.json), so perps cannot be set up here. Nothing was changed. Tell the owner.");
+    if (text === null) fs.rmSync(paths.perps(), { force: true });
+    else writePrivate(paths.perps(), text, { atomic: true });
+    appendRow(row);
+    const now = readJsonOr(paths.integrity());
+    if (now && now !== UNREADABLE) writeSeal({ ...strip(now), perps_sha256: text === null ? null : sha256(text) });
+    return row;
+  });
+}
+
+/**
+ * perps.json as the kit last wrote it: `{ text, problem }`. `text` is the file's bytes (null when there is none); `problem` is a
+ * `perps_tampered` refusal when the file does not match the seal's `perps_sha256` (edited, swapped, deleted, or there with no digest
+ * sealed), else null. Read under the ledger lock, so a write in progress is never mistaken for tampering. It stops perps only.
+ */
+export function perpsFile() {
+  return withLedgerLock(() => {
+    const text = readText(paths.perps());
+    const integ = readJsonOr(paths.integrity());
+    const want = integ && integ !== UNREADABLE ? (integ.perps_sha256 ?? null) : null;
+    const have = text === null ? null : sha256(text);
+    if (have === want) return { text, problem: null };
+    const detail = text === null ? "is missing" : want === null ? "appeared outside the kit" : "was changed outside the kit";
+    return {
+      text,
+      problem: { rule: "perps_tampered", limit: null, observed: detail, message: `perps are stopped: the perps file (perps.json) ${detail}. It holds the Hyperliquid trading key and the owner's perps choices, and changes only through \`perps enable\` and \`perps revoke\`. Tell the owner. Only the owner can ask for \`sato-agent perps revoke\`, which retires every trading key; then \`perps enable\` starts again.` },
+    };
+  });
+}
+
 /** The wallet this folder was sealed with, or null. */
 export function sealedWallet() {
   const integ = withLedgerLock(() => readJsonOr(paths.integrity()));
@@ -548,7 +589,9 @@ export function repair({ now = Date.now() } = {}) {
       const before = ledgerLines();
       const text = serialize({ ...row, prefix_sha256: sha256(before.text), prev: before.raw.length ? sha256(before.raw[before.raw.length - 1]) : ZERO_HASH });
       fs.appendFileSync(paths.ledger(), `${text}\n`, { mode: 0o600 });
-      writeSeal({ wallet: sealWallet, policy_sha256: policy, ledger: { lines: before.raw.length + 1, head: sha256(text) } });
+      // The perps file's digest is carried over from a readable seal (without one, perps stop until `perps revoke`).
+      const perps = integ && integ !== UNREADABLE && typeof integ.perps_sha256 === "string" ? { perps_sha256: integ.perps_sha256 } : {};
+      writeSeal({ wallet: sealWallet, policy_sha256: policy, ledger: { lines: before.raw.length + 1, head: sha256(text) }, ...perps });
     } else {
       // The ledger matches (or is a pre-chain one, sealed by this write): an ordinary line, then the seal's wallet and digest.
       appendRow(row);

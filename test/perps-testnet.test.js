@@ -94,6 +94,9 @@ test("Hyperliquid testnet: builder fee, agent key, order + cancel, and what the 
   await record("usdSend to agent address, 1 USDC (agent key)", async () => hl.exchange(await signUser(agent, { destination: agent.address, amount: "1", time: nextNonce(), type: "usdSend" }, "HyperliquidTransaction:UsdSend", sendFields)));
   await record("clearinghouseState(main) after", () => hl.clearinghouseState(main.address));
 
-  // The run's job is to record answers; it passes when every step got an answer from testnet.
-  assert.ok(log.steps.length >= 11);
+  // The run's job is to record answers; it passes when every step got an answer from testnet. The run has exactly 17 steps:
+  // 3 reads, 5 for the fee and the agent, 4 for leverage + order + status + cancel, then vaultSummaries, the vault deposit (sent
+  // or recorded as skipped), withdraw3, usdSend and the closing read.
+  assert.equal(log.steps.length, 17);
+  for (const s of log.steps) assert.notEqual(s.answer, undefined, `${s.name} has no answer`);
 });

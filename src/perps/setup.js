@@ -1,0 +1,550 @@
+// Perps on Hyperliquid, set up by the owner: `perps enable`, `perps status`, `perps revoke`. Opt-in, in the self-run kit only.
+//
+// `perps enable` is a sequence of owner steps, each with its own one-time approval code (exit 5, then the same command with
+// --approve <code> after the owner's yes in chat), never a side effect of an agent's trade:
+//   1. the owner confirms they are not a Restricted Person under Hyperliquid's terms (stored with the time);
+//   2. Hyperliquid's own legalCheck on the wallet: a refusal stops setup, and so does a check that cannot be run (fail closed);
+//   3. Sato Hub's builder fee: the exact sentence (built from HL_BUILDER_TENTHS_BPS, never typed twice), then an approval of
+//      exactly that rate (never a higher cap), read back from Hyperliquid (maxBuilderFee) before it counts;
+//   4. a NEW trading (agent) key, made on this computer, sealed beside wallet.json (perps.json, 0600, its digest in
+//      integrity.json), approved by the main key with valid_until at most 180 days ahead (milliseconds). The address approved is
+//      read back from the sealed file, never passed in. A key that expires, is replaced or is revoked is retired: its private
+//      key is erased from the file, so it can never be used again.
+// Before step 1 the owner's perps limits must all be chosen (`policy set --perps on ...`, no defaults); turning perps on waits
+// 24 hours like every raise, and setup may run during that wait. Opening a position (a later version) needs them in force.
+//
+// `perps revoke` tightens, so it acts at once: perps off in the policy, every trading key retired on this computer, then on
+// Hyperliquid the builder fee set to 0% and the venue's "sato" trading key replaced by a fresh one whose key is erased at once
+// and which expires in minutes. The local steps happen even when Hyperliquid cannot be reached.
+//
+// Honest scope, as for every limit in this kit: the main key sits on this same computer. A program that takes control of it can
+// sign anything on Hyperliquid without the kit. The trading key cannot withdraw or send funds out (refused by the venue on testnet
+// 2026-12-08), but it CAN move the account's funds into a vault, including one someone else runs (also seen on testnet). The real
+// limit is what the owner deposits on Hyperliquid.
+
+import { randomUUID } from "node:crypto";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { hlClient, nextNonce, HlUnknownOutcome } from "./hl.js";
+import { HL_AGENT_MAX_VALID_MS, HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_REVOKE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, tenthsBpsToPercent } from "./signer.js";
+import { commitPerps, inspect, perpsFile, sealedWallet, sha256 } from "../integrity.js";
+import { fold, loadPolicy, perpsOn, perpsRefusals, setPolicy } from "../policy.js";
+import { evmAccount, loadWallet } from "../wallet.js";
+import { consumeApproval, requestApproval } from "../approvals.js";
+import { NeedsApproval, PlainError, Refused } from "../errors.js";
+import { withLock } from "../store.js";
+import { clean } from "../text.js";
+
+export const PERPS_SCHEMA = "sato-agent.perps/v1";
+/** The name every kit trading key is approved under. Hyperliquid keeps one key per name, so a new one replaces the last. */
+export const HL_AGENT_NAME = "sato";
+/** How long the stand-in key `perps revoke` approves (to push the real one off Hyperliquid) stays valid. Its key is erased at once. */
+export const REVOKE_STANDIN_MS = 10 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// ---------- copy (plain words; test/perps-setup.test.js greps it for banned words) ----------
+export const PERPS_RISK = "A perp position can lose everything put into it, and can be closed automatically (liquidated).";
+
+/** THE fee sentence, from the kit's one fee constant (HL_BUILDER_TENTHS_BPS → "0.05%"). */
+export function perpFeeSentence() {
+  return `Sato Hub's builder fee is ${HL_BUILDER_MAX_FEE_RATE} of notional (size times price) on every perp order the kit places, charged by Hyperliquid on each fill, opening and closing, on top of Hyperliquid's own trading fees, and paid to Sato Hub's address ${HL_BUILDER_ADDRESS}. \`sato-agent perps revoke\` sets it to 0% at any time; the kit then opens no perp orders.`;
+}
+
+export const JURISDICTION_STATEMENT =
+  "I am not a Restricted Person under Hyperliquid's terms of use: I am not in, and do not live in, the United States, Ontario (Canada) or a sanctioned country or territory; I am not a citizen of a sanctioned country or territory; and I am not on a sanctions list. Hyperliquid's terms give the full list. If that changes, I will run `sato-agent perps revoke`.";
+
+export const TRADING_KEY_LINES = Object.freeze([
+  "The kit makes a new trading key on this computer and needs it to sign perp orders for this wallet's Hyperliquid account. It is not the wallet's own key, and it is never printed.",
+  "What it can do: place and cancel perp orders and set leverage (the kit signs isolated margin only).",
+  "What it cannot do: withdraw or send funds out. On Hyperliquid testnet the venue refused a withdrawal, a transfer to another address and a move between spot and perps signed with this kind of key.",
+  "What it CAN do: move your Hyperliquid funds into a vault, including one someone else runs, where trades can lose them (also seen on testnet). The kit never signs that, but anyone who steals the key could.",
+  "So the real limit is what you deposit on Hyperliquid. Keep it like a spending account.",
+  "The key expires after the days you choose (at most 180). `sato-agent perps revoke` retires it sooner, and a retired or expired key is never used again.",
+]);
+
+/** The perps lines of `sato-agent help`. */
+export const PERPS_HELP = `  perps enable --key-days <1-180> [--approve <code>]
+                                         perps on Hyperliquid (opt-in; testnet only in this build). Needs every perps limit
+                                         chosen first: policy set --perps on --perp-markets <BTC,ETH> --perp-max-order
+                                         <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day
+                                         <n|none> (no defaults; turning perps on and any raise wait 24 hours). Then three owner
+                                         steps, each stopping with exit 5 and a code: the owner confirms they are not a
+                                         Restricted Person (and Hyperliquid's legalCheck must allow the wallet), says yes to
+                                         Sato Hub's builder fee (${HL_BUILDER_MAX_FEE_RATE} of notional on every perp order the kit places), and says
+                                         yes to a new trading key valid --key-days days. The trading key cannot withdraw or
+                                         send funds out, but it can move Hyperliquid funds into a vault: deposit on
+                                         Hyperliquid only what perps may use. A perp position can lose everything put
+                                         into it, and can be closed automatically (liquidated).
+  perps status                           perps limits, on/off/waiting, the jurisdiction confirmation, Hyperliquid's legalCheck,
+                                         the approved builder fee and the trading key's address and expiry (never the key)
+  perps revoke                           at once: perps off, every trading key retired, the builder fee set to 0% on Hyperliquid`;
+
+// ---------- small helpers ----------
+const iso = (ms) => new Date(ms).toISOString();
+const refuse = (rule, message, limit = null, observed = null) => new Refused([{ rule, limit, observed, message }]);
+const same = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+
+/** The network perps use in this run: testnet with SATO_AGENT_HL_TESTNET=1, else mainnet (whose writes are off in this build). */
+export const perpsNetwork = (env = process.env) => (env.SATO_AGENT_HL_TESTNET === "1" ? "testnet" : "mainnet");
+
+function checkNow(now) {
+  if (!Number.isSafeInteger(now) || now <= 0) throw refuse("hl_clock_invalid", "the clock (now) must be a whole, positive number of milliseconds", "ms since 1970", String(now));
+  return now;
+}
+
+/** Parse --key-days: a whole number of days from 1 to 180 (Hyperliquid's own maximum). Required: no default. */
+export function parseKeyDays(raw) {
+  if (raw === undefined || raw === null) throw new PlainError("perps enable needs --key-days <1-180>: how many days the new trading key stays valid (at most 180, Hyperliquid's maximum). There is no default.");
+  const s = String(raw);
+  if (!/^\d+$/.test(s) || Number(s) < 1 || Number(s) * DAY_MS > HL_AGENT_MAX_VALID_MS) throw new PlainError("--key-days must be a whole number of days from 1 to 180");
+  return Number(s);
+}
+
+// ---------- the sealed perps file ----------
+const emptyState = () => ({ schema: PERPS_SCHEMA, networks: {} });
+
+function parseState(text) {
+  let s;
+  try {
+    s = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!s || typeof s !== "object" || Array.isArray(s) || s.schema !== PERPS_SCHEMA || !s.networks || typeof s.networks !== "object") return null;
+  return s;
+}
+
+/** perps.json, verified against its seal. `allowTampered` (revoke only) reads it anyway and says so. */
+function readState({ allowTampered = false } = {}) {
+  const f = perpsFile();
+  if (f.problem && !allowTampered) throw new Refused([f.problem]);
+  if (f.text === null) return { state: emptyState(), problem: f.problem };
+  const state = parseState(f.text);
+  if (!state) {
+    const problem = f.problem ?? { rule: "perps_tampered", limit: null, observed: "unreadable", message: "perps are stopped: the perps file (perps.json) cannot be read. Tell the owner; only the owner can ask for `sato-agent perps revoke`." };
+    if (!allowTampered) throw new Refused([problem]);
+    return { state: emptyState(), problem };
+  }
+  return { state, problem: f.problem };
+}
+
+const netOf = (state, network) => {
+  state.networks[network] ??= {};
+  state.networks[network].retired ??= [];
+  return state.networks[network];
+};
+
+function writeState(state, row, now) {
+  commitPerps(JSON.stringify(state, null, 2) + "\n", { id: randomUUID(), ts: iso(now), kind: "perps", ...row });
+}
+
+/** Retire the network's trading key: its private key is erased; only its address and dates stay, so it is never used again. */
+function retireKey(n, reason, now) {
+  if (!n.agent) return null;
+  const { private_key: _erased, ...pub } = n.agent;
+  n.retired.push({ address: pub.address, valid_until: pub.valid_until ?? null, created_at: pub.created_at ?? null, approved_at: pub.approved_at ?? null, retired_at: iso(now), reason });
+  delete n.agent;
+  return pub.address;
+}
+
+/** A new trading key that is not any key this folder ever had (a retired address is never approved again). */
+function newKey(state) {
+  const used = new Set(Object.values(state.networks).flatMap((n) => [n.agent?.address, ...(n.retired ?? []).map((r) => r.address)]).filter(Boolean).map((a) => a.toLowerCase()));
+  for (;;) {
+    const pk = generatePrivateKey();
+    const address = privateKeyToAccount(pk).address;
+    if (!used.has(address.toLowerCase())) return { pk, address };
+  }
+}
+
+/** The wallet's own EVM key (Hyperliquid's "main" key), only when it is the key this folder was sealed with. */
+function mainAccount() {
+  const sealed = sealedWallet();
+  let acct;
+  try {
+    acct = evmAccount(loadWallet());
+  } catch (e) {
+    throw new PlainError(/no wallet yet/.test(String(e?.message)) ? "no wallet yet: run `sato-agent init` first" : "the wallet file cannot be read. Nothing was signed. Tell the owner.");
+  }
+  if (!sealed || !same(acct.address, sealed.evm)) {
+    throw refuse("wallet_tampered", `the EVM key in wallet.json belongs to ${acct.address}, not to the wallet this folder was sealed with (${sealed?.evm ?? "none"}). Nothing was signed. Tell the owner.`, sealed?.evm ?? null, acct.address);
+  }
+  return acct;
+}
+
+// ---------- Hyperliquid reads ----------
+/** Read Hyperliquid's legalCheck answer: "allowed", "restricted" (userAllowed false, or ipAllowed false) or "unreadable". */
+export function readLegalCheck(answer) {
+  if (!answer || typeof answer !== "object" || Array.isArray(answer) || typeof answer.userAllowed !== "boolean") return { status: "unreadable" };
+  const facts = { userAllowed: answer.userAllowed, ...(typeof answer.ipAllowed === "boolean" ? { ipAllowed: answer.ipAllowed } : {}), ...(typeof answer.acceptedTerms === "boolean" ? { acceptedTerms: answer.acceptedTerms } : {}) };
+  if (answer.userAllowed !== true || answer.ipAllowed === false) return { status: "restricted", ...facts };
+  return { status: "allowed", ...facts };
+}
+
+/** legalCheck for the wallet: a "no" stops, and a check that cannot be run stops too (fail closed). */
+async function legalGate(hl, user) {
+  let answer;
+  try {
+    answer = await hl.legalCheck(user);
+  } catch (e) {
+    throw refuse("hl_legal_check_unavailable", `Hyperliquid's legalCheck could not be run (${clean(e?.message ?? "no answer", 160)}), so perps setup stops here (it never goes on without it). Try again later.`);
+  }
+  const r = readLegalCheck(answer);
+  if (r.status === "unreadable") throw refuse("hl_legal_check_unavailable", "Hyperliquid's legalCheck answered in a form the kit cannot read, so perps setup stops here (it never goes on without it).");
+  if (r.status === "restricted") throw refuse("hl_user_restricted", `Hyperliquid's legalCheck does not allow this wallet${r.ipAllowed === false ? " from this machine's location" : ""} (userAllowed ${r.userAllowed}${r.ipAllowed !== undefined ? `, ipAllowed ${r.ipAllowed}` : ""}). Perps setup stops; nothing was signed.`, "userAllowed true", JSON.stringify(r));
+  return r;
+}
+
+async function readMaxBuilderFee(hl, user) {
+  const v = await hl.maxBuilderFee(user, HL_BUILDER_ADDRESS);
+  if (!Number.isSafeInteger(v) || v < 0) throw new PlainError(`Hyperliquid's maxBuilderFee answer cannot be read (${clean(JSON.stringify(v), 80)}). Nothing more was signed.`);
+  return v;
+}
+
+async function extraAgents(hl, user) {
+  const list = await hl.extraAgents(user);
+  if (!Array.isArray(list)) throw new PlainError("Hyperliquid's list of trading keys (extraAgents) cannot be read. Nothing more was signed.");
+  return list.filter((a) => a && typeof a.address === "string");
+}
+
+const venueOk = (answer) => answer && typeof answer === "object" && answer.status === "ok";
+const venueWords = (answer) => clean(typeof answer?.response === "string" ? answer.response : JSON.stringify(answer ?? null), 300);
+
+/** Send a main-key action; an answer that may have landed says to run the same command again (it checks Hyperliquid first). */
+async function sendMain(hl, main, action, extra = {}) {
+  try {
+    return await hl.send({ account: main, role: "main", action, ...extra });
+  } catch (e) {
+    if (e instanceof HlUnknownOutcome) throw new PlainError(`Hyperliquid did not answer (${clean(e.message, 200)}). The ${action.type} may have landed. Nothing else was signed. Run the same perps command again: it reads Hyperliquid first.`);
+    throw e;
+  }
+}
+
+/**
+ * Approve the trading key that is SEALED in perps.json for this network, and only that one: the address comes from the file,
+ * checked against its own private key, never from an argument (signAction refuses any other agentAddress: hl_agent_key_mismatch).
+ */
+async function approveSealedAgent(hl, main, network, now) {
+  const { state } = readState();
+  const a = state.networks?.[network]?.agent;
+  if (!a?.private_key) throw refuse("hl_agent_key_missing", "there is no sealed trading key to approve; nothing was signed");
+  let derived;
+  try {
+    derived = privateKeyToAccount(a.private_key).address;
+  } catch {
+    derived = null;
+  }
+  if (!derived || !same(derived, a.address)) throw refuse("perps_tampered", "the sealed trading key does not match its own address; nothing was signed. Tell the owner; only the owner can ask for `sato-agent perps revoke`.", a.address, derived);
+  return sendMain(hl, main, { type: "approveAgent", agentAddress: derived, agentName: a.name, nonce: nextNonce() }, { expectedAgent: derived, now });
+}
+
+async function ownerYes(intent, card, ctx) {
+  if (!ctx.code) {
+    const err = new NeedsApproval(intent, await requestApproval(intent));
+    err.card = card;
+    throw err;
+  }
+  const code = ctx.code;
+  ctx.code = null; // one code, one step: the next step stops for its own yes
+  await consumeApproval(code, intent).catch((e) => {
+    throw new PlainError(e.message);
+  });
+}
+
+// ---------- perps enable ----------
+/**
+ * One run of `perps enable`: every step already done is checked and skipped, and the first one that needs the owner's yes stops
+ * with NeedsApproval (exit 5) unless `approve` is the code for exactly that step. Returns a summary when all steps are done.
+ * `hl` and `now` are for tests.
+ */
+export async function perpsEnable({ approve = null, keyDays, network = perpsNetwork(), hl = null, now = Date.now() } = {}) {
+  checkNow(now);
+  if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "perps on Hyperliquid mainnet are switched off in this kit build; nothing was stored or signed", "testnet only", "mainnet");
+  hl ??= hlClient({ network });
+  // A frozen folder (ledger, policy or wallet not matching its seal) sets nothing up. A pause after a repair or a restore does not
+  // stop setup, which spends nothing (like `join` and `passport prove`); opening a position respects it.
+  const frozen = inspect({ now }).problems;
+  if (frozen.length) throw new Refused(frozen);
+  const main = mainAccount();
+  let { state } = readState();
+  // Every perps limit chosen by the owner (counting values still waiting their 24 hours): no defaults.
+  const policy = loadPolicy({ now });
+  const notSet = perpsRefusals(policy, { now, requested: true });
+  if (notSet.length) throw new Refused(notSet);
+  const ctx = { code: approve };
+  const done = [];
+
+  // 1. The owner's jurisdiction confirmation.
+  if (!state.jurisdiction?.confirmed) {
+    const intent = { cmd: "perps enable", step: "jurisdiction", wallet: main.address, statement_sha256: sha256(JURISDICTION_STATEMENT) };
+    await ownerYes(intent, ["Perps on Hyperliquid, step 1 of 3: the owner's confirmation.", PERPS_RISK, "Hyperliquid does not allow Restricted Persons to trade. If it is true, the owner confirms this, in this chat:", `  "${JURISDICTION_STATEMENT}"`, "The kit stores the confirmation with the time. Then it asks Hyperliquid's own check (legalCheck) about this wallet, and stops if the answer is no or the check cannot be run."], ctx);
+    state = readState().state;
+    state.jurisdiction = { confirmed: true, statement: JURISDICTION_STATEMENT, statement_sha256: sha256(JURISDICTION_STATEMENT), wallet: main.address, confirmed_at: iso(now) };
+    writeState(state, { status: "jurisdiction_confirmed", wallet: main.address, statement_sha256: sha256(JURISDICTION_STATEMENT) }, now);
+    done.push("jurisdiction confirmed by the owner and stored");
+  }
+
+  // 2. Hyperliquid's legalCheck, every run, before anything is signed.
+  const legal = await legalGate(hl, main.address);
+
+  // 3. Sato Hub's builder fee: exactly the kit's rate, read back.
+  let n = netOf(state, network);
+  const feeNow = await readMaxBuilderFee(hl, main.address);
+  if (!(n.builder_fee?.rate === HL_BUILDER_MAX_FEE_RATE && feeNow === HL_BUILDER_TENTHS_BPS)) {
+    const intent = { cmd: "perps enable", step: "builder_fee", wallet: main.address, network, builder: HL_BUILDER_ADDRESS, max_fee_rate: HL_BUILDER_MAX_FEE_RATE };
+    await ownerYes(intent, ["Perps on Hyperliquid, step 2 of 3: Sato Hub's builder fee.", perpFeeSentence(), `On yes, the kit approves exactly ${HL_BUILDER_MAX_FEE_RATE} for that address, never a higher cap, and reads it back from Hyperliquid.`], ctx);
+    const answer = await sendMain(hl, main, { type: "approveBuilderFee", maxFeeRate: HL_BUILDER_MAX_FEE_RATE, builder: HL_BUILDER_ADDRESS, nonce: nextNonce() });
+    if (!venueOk(answer)) throw refuse("hl_refused", `Hyperliquid refused the builder-fee approval: ${venueWords(answer)}. Nothing else was signed.`);
+    const readBack = await readMaxBuilderFee(hl, main.address);
+    if (readBack !== HL_BUILDER_TENTHS_BPS) throw refuse("builder_fee_not_confirmed", `Hyperliquid reads the approved builder fee as ${tenthsBpsToPercent(readBack)}, not ${HL_BUILDER_MAX_FEE_RATE}. Setup stops here; nothing else was signed.`, HL_BUILDER_MAX_FEE_RATE, tenthsBpsToPercent(readBack));
+    state = readState().state;
+    n = netOf(state, network);
+    n.builder_fee = { builder: HL_BUILDER_ADDRESS, rate: HL_BUILDER_MAX_FEE_RATE, tenths_bps: HL_BUILDER_TENTHS_BPS, approved_at: iso(now), max_builder_fee_read: readBack };
+    writeState(state, { status: "builder_fee_approved", network, builder: HL_BUILDER_ADDRESS, rate: HL_BUILDER_MAX_FEE_RATE, max_builder_fee_read: readBack }, now);
+    done.push(`builder fee ${HL_BUILDER_MAX_FEE_RATE} approved and read back from Hyperliquid`);
+  }
+
+  // 4. The trading key: the sealed one when it is approved, unexpired and still on Hyperliquid's list; else a new one.
+  let agents = await extraAgents(hl, main.address);
+  const listed = (addr) => agents.some((a) => same(a.address, addr));
+  if (n.agent) {
+    const why = !(n.agent.valid_until > now) ? "expired" : !n.agent.approved_at && !listed(n.agent.address) ? "never approved" : !listed(n.agent.address) ? "no longer on Hyperliquid's list" : null;
+    if (n.agent.tombstone) {
+      retireKey(n, "stand-in key", now);
+      writeState(state, { status: "trading_key_retired", network, reason: "stand-in key" }, now);
+    } else if (why) {
+      const gone = retireKey(n, why, now);
+      writeState(state, { status: "trading_key_retired", network, address: gone, reason: why }, now);
+      done.push(`trading key ${gone} retired (${why}); it is never used again`);
+    } else if (!n.agent.approved_at) {
+      n.agent.approved_at = iso(now);
+      writeState(state, { status: "trading_key_approved", network, address: n.agent.address, valid_until: n.agent.valid_until, seen_on: "extraAgents" }, now);
+      done.push(`trading key ${n.agent.address} found approved on Hyperliquid`);
+    }
+  }
+  if (!n.agent) {
+    const days = parseKeyDays(keyDays);
+    const validUntil = now + days * DAY_MS;
+    const intent = { cmd: "perps enable", step: "trading_key", wallet: main.address, network, key_days: days };
+    await ownerYes(intent, ["Perps on Hyperliquid, step 3 of 3: a trading key.", ...TRADING_KEY_LINES, `This key: valid ${days} day${days === 1 ? "" : "s"}, until ${iso(validUntil)}.`, PERPS_RISK], ctx);
+    state = readState().state;
+    n = netOf(state, network);
+    const { pk, address } = newKey(state);
+    n.agent = { address, private_key: pk, name: `${HL_AGENT_NAME} valid_until ${validUntil}`, valid_until: validUntil, created_at: iso(now), approved_at: null };
+    // Sealed before it is approved: a crash after this leaves a key the next run checks on Hyperliquid, never one approved and lost.
+    writeState(state, { status: "trading_key_created", network, address, valid_until: validUntil }, now);
+    const answer = await approveSealedAgent(hl, main, network, now);
+    if (!venueOk(answer)) throw refuse("hl_refused", `Hyperliquid refused the trading-key approval: ${venueWords(answer)}. The key stays unapproved and is retired on the next \`perps enable\`.`);
+    agents = await extraAgents(hl, main.address);
+    if (!listed(address)) throw new PlainError(`Hyperliquid answered ok but does not list the new trading key ${address} yet. Run \`perps enable\` again in a minute: it checks the list first.`);
+    state = readState().state;
+    n = netOf(state, network);
+    n.agent.approved_at = iso(now);
+    writeState(state, { status: "trading_key_approved", network, address, valid_until: validUntil }, now);
+    done.push(`trading key ${address} made, sealed and approved until ${iso(validUntil)}`);
+  }
+
+  const inForce = perpsRefusals(policy, { now }).length === 0;
+  return {
+    network,
+    done,
+    ready: true,
+    perps_in_force: inForce,
+    waiting_until: inForce ? null : (policy?.pending?.perps?.effective_at ?? null),
+    legal_check: legal,
+    builder_fee: { rate: HL_BUILDER_MAX_FEE_RATE, max_builder_fee: HL_BUILDER_TENTHS_BPS },
+    trading_key: { address: n.agent.address, valid_until: iso(n.agent.valid_until) },
+  };
+}
+
+// ---------- the trading key, for the trade loop (a later version) ----------
+/** The approved, unexpired trading key sealed for `network`, as a signing account. Refused otherwise; a retired key is gone. */
+export function tradingAccount({ network = perpsNetwork(), now = Date.now() } = {}) {
+  checkNow(now);
+  const { state } = readState();
+  const a = state.networks?.[network]?.agent;
+  if (!a?.private_key || a.tombstone || !a.approved_at) throw refuse("hl_agent_key_missing", "there is no approved trading key for perps; the owner runs `sato-agent perps enable`");
+  if (!(a.valid_until > now)) throw refuse("hl_agent_key_expired", "the trading key has expired; the owner runs `sato-agent perps enable` for a new one (the old one is never used again)", iso(a.valid_until), iso(now));
+  const acct = privateKeyToAccount(a.private_key);
+  if (!same(acct.address, a.address)) throw refuse("perps_tampered", "the sealed trading key does not match its own address. Tell the owner; only the owner can ask for `sato-agent perps revoke`.");
+  return acct;
+}
+
+// ---------- perps status (read-only) ----------
+export async function perpsStatus({ network = perpsNetwork(), hl = null, now = Date.now() } = {}) {
+  checkNow(now);
+  hl ??= hlClient({ network });
+  const f = perpsFile();
+  const state = f.text === null ? emptyState() : (parseState(f.text) ?? emptyState());
+  const n = state.networks?.[network] ?? {};
+  const policy = loadPolicy({ unverified: true, now });
+  const inForce = policy ? fold(policy, now) : null;
+  const onNow = perpsRefusals(policy, { now }).length === 0;
+  const asked = perpsRefusals(policy, { now, requested: true }).length === 0;
+  const pending = policy?.pending ? Object.keys(policy.pending).filter((k) => k.startsWith("perp")).map((k) => ({ part: k, effective_at: policy.pending[k]?.effective_at ?? null })) : [];
+  const wallet = sealedWallet()?.evm ?? null;
+  let legal = { status: "not read (no sealed wallet)" };
+  let fee = null;
+  if (wallet) {
+    try {
+      legal = readLegalCheck(await hl.legalCheck(wallet));
+    } catch {
+      legal = { status: "unavailable" };
+    }
+    try {
+      const v = await hl.maxBuilderFee(wallet, HL_BUILDER_ADDRESS);
+      fee = Number.isSafeInteger(v) && v >= 0 ? { tenths_bps: v, rate: tenthsBpsToPercent(v) } : null;
+    } catch {
+      fee = null;
+    }
+  }
+  const a = n.agent && !n.agent.tombstone ? n.agent : null;
+  return {
+    network,
+    mainnet_writes: HL_MAINNET_ENABLED,
+    perps: onNow ? "on" : asked && perpsOn(fold(policy, Infinity)) ? "waiting" : "off",
+    limits: inForce
+      ? { perps_off: !perpsOn(inForce), perp_markets: inForce.perp_markets ?? null, max_perp_notional_per_order: inForce.max_perp_notional_per_order, max_perp_notional_per_day: inForce.max_perp_notional_per_day, max_perp_leverage: inForce.max_perp_leverage ?? null, max_perp_orders_per_day: inForce.max_perp_orders_per_day, margin: "isolated" }
+      : null,
+    pending,
+    jurisdiction: { confirmed: Boolean(state.jurisdiction?.confirmed), confirmed_at: state.jurisdiction?.confirmed_at ?? null },
+    legal_check: legal,
+    max_builder_fee: fee,
+    builder: HL_BUILDER_ADDRESS,
+    trading_key: a ? { address: a.address, valid_until: iso(a.valid_until), expired: !(a.valid_until > now), approved: Boolean(a.approved_at) } : null,
+    retired_keys: (n.retired ?? []).length,
+    perps_file: f.problem ? { problem: f.problem.rule, detail: f.problem.observed } : null,
+  };
+}
+
+const usdText = (v) => (v === undefined ? "not set" : v === null ? "no limit" : `$${v}`);
+
+/** `perps status` for a person. */
+export function perpsStatusLines(s) {
+  const l = s.limits;
+  const list = (v) => (Array.isArray(v) ? (v.length ? v.join(", ") : "none") : "not set");
+  return [
+    `perps (Hyperliquid ${s.network}${s.network === "mainnet" && !s.mainnet_writes ? ", switched off in this build" : ""}): ${s.perps === "on" ? "on" : s.perps === "waiting" ? `waiting (${s.pending.map((p) => `${p.part} from ${p.effective_at}`).join(", ")})` : "off"}`,
+    s.perps_file ? `⛔ ${s.perps_file.problem}: perps.json ${s.perps_file.detail}. Only the owner can ask for \`perps revoke\`.` : null,
+    l ? `limits in force: markets ${list(l.perp_markets)} · per order ${usdText(l.max_perp_notional_per_order)} notional · opened per 24 hours ${usdText(l.max_perp_notional_per_day)} notional · leverage up to ${Number.isInteger(l.max_perp_leverage) && l.max_perp_leverage >= 1 ? `${l.max_perp_leverage}x` : "not set"} (isolated margin) · orders per 24 hours ${l.max_perp_orders_per_day === undefined ? "not set" : l.max_perp_orders_per_day === null ? "no cap" : l.max_perp_orders_per_day}` : "limits: none set",
+    s.pending.length && s.perps !== "waiting" ? `pending: ${s.pending.map((p) => `${p.part} from ${p.effective_at}`).join(", ")}` : null,
+    `jurisdiction confirmed by the owner: ${s.jurisdiction.confirmed ? `yes (${s.jurisdiction.confirmed_at})` : "no"}`,
+    `Hyperliquid legalCheck: ${s.legal_check.status}${s.legal_check.userAllowed !== undefined ? ` (userAllowed ${s.legal_check.userAllowed}${s.legal_check.ipAllowed !== undefined ? `, ipAllowed ${s.legal_check.ipAllowed}` : ""})` : ""}`,
+    `builder fee approved on Hyperliquid (maxBuilderFee): ${s.max_builder_fee ? s.max_builder_fee.rate : "could not be read"} (Sato Hub's rate is ${HL_BUILDER_MAX_FEE_RATE}, to ${s.builder})`,
+    `trading key: ${s.trading_key ? `${s.trading_key.address}, ${s.trading_key.expired ? "EXPIRED" : "valid"} until ${s.trading_key.valid_until}${s.trading_key.approved ? "" : " (not approved yet)"}` : "none"}${s.retired_keys ? ` · ${s.retired_keys} retired (never used again)` : ""}`,
+    PERPS_RISK,
+  ].filter(Boolean);
+}
+
+// ---------- perps revoke ----------
+/**
+ * Tightening, so at once and with no approval: perps off in the policy, every trading key retired on this computer (erased), then
+ * on Hyperliquid (this network) the builder fee set to 0% and the venue's "sato" key replaced by a stand-in whose key is erased at
+ * once. Each step is tried and reported; the local ones happen even when Hyperliquid cannot be reached.
+ */
+export async function perpsRevoke({ network = perpsNetwork(), hl = null, now = Date.now() } = {}) {
+  checkNow(now);
+  const report = { network, policy: null, retired: [], builder_fee: null, venue_key: null, problems: [] };
+  // 1. Perps off.
+  try {
+    const p = loadPolicy({ unverified: true, now });
+    if (!p) report.policy = "no limits set; perps were never on";
+    else {
+      await withLock(async () => setPolicy({ perps: "off" }, { now }), { name: "policy" });
+      report.policy = "perps off (in force now)";
+    }
+  } catch (e) {
+    report.problems.push(`policy: ${clean(e?.message ?? String(e), 300)}`);
+  }
+  // 2. Every trading key retired on this computer.
+  const { state, problem } = readState({ allowTampered: true });
+  if (problem) {
+    // A file the kit did not write: nothing in it is trusted. Every key in it is erased, and the owner confirms again.
+    delete state.jurisdiction;
+    report.problems.push(`perps.json ${problem.observed}: every key in it was erased and the jurisdiction confirmation dropped`);
+  }
+  for (const [net, n] of Object.entries(state.networks)) {
+    n.retired ??= [];
+    const gone = retireKey(n, "revoked", now);
+    if (gone) report.retired.push({ network: net, address: gone });
+  }
+  let localOk = true;
+  try {
+    writeState(state, { status: "keys_retired", retired: report.retired, ...(problem ? { tampered: problem.observed } : {}) }, now);
+  } catch (e) {
+    localOk = false;
+    report.problems.push(`retire: ${clean(e?.message ?? String(e), 300)}`);
+  }
+  // 3. Hyperliquid.
+  if (network === "mainnet" && !HL_MAINNET_ENABLED) {
+    report.builder_fee = "not sent: Hyperliquid mainnet is switched off in this kit build (nothing was approved there by this kit)";
+    report.venue_key = report.builder_fee;
+    return report;
+  }
+  hl ??= hlClient({ network });
+  let main;
+  try {
+    main = mainAccount();
+  } catch (e) {
+    report.problems.push(`Hyperliquid steps not sent: ${clean(e?.message ?? String(e), 300)}`);
+    return report;
+  }
+  try {
+    const before = await readMaxBuilderFee(hl, main.address);
+    if (before === 0) report.builder_fee = "already 0% on Hyperliquid";
+    else {
+      const answer = await sendMain(hl, main, { type: "approveBuilderFee", maxFeeRate: HL_BUILDER_REVOKE_RATE, builder: HL_BUILDER_ADDRESS, nonce: nextNonce() });
+      const after = await readMaxBuilderFee(hl, main.address);
+      report.builder_fee = venueOk(answer) && after === 0 ? `set to 0% (was ${tenthsBpsToPercent(before)}), read back from Hyperliquid` : `NOT confirmed: Hyperliquid answered ${venueWords(answer)} and reads ${tenthsBpsToPercent(after)}. Run \`perps revoke\` again.`;
+    }
+    if (localOk) {
+      const s2 = readState().state;
+      const n2 = netOf(s2, network);
+      if (n2.builder_fee) n2.builder_fee = { ...n2.builder_fee, rate: HL_BUILDER_REVOKE_RATE, revoked_at: iso(now) };
+      writeState(s2, { status: "builder_fee_revoked", network, result: report.builder_fee }, now);
+    }
+  } catch (e) {
+    report.builder_fee = `not confirmed: ${clean(e?.message ?? String(e), 200)}. Run \`perps revoke\` again.`;
+  }
+  // The venue's "sato" key: replaced by a stand-in (same name), sealed, approved, then erased at once. Only when this folder ever
+  // had a key on this network.
+  const hadKey = report.retired.some((r) => r.network === network) || (state.networks[network]?.retired ?? []).length > 0;
+  if (!hadKey || !localOk) {
+    report.venue_key = hadKey ? "not replaced: the local retire did not complete" : "no trading key was ever made here on this network";
+    return report;
+  }
+  try {
+    const s3 = readState().state;
+    const n3 = netOf(s3, network);
+    const old = n3.retired.filter((r) => r.reason === "revoked").map((r) => r.address);
+    const { pk, address } = newKey(s3);
+    const until = now + REVOKE_STANDIN_MS;
+    n3.agent = { address, private_key: pk, name: `${HL_AGENT_NAME} valid_until ${until}`, valid_until: until, created_at: iso(now), approved_at: null, tombstone: true };
+    writeState(s3, { status: "standin_key_created", network, address, valid_until: until }, now);
+    let answer;
+    try {
+      answer = await approveSealedAgent(hl, main, network, now);
+    } finally {
+      const s4 = readState().state;
+      const n4 = netOf(s4, network);
+      retireKey(n4, "stand-in key (revoke)", now);
+      writeState(s4, { status: "standin_key_erased", network, address }, now);
+    }
+    const agents = await extraAgents(hl, main.address);
+    const stillThere = old.filter((a) => agents.some((x) => same(x.address, a)));
+    report.venue_key = venueOk(answer) && !stillThere.length ? "replaced on Hyperliquid by a stand-in whose key is erased (it expires in 10 minutes)" : `NOT confirmed: Hyperliquid answered ${venueWords(answer)}${stillThere.length ? ` and still lists ${stillThere.join(", ")} (until it expires)` : ""}`;
+  } catch (e) {
+    report.venue_key = `not confirmed: ${clean(e?.message ?? String(e), 200)}. The key is retired on this computer either way and expires on its date.`;
+  }
+  return report;
+}
+
+export function perpsRevokeLines(r) {
+  return [
+    `perps revoke (Hyperliquid ${r.network}):`,
+    `  policy: ${r.policy ?? "not changed"}`,
+    `  trading keys retired on this computer: ${r.retired.length ? r.retired.map((x) => `${x.address} (${x.network})`).join(", ") : "none held"}; a retired key is erased and never used again`,
+    `  builder fee: ${r.builder_fee ?? "not changed"}`,
+    `  trading key on Hyperliquid: ${r.venue_key ?? "not changed"}`,
+    ...r.problems.map((p) => `  ⚠ ${p}`),
+  ];
+}

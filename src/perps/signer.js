@@ -55,7 +55,7 @@ export const HL_MAX_EXPIRES_MS = 60_000;
 export const HL_SIGNATURE_CHAIN_ID = "0x66eee";
 /** The longest a trading (agent) key may be approved for: Hyperliquid's own maximum, 180 days. */
 export const HL_AGENT_MAX_VALID_MS = 180 * 24 * 3600 * 1000;
-const AGENT_NAME = /^[\x20-\x7e]{0,40} valid_until (\d{13})$/;
+const AGENT_NAME = /^([\x20-\x7e]{0,40}) valid_until (\d{13})$/;
 
 export const TRADING_ACTIONS = Object.freeze(["order", "cancel", "cancelByCloid", "updateLeverage", "scheduleCancel"]);
 export const MAIN_ACTIONS = Object.freeze(["approveBuilderFee", "approveAgent", "withdraw3"]);
@@ -185,12 +185,14 @@ const USER = {
         throw refuse("hl_agent_key_mismatch", "the agent address is not the trading key this kit made; nothing was signed", expectedAgent ?? "the kit's own trading key", a.agentAddress);
       }
       // Hyperliquid (exchange-endpoint docs, "Approve an API wallet"): "A custom expiration can be set by appending
-      // `valid_until {timestamp}` after the name", and "The expiration can be at most 180 days in the future". The docs do
-      // not state the unit; Hyperliquid's timestamps (nonces, `time`, expiresAfter) are milliseconds, so 13 digits are
-      // required here. Not yet confirmed by an accepted approval on testnet (the funded run is pending).
+      // `valid_until {timestamp}` after the name", and "The expiration can be at most 180 days in the future". The unit is
+      // milliseconds: confirmed on testnet 2026-12-08, when an accepted approval of "sato valid_until 1799350381641" was stored
+      // by the venue as name "sato", validUntil 1799350381641 (30 days out). So 13 digits are required here.
       const m = typeof a.agentName === "string" ? AGENT_NAME.exec(a.agentName) : null;
       if (!m) throw refuse("hl_agent_expiry_invalid", 'agentName must be "<name> valid_until <13-digit ms timestamp>": a trading key is never approved without an expiry', "<name> valid_until <ms>", String(a.agentName));
-      const until = Number(m[1]);
+      // A second "valid_until" inside the name could be the one the venue reads: the name before the expiry may not carry one.
+      if (/valid_until/i.test(m[1])) throw refuse("hl_agent_expiry_invalid", "the name before valid_until may not itself contain valid_until; nothing was signed", "<name> valid_until <ms>", String(a.agentName));
+      const until = Number(m[2]);
       if (!(until > now) || until > now + HL_AGENT_MAX_VALID_MS) {
         throw refuse("hl_agent_expiry_invalid", "valid_until must be in the future and at most 180 days ahead", `now < valid_until <= now + ${HL_AGENT_MAX_VALID_MS} ms`, String(until));
       }
@@ -275,6 +277,8 @@ export async function signAction({ account, role, network, action, nonce, expire
   if (network !== "testnet" && network !== "mainnet") throw refuse("hl_network_unknown", 'network must be "testnet" or "mainnet"', "testnet|mainnet", String(network));
   if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "Hyperliquid mainnet is switched off in this kit build; nothing was signed", "testnet only", "mainnet");
   if (role !== "trading" && role !== "main") throw refuse("hl_role_unknown", 'role must be "trading" or "main"', "trading|main", String(role));
+  // The clock the expiry checks use: a whole, positive number of milliseconds (a test passes its own; anything else is refused).
+  if (!Number.isSafeInteger(now) || now <= 0) throw refuse("hl_clock_invalid", "the clock (now) must be a whole, positive number of milliseconds; nothing was signed", "ms since 1970", String(now));
   if (!account || typeof account.signTypedData !== "function" || !isAddress(account.address ?? "")) throw notAllowed("no signing key");
   const type = isPlainObject(action) ? action.type : undefined;
   const allowed = role === "trading" ? TRADING_ACTIONS : MAIN_ACTIONS;

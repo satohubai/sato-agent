@@ -450,6 +450,26 @@ A purchase is a spend: it counts against the same per-transaction and 24-hour US
   - **Merchant behaviour.** The kit checks what is signed, not what a merchant does afterwards: whether a code works, whether a shop ships, whether a Solana Pay merchant honours its reference. A simulation runs on your RPC at one moment.
   - **What to buy.** The kit never suggests what to buy, and buys only what the owner asked for.
 
+## Perps on Hyperliquid (setup only, opt-in)
+
+Perpetual futures ("perps") on [Hyperliquid](https://hyperliquid.xyz), for a self-run kit whose owner chooses them. Off unless the owner turns them on. This version sets them up; it does not open positions yet. Hyperliquid mainnet is switched off in this build (testnet only, with `SATO_AGENT_HL_TESTNET=1`).
+
+A perp position can lose everything put into it, and can be closed automatically (liquidated).
+
+```
+sato-agent policy set --perps on --perp-markets BTC,ETH --perp-max-order 100 --perp-max-day 500 --perp-max-leverage 3 --perp-max-orders-per-day 10
+sato-agent perps enable --key-days 30      # three owner steps, each stops with exit 5 and a code
+sato-agent perps status                    # read-only
+sato-agent perps revoke                    # at once
+```
+
+- **Limits, no defaults.** Every perps limit is the owner's choice and all are required before perps can be turned on: the markets (an empty list allows nothing), notional per order, notional opened per rolling 24 hours, leverage (a whole number; never "none"), and orders per 24 hours. "none" is allowed for the two notional caps and the order count. Margin is isolated only. Turning perps on and every raise wait 24 hours, also in a new folder; a tightening takes effect at once. The limits are sealed with the rest of `policy.json`.
+- **`perps enable`** runs three owner steps in order, each with its own approval code: (1) the owner confirms they are not a Restricted Person under Hyperliquid's terms (stored with the time), and Hyperliquid's own `legalCheck` must allow the wallet; if it says no, or cannot be run, setup stops; (2) the builder fee: Sato Hub's builder fee is 0.05% of notional (size times price) on every perp order the kit places, charged by Hyperliquid on each fill, opening and closing, on top of Hyperliquid's own trading fees, and paid to Sato Hub's address 0xcEE53Eb001d4d1743EF9df333Dcf45bC38622bE9. On the owner's yes the kit approves exactly that rate, never a higher cap, and reads it back from Hyperliquid; (3) a new trading key, valid `--key-days` days (at most 180).
+- **The trading key.** The kit makes it on this computer and needs it to sign perp orders; it is stored next to `wallet.json` in `perps.json` (mode 600, sealed), and it is never printed. It cannot withdraw or send funds out: on Hyperliquid testnet the venue refused a withdrawal, a transfer to another address and a move between spot and perps signed with this kind of key. It CAN move your Hyperliquid funds into a vault, including one someone else runs, where trades can lose them (also seen on testnet). The kit never signs that, but anyone who steals the key could. So the real limit is what you deposit on Hyperliquid: keep it like a spending account. A key that expires, is replaced or is revoked has its private key erased and is never used again.
+- **`perps status`** shows the limits, whether perps are on, off or waiting, whether the jurisdiction confirmation is stored, Hyperliquid's `legalCheck` answer, the builder fee Hyperliquid has on record for this wallet (`maxBuilderFee`), and the trading key's address and expiry. It changes nothing.
+- **`perps revoke`** needs no code, because it only takes things away: perps off in the policy at once, every trading key retired on this computer, then on Hyperliquid the builder fee set to 0% (read back) and the trading key replaced by a stand-in whose key is erased at once. The steps on this computer happen even when Hyperliquid cannot be reached.
+- **What the limits are.** As everywhere in this kit, they are enforced by this program on the same computer that holds the main key. A program that takes control of the computer can sign on Hyperliquid without the kit.
+
 ## Files, network and privacy
 
 - `wallet.json` (mode 600): the keys. Printed only by `backup --reveal`, never sent anywhere.

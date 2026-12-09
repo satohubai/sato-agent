@@ -289,11 +289,35 @@ test("revoke: perps off at once, the fee set to 0% (read back), every key retire
   assert.equal(/"private_key"/.test(text), false, "no private key left at all (the stand-in's is erased too)");
   assert.equal(await rule(async () => tradingAccount({ network: "testnet" })), "hl_agent_key_missing");
   assert.ok(perpsRevokeLines(r).join("\n").includes(old.address));
-  // A new enable makes a NEW key (never the retired one) and asks for the fee again.
+  // Revoke always clears the jurisdiction confirmation (it promised a revoke "if that changes").
+  assert.equal(perpsJson().jurisdiction, undefined);
+  assert.match(r.jurisdiction, /cleared/);
+  assert.equal(perpsJson().networks.testnet.builder_fee.rate, "0%");
+  // A new enable asks the owner again from step 1, asks for the fee again, and makes a NEW key (never the retired one).
   setPolicy({ perps: "on" });
   const { r: again, steps } = await enableAll(w);
-  assert.deepEqual(steps, ["builder_fee", "trading_key"]);
+  assert.deepEqual(steps, ["jurisdiction", "builder_fee", "trading_key"]);
   assert.notEqual(again.trading_key.address, old.address);
+});
+
+test("a stored jurisdiction confirmation counts only for the wallet that gave it: a different wallet confirms again", async () => {
+  const main = newHome();
+  const w = fakeHl();
+  // A sealed perps.json whose stored confirmation was given for another wallet (for example a file carried over from another
+  // folder and sealed here): it does not count for this wallet.
+  const other = privateKeyToAccount("0x" + "55".repeat(32)).address;
+  const { commitPerps } = await import("../src/integrity.js");
+  const { JURISDICTION_STATEMENT: st, PERPS_SCHEMA } = setup;
+  commitPerps(JSON.stringify({ schema: PERPS_SCHEMA, jurisdiction: { confirmed: true, statement: st, wallet: other, confirmed_at: new Date().toISOString() }, networks: {} }, null, 2) + "\n", { id: "t", ts: new Date().toISOString(), kind: "perps", status: "test" });
+  const err = await perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30" }).catch((e) => e);
+  assert.ok(err instanceof NeedsApproval, String(err));
+  assert.equal(err.intent.step, "jurisdiction");
+  assert.equal(err.intent.wallet, main);
+  assert.deepEqual(w.info, [], "legalCheck waits for this wallet's own confirmation");
+  // Once this wallet's owner confirms, the stored record names this wallet.
+  const { steps } = await enableAll(w);
+  assert.deepEqual(steps, ["jurisdiction", "builder_fee", "trading_key"]);
+  assert.equal(perpsJson().jurisdiction.wallet, main);
 });
 
 test("revoke with Hyperliquid unreachable still turns perps off and retires the key on this computer", async () => {
@@ -309,6 +333,17 @@ test("revoke with Hyperliquid unreachable still turns perps off and retires the 
   assert.match(r.venue_key, /not confirmed/);
   assert.ok(!readFileSync(paths.perps(), "utf8").includes(old.private_key.slice(2)));
   assert.equal(await rule(async () => tradingAccount({ network: "testnet" })), "hl_agent_key_missing");
+  // The fee is marked revoked on this computer before any venue call, so the next enable asks the fee yes again (the venue
+  // still reads 0.05% here, because it could not be reached), and the jurisdiction confirmation too.
+  const s = perpsJson();
+  assert.equal(s.networks.testnet.builder_fee.rate, "0%");
+  assert.ok(s.networks.testnet.builder_fee.revoked_at);
+  assert.equal(s.jurisdiction, undefined);
+  assert.equal(w.fee, 50);
+  w.down.clear();
+  setPolicy({ perps: "on" });
+  const { steps } = await enableAll(w);
+  assert.deepEqual(steps, ["jurisdiction", "builder_fee", "trading_key"]);
 });
 
 test("revoke on a hand-edited perps.json erases every key in it and drops the jurisdiction confirmation", async () => {
@@ -320,6 +355,7 @@ test("revoke on a hand-edited perps.json erases every key in it and drops the ju
   writeFileSync(paths.perps(), JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
   const r = await perpsRevoke({ network: "testnet", hl: w.hl });
   assert.match(r.problems.join(" "), /every key in it was erased/);
+  assert.match(r.jurisdiction, /cleared/);
   const after = perpsJson();
   assert.equal(after.jurisdiction, undefined);
   assert.equal(/"private_key"/.test(readFileSync(paths.perps(), "utf8")), false);
@@ -327,6 +363,54 @@ test("revoke on a hand-edited perps.json erases every key in it and drops the ju
   setPolicy({ perps: "on" });
   const { steps } = await enableAll(w);
   assert.deepEqual(steps, ["jurisdiction", "builder_fee", "trading_key"]);
+});
+
+test("status when perps were never set up asks Hyperliquid nothing (no fetch, no address sent) and says so", async () => {
+  newHome({ policy: false });
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    throw new Error("no request expected");
+  };
+  try {
+    for (const network of ["mainnet", "testnet"]) {
+      const s = await perpsStatus({ network }); // the default client, as the CLI runs it
+      assert.equal(s.set_up, false);
+      assert.equal(s.legal_check.status, "not read (perps not set up)");
+      assert.equal(s.max_builder_fee, null);
+      assert.match(perpsStatusLines(s).join("\n"), /perps not set up on this computer/);
+    }
+    const w = fakeHl();
+    await perpsStatus({ network: "testnet", hl: w.hl });
+    assert.deepEqual(w.info, []);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(calls, 0);
+  assert.equal(existsSync(paths.perps()), false);
+});
+
+test("enable and revoke each hold the perps lock for the whole command", async () => {
+  newHome();
+  const w = fakeHl();
+  const { withLock } = await import("../src/store.js");
+  // While another perps command holds the lock, neither starts (it waits, then gives up).
+  let inside = null;
+  let revoking = null;
+  let enabling = null;
+  await withLock(async () => {
+    revoking = perpsRevoke({ network: "testnet", hl: w.hl });
+    enabling = perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30" }).catch((e) => e);
+    inside = await Promise.race([revoking.then(() => "ran"), enabling.then(() => "ran"), new Promise((r) => setTimeout(() => r("waited"), 400))]);
+    assert.equal(existsSync(paths.perps()), false, "nothing written while the lock was held");
+  }, { name: "perps" });
+  assert.equal(inside, "waited");
+  assert.deepEqual(w.info, [], "nothing read or signed while the lock was held");
+  // Once released, both finish, one after the other.
+  const [rev, en] = await Promise.all([revoking, enabling]);
+  assert.match(rev.policy, /perps off/);
+  assert.ok(en instanceof Error, "enable stopped on its own (an owner step or perps off), not interleaved");
 });
 
 test("status is read-only: limits, on/waiting, jurisdiction, legalCheck, maxBuilderFee, the key's address and expiry, never the key", async () => {
@@ -389,9 +473,12 @@ test("copy: the fee sentence comes from the constant; the trading key's limits a
   const readme = read("README.md");
   const skill = read("skills/sato-agent/SKILL.md");
   const readmePerps = readme.slice(readme.indexOf("## Perps on Hyperliquid"), readme.indexOf("\n## ", readme.indexOf("## Perps on Hyperliquid") + 5));
-  const skillPerps = skill.slice(skill.indexOf("**Perps on Hyperliquid"), skill.indexOf("\n\n**", skill.indexOf("**Perps on Hyperliquid") + 5));
-  assert.ok(readmePerps.length > 200 && skillPerps.length > 100, "both docs have a perps section");
-  for (const doc of [readmePerps, skillPerps]) {
+  // Perps are kit-only for v1 (owner ruling 12-08): the skill that ships to Grok Bots never mentions them.
+  assert.doesNotMatch(skill, /perps enable|perps revoke|--perps\b|Hyperliquid/i);
+  assert.match(readmePerps, /typed by anyone who controls this computer's terminal, an AI agent included/);
+  assert.match(readmePerps, /not proof that the owner typed them/);
+  assert.ok(readmePerps.length > 200, "the README has a perps section");
+  for (const doc of [readmePerps]) {
     assert.ok(doc.includes(PERPS_RISK), "the risk sentence");
     assert.match(doc, /0\.05%/);
     assert.match(doc, /vault/);
@@ -400,7 +487,7 @@ test("copy: the fee sentence comes from the constant; the trading key's limits a
   const help = PERPS_HELP;
   const statusText = perpsStatusLines({ network: "testnet", mainnet_writes: false, perps: "off", pending: [], limits: null, jurisdiction: { confirmed: false }, legal_check: { status: "allowed" }, max_builder_fee: null, builder: HL_BUILDER_ADDRESS, trading_key: null, retired_keys: 0, perps_file: null }).join("\n");
   const BANNED = /\breturns?\b|P&L|\bPnL\b|win rate|strateg|\bsignals?\b|\bsafe(ly|ty)?\b|\bsecur(e|ed|ity|ely)\b|guarantee|risk-free/i;
-  for (const [name, text] of [["help", help], ["fee", perpFeeSentence()], ["risk", PERPS_RISK], ["jurisdiction", JURISDICTION_STATEMENT], ["key", key], ["status", statusText], ["README perps", readmePerps], ["SKILL perps", skillPerps]]) {
+  for (const [name, text] of [["help", help], ["fee", perpFeeSentence()], ["risk", PERPS_RISK], ["jurisdiction", JURISDICTION_STATEMENT], ["key", key], ["status", statusText], ["README perps", readmePerps], ["revoke lines", perpsRevokeLines({ network: "testnet", policy: "perps off", retired: [], jurisdiction: "confirmation cleared", builder_fee: "set to 0%", venue_key: "replaced", problems: [] }).join("\n")]]) {
     assert.doesNotMatch(text, BANNED, `${name} uses a banned word: ${text.match(BANNED)?.[0]}`);
   }
 });

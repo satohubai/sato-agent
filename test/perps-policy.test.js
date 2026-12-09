@@ -169,6 +169,13 @@ test("CLI: policy set takes the perps flags (a raise, announced), policy show li
   const en = run("perps", "enable", "--key-days", "30");
   assert.equal(en.status, 3);
   assert.match(en.stderr, /hl_mainnet_disabled/);
-  assert.equal(run("perps", "open").status, 2);
+  // Slice 5: `perps open` exists; on mainnet it is refused before anything is read (close too). Unknown subcommands are usage.
+  const open = run("perps", "open", "--market", "BTC", "--side", "buy", "--size", "0.001", "--leverage", "2");
+  assert.equal(open.status, 3);
+  assert.match(open.stderr, /hl_mainnet_disabled/);
+  const close = run("perps", "close-all");
+  assert.equal(close.status, 3);
+  assert.match(close.stderr, /hl_mainnet_disabled/);
+  assert.equal(run("perps", "trade").status, 2);
   assert.match(run("help").stdout, /perps enable --key-days <1-180>/);
 });

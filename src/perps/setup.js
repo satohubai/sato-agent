@@ -11,7 +11,7 @@
 //      read back from the sealed file, never passed in. A key that expires, is replaced or is revoked is retired: its private
 //      key is erased from the file, so it can never be used again.
 // Before step 1 the owner's perps limits must all be chosen (`policy set --perps on ...`, no defaults); turning perps on waits
-// 24 hours like every raise, and setup may run during that wait. Opening a position (a later version) needs them in force.
+// 24 hours like every raise, and setup may run during that wait. Opening a position (src/perps/run.js) needs them in force.
 //
 // `perps revoke` tightens, so it acts at once: perps off in the policy, every trading key retired on this computer, then on
 // Hyperliquid the builder fee set to 0% and the venue's "sato" trading key replaced by a fresh one whose key is erased at once
@@ -76,7 +76,19 @@ export const PERPS_HELP = `  perps enable --key-days <1-180> [--approve <code>]
                                          into it, and can be closed automatically (liquidated).
   perps status                           perps limits, on/off/waiting, the jurisdiction confirmation, Hyperliquid's legalCheck,
                                          the approved builder fee and the trading key's address and expiry (never the key)
-  perps revoke                           at once: perps off, every trading key retired, the builder fee set to 0% on Hyperliquid`;
+  perps revoke                           at once: perps off, every trading key retired, the builder fee set to 0% on Hyperliquid
+  perps open --market <BTC> --side <buy|sell> --size <coin units> --leverage <n> [--slippage-bps <n>] [--approve <code>]
+                                         one immediate-or-cancel order on Hyperliquid, isolated margin, inside the owner's perps
+                                         limits: a signed plan from Sato Hub (needed to open), checked here, then signed with the
+                                         trading key. The price band is the owner's --swap-slippage-bps (--slippage-bps may only
+                                         be lower). An outcome that cannot be read stays counted (exit 4); never run it again
+                                         blindly: \`perps orders\` shows what Hyperliquid has. ${HL_BUILDER_MAX_FEE_RATE} builder fee on every perp order.
+  perps close --market <BTC> [--slippage-bps <n>]
+                                         close that position with a reduce-only order. Needs no Sato Hub and is never stopped
+                                         by the opening limits.
+  perps close-all [--slippage-bps <n>]   cancel every open perp order, then close every position (reduce-only)
+  perps orders                           read-only: open orders on Hyperliquid and this kit's perp orders of the last 24 hours
+  perps positions                        read-only: open positions (size, entry, value, leverage, liquidation price)`;
 
 // ---------- small helpers ----------
 const iso = (ms) => new Date(ms).toISOString();
@@ -386,6 +398,13 @@ export function tradingAccount({ network = perpsNetwork(), now = Date.now() } = 
   return acct;
 }
 
+/** The owner's jurisdiction confirmation stored (in the sealed perps.json) for this wallet, or null. A hand-edited file is refused. */
+export function jurisdictionFor(wallet) {
+  const { state } = readState();
+  const j = state.jurisdiction;
+  return j?.confirmed === true && same(j.wallet, wallet) ? j : null;
+}
+
 // ---------- perps status (read-only) ----------
 export async function perpsStatus({ network = perpsNetwork(), hl = null, now = Date.now() } = {}) {
   checkNow(now);
@@ -463,23 +482,33 @@ export function perpsStatusLines(s) {
  * once. Each step is tried and reported; the local ones happen even when Hyperliquid cannot be reached.
  */
 export async function perpsRevoke(opts = {}) {
-  return withLock(() => revokeLocked(opts), { name: "perps" });
+  checkNow(opts.now ?? Date.now());
+  // 1. Perps off, BEFORE waiting for the "perps" lock: a slow `perps enable` (or a trade) holding it must never make revoke time
+  // out with perps still on. This is the local tightening, so it needs no other step; every trade re-reads the policy under the
+  // ledger lock just before it reserves, so an order not yet reserved is refused from here on.
+  const off = await perpsOff(opts.now ?? Date.now());
+  return withLock(() => revokeLocked({ ...opts, off }), { name: "perps" });
 }
 
-async function revokeLocked({ network = perpsNetwork(), hl = null, now = Date.now() } = {}) {
-  checkNow(now);
-  const report = { network, policy: null, retired: [], builder_fee: null, venue_key: null, problems: [] };
-  // 1. Perps off.
+/** Perps off in the policy, at once. Returns { policy } or { problem }; never throws. */
+async function perpsOff(now) {
   try {
     const p = loadPolicy({ unverified: true, now });
-    if (!p) report.policy = "no limits set; perps were never on";
-    else {
-      await withLock(async () => setPolicy({ perps: "off" }, { now }), { name: "policy" });
-      report.policy = "perps off (in force now)";
-    }
+    if (!p) return { policy: "no limits set; perps were never on" };
+    await withLock(async () => setPolicy({ perps: "off" }, { now }), { name: "policy" });
+    return { policy: "perps off (in force now)" };
   } catch (e) {
-    report.problems.push(`policy: ${clean(e?.message ?? String(e), 300)}`);
+    return { problem: `policy: ${clean(e?.message ?? String(e), 300)}` };
   }
+}
+
+async function revokeLocked({ network = perpsNetwork(), hl = null, now = Date.now(), off = null } = {}) {
+  checkNow(now);
+  const report = { network, policy: null, retired: [], builder_fee: null, venue_key: null, problems: [] };
+  // 1. Perps off (done before the lock; tried once more here if that failed).
+  const first = off?.policy ? off : await perpsOff(now);
+  if (first.policy) report.policy = first.policy;
+  else report.problems.push(first.problem);
   // 2. On this computer, before any venue call: every trading key retired, the jurisdiction confirmation cleared (it promised a
   // revoke "if that changes"; a later enable asks again), and every fee approval marked revoked (a later enable asks the fee yes
   // again, even when Hyperliquid cannot be reached now).

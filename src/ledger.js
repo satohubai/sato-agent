@@ -137,3 +137,72 @@ export function explorerFor(a) {
 export function release(entry, reason, extra = {}) {
   return record({ id: entry.id, status: "failed", reason, ...extra });
 }
+
+// ---------------------------------------------------------------- perps (Hyperliquid)
+//
+// A perp order is NOT a spend: nothing leaves the wallet, the margin stays in the Hyperliquid account. So its lines have
+// kind "perp" and never the status "submitted", and they never count toward max_usd_per_tx / max_usd_per_day. What they
+// count toward is the owner's perps limits: the notional OPENED in the rolling 24 hours and the number of opening orders.
+//
+// One order = one id, several lines (later lines update it):
+//   reserved   before anything is signed: the market, side, size, limit price, leverage, the notional the caps were checked
+//              against, the client order id (cloid), the builder and its fee rate (tenths of a bp), Sato Hub's route id;
+//   signed     just before the order is sent (its nonce and expiresAfter);
+//   then ONE outcome: filled / partially_filled / resting / rejected / canceled / never_placed (the venue never had it and its
+//              expiresAfter has passed, so it never can), with the venue's oid, the filled size and the notional actually
+//              opened; or `pending` (the outcome is unknown: it stays counted and is checked with orderStatus by cloid, never
+//              retried); or `released` (nothing was sent, e.g. the leverage update was refused).
+// A reserved, signed or pending line with no outcome after it is unresolved: the next perps command checks it first.
+
+export const PERP_KIND = "perp";
+/** The statuses that leave an order's fate unknown: it stays counted, and opening waits until orderStatus says what happened. */
+export const PERP_UNRESOLVED = Object.freeze(["reserved", "signed", "pending"]);
+/** Outcomes after which nothing more happens to the order. */
+export const PERP_OUTCOMES = Object.freeze(["filled", "partially_filled", "resting", "rejected", "canceled", "never_placed", "released"]);
+
+/** One perps line (kind "perp"). */
+export function recordPerp(entry) {
+  return record({ ...entry, kind: PERP_KIND });
+}
+
+/** Every perp order in the ledger, one merged object per id (later lines override), oldest first, with the first line's time. */
+export function perpOrders(ledger = read()) {
+  const byId = new Map();
+  for (const r of ledger.rows) {
+    if (r?.kind !== PERP_KIND || typeof r.id !== "string") continue;
+    const prev = byId.get(r.id);
+    if (!prev && r.status !== "reserved") continue; // an update with no reservation before it is not an order of this kit
+    byId.set(r.id, { ...(prev ?? {}), ...Object.fromEntries(Object.entries(r).filter(([, v]) => v !== null && v !== undefined)), reserved_at: prev?.reserved_at ?? r.ts });
+  }
+  return [...byId.values()];
+}
+
+/**
+ * The perps totals the owner's limits are checked against, from the ledger as integrity.js checked it:
+ *   opened_notional_usd  notional of OPENING orders reserved in the last 24 hours: the notional actually opened once the
+ *                        outcome is known (0 for an order the venue rejected or never had), the reserved notional while it is
+ *                        not; an unresolved order counts whatever its age, until it is known;
+ *   orders               opening orders reserved in the last 24 hours, except ones released before anything was sent;
+ *   pending              every unresolved order (opening or closing);
+ * plus `unreadable`, `frozen` and `paused_until`, as spentLast24h gives them. Reduce-only (closing) orders never count.
+ */
+export function perpTotals(now = Date.now(), ledger) {
+  const s = snapshot();
+  const L = ledger ?? rowsOf(s);
+  let micro = 0;
+  let orders = 0;
+  const pending = [];
+  for (const o of perpOrders(L)) {
+    const unresolved = PERP_UNRESOLVED.includes(o.status);
+    if (unresolved) pending.push(o);
+    if (o.reduce_only === true) continue;
+    const recent = now - Date.parse(o.reserved_at) < DAY_MS;
+    if (!recent && !unresolved) continue;
+    if (o.status === "released") continue;
+    if (recent) orders += 1;
+    const n = unresolved || typeof o.opened_notional_usd !== "number" ? Number(o.notional_usd) : o.opened_notional_usd;
+    micro += Math.round((Number.isFinite(n) && n > 0 ? n : 0) * 1e6);
+  }
+  const paused = s.paused_until !== null && now < Date.parse(s.paused_until);
+  return { opened_notional_usd: micro / 1e6, orders, pending, unreadable: L.bad, frozen: s.problems, paused_until: paused ? s.paused_until : null };
+}

@@ -12,6 +12,7 @@ import { addressFor, addresses, backupKeys, initWallet, loadWallet, restoreWalle
 import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, defaultStable, evmChain, evmChainKeys, explorerAddress, getChain, isEvm, isKnownChain, labelList, labelOf, majorSymbols, orList, pipeList, stableBySymbol, stablesOf } from "../src/chains.js";
 import { RAISE_DELAY_MS, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX, allowedChains, bridgesEnabled, cancelPending, endPause, evaluate, evmChainFor, isLegacyBridgesOff, isLegacySwapsOff, loadPolicy, pendingRaises, perpsOn, purchasesAsk, setPolicy, swapsEnabled, unpausePlan } from "../src/policy.js";
 import { PERPS_HELP, perpsEnable, perpsRevoke, perpsRevokeLines, perpsStatus, perpsStatusLines } from "../src/perps/setup.js";
+import { perpsClose, perpsCloseLines, perpsOpen, perpsOpenLines, perpsOrders, perpsOrdersLines, perpsPositions, perpsPositionsLines } from "../src/perps/run.js";
 import { NeedsApproval, Pending, PlainError, Refused } from "../src/errors.js";
 import { VALUE_KINDS, actions, read, record, recordCheckEvent, spentLast24h } from "../src/ledger.js";
 import { PAUSE_ENDED, UNPAUSE_HINT, inspect, integrityRefusals, lastLedgerRepair, pauseCauseText, repair } from "../src/integrity.js";
@@ -346,6 +347,10 @@ try {
       "perp-max-leverage": { type: "string" },
       "perp-max-orders-per-day": { type: "string" },
       "key-days": { type: "string" },
+      market: { type: "string" },
+      side: { type: "string" },
+      size: { type: "string" },
+      leverage: { type: "string" },
     },
   }));
 } catch (err) {
@@ -1676,7 +1681,8 @@ async function main(command = cmd, args = positionals.slice(1)) {
       return out(rows.map((o) => (o.status_now ? statusLines(o.status_now).join("\n") : `Order ${o.order_id} (${o.chain}): paid ${o.usd} USDC; status unavailable (${o.error})`)).join("\n"), { orders: rows });
     }
     case "perps": {
-      // Perps on Hyperliquid (opt-in, self-run kit only): owner setup, a read-only status, and revoke. No trading here.
+      // Perps on Hyperliquid (opt-in, self-run kit only): owner setup, status and revoke (src/perps/setup.js); open, close,
+      // close-all and the read-only orders and positions (src/perps/run.js).
       if (rest[0] === "enable") {
         const r = await perpsEnable({ approve: flags.approve ?? null, keyDays: flags["key-days"] });
         return out(
@@ -1698,7 +1704,23 @@ async function main(command = cmd, args = positionals.slice(1)) {
         const r = await perpsRevoke();
         return out(perpsRevokeLines(r).join("\n"), r);
       }
-      throw new UsageError("perps enable --key-days <1-180> [--approve <code>] | perps status | perps revoke");
+      if (rest[0] === "open") {
+        const r = await perpsOpen({ market: flags.market, side: flags.side, size: flags.size, leverage: flags.leverage, slippageBps: flags["slippage-bps"] }, { approve: flags.approve ?? null });
+        return out(perpsOpenLines(r).join("\n"), r);
+      }
+      if (rest[0] === "close" || rest[0] === "close-all") {
+        const r = await perpsClose({ market: flags.market ?? null, all: rest[0] === "close-all", slippageBps: flags["slippage-bps"] });
+        return out(perpsCloseLines(r).join("\n"), r);
+      }
+      if (rest[0] === "orders") {
+        const r = await perpsOrders();
+        return out(perpsOrdersLines(r).join("\n"), r);
+      }
+      if (rest[0] === "positions") {
+        const r = await perpsPositions();
+        return out(perpsPositionsLines(r).join("\n"), r);
+      }
+      throw new UsageError("perps enable --key-days <1-180> [--approve <code>] | perps status | perps revoke | perps open --market <BTC> --side <buy|sell> --size <n> --leverage <n> [--slippage-bps <n>] | perps close --market <BTC> | perps close-all | perps orders | perps positions");
     }
     case "help":
       return console.log(HELP);

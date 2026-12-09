@@ -172,11 +172,23 @@ function mainAccount() {
 }
 
 // ---------- Hyperliquid reads ----------
-/** Read Hyperliquid's legalCheck answer: "allowed", "restricted" (userAllowed false, or ipAllowed false) or "unreadable". */
+/**
+ * Read Hyperliquid's legalCheck answer: "allowed", "restricted" or "unreadable". Restricted: userAllowed false, ipAllowed false, or
+ * any `restrictions` code (testnet answered `"restrictions": "a"` from this kit's test machine on 2026-12-09; the spec reads "a" as
+ * actions blocked for this machine, and a code the kit does not know is treated the same way: fail closed). acceptedTerms is shown,
+ * not used.
+ */
 export function readLegalCheck(answer) {
   if (!answer || typeof answer !== "object" || Array.isArray(answer) || typeof answer.userAllowed !== "boolean") return { status: "unreadable" };
-  const facts = { userAllowed: answer.userAllowed, ...(typeof answer.ipAllowed === "boolean" ? { ipAllowed: answer.ipAllowed } : {}), ...(typeof answer.acceptedTerms === "boolean" ? { acceptedTerms: answer.acceptedTerms } : {}) };
-  if (answer.userAllowed !== true || answer.ipAllowed === false) return { status: "restricted", ...facts };
+  const r = answer.restrictions;
+  if (!(r === undefined || r === null || typeof r === "string")) return { status: "unreadable" };
+  const facts = {
+    userAllowed: answer.userAllowed,
+    ...(typeof answer.ipAllowed === "boolean" ? { ipAllowed: answer.ipAllowed } : {}),
+    ...(typeof answer.acceptedTerms === "boolean" ? { acceptedTerms: answer.acceptedTerms } : {}),
+    ...(typeof r === "string" && r !== "" ? { restrictions: clean(r, 20) } : {}),
+  };
+  if (answer.userAllowed !== true || answer.ipAllowed === false || facts.restrictions !== undefined) return { status: "restricted", ...facts };
   return { status: "allowed", ...facts };
 }
 
@@ -190,7 +202,7 @@ async function legalGate(hl, user) {
   }
   const r = readLegalCheck(answer);
   if (r.status === "unreadable") throw refuse("hl_legal_check_unavailable", "Hyperliquid's legalCheck answered in a form the kit cannot read, so perps setup stops here (it never goes on without it).");
-  if (r.status === "restricted") throw refuse("hl_user_restricted", `Hyperliquid's legalCheck does not allow this wallet${r.ipAllowed === false ? " from this machine's location" : ""} (userAllowed ${r.userAllowed}${r.ipAllowed !== undefined ? `, ipAllowed ${r.ipAllowed}` : ""}). Perps setup stops; nothing was signed.`, "userAllowed true", JSON.stringify(r));
+  if (r.status === "restricted") throw refuse("hl_user_restricted", `Hyperliquid's legalCheck does not allow this wallet${r.ipAllowed === false || r.restrictions ? " from this machine's location" : ""} (userAllowed ${r.userAllowed}${r.ipAllowed !== undefined ? `, ipAllowed ${r.ipAllowed}` : ""}${r.restrictions ? `, restrictions "${r.restrictions}"` : ""}). Perps setup stops; nothing was signed.`, "userAllowed true, no restrictions", JSON.stringify(r));
   return r;
 }
 
@@ -428,7 +440,7 @@ export function perpsStatusLines(s) {
     l ? `limits in force: markets ${list(l.perp_markets)} · per order ${usdText(l.max_perp_notional_per_order)} notional · opened per 24 hours ${usdText(l.max_perp_notional_per_day)} notional · leverage up to ${Number.isInteger(l.max_perp_leverage) && l.max_perp_leverage >= 1 ? `${l.max_perp_leverage}x` : "not set"} (isolated margin) · orders per 24 hours ${l.max_perp_orders_per_day === undefined ? "not set" : l.max_perp_orders_per_day === null ? "no cap" : l.max_perp_orders_per_day}` : "limits: none set",
     s.pending.length && s.perps !== "waiting" ? `pending: ${s.pending.map((p) => `${p.part} from ${p.effective_at}`).join(", ")}` : null,
     `jurisdiction confirmed by the owner: ${s.jurisdiction.confirmed ? `yes (${s.jurisdiction.confirmed_at})` : "no"}`,
-    `Hyperliquid legalCheck: ${s.legal_check.status}${s.legal_check.userAllowed !== undefined ? ` (userAllowed ${s.legal_check.userAllowed}${s.legal_check.ipAllowed !== undefined ? `, ipAllowed ${s.legal_check.ipAllowed}` : ""})` : ""}`,
+    `Hyperliquid legalCheck: ${s.legal_check.status}${s.legal_check.userAllowed !== undefined ? ` (userAllowed ${s.legal_check.userAllowed}${s.legal_check.ipAllowed !== undefined ? `, ipAllowed ${s.legal_check.ipAllowed}` : ""}${s.legal_check.restrictions ? `, restrictions "${s.legal_check.restrictions}"` : ""})` : ""}`,
     `builder fee approved on Hyperliquid (maxBuilderFee): ${s.max_builder_fee ? s.max_builder_fee.rate : "could not be read"} (Sato Hub's rate is ${HL_BUILDER_MAX_FEE_RATE}, to ${s.builder})`,
     `trading key: ${s.trading_key ? `${s.trading_key.address}, ${s.trading_key.expired ? "EXPIRED" : "valid"} until ${s.trading_key.valid_until}${s.trading_key.approved ? "" : " (not approved yet)"}` : "none"}${s.retired_keys ? ` · ${s.retired_keys} retired (never used again)` : ""}`,
     PERPS_RISK,
@@ -531,7 +543,7 @@ export async function perpsRevoke({ network = perpsNetwork(), hl = null, now = D
     }
     const agents = await extraAgents(hl, main.address);
     const stillThere = old.filter((a) => agents.some((x) => same(x.address, a)));
-    report.venue_key = venueOk(answer) && !stillThere.length ? "replaced on Hyperliquid by a stand-in whose key is erased (it expires in 10 minutes)" : `NOT confirmed: Hyperliquid answered ${venueWords(answer)}${stillThere.length ? ` and still lists ${stillThere.join(", ")} (until it expires)` : ""}`;
+    report.venue_key = venueOk(answer) && !stillThere.length ? "replaced on Hyperliquid by a stand-in whose key is erased (it expires in 10 minutes)" : `NOT confirmed: Hyperliquid answered ${venueWords(answer)}${stillThere.length ? ` and still lists ${stillThere.join(", ")}` : ""}. The key is retired on this computer either way. Hyperliquid refuses a second key change shortly after one (seen on testnet: "pending agent removal"), so run \`perps revoke\` again in a few minutes.`;
   } catch (e) {
     report.venue_key = `not confirmed: ${clean(e?.message ?? String(e), 200)}. The key is retired on this computer either way and expires on its date.`;
   }

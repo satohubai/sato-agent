@@ -181,6 +181,10 @@ test("legalCheck: a refusal stops setup, and so does a check that cannot be run 
   for (const [legal, down, want] of [
     [{ ipAllowed: true, acceptedTerms: true, userAllowed: false }, [], "hl_user_restricted"],
     [{ ipAllowed: false, acceptedTerms: true, userAllowed: true }, [], "hl_user_restricted"],
+    // The answer testnet gave from the kit's test machine on 2026-12-09: "a" = actions blocked for this machine (spec §2b).
+    [{ acceptedTerms: false, userAllowed: true, restrictions: "a" }, [], "hl_user_restricted"],
+    [{ userAllowed: true, restrictions: "z" }, [], "hl_user_restricted"],
+    [{ userAllowed: true, restrictions: 1 }, [], "hl_legal_check_unavailable"],
     [{ ipAllowed: true, acceptedTerms: true, userAllowed: true }, ["legalCheck"], "hl_legal_check_unavailable"],
     [{ something: "else" }, [], "hl_legal_check_unavailable"],
     ["yes", [], "hl_legal_check_unavailable"],

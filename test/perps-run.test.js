@@ -544,7 +544,7 @@ test("after a revoke, perps close sends a reduce-only order with no builder fiel
   assert.equal(line.signed_by, "main");
   const text = perpsCloseLines(r).join("\n");
   assert.match(text, /sent without Sato Hub's builder fee \(this wallet's approval reads 0%\)/i);
-  assert.match(text, /signed with the wallet's own key \(no trading key: perps were revoked or the key expired\)/i);
+  assert.match(text, /signed with the wallet's own key \(no usable trading key: perps were revoked, the key expired or none was approved\)/i);
   assert.doesNotMatch(text, /applies to these closing fills/);
   // No key in the output, the main key's included.
   const out = text + JSON.stringify(r);

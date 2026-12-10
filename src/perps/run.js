@@ -918,7 +918,7 @@ function closeFeeLine(f) {
 export function perpsCloseLines(r) {
   return [
     `Perps close on Hyperliquid ${r.network} (reduce-only, immediate-or-cancel, band ${r.band_bps} bps from ${r.band_source}):`,
-    r.signed_by === "main" ? "  Signed with the wallet's own key (no trading key: perps were revoked or the key expired)." : null,
+    r.signed_by === "main" ? "  Signed with the wallet's own key (no usable trading key: perps were revoked, the key expired or none was approved)." : null,
     ...r.canceled.map((c) => `  canceled order ${c.oid} (${c.market}): ${c.result}`),
     ...(r.closed.length ? r.closed.map((c) => (c.outcome === "not_sent" ? `  ${c.market}: not sent (${c.why})` : c.outcome === "refused" ? `  ${c.market}: ${c.side} ${c.size}: refused by this kit before sending (${c.venue_words}) · cloid ${c.cloid}` : `  ${c.market}: ${c.side} ${c.size} at limit ${c.limit_px} (mid ${c.mid}): ${c.outcome}${c.filled_size && c.filled_size !== "0" ? `, filled ${c.filled_size}${c.avg_px ? ` at ${c.avg_px}` : ""}` : ""}${c.venue_words ? ` (Hyperliquid: ${c.venue_words})` : ""} · cloid ${c.cloid}`)) : ["  no open positions"]),
     ...r.notes.map((n) => `  Note: ${n}`),

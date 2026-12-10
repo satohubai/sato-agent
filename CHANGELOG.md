@@ -2,6 +2,14 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
+## Unreleased
+
+**`join` and `passport issue-claim` print a one-click claim link.**
+
+- **What changed.** Next to the claim code, the kit now prints a link the owner can click: `https://satohub.ai/agents/claim#code=SATO-XXXX-XXXX-XXXX` (on the same Sato Hub host the join is posted to). The owner opens it, signs in on satohub.ai and presses one button to link the passport; typing the code still works as the fallback. `--json` adds `claim_url` next to `claim_code`.
+- **What is sent.** Nothing new. The code sits only in the link's fragment (after `#`), which a browser never sends to a server; Sato Hub still receives only the code's digest. The link, like the code, is printed once and never written to a file, the ledger, telemetry or memory.
+- **Who it is for.** Anyone who opens the link (or enters the code) within 7 days and signs in becomes the passport's owner, so the kit says to send it only to the owner. A new code that waits 72 hours (a passport with more than one wallet) prints its link too; the link works from the moment the code starts working.
+
 ## v0.6.3 (2026-12-07)
 
 **Solana swaps work again. Update if your agent swaps on Solana.**

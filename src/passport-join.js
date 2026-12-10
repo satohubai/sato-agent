@@ -9,10 +9,12 @@
 //
 //   - the byte-exact message a wallet signs (`passportMessage`), per action, pinned against the app's golden vectors in the tests;
 //   - the claim code (12 characters, made here with the OS random source) and its digest, which is all Sato Hub ever sees of it;
+//   - the one-click claim link `<origin>/agents/claim#code=<CODE>` printed with the code (the code only in the URL fragment, which a
+//     browser never sends to a server);
 //   - POST <origin>/api/passport/join to join, POST <origin>/api/passport/action to issue a new claim code or prove a wallet;
 //   - what is saved in settings.json (mode 600) when it works: the passport id, its slug, its profile url.
 //
-// What it never does: send a key, send the claim code (only its digest), log the claim code anywhere, or spend. Joining and issuing a code
+// What it never does: send a key, send the claim code (only its digest), log the claim code or its link anywhere, or spend. Joining and issuing a code
 // make the agent more public or change who can manage its passport, so each stops for the owner's approval first (exit 5 and a one-time
 // code) in every approval mode, like `settings set --referrer`. So do `passport keep` and `passport cancel-claim` (v0.6.2: they cancel
 // something that is waiting). `passport pending` only READS what is waiting, so it needs no approval.
@@ -261,6 +263,20 @@ export async function buildActionRequest({ action, passportId, signer, claimSha2
 
 const originOf = (deps) => deps.origin ?? new URL(MCP_URL).origin;
 
+/** The page on Sato Hub that a claim link opens. */
+export const CLAIM_LINK_PATH = "/agents/claim";
+
+/**
+ * The one-click claim link for a code: `<origin>/agents/claim#code=<CODE>`, on the same Sato Hub origin the join and the action are posted
+ * to. The code goes ONLY after `#`: a URL fragment, which a browser never sends to a server. Never in the path or a query string. The
+ * code is A-Z and 2-9 with dashes, so nothing needs encoding. It is printed once next to the code and, like the code, never saved, logged
+ * or sent. Throws on anything that is not a claim code.
+ */
+export function claimLink(code, origin) {
+  if (typeof code !== "string" || !CLAIM_CODE_RE.test(code)) throw new PlainError("A claim link needs a claim code (SATO-XXXX-XXXX-XXXX).");
+  return `${new URL(origin).origin}${CLAIM_LINK_PATH}#code=${code}`;
+}
+
 /** The only host these commands are meant for. */
 export const OFFICIAL_HOST = "satohub.ai";
 
@@ -507,15 +523,26 @@ export function passportStatusLines(s) {
 
 // ---------------------------------------------------------------- join
 
-/** The sentence under a claim code that works at once (a join's, or a new code on a passport with one wallet). */
-export const CLAIM_INSTRUCTION = `Give this code to the agent's owner: signed in on satohub.ai, they enter it once to link the passport. It expires in ${CLAIM_TTL_DAYS} days.`;
+/** The line that prints the one-click claim link, once (a code that works at once). */
+export const claimLinkLine = (url) => `Claim link (one click for the owner; shown once): ${url}`;
+/** The same line for a code that is WAITING to start working: the link works from the moment the code does. */
+export const claimLinkLineWaiting = (url) => `Claim link (one click for the owner once the code starts working; shown once): ${url}`;
+
+/** The sentence under a claim code and its link that work at once (a join's, or a new code on a passport with one wallet). */
+export const CLAIM_INSTRUCTION = `Send the link to the agent's owner: they open it, sign in on satohub.ai and press one button to link the passport. The code is the fallback: signed in on satohub.ai, they can enter it once instead. The link and the code expire in ${CLAIM_TTL_DAYS} days.`;
+
+/** Who the link is for, under a code that works at once. */
+export const CLAIM_LINK_WARNING = `Anyone who opens the link (or enters the code) within ${CLAIM_TTL_DAYS} days and signs in becomes the passport's owner, so send it only to the owner.`;
 
 /**
  * The sentence under a claim code that is WAITING to start working (a new code on a passport with 2 or more wallets): it is not "7 days
- * from now", it is the time Sato Hub gives (7 days after the code starts working).
+ * from now", it is the time Sato Hub gives (7 days after the code starts working). The link works from then too.
  */
 export const claimInstructionWaiting = (expiresAt) =>
-  `Give this code to the agent's owner: once it works, signed in on satohub.ai, they enter it once to link the passport. ${expiresAt ? `It expires at ${expiresAt}.` : `It expires ${CLAIM_TTL_DAYS} days after it starts working.`}`;
+  `Send the link to the agent's owner: once the code starts working (the link works from then too), they open it, sign in on satohub.ai and press one button to link the passport. The code is the fallback: signed in on satohub.ai, they can enter it once instead. ${expiresAt ? `The link and the code expire at ${expiresAt}.` : `The link and the code expire ${CLAIM_TTL_DAYS} days after the code starts working.`}`;
+
+/** Who the link is for, under a code that is waiting to start working. */
+export const CLAIM_LINK_WARNING_WAITING = `Anyone who opens the link (or enters the code) in the ${CLAIM_TTL_DAYS} days after it starts working and signs in becomes the passport's owner, so send it only to the owner.`;
 
 /** What joining does, once, in the words the owner reads under the approval and after the join. */
 export const JOIN_SCOPE_NOTE = "Joining proves control of this agent's wallet key and makes its passport public on satohub.ai. It says nothing else about the agent: not its code, not who owns it.";
@@ -587,8 +614,9 @@ function readJoinAnswer(res, wallets) {
  *   noSolana  leave the Solana wallet off the passport
  *   again   join even though this bot already has a passport id saved (the new id replaces it; the old passport is not touched)
  * deps: authorize (required), fetchImpl, origin, keys (see makeSigner), now (Date), timeoutMs, randomBytes.
- * Returns { passport_id, slug, name, lookup_url, profile_url, wallets, claim_code, claim_expires_at, next, note, legacy_declared, via, replaced }. `claim_code` is
- * returned once to the caller to print: it is never written to settings.json, the ledger or any file.
+ * Returns { passport_id, slug, name, lookup_url, profile_url, wallets, claim_code, claim_url, claim_expires_at, next, note, legacy_declared, via, replaced }.
+ * `claim_code` and its one-click link `claim_url` are returned once to the caller to print: neither is ever written to settings.json, the
+ * ledger or any file.
  * Nothing is signed before the owner's approval, and nothing is saved unless Sato Hub accepted the join.
  */
 export async function joinPassport({ name, via, noSolana = false, again = false } = {}, deps = {}) {
@@ -648,6 +676,7 @@ export async function joinPassport({ name, via, noSolana = false, again = false 
     profile_url: ans.profile_url,
     wallets,
     claim_code: claimOk ? claimCode : null,
+    claim_url: claimOk ? claimLink(claimCode, originOf(deps)) : null,
     claim_expires_at: ans.claim?.expires_at ?? null,
     next: ans.next,
     note: ans.note,
@@ -657,7 +686,10 @@ export async function joinPassport({ name, via, noSolana = false, again = false 
   };
 }
 
-/** The lines `join` prints. The claim code is on its own line, once; with --json the caller puts `claim_code` in its one JSON answer instead. */
+/**
+ * The lines `join` prints. The claim code is on its own line, once, and its one-click link (the code after `#`) on the next; with --json
+ * the caller puts `claim_code` and `claim_url` in its one JSON answer instead.
+ */
 export function joinLines(r) {
   const lines = [
     "Joined. This agent's Sato Passport is public now.",
@@ -669,7 +701,7 @@ export function joinLines(r) {
     ...(r.replaced ? [`  It replaced the saved id ${r.replaced}; that passport was not changed.`] : []),
   ];
   if (r.claim_code) {
-    lines.push("", `Claim code (shown once; this computer does not keep it): ${r.claim_code}`, CLAIM_INSTRUCTION);
+    lines.push("", `Claim code (shown once; this computer does not keep it): ${r.claim_code}`, ...(r.claim_url ? [claimLinkLine(r.claim_url)] : []), CLAIM_INSTRUCTION, CLAIM_LINK_WARNING);
   } else {
     lines.push("", "Sato Hub did not record a claim code for this join. `sato-agent passport issue-claim` makes one.");
   }
@@ -715,8 +747,8 @@ const noteOf = (b) => (typeof b?.note === "string" && b.note.trim() ? clean(b.no
  * more wallets the new code WAITS 72 hours before it works (the code that works now keeps working until then) and another wallet
  * (`passport cancel-claim`) or the linked owner (on satohub.ai) can cancel it. The kit does not count the wallets: Sato Hub's answer says
  * which happened (`pending`, `claim_effective_at`, `claim_expires_at`).
- * Returns { passport_id, wallet, claim_code, claim_expires_at, pending, claim_effective_at, note }. The code is returned once to be printed
- * and is never saved.
+ * Returns { passport_id, wallet, claim_code, claim_url, claim_expires_at, pending, claim_effective_at, note }. The code and its one-click
+ * link are returned once to be printed and are never saved.
  * deps: authorize (required), fetchImpl, origin, keys, now, timeoutMs, randomBytes.
  */
 export async function issueClaim({ passport, chain } = {}, deps = {}) {
@@ -727,7 +759,7 @@ export async function issueClaim({ passport, chain } = {}, deps = {}) {
     ...hostCard(customHost(deps)),
     `A new owner claim code for ${passportId}. On a passport with one wallet it works at once and the earlier unused codes stop working. On a passport with more than one wallet it waits 72 hours before it works: the code that works now keeps working until then, and another wallet on the passport (or the linked owner, on satohub.ai) can cancel the waiting one. This kit cannot always know how many wallets the passport has now; Sato Hub's answer says which applies.`,
     `${eachWallet(signer)} signs one message (no payment, no gas). Nothing has been signed or sent.`,
-    "The code lets whoever holds it link the passport to their account on satohub.ai, once. Give it only to the agent's owner.",
+    "The code, and the one-click link printed with it, let whoever holds them link the passport to their account on satohub.ai, once. Give them only to the agent's owner.",
   ];
   await authorize(deps, intent, card);
   const claimCode = generateClaimCode(deps.randomBytes);
@@ -741,20 +773,26 @@ export async function issueClaim({ passport, chain } = {}, deps = {}) {
   const pending = res.body?.pending === true;
   const effective = pending ? dateOrNull(res.body?.claim_effective_at) ?? dateOrNull(res.body?.effective_at) : null;
   record({ kind: "passport", status: "claim_issued", passport: passportId, wallet_chain: signer.chain, ...(pending ? { pending: true } : {}) });
-  return { passport_id: passportId, wallet: walletLabel(signer), claim_code: claimCode, claim_expires_at: expires, pending, claim_effective_at: effective, note: noteOf(res.body) };
+  return { passport_id: passportId, wallet: walletLabel(signer), claim_code: claimCode, claim_url: claimLink(claimCode, originOf(deps)), claim_expires_at: expires, pending, claim_effective_at: effective, note: noteOf(res.body) };
 }
 
-/** The lines `passport issue-claim` prints: a code that works at once, or a code that is waiting to start (and what can be done about that). */
+/**
+ * The lines `passport issue-claim` prints: a code that works at once, or a code that is waiting to start (and what can be done about that).
+ * The code is on its own line, once, and its one-click link on the next.
+ */
 export function issueClaimLines(r) {
   const head = `New claim code for ${r.passport_id} (shown once; this computer does not keep it): ${r.claim_code}`;
+  const link = r.claim_url ? [(r.pending ? claimLinkLineWaiting : claimLinkLine)(r.claim_url)] : [];
   const lines = r.pending
     ? [
         head,
+        ...link,
         r.claim_effective_at ? `It starts working at ${r.claim_effective_at}, not before. The code that works now keeps working until then.` : "It starts working 72 hours after it was asked for (Sato Hub did not give the time), not before. The code that works now keeps working until then.",
         `Until then any wallet on this passport, this bot's included, can cancel it (here: \`sato-agent passport cancel-claim${sameTargetFlags(r.passport_id, r.wallet)}\`), and so can the linked owner on satohub.ai. When it starts, the earlier unused codes stop working.`,
         claimInstructionWaiting(r.claim_expires_at),
+        CLAIM_LINK_WARNING_WAITING,
       ]
-    : [head, CLAIM_INSTRUCTION, "Earlier unused codes for this passport stop working."];
+    : [head, ...link, CLAIM_INSTRUCTION, CLAIM_LINK_WARNING, "Earlier unused codes for this passport stop working."];
   if (r.note) lines.push("", `Note from Sato Hub: ${r.note}`);
   return lines;
 }

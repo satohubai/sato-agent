@@ -18,7 +18,9 @@ export class Pending extends Error {
   constructor(message, details = {}) {
     const counted = details.counted === false ? "" : " It stays counted against the limits.";
     const land = details.sent === false ? "" : "\nIt may still land."; // sent:false = signed but never sent
-    super(`${message}${land}${counted} Do NOT retry; check ${details.explorer ?? "the explorer"} first.`);
+    // reduce_only: a closing order can only shrink a position, so running the close again cannot open or flip one.
+    const next = details.reduce_only === true ? ` A reduce-only order cannot open or flip a position, so running the close again is fine; ${details.explorer ?? "the explorer"} shows what is left.` : ` Do NOT retry; check ${details.explorer ?? "the explorer"} first.`;
+    super(`${message}${land}${counted}${next}`);
     this.details = details;
   }
 }

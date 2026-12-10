@@ -85,7 +85,8 @@ export const PERPS_HELP = `  perps enable --key-days <1-180> [--approve <code>]
                                          blindly: \`perps orders\` shows what Hyperliquid has. ${HL_BUILDER_MAX_FEE_RATE} builder fee on every perp order.
   perps close --market <BTC> [--slippage-bps <n>]
                                          close that position with a reduce-only order. Needs no Sato Hub and is never stopped
-                                         by the opening limits.
+                                         by the opening limits. The band is the owner's --swap-slippage-bps or a lower
+                                         --slippage-bps; with no owner band, --slippage-bps is required.
   perps close-all [--slippage-bps <n>]   cancel every open perp order, then close every position (reduce-only)
   perps orders                           read-only: open orders on Hyperliquid and this kit's perp orders of the last 24 hours
   perps positions                        read-only: open positions (size, entry, value, leverage, liquidation price)`;

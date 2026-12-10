@@ -185,14 +185,17 @@ export function perpOrders(ledger = read()) {
  *   orders               opening orders reserved in the last 24 hours, except ones released before anything was sent;
  *   pending              every unresolved order (opening or closing);
  * plus `unreadable`, `frozen` and `paused_until`, as spentLast24h gives them. Reduce-only (closing) orders never count.
+ * With `network` ("testnet" | "mainnet"), only that network's orders count (an order with no network recorded counts for
+ * every network: the stricter reading). Testnet notional never uses up mainnet limits, and the other way round.
  */
-export function perpTotals(now = Date.now(), ledger) {
+export function perpTotals(now = Date.now(), ledger, network = null) {
   const s = snapshot();
   const L = ledger ?? rowsOf(s);
   let micro = 0;
   let orders = 0;
   const pending = [];
   for (const o of perpOrders(L)) {
+    if (network !== null && typeof o.network === "string" && o.network !== network) continue;
     const unresolved = PERP_UNRESOLVED.includes(o.status);
     if (unresolved) pending.push(o);
     if (o.reduce_only === true) continue;

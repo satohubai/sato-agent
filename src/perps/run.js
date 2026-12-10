@@ -50,11 +50,6 @@ export const PENDING_GRACE_MS = 120_000;
 export const HL_PERP_FEE_CAP_TENTHS_BPS = 100;
 /** The widest band `--slippage-bps` takes (the same bound as Sato Hub's plan). */
 export const MAX_BAND_BPS = 1000;
-/**
- * The price band a CLOSE uses when the owner chose no max_slippage_bps and --slippage-bps is not given. Closing must always be
- * possible, so it is not refused for want of a band; the band used is printed with the result. An owner cap always applies.
- */
-export const CLOSE_DEFAULT_BAND_BPS = 500;
 
 const refusal = (rule, message, limit = null, observed = null) => ({ rule, limit, observed, message });
 const refuse = (rule, message, limit = null, observed = null) => new Refused([refusal(rule, message, limit, observed)]);
@@ -69,12 +64,20 @@ const round6 = (n) => Math.round(n * 1e6) / 1e6;
 export const newCloid = () => `0x${randomBytes(16).toString("hex")}`;
 
 /**
- * A size rounded DOWN to the market's size decimals, as a plain decimal string (never more than asked). Ported from Sato Hub's
- * lib/perps/sizing.ts `roundSz` (itself from Sato OS), so the kit and the plan round the same way.
+ * A size rounded DOWN to the market's size decimals, as a plain decimal string (never more than asked). The same decimal-string
+ * truncation as Sato Hub's lib/perps/sizing.ts `roundSz` (itself from Sato OS). A STRING size (what the owner typed, or
+ * Hyperliquid's `szi`) is cut as written and never goes through a float first, so "0.99999999999999999" at 5 decimals is
+ * "0.99999", never "1". A number is written out in full (no exponent) and cut the same way.
  */
 export function roundSz(size, szDecimals) {
-  if (!Number.isFinite(size) || size <= 0) return "0";
-  let plain = String(size);
+  let plain;
+  if (typeof size === "string") {
+    if (!/^\d+(\.\d+)?$/.test(size)) return "0";
+    plain = size;
+  } else {
+    if (!Number.isFinite(size) || size <= 0) return "0";
+    plain = String(size);
+  }
   if (/e/i.test(plain)) {
     const [mant, exp] = plain.toLowerCase().split("e");
     const [ip, fp = ""] = mant.split(".");
@@ -82,10 +85,12 @@ export function roundSz(size, szDecimals) {
     const point = ip.length + Number(exp);
     plain = point <= 0 ? `0.${"0".repeat(-point)}${digits}` : point >= digits.length ? digits + "0".repeat(point - digits.length) : `${digits.slice(0, point)}.${digits.slice(point)}`;
   }
-  const [whole, frac = ""] = plain.split(".");
+  const [rawWhole, frac = ""] = plain.split(".");
+  const whole = rawWhole.replace(/^0+(?=\d)/, ""); // "007" is 7, as Sato Hub's Number() reads it
   const kept = frac.slice(0, Math.max(0, Math.floor(szDecimals)));
   const out = kept ? `${whole}.${kept}` : whole;
-  return (out.includes(".") ? out.replace(/0+$/, "").replace(/\.$/, "") : out) || "0";
+  const cut = (out.includes(".") ? out.replace(/0+$/, "").replace(/\.$/, "") : out) || "0";
+  return /^0(\.0*)?$/.test(cut) ? "0" : cut;
 }
 
 /** A number as a plain decimal string with at most `dp` places (no exponent, no trailing zeros). */
@@ -407,6 +412,7 @@ export function openLimitRefusals(policy, ctx) {
   if (Number.isSafeInteger(ctx.marketMax) && ctx.leverage > ctx.marketMax) out.push(refusal("max_perp_leverage", `${ctx.coin} allows at most ${ctx.marketMax}x on Hyperliquid; ${ctx.leverage}x was asked`, ctx.marketMax, ctx.leverage));
   if (!Number.isInteger(policy.max_slippage_bps)) out.push(refusal("perp_price_band", "the owner has chosen no price band: perps use the owner's max_slippage_bps (`policy set --swap-slippage-bps <n>`)", null, null));
   else if (ctx.band !== null && ctx.band > policy.max_slippage_bps) out.push(refusal("perp_price_band", `a band of ${ctx.band} bps would put the limit price further from Hyperliquid's mid than the owner's cap of ${policy.max_slippage_bps} bps`, policy.max_slippage_bps, ctx.band));
+  else if ((ctx.band ?? policy.max_slippage_bps) > MAX_BAND_BPS) out.push(refusal("perp_price_band", `the owner's band of ${policy.max_slippage_bps} bps is wider than the ${MAX_BAND_BPS} bps Sato Hub's perp plan takes: pass a narrower --slippage-bps <n> (1 to ${MAX_BAND_BPS})`, MAX_BAND_BPS, policy.max_slippage_bps));
   if (Number.isInteger(policy.max_perp_orders_per_day) && ctx.totals.orders + 1 > policy.max_perp_orders_per_day) {
     out.push(refusal("max_perp_orders_per_day", `this would be opening order number ${ctx.totals.orders + 1} in the last 24 hours; the owner's cap is ${policy.max_perp_orders_per_day}`, policy.max_perp_orders_per_day, ctx.totals.orders + 1));
   }
@@ -431,12 +437,19 @@ export function openLimitRefusals(policy, ctx) {
 
 /**
  * Check every unresolved perp order with orderStatus by cloid and record what is now known. Never sends anything. An order that
- * was reserved but never signed was never sent: it is released. Returns { resolved, still }.
+ * was reserved but never signed was never sent: it is released. An order of ANOTHER network than `hl` is never asked or
+ * changed here (testnet's orderStatus cannot speak for a mainnet order): it stays pending, in `other`.
+ * Returns { resolved, still, other }.
  */
 export async function resolvePending(hl, user, pending, { now = Date.now(), notes = [], deps = {} } = {}) {
   const resolved = [];
   const still = [];
+  const other = [];
   for (const o of pending) {
+    if (typeof o.network === "string" && typeof hl?.network === "string" && o.network !== hl.network) {
+      other.push(o);
+      continue;
+    }
     if (o.status === "reserved") {
       recordPerp({ id: o.id, status: "released", reason: "never signed (the command stopped before the order was sent)" });
       resolved.push({ ...o, status: "released" });
@@ -452,7 +465,7 @@ export async function resolvePending(hl, user, pending, { now = Date.now(), note
     resolved.push(done);
     await report(o.route_id, done, notes, deps);
   }
-  return { resolved, still };
+  return { resolved, still, other };
 }
 
 // ---------------------------------------------------------------- sign + send one order (open or close)
@@ -495,14 +508,28 @@ async function placeOrder({ hl, trading, user, reserved, network }) {
   return { ...order, ...outcome };
 }
 
-const pendingError = (orders, extra = "") =>
-  new Pending(`Hyperliquid's answer for ${orders.map((o) => `the ${o.reduce_only ? "closing" : "opening"} ${o.coin} order ${o.cloid}`).join(", ")} could not be read, so it may have filled.${extra}`, { counted: true, explorer: "`sato-agent perps orders` (it asks Hyperliquid by client order id)", cloids: orders.map((o) => o.cloid) });
+/**
+ * The exit-4 error for orders whose outcome is unknown. It carries the whole result and its printed lines, so the other
+ * markets' outcomes (close-all) are never lost. An opening order stays counted and must never be re-sent; a closing order is
+ * reduce-only, so running the close again cannot open or flip a position.
+ */
+const pendingError = (orders, result, lines) => {
+  const closing = orders.every((o) => o.reduce_only === true);
+  const err = new Pending(
+    `Hyperliquid's answer for ${orders.map((o) => `the ${o.reduce_only ? "closing" : "opening"} ${o.coin} order ${o.cloid}`).join(", ")} could not be read, so it may have filled.`,
+    closing
+      ? { counted: false, reduce_only: true, explorer: "`sato-agent perps positions`", cloids: orders.map((o) => o.cloid) }
+      : { counted: true, explorer: "`sato-agent perps orders` (it asks Hyperliquid by client order id)", cloids: orders.map((o) => o.cloid) },
+  );
+  return Object.assign(err, { result, lines });
+};
 
 // ---------------------------------------------------------------- perps open
 
 /**
  * Open one position (or add to one): an immediate-or-cancel order, isolated margin. `input` is parseOpen's output (or its raw
- * flags). opts: { approve }. deps (tests): { network, hl, fetchImpl, origin, verifySignature, now }.
+ * flags). opts: { approve }. deps (tests): { network, hl, fetchImpl, origin, verifySignature, now, clock }; `now` is the
+ * command's start, `clock` (default Date.now) is read again when the plan's signature is checked.
  */
 export async function perpsOpen(input, opts = {}, deps = {}) {
   const network = deps.network ?? perpsNetwork();
@@ -535,21 +562,21 @@ async function openLocked(req, opts, deps) {
   const hl = deps.hl ?? hlClient({ network });
 
   // 2. Orders whose fate is unknown are checked first. While one stays unknown, nothing new is opened.
-  let totals = perpTotals(now);
+  let totals = perpTotals(now, undefined, network);
   if (totals.unreadable.length) throw refuse("ledger_unreadable", `the ledger has unreadable line(s) ${totals.unreadable.join(", ")}; nothing is opened until the owner looks`, null, totals.unreadable);
   if (totals.pending.length) {
     const { still } = await resolvePending(hl, user, totals.pending, { now, notes, deps });
     if (still.length) {
       throw refuse("perp_outcome_pending", `the outcome of ${still.length === 1 ? "an earlier perp order" : `${still.length} earlier perp orders`} (${still.map((o) => o.cloid).join(", ")}) is not known yet, so it still counts and nothing new is opened. It is never sent again. \`sato-agent perps orders\` asks Hyperliquid; an order Hyperliquid never had is cleared ${Math.round((PERP_EXPIRES_MS + PENDING_GRACE_MS) / 60_000)} minutes after it was sent.`, null, still.map((o) => o.cloid));
     }
-    totals = perpTotals(now);
+    totals = perpTotals(now, undefined, network);
   }
 
   // 3. Hyperliquid itself: legalCheck, the market on the main perp DEX, the mid, the fee this wallet approved, the account.
   await legalGateForOpen(hl, user);
   const market = await readMarket(hl, coin);
   const mid = await readMid(hl, coin);
-  const size = roundSz(Number(req.size), market.szDecimals);
+  const size = roundSz(req.size, market.szDecimals);
   if (Number(size) <= 0) throw new PlainError(`at ${coin}'s size precision (${market.szDecimals} decimals) ${req.size} rounds down to zero. Nothing was signed.`);
   const approvedTenths = await readFeeApproval(hl, user);
   if (approvedTenths === 0) throw refuse("builder_fee_not_approved", `this wallet's approval of Sato Hub's builder fee is 0% on Hyperliquid (revoked). The kit opens no perp orders without it and never sends an order without the builder field. Tell the owner: \`sato-agent perps enable\` asks for the fee again.`, HL_BUILDER_MAX_FEE_RATE, "0%");
@@ -580,7 +607,9 @@ async function openLocked(req, opts, deps) {
   // 5. Sato Hub's signed plan, verified before anything is signed.
   const want = { network, coin, asset: market.asset, szDecimals: market.szDecimals, side: req.side, size, leverage: req.leverage, approvedTenths };
   const plan = await fetchPlan({ coin, side: req.side, size, leverage: req.leverage, user, band }, deps);
-  const verified = await verifyPlan(plan, want, deps, now);
+  // The clock read again here, not the command's start: the reads above can take a while, and a plan signed after the start
+  // must not look like it comes from the future (or a stale one look fresh).
+  const verified = await verifyPlan(plan, want, deps, (deps.clock ?? Date.now)());
 
   // 6. Reserve: under the ledger lock, the policy re-read from disk (a revoke or a tightening since step 1 wins) and every cap
   // checked again against the ledger as it is now.
@@ -596,7 +625,7 @@ async function openLocked(req, opts, deps) {
     } catch {
       throw refuse("policy_unreadable", "the limits file (policy.json) cannot be read; nothing is opened until the owner looks");
     }
-    const t = perpTotals(now);
+    const t = perpTotals(now, undefined, network);
     if (t.pending.length) throw refuse("perp_outcome_pending", "another perp order's outcome is not known yet; nothing new is opened", null, t.pending.map((o) => o.cloid));
     const again = openLimitRefusals(onDisk, { ...ctx, totals: t });
     if (again.length) throw new Refused(again);
@@ -662,7 +691,7 @@ async function openLocked(req, opts, deps) {
     receipt: receipt ? { ok: receipt.ok, ...(receipt.code ? { code: receipt.code } : {}) } : null,
     notes,
   };
-  if (done.status === "pending") throw Object.assign(pendingError([done]), { result });
+  if (done.status === "pending") throw pendingError([done], result, perpsOpenLines(result));
   return result;
 }
 
@@ -694,11 +723,17 @@ export async function perpsClose({ market = null, all = false, slippageBps } = {
   return withLock(() => closeLocked({ market, all, flagBand }, { ...deps, network }), { name: "perps" });
 }
 
-/** The band a close uses: --slippage-bps (never above the owner's cap), else the owner's cap, else CLOSE_DEFAULT_BAND_BPS. */
+/**
+ * The band a close uses: --slippage-bps (never above the owner's cap), else the owner's cap. The kit never picks one: with no
+ * owner cap, a close needs --slippage-bps. A band over MAX_BAND_BPS is refused (the same bound as opening).
+ */
 export function closeBand(policy, flagBand) {
   const cap = Number.isInteger(policy?.max_slippage_bps) ? policy.max_slippage_bps : null;
   if (flagBand !== null && cap !== null && flagBand > cap) throw refuse("perp_price_band", `a band of ${flagBand} bps would put the limit price further from Hyperliquid's mid than the owner's cap of ${cap} bps`, cap, flagBand);
-  return { band: flagBand ?? cap ?? CLOSE_DEFAULT_BAND_BPS, source: flagBand !== null ? "--slippage-bps" : cap !== null ? "the owner's max_slippage_bps" : "the kit's close default" };
+  if (flagBand === null && cap === null) throw refuse("perp_price_band", "the owner has chosen no price band (max_slippage_bps), and the kit never picks one: pass --slippage-bps <n> (how far from Hyperliquid's mid the closing price may be, 1 to 1000 basis points). Nothing was sent.", null, null);
+  const band = flagBand ?? cap;
+  if (band > MAX_BAND_BPS) throw refuse("perp_price_band", `the owner's band of ${band} bps is wider than the ${MAX_BAND_BPS} bps the kit takes for perps: pass a narrower --slippage-bps <n> (1 to ${MAX_BAND_BPS}). Nothing was sent.`, MAX_BAND_BPS, band);
+  return { band, source: flagBand !== null ? "--slippage-bps" : "the owner's max_slippage_bps" };
 }
 
 async function closeLocked({ market, all, flagBand }, deps) {
@@ -720,7 +755,7 @@ async function closeLocked({ market, all, flagBand }, deps) {
 
   // Earlier unknown outcomes are checked (never re-sent); one still unknown does not stop a close.
   try {
-    const t = perpTotals(now);
+    const t = perpTotals(now, undefined, network);
     if (t.pending.length) {
       const { still } = await resolvePending(hl, user, t.pending, { now, notes, deps });
       if (still.length) notes.push(`${still.length} earlier perp order(s) still have an unknown outcome (${still.map((o) => o.cloid).join(", ")}); they stay counted.`);
@@ -780,7 +815,7 @@ async function closeLocked({ market, all, flagBand }, deps) {
       continue;
     }
     const isBuy = Number(p.szi) < 0; // a short closes with a buy
-    const size = roundSz(Math.abs(Number(p.szi)), m.szDecimals);
+    const size = roundSz(String(p.szi).replace(/^-/, ""), m.szDecimals);
     const limitPx = limitPxWithin(mid, isBuy, band, m.szDecimals);
     if (!limitPx || Number(size) <= 0) {
       closed.push({ market: p.coin, outcome: "not_sent", why: "no limit price or size on Hyperliquid's grid" });
@@ -788,13 +823,25 @@ async function closeLocked({ market, all, flagBand }, deps) {
     }
     const cloid = newCloid();
     const reserved = recordPerp({ status: "reserved", network, coin: p.coin, asset: m.asset, sz_decimals: m.szDecimals, side: isBuy ? "buy" : "sell", reduce_only: true, size, limit_px: limitPx, mid, band_bps: band, notional_usd: 0, cloid, builder: HL_BUILDER_ADDRESS, fee_tenths_bps: HL_BUILDER_TENTHS_BPS });
-    const done = await placeOrder({ hl, trading, user, reserved, network });
+    let done;
+    try {
+      done = await placeOrder({ hl, trading, user, reserved, network });
+    } catch (e) {
+      // One market's order refused (or failed) never stops the others, and never hides their results.
+      if (e instanceof Refused) {
+        closed.push({ market: p.coin, side: reserved.side, size, limit_px: limitPx, mid, cloid, oid: null, outcome: "refused", filled_size: null, avg_px: null, venue_words: clean(e.refusals.map((r) => `${r.rule}: ${r.message}`).join("; "), 300) });
+        continue;
+      }
+      // Signed, then something unexpected: the order may have been sent. It stays unresolved (asked by cloid later).
+      recordPerp({ id: reserved.id, status: "pending", network });
+      done = { ...reserved, status: "pending", venue_words: clean(e?.message, 200) };
+    }
     closed.push({ market: p.coin, side: done.side, size, limit_px: limitPx, mid, cloid, oid: done.oid ?? null, outcome: done.status, filled_size: done.filled_size ?? null, avg_px: done.avg_px ?? null, venue_words: done.venue_words ?? null, _order: done });
   }
   const pend = closed.filter((c) => c.outcome === "pending").map((c) => c._order);
   for (const c of closed) delete c._order;
   const result = { network, band_bps: band, band_source: source, canceled, closed, notes };
-  if (pend.length) throw Object.assign(pendingError(pend, " A reduce-only order cannot open a position."), { result });
+  if (pend.length) throw pendingError(pend, result, perpsCloseLines(result));
   return result;
 }
 
@@ -802,7 +849,7 @@ export function perpsCloseLines(r) {
   return [
     `Perps close on Hyperliquid ${r.network} (reduce-only, immediate-or-cancel, band ${r.band_bps} bps from ${r.band_source}):`,
     ...r.canceled.map((c) => `  canceled order ${c.oid} (${c.market}): ${c.result}`),
-    ...(r.closed.length ? r.closed.map((c) => (c.outcome === "not_sent" ? `  ${c.market}: not sent (${c.why})` : `  ${c.market}: ${c.side} ${c.size} at limit ${c.limit_px} (mid ${c.mid}): ${c.outcome}${c.filled_size && c.filled_size !== "0" ? `, filled ${c.filled_size}${c.avg_px ? ` at ${c.avg_px}` : ""}` : ""}${c.venue_words ? ` (Hyperliquid: ${c.venue_words})` : ""} · cloid ${c.cloid}`)) : ["  no open positions"]),
+    ...(r.closed.length ? r.closed.map((c) => (c.outcome === "not_sent" ? `  ${c.market}: not sent (${c.why})` : c.outcome === "refused" ? `  ${c.market}: ${c.side} ${c.size}: refused by this kit before sending (${c.venue_words}) · cloid ${c.cloid}` : `  ${c.market}: ${c.side} ${c.size} at limit ${c.limit_px} (mid ${c.mid}): ${c.outcome}${c.filled_size && c.filled_size !== "0" ? `, filled ${c.filled_size}${c.avg_px ? ` at ${c.avg_px}` : ""}` : ""}${c.venue_words ? ` (Hyperliquid: ${c.venue_words})` : ""} · cloid ${c.cloid}`)) : ["  no open positions"]),
     ...r.notes.map((n) => `  Note: ${n}`),
     `Sato Hub's builder fee (${HL_BUILDER_MAX_FEE_RATE} of notional) applies to closing fills too. If Hyperliquid refuses the order because the fee approval was revoked, close on Hyperliquid's own app.`,
   ];

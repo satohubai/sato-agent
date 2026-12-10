@@ -86,10 +86,11 @@ function makeWorld(o = {}) {
     }
     if (a.type === "order") {
       const ord = a.orders[0];
-      if (w.orderMode === "unknown") throw new TypeError("fetch failed"); // left this machine, answer lost
-      if (w.orderMode === "err") return answer({ status: "err", response: "Builder fee has not been approved." });
-      if (w.orderMode === "error") return answer({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Order could not immediately match against any resting orders." }] } } });
       const coin = w.meta.universe[ord.a].name;
+      const mode = w.orderModeFor?.[coin] ?? w.orderMode; // per market, for close-all
+      if (mode === "unknown") throw new TypeError("fetch failed"); // left this machine, answer lost
+      if (mode === "err") return answer({ status: "err", response: "Builder fee has not been approved." });
+      if (mode === "error") return answer({ status: "ok", response: { type: "order", data: { statuses: [{ error: "Order could not immediately match against any resting orders." }] } } });
       const px = Number(w.mids[coin]);
       const signed = (ord.b ? 1 : -1) * Number(ord.s);
       const pos = w.positions.find((p) => p.coin === coin);
@@ -143,7 +144,7 @@ function makeWorld(o = {}) {
           risk: "A perpetual position can be liquidated.",
         };
     if (w.hub.mutate) body = w.hub.mutate(body) ?? body;
-    let signed = w.hub.unsigned ? body : signHub(body, w.hub.signedAt ?? new Date().toISOString());
+    let signed = w.hub.unsigned ? body : signHub(body, w.hub.signedAtFn?.() ?? w.hub.signedAt ?? new Date().toISOString());
     if (w.hub.tamper) signed = w.hub.tamper(signed);
     return { status: 200, text: async () => JSON.stringify(signed) };
   };
@@ -504,8 +505,202 @@ test("close and close-all: reduce-only, no Sato Hub, never stopped by opening li
   assert.ok(perpsCloseLines(all).join("\n").includes("reduce-only"));
   // A position that is not there: nothing sent.
   assert.match(await rules(() => perpsClose({ market: "BTC" }, w.deps)), /no open BTC position/);
-  // A pending opening order does not stop a close; the band can only be narrowed below the owner's cap.
+  // The band can only be narrowed below the owner's cap.
   assert.equal(await rules(() => perpsClose({ all: true, slippageBps: "300" }, w.deps)), "perp_price_band");
+});
+
+test("a pending opening order does not stop a close (and the close does not resolve it blindly)", async () => {
+  const { w } = await ready();
+  await perpsOpen(BUY, {}, w.deps); // a BTC position
+  w.orderMode = "unknown";
+  const e = await perpsOpen(BUY, {}, w.deps).catch((x) => x);
+  assert.ok(e instanceof Pending);
+  assert.equal(perpTotals().pending.length, 1);
+  assert.equal(await rules(() => perpsOpen(BUY, {}, w.deps)), "perp_outcome_pending");
+  w.orderMode = "fill";
+  const r = await perpsClose({ market: "BTC" }, w.deps);
+  assert.equal(r.closed[0].outcome, "filled");
+  assert.equal(orders(w).at(-1).action.orders[0].r, true);
+  assert.match(r.notes.join(" "), /still have an unknown outcome/);
+  assert.equal(perpTotals().pending.length, 1, "the opening order stays pending and counted");
+});
+
+test("close-all with three markets: one pending, one refused, one filled: every outcome kept, printed and in --json", async () => {
+  const { w } = await ready();
+  w.positions = [
+    { coin: "BTC", szi: "0.002", positionValue: "96.4", leverage: { type: "isolated", value: 2 } },
+    { coin: "ETH", szi: "-0.03", positionValue: "90.0", leverage: { type: "isolated", value: 2 } },
+    { coin: "SOL", szi: "0.5", positionValue: "75.0", leverage: { type: "isolated", value: 2 } },
+  ];
+  w.orderModeFor = { ETH: "unknown" };
+  // SOL: the signer's closed list refuses its order (a Refused from send), which must not stop or hide the others.
+  const send = w.hl.send.bind(w.hl);
+  const hl = { ...w.hl, send: (args) => (args.action.type === "order" && args.action.orders[0].a === 0 ? Promise.reject(new Refused([{ rule: "hl_action_not_allowed", message: "refused for the test", limit: null, observed: null }])) : send(args)) };
+  const e = await perpsClose({ all: true }, { ...w.deps, hl }).catch((x) => x);
+  assert.ok(e instanceof Pending, e.message);
+  assert.doesNotMatch(e.message, /Do NOT retry/);
+  assert.match(e.message, /running the close again is fine/);
+  assert.doesNotMatch(e.message, /stays counted/);
+  const by = Object.fromEntries(e.result.closed.map((c) => [c.market, c.outcome]));
+  assert.deepEqual(by, { BTC: "filled", ETH: "pending", SOL: "refused" });
+  const text = e.lines.join("\n");
+  for (const m of ["BTC: sell", "ETH: buy", "SOL: sell"]) assert.ok(text.includes(m), m);
+  assert.match(text, /hl_action_not_allowed/);
+  // A pending OPEN keeps "Do NOT retry" (a fresh folder: the pending close above holds openings back here).
+  const { w: w2 } = await ready();
+  w2.orderMode = "unknown";
+  const o = await perpsOpen(BUY, {}, w2.deps).catch((x) => x);
+  assert.match(o.message, /Do NOT retry/);
+  assert.ok(o.lines.join("\n").includes(o.result.cloid));
+  // The CLI prints the lines and puts `result` in --json (exit 4).
+  const bin = readFileSync(new URL("../bin/sato-agent.js", import.meta.url), "utf8");
+  assert.match(bin, /instanceof Pending\) \{[\s\S]{0,300}result: err\.result[\s\S]{0,200}err\.lines\.join/);
+});
+
+test("close band: the kit never picks one; --slippage-bps narrow-only; over 1000 refused", async () => {
+  const { w } = await ready({ slippage: null });
+  await perpsOpen(BUY, {}, w.deps).catch(() => null); // no owner band: opening is refused (nothing to close yet)
+  w.positions = [{ coin: "BTC", szi: "0.002", positionValue: "96.4", leverage: { type: "isolated", value: 2 } }];
+  const e = await perpsClose({ market: "BTC" }, w.deps).catch((x) => x);
+  assert.deepEqual(e.refusals.map((r) => r.rule), ["perp_price_band"]);
+  assert.match(e.message, /pass --slippage-bps <n>/);
+  assert.equal(orders(w).length, 0);
+  const r = await perpsClose({ market: "BTC", slippageBps: "50" }, w.deps);
+  assert.equal(r.band_bps, 50);
+  assert.equal(r.band_source, "--slippage-bps");
+  assert.equal(r.closed[0].limit_px, "47960"); // 50 bps under the mid 48200.5, rounded toward it
+  assert.equal(run.closeBand({ max_slippage_bps: 100 }, null).band, 100);
+  assert.throws(() => run.closeBand({ max_slippage_bps: 100 }, 200), /owner's cap of 100/);
+  assert.throws(() => run.closeBand({ max_slippage_bps: 1500 }, null), /wider than the 1000 bps/);
+  assert.equal(run.closeBand({ max_slippage_bps: 1500 }, 800).band, 800);
+  assert.throws(() => run.closeBand(null, null), /pass --slippage-bps/);
+});
+
+test("an owner max_slippage_bps over 1000 (a policy file `policy set` never writes today) is refused locally, with what to pass", async () => {
+  const { w } = await ready();
+  const policy = { ...loadPolicy(), max_slippage_bps: 1500 };
+  const ctx = { coin: "BTC", leverage: 2, marketMax: 40, notional: 10, band: null, totals: { orders: 0, opened_notional_usd: 0 }, account: { equity: 150, open_notional: 0 } };
+  const out = run.openLimitRefusals(policy, ctx);
+  assert.deepEqual(out.map((r) => r.rule), ["perp_price_band"]);
+  assert.match(out[0].message, /wider than the 1000 bps[\s\S]*--slippage-bps/);
+  assert.deepEqual(run.openLimitRefusals(policy, { ...ctx, band: 100 }), []); // a narrower flag is fine
+  assert.deepEqual(run.openLimitRefusals({ ...policy, max_slippage_bps: 1000 }, ctx), []);
+  assert.equal(w.plans.length, 0);
+});
+
+test("pending orders are resolved on their own network only; totals and caps are per network", async () => {
+  const { w } = await ready();
+  // A mainnet order whose outcome is unknown, from an earlier run (hand-written as the ledger records it).
+  const { recordPerp } = await import("../src/ledger.js");
+  const old = recordPerp({ status: "reserved", network: "mainnet", coin: "BTC", asset: 3, sz_decimals: 5, side: "buy", reduce_only: false, size: "0.002", limit_px: "48682", leverage: 2, notional_usd: 97.364, cloid: "0x" + "cd".repeat(16), builder: HL_BUILDER_ADDRESS, fee_tenths_bps: 50, route_id: null });
+  recordPerp({ id: old.id, status: "signed", nonce: Date.now() - 3600_000, expires_after: Date.now() - 3600_000 + 60_000 });
+  recordPerp({ id: old.id, status: "pending", network: "mainnet" });
+  assert.equal(perpTotals(Date.now(), undefined, "testnet").pending.length, 0);
+  assert.equal(perpTotals(Date.now(), undefined, "mainnet").pending.length, 1);
+  assert.equal(perpTotals(Date.now(), undefined, "mainnet").opened_notional_usd, 97.364);
+  // A testnet open is not blocked by it, never asks testnet about it, and never marks it never_placed.
+  const r = await perpsOpen(BUY, {}, w.deps);
+  assert.equal(r.outcome, "filled");
+  assert.equal(w.info.filter((t) => t === "orderStatus").length, 0);
+  const { resolved, still, other } = await resolvePending(w.hl, loadWallet().evm.address, perpTotals(Date.now()).pending, { now: Date.now() });
+  assert.deepEqual([resolved.length, still.length, other.length], [0, 0, 1]);
+  assert.ok(!perpLines().some((l) => l.id === old.id && l.status === "never_placed"));
+  assert.equal(perpTotals(Date.now(), undefined, "mainnet").pending.length, 1, "still pending");
+  // Testnet notional never uses up the mainnet cap (and the other way round): testnet shows only its own order.
+  assert.equal(perpTotals(Date.now(), undefined, "testnet").opened_notional_usd, 96.401);
+});
+
+test("the plan's signature is checked against the clock at verify time, not the command's start", async () => {
+  const { w } = await ready();
+  let offset = 0;
+  const clock = () => Date.now() + offset;
+  // Every Hyperliquid read takes 10 s (fake time): about 50 s pass before the plan is fetched; Sato Hub signs at that time.
+  const slow = hlClient({ network: "testnet", fetchImpl: async (url, init) => {
+    if (String(url).endsWith("/info")) offset += 10_000;
+    return w.fetchImpl(url, init);
+  } });
+  w.hub.signedAtFn = () => new Date(clock()).toISOString();
+  const r = await perpsOpen(BUY, {}, { ...w.deps, hl: slow, now: Date.now(), clock, verifySignature: (b, opts) => verifyHubSignature(b, { ...opts, jwks: JWKS, pinned: pinnedFromJwks(JWKS) }) });
+  assert.ok(offset > 30_000, `reads took ${offset / 1000} s`);
+  assert.equal(r.outcome, "filled");
+  // With the start time instead, the same plan would look 30+ s in the future: refused.
+  w.hub.signedAt = new Date(Date.now() + offset).toISOString();
+  w.hub.signedAtFn = null;
+  await assert.rejects(verifyHubSignature(JSON.parse(await (await w.hubFetch(`${ORIGIN}/api/route/perp?market=BTC&side=buy&size=0.002&leverage=2&slippage_bps=100`, { headers: {} })).text()),{ maxAgeMs: 120_000, now: Date.now(), jwks: JWKS, pinned: pinnedFromJwks(JWKS) }), /future/);
+});
+
+test("the rolling 24 hours: an order older than a day stops counting", async () => {
+  const { w } = await ready();
+  for (let i = 0; i < 3; i++) await perpsOpen(BUY, {}, w.deps);
+  assert.equal(await rules(() => perpsOpen(BUY, {}, w.deps)), "max_perp_notional_per_day");
+  const later = Date.now() + 24 * 3600_000 + 60_000;
+  assert.equal(perpTotals(later).opened_notional_usd, 0);
+  assert.equal(perpTotals(later).orders, 0);
+  // Just inside the window, all three still count.
+  assert.equal(perpTotals(Date.now() + 23 * 3600_000).orders, 3);
+});
+
+test("the under-ledger-lock re-check catches a policy tightened while the command was running", async () => {
+  const { w } = await ready();
+  // The owner tightens the per-order cap while the plan is being fetched (after every early check passed).
+  const hubFetch = w.hubFetch;
+  const deps = { ...w.deps, fetchImpl: async (url, init) => {
+    if (String(url).includes("/api/route/perp")) setPolicy({ perpMaxOrder: "50" }); // a tightening: at once
+    return hubFetch(url, init);
+  } };
+  const e = await perpsOpen(BUY, {}, deps).catch((x) => x);
+  assert.deepEqual(e.refusals?.map((r) => r.rule), ["max_perp_notional_per_order"]);
+  assert.equal(orders(w).length, 0, "nothing signed");
+  assert.equal(perpLines().length, 0, "nothing reserved");
+  // And a revoke mid-command (perps off) is honoured the same way.
+  setPolicy({ perpMaxOrder: "100" });
+  raisesTakeEffect();
+  const deps2 = { ...w.deps, fetchImpl: async (url, init) => {
+    if (String(url).includes("/api/route/perp")) setPolicy({ perps: "off" });
+    return hubFetch(url, init);
+  } };
+  assert.match(await rules(() => perpsOpen(BUY, {}, deps2)), /perps_not_enabled/);
+  assert.equal(orders(w).length, 0);
+});
+
+test("roundSz and limitPxWithin edges", () => {
+  const { roundSz, limitPxWithin, bandBps } = run;
+  // Sizes: truncated as written, never rounded up; 0-decimal assets; exponent numbers; leading zeros; dust is "0".
+  assert.equal(roundSz("0.99999999999999999", 5), "0.99999");
+  assert.equal(roundSz(0.99999999999999999, 5), "1"); // a NUMBER that already is 1 (the float read happened before)
+  assert.equal(roundSz("1.005", 3), "1.005");
+  assert.equal(roundSz("1000", 0), "1000");
+  assert.equal(roundSz("12.9", 0), "12");
+  assert.equal(roundSz("007.50", 2), "7.5");
+  assert.equal(roundSz(1e-19, 5), "0");
+  assert.equal(roundSz("0.000000000000000000100", 5), "0");
+  assert.equal(roundSz(1.5e-5, 5), "0.00001");
+  assert.equal(roundSz(1e21, 0), "1000000000000000000000");
+  assert.equal(roundSz("abc", 2), "0");
+  assert.equal(roundSz("-1", 2), "0");
+  // Prices: 5 significant figures, at most 6 − szDecimals decimals, rounded TOWARD the mid (buys down, sells up).
+  assert.equal(limitPxWithin(48200.5, true, 100, 5), "48682");
+  assert.equal(limitPxWithin(48200.5, false, 100, 5), "47719");
+  assert.equal(limitPxWithin(99000, true, 100, 0), "99990"); // 99990 exactly: 5 sig figs
+  assert.equal(limitPxWithin(99500, true, 100, 0), "100490"); // past 100000: the step is 10
+  assert.equal(limitPxWithin(101000, false, 100, 0), "99990"); // a sell below 100000: back to a step of 1
+  assert.equal(limitPxWithin(1.2345678, true, 0, 2), "1.2345"); // 4 decimals (6 − 2) and 5 sig figs
+  assert.equal(limitPxWithin(1.2345678, false, 0, 2), "1.2346");
+  assert.equal(limitPxWithin(0.123456, true, 50, 0), "0.12407"); // low price: 5 sig figs inside 6 decimals
+  assert.equal(limitPxWithin(0.0000123456, true, 100, 0), "0.000012"); // 6 decimals win over 5 sig figs
+  assert.ok(bandBps("0.000012", 0.0000123456) > 100, "too coarse a grid: the band check refuses it");
+  assert.equal(limitPxWithin(0.0000123456, false, 100, 0), "0.000013");
+  assert.equal(limitPxWithin(5, false, 10_000, 0), null); // a sell band of 100%: no price
+  for (const [mid, dec] of [[48200.5, 5], [3000.1, 4], [150.123, 2], [0.5123, 0], [123456.7, 3]]) {
+    for (const isBuy of [true, false]) {
+      const px = limitPxWithin(mid, isBuy, 37, dec);
+      assert.ok(bandBps(px, mid) <= 37 + 1e-9, `${mid} ${isBuy} ${px}`);
+      assert.ok(isBuy ? Number(px) >= mid || bandBps(px, mid) <= 37 : Number(px) <= mid || bandBps(px, mid) <= 37);
+      const [, frac = ""] = px.split(".");
+      assert.ok(frac.length <= 6 - dec, `${px} decimals`);
+      assert.ok(px.replace(".", "").replace(/^0+/, "").replace(/0+$/, "").length <= 5 || !px.includes("."), `${px} sig figs`);
+    }
+  }
 });
 
 test("one perps action at a time: open and close wait for the perps lock", async () => {

@@ -1760,8 +1760,12 @@ main().catch((err) => {
     process.exit(1);
   }
   if (err instanceof Pending) {
-    if (flags.json) console.log(scrubAddress(json({ pending: err.details, message: err.message })));
-    else errLine(err.message);
+    // A perps open/close carries its whole result (close-all: every market's outcome, not only the unknown one).
+    if (flags.json) console.log(scrubAddress(json({ pending: err.details, message: err.message, ...(err.result ? { result: err.result } : {}) })));
+    else {
+      if (Array.isArray(err.lines) && err.lines.length) console.log(err.lines.join("\n"));
+      errLine(err.message);
+    }
     process.exit(4);
   }
   if (err instanceof NeedsApproval) {

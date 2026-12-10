@@ -306,12 +306,18 @@ const hostCard = (h, { claimLink: printsLink = false } = {}) =>
 /** The line printed right under a claim link whose host is not satohub.ai (SATO_AGENT_MCP_URL, or a test's origin); none for satohub.ai. */
 export function claimLinkHostWarning(url) {
   let host;
+  let https = false;
   try {
-    host = new URL(url).host;
+    const u = new URL(url);
+    host = u.host;
+    https = u.protocol === "https:";
   } catch {
     host = "(an address the kit cannot read)";
   }
-  return host === OFFICIAL_HOST ? [] : [`⚠ This link opens ${host}, not satohub.ai.`];
+  if (host === OFFICIAL_HOST && https) return [];
+  // Plain http to satohub.ai: anyone on the network path could serve a page before the redirect and read the code after `#`.
+  if (host === OFFICIAL_HOST) return [`⚠ This link opens satohub.ai over plain http, not https.`];
+  return [`⚠ This link opens ${host}, not satohub.ai.`];
 }
 const parse = (text) => {
   try {

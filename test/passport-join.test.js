@@ -1871,6 +1871,7 @@ test("a claim link on a host other than satohub.ai is flagged: the card of join 
   for (const card of official.cards) assert.ok(!card.some((l) => /claim link it prints will open|Signing for/.test(l)));
   assert.deepEqual(pj.claimLinkHostWarning("https://satohub.ai/agents/claim#code=SATO-AGPV-39FD-KSY6"), []);
   assert.deepEqual(pj.claimLinkHostWarning("https://www.satohub.ai/agents/claim#code=SATO-AGPV-39FD-KSY6"), ["⚠ This link opens www.satohub.ai, not satohub.ai."], "only satohub.ai itself is the official host");
+  assert.deepEqual(pj.claimLinkHostWarning("http://satohub.ai/agents/claim#code=SATO-AGPV-39FD-KSY6"), ["⚠ This link opens satohub.ai over plain http, not https."], "plain http to satohub.ai warns");
 });
 
 test("v0.6 pause: after a repair pauses spending, join, issue-claim and prove (which spend nothing) still work; and an approval code works only from 10 seconds after it was asked for", async () => {

@@ -1822,6 +1822,8 @@ test("a host other than satohub.ai is named in the approval intent and on the ca
     await pj[fn](args, { keys: KEYS, fetchImpl: hubFetch({ status: 200, json: { ok: true } }).fetchImpl, origin: "http://127.0.0.1:9999", authorize: owner(got) }).catch(() => {});
     assert.equal(got[0]?.intent.host, "127.0.0.1:9999", fn);
     assert.match(got[0].card[0], /^⚠ Signing for 127\.0\.0\.1:9999, not satohub\.ai/, fn);
+    // Only the commands that print a claim link say where it opens.
+    assert.equal(got[0].card.some((l) => /The claim link it prints will open/.test(l)), fn === "issueClaim", fn);
   }
   // At the CLI: the card says so, and the code binds the host.
   const h1 = await newHub();
@@ -1835,6 +1837,40 @@ test("a host other than satohub.ai is named in the approval intent and on the ca
   assert.equal(elsewhere.status, 1);
   assert.match(elsewhere.stderr, /different intent/);
   assert.equal(h2.state.requests.length + h1.state.requests.length, 0);
+});
+
+test("a claim link on a host other than satohub.ai is flagged: the card of join and issue-claim says where it opens, and a warning line follows the link on join and issue-claim (both cases); satohub.ai adds neither", async () => {
+  const HOST_WARN = "⚠ This link opens hub.test, not satohub.ai.";
+  const CARD_WARN = "⚠ The claim link it prints will open hub.test, not satohub.ai, and a page there can read the code in it.";
+  const run = async (origin) => {
+    fresh();
+    const joinCard = [];
+    const j = await pj.joinPassport({}, { keys: KEYS, origin, authorize: owner(joinCard), fetchImpl: hubFetch((call) => joined(call)).fetchImpl });
+    const nowCard = [];
+    const now = await pj.issueClaim({}, { keys: KEYS, origin, authorize: owner(nowCard), fetchImpl: hubFetch({ status: 200, json: { ok: true, claim_expires_at: T7 } }).fetchImpl });
+    const waitCard = [];
+    const wait = await pj.issueClaim({}, { keys: KEYS, origin, authorize: owner(waitCard), fetchImpl: hubFetch({ status: 200, json: { ok: true, pending: true, claim_effective_at: T1, claim_expires_at: T7 } }).fetchImpl });
+    assert.equal(wait.pending, true);
+    return { cards: [joinCard[0].card, nowCard[0].card, waitCard[0].card], printed: [pj.joinLines(j), pj.issueClaimLines(now), pj.issueClaimLines(wait)], urls: [j.claim_url, now.claim_url, wait.claim_url] };
+  };
+  const custom = await run("https://hub.test");
+  for (const [i, lines] of custom.printed.entries()) {
+    const at = lines.findIndex((l) => l.startsWith("Claim link ("));
+    assert.ok(at >= 0, `case ${i}`);
+    assert.ok(lines[at].endsWith(custom.urls[i]), `case ${i}`);
+    assert.equal(lines[at + 1], HOST_WARN, `the warning comes right after the link (case ${i})`);
+    assert.equal(lines.filter((l) => l === HOST_WARN).length, 1);
+    assert.doesNotMatch(lines.join("\n"), BANNED);
+  }
+  for (const card of custom.cards) {
+    assert.match(card[0], /^⚠ Signing for hub\.test, not satohub\.ai/);
+    assert.equal(card[1], CARD_WARN);
+  }
+  const official = await run("https://satohub.ai");
+  for (const lines of official.printed) assert.ok(!lines.some((l) => /This link opens/.test(l)));
+  for (const card of official.cards) assert.ok(!card.some((l) => /claim link it prints will open|Signing for/.test(l)));
+  assert.deepEqual(pj.claimLinkHostWarning("https://satohub.ai/agents/claim#code=SATO-AGPV-39FD-KSY6"), []);
+  assert.deepEqual(pj.claimLinkHostWarning("https://www.satohub.ai/agents/claim#code=SATO-AGPV-39FD-KSY6"), ["⚠ This link opens www.satohub.ai, not satohub.ai."], "only satohub.ai itself is the official host");
 });
 
 test("v0.6 pause: after a repair pauses spending, join, issue-claim and prove (which spend nothing) still work; and an approval code works only from 10 seconds after it was asked for", async () => {
@@ -2355,6 +2391,9 @@ test("the README and BOT.md describe join: free, public, the wallets it lists, t
   assert.match(step, /never write the link or the code in a file, a memory or a summary/);
   assert.match(step, /never say the new code or its link works before it/);
   assert.doesNotMatch(step, /Give this code to the agent's owner/, "the old code-only sentence is gone");
+  assert.match(step, /If the kit prints "⚠ This link opens <host>, not satohub\.ai\." under the link, read that line to the owner too, word for word/);
+  assert.match(step, /with the sentences the kit printed that time, exactly as printed \(a new code that is waiting to start prints different ones/);
+  assert.doesNotMatch(step, /show them the same way/);
   assert.match(step, /proves that this bot controls its wallet key and makes the passport public/);
   assert.match(step, /Only the owner's own yes in this chat counts/);
   assert.match(step, /"Note from Sato Hub"/);

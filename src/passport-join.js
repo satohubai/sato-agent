@@ -294,7 +294,25 @@ export function customHost(deps = {}) {
   }
 }
 const hostIntent = (h) => (h ? { host: h } : {});
-const hostCard = (h) => (h ? [`⚠ Signing for ${h}, not satohub.ai: SATO_AGENT_MCP_URL points the passport commands there. Say yes only if the owner set that on purpose.`] : []);
+const hostCard = (h, { claimLink: printsLink = false } = {}) =>
+  h
+    ? [
+        `⚠ Signing for ${h}, not satohub.ai: SATO_AGENT_MCP_URL points the passport commands there. Say yes only if the owner set that on purpose.`,
+        // join and issue-claim print a claim link on that host: a page there can read the code in the link and use it on satohub.ai.
+        ...(printsLink ? [`⚠ The claim link it prints will open ${h}, not satohub.ai, and a page there can read the code in it.`] : []),
+      ]
+    : [];
+
+/** The line printed right under a claim link whose host is not satohub.ai (SATO_AGENT_MCP_URL, or a test's origin); none for satohub.ai. */
+export function claimLinkHostWarning(url) {
+  let host;
+  try {
+    host = new URL(url).host;
+  } catch {
+    host = "(an address the kit cannot read)";
+  }
+  return host === OFFICIAL_HOST ? [] : [`⚠ This link opens ${host}, not satohub.ai.`];
+}
 const parse = (text) => {
   try {
     const v = JSON.parse(text);
@@ -644,7 +662,7 @@ export async function joinPassport({ name, via, noSolana = false, again = false 
     ...hostIntent(customHost(deps)),
   };
   const card = [
-    ...hostCard(customHost(deps)),
+    ...hostCard(customHost(deps), { claimLink: true }),
     "Join Sato Hub: this makes the agent's Sato Passport PUBLIC on satohub.ai.",
     `Wallets it lists: ${wallets.map(eachWallet).join("; ")} (the EVM wallet is the primary).`,
     `Name: ${displayName ?? "(Sato Hub makes one)"}. It says it came from: ${how}.`,
@@ -701,7 +719,7 @@ export function joinLines(r) {
     ...(r.replaced ? [`  It replaced the saved id ${r.replaced}; that passport was not changed.`] : []),
   ];
   if (r.claim_code) {
-    lines.push("", `Claim code (shown once; this computer does not keep it): ${r.claim_code}`, ...(r.claim_url ? [claimLinkLine(r.claim_url)] : []), CLAIM_INSTRUCTION, CLAIM_LINK_WARNING);
+    lines.push("", `Claim code (shown once; this computer does not keep it): ${r.claim_code}`, ...(r.claim_url ? [claimLinkLine(r.claim_url), ...claimLinkHostWarning(r.claim_url)] : []), CLAIM_INSTRUCTION, CLAIM_LINK_WARNING);
   } else {
     lines.push("", "Sato Hub did not record a claim code for this join. `sato-agent passport issue-claim` makes one.");
   }
@@ -756,7 +774,7 @@ export async function issueClaim({ passport, chain } = {}, deps = {}) {
   const signer = actionSigner(chain, deps.keys);
   const intent = { cmd: "passport issue-claim", passport: passportId, wallet: walletLabel(signer), ...hostIntent(customHost(deps)) };
   const card = [
-    ...hostCard(customHost(deps)),
+    ...hostCard(customHost(deps), { claimLink: true }),
     `A new owner claim code for ${passportId}. On a passport with one wallet it works at once and the earlier unused codes stop working. On a passport with more than one wallet it waits 72 hours before it works: the code that works now keeps working until then, and another wallet on the passport (or the linked owner, on satohub.ai) can cancel the waiting one. This kit cannot always know how many wallets the passport has now; Sato Hub's answer says which applies.`,
     `${eachWallet(signer)} signs one message (no payment, no gas). Nothing has been signed or sent.`,
     "The code, and the one-click link printed with it, let whoever holds them link the passport to their account on satohub.ai, once. Give them only to the agent's owner.",
@@ -782,7 +800,7 @@ export async function issueClaim({ passport, chain } = {}, deps = {}) {
  */
 export function issueClaimLines(r) {
   const head = `New claim code for ${r.passport_id} (shown once; this computer does not keep it): ${r.claim_code}`;
-  const link = r.claim_url ? [(r.pending ? claimLinkLineWaiting : claimLinkLine)(r.claim_url)] : [];
+  const link = r.claim_url ? [(r.pending ? claimLinkLineWaiting : claimLinkLine)(r.claim_url), ...claimLinkHostWarning(r.claim_url)] : [];
   const lines = r.pending
     ? [
         head,

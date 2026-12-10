@@ -20,7 +20,9 @@ export class Pending extends Error {
     const land = details.sent === false ? "" : "\nIt may still land."; // sent:false = signed but never sent
     // reduce_only: a closing order can only shrink a position, so running the close again cannot open or flip one.
     const next = details.reduce_only === true ? ` A reduce-only order cannot open or flip a position, so running the close again is fine; ${details.explorer ?? "the explorer"} shows what is left.` : ` Do NOT retry; check ${details.explorer ?? "the explorer"} first.`;
-    super(`${message}${land}${counted}${next}`);
+    // opens_held: an unknown perp close does not count against the limits, but no new perp order is opened until its outcome is known.
+    const held = details.opens_held === true ? " Until its outcome is known, no new perp order is opened (`sato-agent perps orders` checks it)." : "";
+    super(`${message}${land}${counted}${next}${held}`);
     this.details = details;
   }
 }

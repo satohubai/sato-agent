@@ -688,6 +688,7 @@ test("close-all with three markets: one pending, one refused, one filled: every 
   assert.ok(e instanceof Pending, e.message);
   assert.doesNotMatch(e.message, /Do NOT retry/);
   assert.match(e.message, /running the close again is fine/);
+  assert.match(e.message, /no new perp order is opened/);
   assert.doesNotMatch(e.message, /stays counted/);
   const by = Object.fromEntries(e.result.closed.map((c) => [c.market, c.outcome]));
   assert.deepEqual(by, { BTC: "filled", ETH: "pending", SOL: "refused" });
@@ -843,7 +844,7 @@ test("roundSz and limitPxWithin edges", () => {
     for (const isBuy of [true, false]) {
       const px = limitPxWithin(mid, isBuy, 37, dec);
       assert.ok(bandBps(px, mid) <= 37 + 1e-9, `${mid} ${isBuy} ${px}`);
-      assert.ok(isBuy ? Number(px) >= mid || bandBps(px, mid) <= 37 : Number(px) <= mid || bandBps(px, mid) <= 37);
+      assert.ok(isBuy ? Number(px) >= mid : Number(px) <= mid, `${mid} ${isBuy} ${px}: the limit sits on the side that fills`);
       const [, frac = ""] = px.split(".");
       assert.ok(frac.length <= 6 - dec, `${px} decimals`);
       assert.ok(px.replace(".", "").replace(/^0+/, "").replace(/0+$/, "").length <= 5 || !px.includes("."), `${px} sig figs`);

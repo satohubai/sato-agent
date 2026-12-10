@@ -529,7 +529,7 @@ const pendingError = (orders, result, lines) => {
   const err = new Pending(
     `Hyperliquid's answer for ${orders.map((o) => `the ${o.reduce_only ? "closing" : "opening"} ${o.coin} order ${o.cloid}`).join(", ")} could not be read, so it may have filled.`,
     closing
-      ? { counted: false, reduce_only: true, explorer: "`sato-agent perps positions`", cloids: orders.map((o) => o.cloid) }
+      ? { counted: false, reduce_only: true, explorer: "`sato-agent perps positions`", opens_held: true, cloids: orders.map((o) => o.cloid) }
       : { counted: true, explorer: "`sato-agent perps orders` (it asks Hyperliquid by client order id)", cloids: orders.map((o) => o.cloid) },
   );
   return Object.assign(err, { result, lines });

@@ -339,7 +339,7 @@ test("refusals from Hyperliquid's own reads (fail closed for opening)", async (t
     w.fee = 0;
     const e = await perpsOpen(BUY, {}, w.deps).catch((x) => x);
     assert.deepEqual(e.refusals.map((r) => r.rule), ["builder_fee_not_approved"]);
-    assert.match(e.message, /never sends an order without the builder field/);
+    assert.match(e.message, /every opening order carries the builder field/);
     assert.equal(w.exchange.length, 0);
   });
   await t.test("builder_fee_mismatch: the wallet approved less than the pinned rate", async () => {
@@ -507,6 +507,154 @@ test("close and close-all: reduce-only, no Sato Hub, never stopped by opening li
   assert.match(await rules(() => perpsClose({ market: "BTC" }, w.deps)), /no open BTC position/);
   // The band can only be narrowed below the owner's cap.
   assert.equal(await rules(() => perpsClose({ all: true, slippageBps: "300" }, w.deps)), "perp_price_band");
+});
+
+// ---------- closing after a revoke (owner ruling 2026-12-09: "the kit should be able to close the position in the event of a revoke") ----------
+
+/** A folder with an open BTC position, then `perps revoke` (trading key retired, maxBuilderFee 0 on the venue). */
+async function revokedWithPosition() {
+  const { w, main } = await ready();
+  await perpsOpen(BUY, {}, w.deps); // a BTC position, opened with the trading key and the builder field
+  const rep = await perpsRevoke({ network: "testnet", hl: w.hl });
+  assert.match(rep.builder_fee, /set to 0%/);
+  assert.equal(w.fee, 0);
+  assert.equal(JSON.parse(readFileSync(paths.perps(), "utf8")).networks.testnet.agent, undefined, "no trading key left");
+  w.exchange.length = 0;
+  return { w, main };
+}
+const closeLines = () => perpLines().filter((l) => l.reduce_only === true && l.status === "reserved");
+
+test("after a revoke, perps close sends a reduce-only order with no builder field, signed by the wallet's own key; recorded builder null, fee 0", async () => {
+  const { w, main } = await revokedWithPosition();
+  const r = await perpsClose({ market: "BTC" }, w.deps);
+  assert.equal(r.closed[0].outcome, "filled");
+  assert.equal(r.signed_by, "main");
+  assert.deepEqual(r.builder_fee, { sent: false, rate: null, approved_rate: "0%", source: "maxBuilderFee" });
+  const o = orders(w);
+  assert.equal(o.length, 1);
+  assert.equal(o[0].signer, main, "signed by the wallet's own key");
+  assert.equal("builder" in o[0].action, false, "no builder key at all (not null)");
+  assert.deepEqual(Object.keys(o[0].action), ["type", "orders", "grouping"]);
+  assert.equal(o[0].action.orders[0].r, true);
+  assert.deepEqual(o[0].action.orders[0].t, { limit: { tif: "Ioc" } });
+  assert.equal(w.positions.length, 0);
+  const line = closeLines().at(-1);
+  assert.equal(line.builder, null);
+  assert.equal(line.fee_tenths_bps, 0);
+  assert.equal(line.signed_by, "main");
+  const text = perpsCloseLines(r).join("\n");
+  assert.match(text, /sent without Sato Hub's builder fee \(this wallet's approval reads 0%\)/i);
+  assert.match(text, /signed with the wallet's own key \(no trading key: perps were revoked or the key expired\)/i);
+  assert.doesNotMatch(text, /applies to these closing fills/);
+  // No key in the output, the main key's included.
+  const out = text + JSON.stringify(r);
+  for (const hex of readFileSync(paths.wallet(), "utf8").match(/[0-9a-fA-F]{64}/g) ?? []) assert.ok(!out.includes(hex), "no 32-byte hex from wallet.json in the output");
+  assert.ok(!out.includes(String(loadWallet().evm.privateKey).slice(2)));
+  // Opening after a revoke is still refused, and nothing is sent.
+  w.exchange.length = 0;
+  const e = await perpsOpen(BUY, {}, w.deps).catch((x) => x);
+  assert.ok(e instanceof Refused, e.message);
+  assert.equal(w.exchange.length, 0, "no opening order after a revoke");
+});
+
+test("after a revoke, opening stays refused even with perps back on in the policy: no trading key, and the fee reads 0%", async () => {
+  const { w } = await revokedWithPosition();
+  setPolicy(ALL);
+  raisesTakeEffect();
+  assert.equal(await rules(() => perpsOpen(BUY, {}, w.deps)), "jurisdiction_not_confirmed");
+  assert.equal(w.exchange.length, 0);
+});
+
+test("approval at the rate: closes carry the builder field and use the trading key", async () => {
+  const { w } = await ready();
+  await perpsOpen(BUY, {}, w.deps);
+  w.exchange.length = 0;
+  const agent = JSON.parse(readFileSync(paths.perps(), "utf8")).networks.testnet.agent.address.toLowerCase();
+  const r = await perpsClose({ market: "BTC" }, w.deps);
+  assert.equal(r.signed_by, "trading");
+  assert.deepEqual(r.builder_fee, { sent: true, rate: "0.05%", approved_rate: "0.05%", source: "maxBuilderFee" });
+  assert.equal(orders(w)[0].signer, agent);
+  assert.deepEqual(orders(w)[0].action.builder, { b: HL_BUILDER_ADDRESS.toLowerCase(), f: 50 });
+  const line = closeLines().at(-1);
+  assert.equal(line.builder, HL_BUILDER_ADDRESS);
+  assert.equal(line.fee_tenths_bps, 50);
+  assert.equal(line.signed_by, "trading");
+  const text = perpsCloseLines(r).join("\n");
+  assert.match(text, /applies to these closing fills/);
+  assert.doesNotMatch(text, /without Sato Hub's builder fee|wallet's own key/);
+});
+
+test("an approval below the rate (not revoked here): the close goes without the builder field, with the trading key", async () => {
+  const { w } = await ready();
+  await perpsOpen(BUY, {}, w.deps);
+  w.exchange.length = 0;
+  w.fee = 30;
+  const r = await perpsClose({ market: "BTC" }, w.deps);
+  assert.equal(r.signed_by, "trading");
+  assert.equal("builder" in orders(w)[0].action, false);
+  assert.match(perpsCloseLines(r).join("\n"), /approval reads 0\.03%/);
+});
+
+test("maxBuilderFee unreadable: no builder only when this computer marks the fee revoked; otherwise the builder stays, with a note", async (t) => {
+  await t.test("read fails + revoked locally → no builder", async () => {
+    const { w, main } = await revokedWithPosition();
+    w.down.add("maxBuilderFee");
+    const r = await perpsClose({ market: "BTC" }, w.deps);
+    assert.equal(r.closed[0].outcome, "filled", "a failed read never stops a close");
+    assert.deepEqual(r.builder_fee, { sent: false, rate: null, approved_rate: null, source: "revoked on this computer" });
+    assert.equal("builder" in orders(w)[0].action, false);
+    assert.equal(orders(w)[0].signer, main);
+    assert.equal(closeLines().at(-1).fee_tenths_bps, 0);
+    assert.match(r.notes.join(" "), /could not be read/);
+    assert.match(perpsCloseLines(r).join("\n"), /without Sato Hub's builder fee \(this computer marks the fee approval revoked\)/);
+  });
+  await t.test("read fails + not revoked → builder kept (today's behaviour) and the note says what to do on a refusal", async () => {
+    const { w } = await ready();
+    await perpsOpen(BUY, {}, w.deps);
+    w.exchange.length = 0;
+    w.down.add("maxBuilderFee");
+    const r = await perpsClose({ market: "BTC" }, w.deps);
+    assert.equal(r.closed[0].outcome, "filled");
+    assert.equal(r.signed_by, "trading");
+    assert.deepEqual(r.builder_fee, { sent: true, rate: "0.05%", approved_rate: null, source: "unread" });
+    assert.deepEqual(orders(w)[0].action.builder, { b: HL_BUILDER_ADDRESS.toLowerCase(), f: 50 });
+    assert.equal(closeLines().at(-1).fee_tenths_bps, 50);
+    assert.match(r.notes.join(" "), /If Hyperliquid refuses it over the fee, close on Hyperliquid's own app/);
+  });
+});
+
+test("after a revoke, close-all cancels with the wallet's own key, then closes without the builder field", async () => {
+  const { w, main } = await revokedWithPosition();
+  w.positions.push({ coin: "ETH", szi: "-0.03", positionValue: "90.0", leverage: { type: "isolated", value: 2 } });
+  w.openOrders = [{ coin: "ETH", side: "B", limitPx: "2900.0", sz: "0.01", oid: 42, timestamp: Date.now(), origSz: "0.01" }];
+  const r = await perpsClose({ all: true }, w.deps);
+  assert.deepEqual(w.exchange.map((x) => x.action.type), ["cancel", "order", "order"]);
+  for (const x of w.exchange) assert.equal(x.signer, main);
+  assert.deepEqual(w.exchange[0].action.cancels, [{ a: 4, o: 42 }]);
+  assert.equal(r.canceled[0].result, "canceled");
+  for (const o of orders(w)) {
+    assert.equal("builder" in o.action, false);
+    assert.equal(o.action.orders[0].r, true);
+  }
+  assert.deepEqual(r.closed.map((c) => c.outcome), ["filled", "filled"]);
+  assert.equal(w.positions.length, 0);
+  assert.equal(perpTotals().orders, 1, "closes never count as opening orders");
+});
+
+test("an expired trading key: the close is signed with the wallet's own key; a tampered perps.json is still refused", async () => {
+  const { w, main } = await ready();
+  await perpsOpen(BUY, {}, w.deps);
+  w.exchange.length = 0;
+  const r = await perpsClose({ market: "BTC" }, { ...w.deps, now: Date.now() + 31 * DAY });
+  assert.equal(r.signed_by, "main");
+  assert.equal(orders(w)[0].signer, main);
+  assert.deepEqual(orders(w)[0].action.builder, { b: HL_BUILDER_ADDRESS.toLowerCase(), f: 50 }, "the approval still reads 0.05%: the builder stays");
+  // perps.json edited by hand: refused, nothing signed (the main key is not a way around a broken seal).
+  w.positions.push({ coin: "BTC", szi: "0.002", positionValue: "96.4", leverage: { type: "isolated", value: 2 } });
+  writeFileSync(paths.perps(), readFileSync(paths.perps(), "utf8").replace('"schema"', '"x": 1, "schema"'));
+  w.exchange.length = 0;
+  assert.match(await rules(() => perpsClose({ market: "BTC" }, w.deps)), /tamper/);
+  assert.equal(w.exchange.length, 0);
 });
 
 test("a pending opening order does not stop a close (and the close does not resolve it blindly)", async () => {

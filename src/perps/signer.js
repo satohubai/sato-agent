@@ -2,11 +2,19 @@
 // machine; nothing is sent from this file (src/perps/hl.js sends).
 //
 // A CLOSED LIST per key. The trading key (an approved Hyperliquid "agent" key) signs
-// only order (with Sato Hub's builder field), cancel, cancelByCloid, updateLeverage
-// (isolated) and scheduleCancel. The main key signs only approveBuilderFee (exactly
-// Sato Hub's rate, or 0% to revoke), approveAgent and withdraw3 back to its own
-// address. Every other action type (vaultTransfer, usdSend, spotSend, sendAsset,
+// only order, cancel, cancelByCloid, updateLeverage (isolated) and scheduleCancel. The
+// main key signs only approveBuilderFee (exactly Sato Hub's rate, or 0% to revoke),
+// approveAgent, withdraw3 back to its own address, and, so the owner can still close
+// after `perps revoke` (owner ruling 2026-12-09), order when EVERY order in it is a
+// close (reduce-only, immediate-or-cancel) and cancel. The main key never signs an
+// opening order. Every other action type (vaultTransfer, usdSend, spotSend, sendAsset,
 // twapOrder, ...) is refused before anything is signed: hl_action_not_allowed.
+//
+// The builder field: an order carries Sato Hub's builder (the pinned address at exactly
+// the kit's fee) or, only when every order in it is a close, no builder field at all
+// (after a revoke the wallet approves 0%, and Hyperliquid refuses an order whose fee is
+// above the approval). An opening order without the builder field is never signed, on
+// either key: builder_not_pinned.
 //
 // Each action is rebuilt from its known fields in the SDK's key order, so an extra
 // field is refused rather than signed. Two signing schemes (Hyperliquid docs,
@@ -58,7 +66,8 @@ export const HL_AGENT_MAX_VALID_MS = 180 * 24 * 3600 * 1000;
 const AGENT_NAME = /^([\x20-\x7e]{0,40}) valid_until (\d{13})$/;
 
 export const TRADING_ACTIONS = Object.freeze(["order", "cancel", "cancelByCloid", "updateLeverage", "scheduleCancel"]);
-export const MAIN_ACTIONS = Object.freeze(["approveBuilderFee", "approveAgent", "withdraw3"]);
+/** The main key's list. Its `order` is closes only (every order reduce-only + Ioc), checked in the order builder. */
+export const MAIN_ACTIONS = Object.freeze(["approveBuilderFee", "approveAgent", "withdraw3", "order", "cancel"]);
 /** Named here so a reader sees them; the closed list refuses these and every other type alike. */
 export const NEVER_SIGNED = Object.freeze(["vaultTransfer", "usdSend", "spotSend", "sendAsset", "twapOrder", "usdClassTransfer", "subAccountTransfer", "tokenDelegate", "convertToMultiSigUser"]);
 
@@ -116,16 +125,32 @@ function orderWire(o, i) {
   return w;
 }
 
+/** A close: reduce-only and immediate-or-cancel (it can only shrink a position, and never rests on the book). */
+const isClose = (w) => w.r === true && w.t.limit.tif === "Ioc";
+
 const L1 = {
-  order(a) {
+  order(a, { role }) {
     onlyKeys(a, ["type", "orders", "grouping", "builder"], "order");
     if (!Array.isArray(a.orders) || a.orders.length < 1 || a.orders.length > 10) throw notAllowed("order needs 1 to 10 orders", String(a.orders?.length));
     if (a.grouping !== "na") throw notAllowed('order grouping must be "na"', String(a.grouping));
-    if (!isPlainObject(a.builder)) throw refuse("builder_not_pinned", "an order is never signed without Sato Hub's builder field", HL_BUILDER_ADDRESS, "none");
-    onlyKeys(a.builder, ["b", "f"], "order.builder");
-    if (!sameAddress(a.builder.b, HL_BUILDER_ADDRESS)) throw refuse("builder_not_pinned", "the builder address is not Sato Hub's pinned address", HL_BUILDER_ADDRESS, String(a.builder.b));
-    if (a.builder.f !== HL_BUILDER_TENTHS_BPS) throw refuse("builder_fee_mismatch", "the builder fee is not the kit's pinned rate", String(HL_BUILDER_TENTHS_BPS), String(a.builder.f));
-    return { type: "order", orders: a.orders.map(orderWire), grouping: "na", builder: { b: HL_BUILDER_ADDRESS.toLowerCase(), f: HL_BUILDER_TENTHS_BPS } };
+    const orders = a.orders.map(orderWire);
+    const allClose = orders.every(isClose);
+    // No builder field (the key absent, never null): only an order whose every part is a close.
+    const noBuilder = a.builder === undefined;
+    if (noBuilder) {
+      if (!allClose) throw refuse("builder_not_pinned", "an order without Sato Hub's builder field is signed only when every order in it is a close (reduce-only, immediate-or-cancel)", HL_BUILDER_ADDRESS, "none");
+    } else {
+      if (!isPlainObject(a.builder)) throw refuse("builder_not_pinned", "the builder field is not Sato Hub's pinned builder", HL_BUILDER_ADDRESS, String(a.builder));
+      onlyKeys(a.builder, ["b", "f"], "order.builder");
+      if (!sameAddress(a.builder.b, HL_BUILDER_ADDRESS)) throw refuse("builder_not_pinned", "the builder address is not Sato Hub's pinned address", HL_BUILDER_ADDRESS, String(a.builder.b));
+      if (a.builder.f !== HL_BUILDER_TENTHS_BPS) throw refuse("builder_fee_mismatch", "the builder fee is not the kit's pinned rate", String(HL_BUILDER_TENTHS_BPS), String(a.builder.f));
+    }
+    // The wallet's own key signs closes only: never an opening order, with or without the builder field.
+    if (role === "main" && !allClose) throw notAllowed("the main key signs only closing orders (every order reduce-only and immediate-or-cancel); nothing was signed", "opening order");
+    // Key order = the SDK's order_action: type, orders, grouping, then builder only when there is one.
+    const w = { type: "order", orders, grouping: "na" };
+    if (!noBuilder) w.builder = { b: HL_BUILDER_ADDRESS.toLowerCase(), f: HL_BUILDER_TENTHS_BPS };
+    return w;
   },
   cancel(a) {
     onlyKeys(a, ["type", "cancels"], "cancel");
@@ -291,7 +316,7 @@ export async function signAction({ account, role, network, action, nonce, expire
   const signer = getAddress(account.address);
 
   if (L1[type]) {
-    const wire = L1[type](action);
+    const wire = L1[type](action, { role });
     uint(nonce, "nonce", { min: 1 });
     if (expiresAfter !== null && expiresAfter !== undefined) {
       if (!Number.isSafeInteger(expiresAfter) || expiresAfter <= nonce || expiresAfter > nonce + HL_MAX_EXPIRES_MS) {

@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { privateKeyToAccount } from "viem/accounts";
-import { toHex } from "viem";
+import { toHex, keccak256, recoverTypedDataAddress } from "viem";
 import { packb } from "../src/perps/msgpack.js";
 import {
   signAction, actionHash, l1TypedData, userTypedData, splitSignature,
@@ -127,9 +127,97 @@ test("every type off the list is refused on both keys before signing", async () 
 });
 
 test("each key signs only its own list", async () => {
-  for (const t of MAIN_ACTIONS) await rejectsWith(testnet("trading", { type: t }), "hl_action_not_allowed");
-  for (const t of TRADING_ACTIONS) await rejectsWith(testnet("main", { type: t }), "hl_action_not_allowed");
+  // The lists, exactly: the main key gains order (closes only) and cancel, nothing else (owner ruling 2026-12-09).
+  assert.deepEqual([...TRADING_ACTIONS], ["order", "cancel", "cancelByCloid", "updateLeverage", "scheduleCancel"]);
+  assert.deepEqual([...MAIN_ACTIONS], ["approveBuilderFee", "approveAgent", "withdraw3", "order", "cancel"]);
+  for (const t of MAIN_ACTIONS.filter((x) => !TRADING_ACTIONS.includes(x))) await rejectsWith(testnet("trading", { type: t }), "hl_action_not_allowed");
+  for (const t of TRADING_ACTIONS.filter((x) => !MAIN_ACTIONS.includes(x))) await rejectsWith(testnet("main", { type: t }), "hl_action_not_allowed");
   await rejectsWith(testnet("owner", order()), "hl_role_unknown");
+});
+
+// ---------- closes without the builder field, and the main key's closes (owner ruling 2026-12-09) ----------
+const closeOrder = (over = {}) => ({ a: 0, b: false, p: "59000", s: "0.001", r: true, t: { limit: { tif: "Ioc" } }, ...over });
+const closeAction = (orders = [closeOrder()], builder = null) => ({ type: "order", orders, grouping: "na", ...(builder ? { builder } : {}) });
+const PINNED = { b: HL_BUILDER_ADDRESS.toLowerCase(), f: HL_BUILDER_TENTHS_BPS };
+const spyAccount = () => {
+  const spy = { address: account.address, signed: 0 };
+  spy.signTypedData = async (x) => (spy.signed++, account.signTypedData(x));
+  return spy;
+};
+
+test("a reduce-only Ioc order without the builder field signs, on the trading key and on the main key; no builder key in the body", async () => {
+  for (const role of ["trading", "main"]) {
+    const body = await testnet(role, closeAction());
+    assert.equal("builder" in body.action, false, role);
+    assert.deepEqual(Object.keys(body.action), ["type", "orders", "grouping"]);
+    // Several closes in one action, all reduce-only Ioc, with a cloid.
+    const two = await testnet(role, closeAction([closeOrder(), closeOrder({ a: 1, b: true, c: "0x0000000000000000000000000000000a" })]));
+    assert.equal(two.action.orders.length, 2);
+  }
+});
+
+test("without the builder field, anything but a close is refused on both keys (builder_not_pinned), nothing signed", async () => {
+  const spy = spyAccount();
+  const s = (role, a) => signAction({ account: spy, role, network: "testnet", action: a, nonce: 1733500000000 });
+  for (const role of ["trading", "main"]) {
+    await rejectsWith(s(role, closeAction([closeOrder({ r: false })])), "builder_not_pinned"); // an opening order
+    await rejectsWith(s(role, closeAction([closeOrder({ t: { limit: { tif: "Gtc" } } })])), "builder_not_pinned"); // reduce-only but resting
+    await rejectsWith(s(role, closeAction([closeOrder({ t: { limit: { tif: "Alo" } } })])), "builder_not_pinned");
+    await rejectsWith(s(role, closeAction([closeOrder(), closeOrder({ a: 1, r: false })])), "builder_not_pinned"); // mixed batch
+    await rejectsWith(s(role, closeAction([closeOrder({ r: false }), closeOrder()])), "builder_not_pinned");
+    await rejectsWith(s(role, { ...closeAction(), builder: null }), "builder_not_pinned"); // null is not "no builder"
+    await rejectsWith(s(role, { ...closeAction(), builder: { b: "0x1111111111111111111111111111111111111111", f: 0 } }), "builder_not_pinned");
+    await rejectsWith(s(role, { ...closeAction(), builder: { b: HL_BUILDER_ADDRESS, f: 0 } }), "builder_fee_mismatch");
+  }
+  assert.equal(spy.signed, 0);
+});
+
+test("the main key: closes (with or without the pinned builder) and cancel only; never an opening order, leverage, cancelByCloid or scheduleCancel", async () => {
+  const spy = spyAccount();
+  const s = (a) => signAction({ account: spy, role: "main", network: "testnet", action: a, nonce: 1733500000000, expiresAfter: 1733500030000 });
+  await rejectsWith(s({ type: "updateLeverage", asset: 0, isCross: false, leverage: 3 }), "hl_action_not_allowed");
+  await rejectsWith(s({ type: "cancelByCloid", cancels: [{ asset: 0, cloid: "0x0000000000000000000000000000000a" }] }), "hl_action_not_allowed");
+  await rejectsWith(s({ type: "scheduleCancel", time: 1733500100000 }), "hl_action_not_allowed");
+  await rejectsWith(s({ type: "scheduleCancel" }), "hl_action_not_allowed");
+  // Opening orders with Sato Hub's builder: every tif, and a batch with one opening order in it.
+  await rejectsWith(s(order()), "hl_action_not_allowed");
+  await rejectsWith(s(order({ t: { limit: { tif: "Ioc" } } })), "hl_action_not_allowed");
+  await rejectsWith(s(closeAction([closeOrder({ r: false })], PINNED)), "hl_action_not_allowed");
+  await rejectsWith(s(closeAction([closeOrder({ t: { limit: { tif: "Gtc" } } })], PINNED)), "hl_action_not_allowed");
+  await rejectsWith(s(closeAction([closeOrder(), closeOrder({ a: 1, r: false })], PINNED)), "hl_action_not_allowed");
+  // A close with another builder or rate is still refused.
+  await rejectsWith(s(closeAction([closeOrder()], { b: "0x1111111111111111111111111111111111111111", f: HL_BUILDER_TENTHS_BPS })), "builder_not_pinned");
+  await rejectsWith(s(closeAction([closeOrder()], { b: HL_BUILDER_ADDRESS, f: HL_BUILDER_TENTHS_BPS + 1 })), "builder_fee_mismatch");
+  assert.equal(spy.signed, 0, "nothing was signed");
+  // What it does sign: a close with the pinned builder (signed lowercase, as the SDK does), a close without it, and cancel.
+  const withB = await s(closeAction([closeOrder()], { b: HL_BUILDER_ADDRESS, f: HL_BUILDER_TENTHS_BPS }));
+  assert.deepEqual(withB.action.builder, PINNED);
+  await s(closeAction());
+  const c = await s({ type: "cancel", cancels: [{ a: 0, o: 42 }] });
+  assert.deepEqual(c.action, { type: "cancel", cancels: [{ a: 0, o: 42 }] });
+  assert.equal(spy.signed, 3);
+});
+
+test("no-builder close: msgpack, action hash and signature match an independently built expectation (no builder key at all)", async () => {
+  const nonce = 1733500000000;
+  const body = await testnet("main", { type: "order", orders: [{ a: 0, b: true, p: "60000", s: "0.001", r: true, t: { limit: { tif: "Ioc" } } }], grouping: "na" });
+  // msgpack written out by hand from the spec: map(3) type/orders/grouping; the order map(6) a b p s r t.
+  const hex = [
+    "83",
+    "a4" + "74797065", "a5" + "6f72646572", // "type": "order"
+    "a6" + "6f7264657273", "91", "86", // "orders": [ {6 fields} ]
+    "a161" + "00", "a162" + "c3", "a170" + "a5" + "3630303030", "a173" + "a5" + "302e303031", "a172" + "c3",
+    "a174" + "81" + "a5" + "6c696d6974" + "81" + "a3" + "746966" + "a3" + "496f63", // t: { limit: { tif: "Ioc" } }
+    "a8" + "67726f7570696e67", "a2" + "6e61", // "grouping": "na"
+  ].join("");
+  assert.equal(toHex(packb(body.action)).slice(2), hex);
+  assert.ok(!hex.includes("6275696c646572"), "no \"builder\" in the bytes");
+  // keccak(msgpack ‖ nonce (8 bytes BE) ‖ 0x00 no vault), with no expiresAfter.
+  const expected = keccak256(`0x${hex}${nonce.toString(16).padStart(16, "0")}00`);
+  assert.equal(actionHash(body.action, nonce), expected);
+  const sigHex = `0x${BigInt(body.signature.r).toString(16).padStart(64, "0")}${BigInt(body.signature.s).toString(16).padStart(64, "0")}${body.signature.v.toString(16)}`;
+  const recovered = await recoverTypedDataAddress({ ...l1TypedData(expected, false), signature: sigHex });
+  assert.equal(recovered, account.address);
 });
 
 test("mainnet is refused (HL_MAINNET_ENABLED = false), for signing and for sending", async () => {
@@ -146,7 +234,7 @@ test("mainnet is refused (HL_MAINNET_ENABLED = false), for signing and for sendi
   assert.equal(fetched, 0);
 });
 
-test("orders: never without Sato Hub's builder, never another builder or rate", async () => {
+test("opening orders: never without Sato Hub's builder, never another builder or rate", async () => {
   await rejectsWith(testnet("trading", order({}, null)), "builder_not_pinned");
   await rejectsWith(testnet("trading", order({}, { b: "0x1111111111111111111111111111111111111111", f: HL_BUILDER_TENTHS_BPS })), "builder_not_pinned");
   await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: HL_BUILDER_TENTHS_BPS + 1 })), "builder_fee_mismatch");

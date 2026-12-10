@@ -15,7 +15,9 @@
 //
 // `perps revoke` tightens, so it acts at once: perps off in the policy, every trading key retired on this computer, then on
 // Hyperliquid the builder fee set to 0% and the venue's "sato" trading key replaced by a fresh one whose key is erased at once
-// and which expires in minutes. The local steps happen even when Hyperliquid cannot be reached.
+// and which expires in minutes. The local steps happen even when Hyperliquid cannot be reached. Closing still works afterwards
+// (owner ruling 2026-12-09): `perps close` uses the wallet's own key to sign the close, without the builder field once
+// Hyperliquid reads the fee approval as 0% (src/perps/run.js; the signer lets the main key sign closes only).
 //
 // Honest scope, as for every limit in this kit: the main key sits on this same computer. A program that takes control of it can
 // sign anything on Hyperliquid without the kit. The trading key cannot withdraw or send funds out (refused by the venue on testnet
@@ -46,7 +48,7 @@ export const PERPS_RISK = "A perp position can lose everything put into it, and 
 
 /** THE fee sentence, from the kit's one fee constant (HL_BUILDER_TENTHS_BPS → "0.05%"). */
 export function perpFeeSentence() {
-  return `Sato Hub's builder fee is ${HL_BUILDER_MAX_FEE_RATE} of notional (size times price) on every perp order the kit places, charged by Hyperliquid on each fill, opening and closing, on top of Hyperliquid's own trading fees, and paid to Sato Hub's address ${HL_BUILDER_ADDRESS}. \`sato-agent perps revoke\` sets it to 0% at any time; the kit then opens no perp orders.`;
+  return `Sato Hub's builder fee is ${HL_BUILDER_MAX_FEE_RATE} of notional (size times price) on every perp order the kit places while this wallet's approval of it stands, charged by Hyperliquid on each fill, opening and closing, on top of Hyperliquid's own trading fees, and paid to Sato Hub's address ${HL_BUILDER_ADDRESS}. \`sato-agent perps revoke\` sets it to 0% at any time; the kit then opens no perp orders, and can still close positions, without the fee.`;
 }
 
 export const JURISDICTION_STATEMENT =
@@ -76,7 +78,8 @@ export const PERPS_HELP = `  perps enable --key-days <1-180> [--approve <code>]
                                          into it, and can be closed automatically (liquidated).
   perps status                           perps limits, on/off/waiting, the jurisdiction confirmation, Hyperliquid's legalCheck,
                                          the approved builder fee and the trading key's address and expiry (never the key)
-  perps revoke                           at once: perps off, every trading key retired, the builder fee set to 0% on Hyperliquid
+  perps revoke                           at once: perps off, every trading key retired, the builder fee set to 0% on Hyperliquid.
+                                         Closing still works afterwards (see perps close)
   perps open --market <BTC> --side <buy|sell> --size <coin units> --leverage <n> [--slippage-bps <n>] [--approve <code>]
                                          one immediate-or-cancel order on Hyperliquid, isolated margin, inside the owner's perps
                                          limits: a signed plan from Sato Hub (needed to open), checked here, then signed with the
@@ -86,8 +89,12 @@ export const PERPS_HELP = `  perps enable --key-days <1-180> [--approve <code>]
   perps close --market <BTC> [--slippage-bps <n>]
                                          close that position with a reduce-only order. Needs no Sato Hub and is never stopped
                                          by the opening limits. The band is the owner's --swap-slippage-bps or a lower
-                                         --slippage-bps; with no owner band, --slippage-bps is required.
-  perps close-all [--slippage-bps <n>]   cancel every open perp order, then close every position (reduce-only)
+                                         --slippage-bps; with no owner band, --slippage-bps is required. Signed with the
+                                         trading key; with none (perps revoked, or the key expired) the kit uses the
+                                         wallet's own key to sign the close. When this wallet's approval of Sato Hub's
+                                         builder fee reads 0% on Hyperliquid, the close is sent without the fee.
+  perps close-all [--slippage-bps <n>]   cancel every open perp order, then close every position (reduce-only); the same
+                                         key and fee rules as perps close
   perps orders                           read-only: open orders on Hyperliquid and this kit's perp orders of the last 24 hours
   perps positions                        read-only: open positions (size, entry, value, leverage, liquidation price)`;
 
@@ -169,8 +176,11 @@ function newKey(state) {
   }
 }
 
-/** The wallet's own EVM key (Hyperliquid's "main" key), only when it is the key this folder was sealed with. */
-function mainAccount() {
+/**
+ * The wallet's own EVM key (Hyperliquid's "main" key), only when it is the key this folder was sealed with. Used by setup and
+ * revoke, and by `perps close` / `close-all` when there is no usable trading key (the signer lets it sign closes only).
+ */
+export function mainAccount() {
   const sealed = sealedWallet();
   let acct;
   try {
@@ -386,7 +396,7 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
   };
 }
 
-// ---------- the trading key, for the trade loop (a later version) ----------
+// ---------- the trading key, for the trade loop ----------
 /** The approved, unexpired trading key sealed for `network`, as a signing account. Refused otherwise; a retired key is gone. */
 export function tradingAccount({ network = perpsNetwork(), now = Date.now() } = {}) {
   checkNow(now);
@@ -397,6 +407,20 @@ export function tradingAccount({ network = perpsNetwork(), now = Date.now() } = 
   const acct = privateKeyToAccount(a.private_key);
   if (!same(acct.address, a.address)) throw refuse("perps_tampered", "the sealed trading key does not match its own address. Tell the owner; only the owner can ask for `sato-agent perps revoke`.");
   return acct;
+}
+
+/**
+ * Whether the sealed perps.json marks Sato Hub's builder fee revoked for `network` (`perps revoke` sets builder_fee.revoked_at;
+ * a later `perps enable` writes a fresh approval without it). A file that cannot be read or does not match its seal reads as
+ * false: the caller then keeps today's behaviour.
+ */
+export function feeRevokedLocally(network = perpsNetwork()) {
+  try {
+    const { state } = readState();
+    return typeof state.networks?.[network]?.builder_fee?.revoked_at === "string";
+  } catch {
+    return false;
+  }
 }
 
 /** The owner's jurisdiction confirmation stored (in the sealed perps.json) for this wallet, or null. A hand-edited file is refused. */
@@ -598,6 +622,7 @@ export function perpsRevokeLines(r) {
     `  jurisdiction: ${r.jurisdiction ?? "not changed"}`,
     `  builder fee: ${r.builder_fee ?? "not changed"} (marked revoked on this computer: perps enable asks for it again)`,
     `  trading key on Hyperliquid: ${r.venue_key ?? "not changed"}`,
+    "  closing still works: `perps close` / `perps close-all` use the wallet's own key to sign the close, without Sato Hub's builder fee once Hyperliquid reads the approval as 0%",
     ...r.problems.map((p) => `  ⚠ ${p}`),
   ];
 }

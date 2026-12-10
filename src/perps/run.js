@@ -16,15 +16,23 @@
 // Then the result is reported to Sato Hub's receipt endpoint (kind "perp"); a report that fails is a note, never a block.
 //
 // Closing (`close`, `close-all`) is reduce-only, needs no Sato Hub and is never stopped by the opening limits, the pause or the
-// perps switch: the only checks are the signer's closed list and the price band. Mainnet stays refused while
-// HL_MAINNET_ENABLED is false, for closing too.
+// perps switch: the only checks are the signer's closed list and the price band. It also works after `perps revoke` (owner
+// ruling 2026-12-09), in two ways decided once per run:
+//   - the key: the trading key when there is a usable one; with none (revoked, expired or never approved) the kit uses the
+//     wallet's own key to sign the close (and close-all's cancels). The signer lets that key sign closes and cancels only;
+//   - the fee: Hyperliquid's maxBuilderFee is read directly. At or above the kit's rate, closes carry Sato Hub's builder field;
+//     below it (0% after a revoke), they go without it (Hyperliquid refuses an order whose fee is above the approval). If the
+//     read fails, they go without it only when the sealed perps.json marks the fee revoked on this network; otherwise they
+//     carry it as before, with a note. A failed read never stops a close.
+// A close sent without the builder field is recorded with builder null and fee_tenths_bps 0. Opening is unchanged: it needs
+// the approval and always carries the builder field. Mainnet stays refused while HL_MAINNET_ENABLED is false, for closing too.
 //
 // One perps action at a time: every command here that signs holds the "perps" lock (as `perps enable` and `perps revoke` do).
 
 import { randomBytes } from "node:crypto";
 import { hlClient, nextNonce, HlHttpError, HlUnknownOutcome } from "./hl.js";
-import { HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, HL_MAX_EXPIRES_MS } from "./signer.js";
-import { PERPS_RISK, jurisdictionFor, perpFeeSentence, perpsNetwork, readLegalCheck, tradingAccount } from "./setup.js";
+import { HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, HL_MAX_EXPIRES_MS, tenthsBpsToPercent } from "./signer.js";
+import { PERPS_RISK, feeRevokedLocally, jurisdictionFor, mainAccount, perpFeeSentence, perpsNetwork, readLegalCheck, tradingAccount } from "./setup.js";
 import { PERP_MARKET, fold, loadPolicy, perpsRefusals, policyShapeProblems } from "../policy.js";
 import { inspect, pauseRefusal, sealedWallet, snapshot, withLedgerLock } from "../integrity.js";
 import { perpOrders, perpTotals, read, record, recordPerp } from "../ledger.js";
@@ -471,23 +479,26 @@ export async function resolvePending(hl, user, pending, { now = Date.now(), note
 // ---------------------------------------------------------------- sign + send one order (open or close)
 
 /**
- * Sign the order with the trading key and send it, recording `signed` first and the outcome after. Returns the outcome; an
- * outcome that cannot be known is recorded `pending` and returned with status "pending" (the caller says so; never a retry).
+ * Sign the order with `signer` ({ account, role }: the trading key, or for a close with no trading key the wallet's own key)
+ * and send it, recording `signed` first and the outcome after. The builder field goes on the order exactly when the reserved
+ * line names a builder (a close recorded with builder null goes without it; the signer refuses that for anything but a close).
+ * Returns the outcome; an outcome that cannot be known is recorded `pending` and returned with status "pending" (the caller
+ * says so; never a retry).
  */
-async function placeOrder({ hl, trading, user, reserved, network }) {
+async function placeOrder({ hl, signer, user, reserved, network }) {
   const nonce = nextNonce();
   const expiresAfter = nonce + PERP_EXPIRES_MS;
   const action = {
     type: "order",
     orders: [{ a: reserved.asset, b: reserved.side === "buy", p: reserved.limit_px, s: reserved.size, r: reserved.reduce_only === true, t: { limit: { tif: "Ioc" } }, c: reserved.cloid }],
     grouping: "na",
-    builder: { b: HL_BUILDER_ADDRESS.toLowerCase(), f: HL_BUILDER_TENTHS_BPS },
+    ...(reserved.builder === null ? {} : { builder: { b: HL_BUILDER_ADDRESS.toLowerCase(), f: HL_BUILDER_TENTHS_BPS } }),
   };
   recordPerp({ id: reserved.id, status: "signed", nonce, expires_after: expiresAfter });
   const order = { ...reserved, status: "signed", nonce, expires_after: expiresAfter };
   let outcome;
   try {
-    const answer = await hl.send({ account: trading, role: "trading", action, nonce, expiresAfter });
+    const answer = await hl.send({ account: signer.account, role: signer.role, action, nonce, expiresAfter });
     outcome = readOrderAnswer(answer, order);
   } catch (e) {
     if (e instanceof Refused) {
@@ -579,7 +590,7 @@ async function openLocked(req, opts, deps) {
   const size = roundSz(req.size, market.szDecimals);
   if (Number(size) <= 0) throw new PlainError(`at ${coin}'s size precision (${market.szDecimals} decimals) ${req.size} rounds down to zero. Nothing was signed.`);
   const approvedTenths = await readFeeApproval(hl, user);
-  if (approvedTenths === 0) throw refuse("builder_fee_not_approved", `this wallet's approval of Sato Hub's builder fee is 0% on Hyperliquid (revoked). The kit opens no perp orders without it and never sends an order without the builder field. Tell the owner: \`sato-agent perps enable\` asks for the fee again.`, HL_BUILDER_MAX_FEE_RATE, "0%");
+  if (approvedTenths === 0) throw refuse("builder_fee_not_approved", `this wallet's approval of Sato Hub's builder fee is 0% on Hyperliquid (revoked). The kit opens no perp orders without it: every opening order carries the builder field (only a close may go without it). Tell the owner: \`sato-agent perps enable\` asks for the fee again.`, HL_BUILDER_MAX_FEE_RATE, "0%");
   if (approvedTenths < HL_BUILDER_TENTHS_BPS) throw refuse("builder_fee_mismatch", `this wallet approved at most ${approvedTenths} tenths of a bp on Hyperliquid, below Sato Hub's ${HL_BUILDER_TENTHS_BPS} (${HL_BUILDER_MAX_FEE_RATE}); nothing is opened. Tell the owner.`, String(HL_BUILDER_TENTHS_BPS), String(approvedTenths));
   const account = await readAccount(hl, user);
   if (!account) throw refuse("account_leverage", "Hyperliquid's account state (clearinghouseState) could not be read, so the account's leverage cannot be measured; nothing is opened", null, null);
@@ -647,6 +658,7 @@ async function openLocked(req, opts, deps) {
       cloid,
       builder: HL_BUILDER_ADDRESS,
       fee_tenths_bps: HL_BUILDER_TENTHS_BPS,
+      signed_by: "trading",
       route_id: verified.route_id,
     });
   });
@@ -665,7 +677,7 @@ async function openLocked(req, opts, deps) {
     recordPerp({ id: reserved.id, status: "released", reason: "leverage refused by Hyperliquid" });
     throw refuse("hl_refused", `Hyperliquid refused isolated ${req.leverage}x on ${coin}: ${clean(typeof levAnswer?.response === "string" ? levAnswer.response : JSON.stringify(levAnswer ?? null), 300)}. No order was sent.`);
   }
-  const done = await placeOrder({ hl, trading, user, reserved, network });
+  const done = await placeOrder({ hl, signer: { account: trading, role: "trading" }, user, reserved, network });
 
   // 8. Report to Sato Hub (a failure is a note) and return.
   const receipt = await report(verified.route_id, done, notes, deps);
@@ -710,10 +722,48 @@ export function perpsOpenLines(r) {
 
 // ---------------------------------------------------------------- perps close / close-all
 
+/** The trading-key refusals after which a close is signed with the wallet's own key: no key (revoked or never approved), or expired. */
+const NO_TRADING_KEY = Object.freeze(["hl_agent_key_missing", "hl_agent_key_expired"]);
+
+/**
+ * Which key signs this run's closes and cancels: the trading key when there is a usable one, else the wallet's own key (the
+ * signer lets that key sign closes and cancels only). A perps.json that does not match its seal is still refused. Never prints
+ * or logs a key.
+ */
+export function closeSigner({ network, now }) {
+  try {
+    return { account: tradingAccount({ network, now }), role: "trading" };
+  } catch (e) {
+    if (!(e instanceof Refused) || !e.refusals.every((r) => NO_TRADING_KEY.includes(r.rule))) throw e;
+    return { account: mainAccount(), role: "main", why: e.refusals[0].rule };
+  }
+}
+
+/**
+ * Whether this run's closes carry Sato Hub's builder field, from Hyperliquid's maxBuilderFee read directly: at or above the
+ * kit's rate, yes; below it (0% after a revoke), no. If the read fails: no when the sealed perps.json marks the fee revoked on
+ * this network, else yes (as before) with a note. Never throws: a failed read never stops a close.
+ * Returns { sent, approved_tenths_bps (null when unread), source, note? }.
+ */
+export async function closeFee(hl, user, network) {
+  let v;
+  let why = null;
+  try {
+    v = await hl.maxBuilderFee(user, HL_BUILDER_ADDRESS);
+  } catch (e) {
+    why = clean(e?.message ?? "no answer", 120);
+  }
+  if (Number.isSafeInteger(v) && v >= 0) return { sent: v >= HL_BUILDER_TENTHS_BPS, approved_tenths_bps: v, source: "maxBuilderFee" };
+  const unread = `Hyperliquid's record of the builder fee this wallet approved (maxBuilderFee) could not be read (${why ?? "an answer the kit cannot read"})`;
+  if (feeRevokedLocally(network)) return { sent: false, approved_tenths_bps: null, source: "revoked on this computer", note: `${unread}; this computer marks the fee revoked, so the close goes without Sato Hub's builder field.` };
+  return { sent: true, approved_tenths_bps: null, source: "unread", note: `${unread}, so the close carries Sato Hub's builder field as usual. If Hyperliquid refuses it over the fee, close on Hyperliquid's own app.` };
+}
+
 /**
  * Close a position (`market`) or everything (`all`: every open order canceled, then every position closed). Reduce-only,
- * immediate-or-cancel, signed with the trading key. Never asks Sato Hub, and is never refused by the opening limits, the perps
- * switch, a pending opening order or the pause: only by the signer's closed list and the price band.
+ * immediate-or-cancel, signed with the trading key, or with the wallet's own key when there is no usable trading key. Never
+ * asks Sato Hub, and is never refused by the opening limits, the perps switch, a pending opening order, the pause or a revoked
+ * fee approval: only by the signer's closed list and the price band.
  */
 export async function perpsClose({ market = null, all = false, slippageBps } = {}, deps = {}) {
   const network = deps.network ?? perpsNetwork();
@@ -748,7 +798,7 @@ async function closeLocked({ market, all, flagBand }, deps) {
     policy = null;
   }
   const { band, source } = closeBand(policy, flagBand);
-  const trading = tradingAccount({ network, now });
+  const signer = closeSigner({ network, now });
   const user = sealedWallet()?.evm;
   if (!user) throw new PlainError("this folder has no sealed wallet; nothing was signed");
   const hl = deps.hl ?? hlClient({ network });
@@ -793,7 +843,7 @@ async function closeLocked({ market, all, flagBand }, deps) {
       const batch = cancels.slice(i, i + 50);
       const nonce = nextNonce();
       try {
-        const a = await hl.send({ account: trading, role: "trading", action: { type: "cancel", cancels: batch.map(({ a, o }) => ({ a, o })) }, nonce, expiresAfter: nonce + PERP_EXPIRES_MS });
+        const a = await hl.send({ account: signer.account, role: signer.role, action: { type: "cancel", cancels: batch.map(({ a, o }) => ({ a, o })) }, nonce, expiresAfter: nonce + PERP_EXPIRES_MS });
         const sts = a?.status === "ok" ? (a.response?.data?.statuses ?? []) : [];
         batch.forEach((c, j) => canceled.push({ market: c.coin, oid: c.o, result: sts[j] === "success" ? "canceled" : clean(typeof sts[j] === "string" ? sts[j] : JSON.stringify(sts[j]?.error ?? a?.response ?? null), 120) }));
       } catch (e) {
@@ -806,6 +856,9 @@ async function closeLocked({ market, all, flagBand }, deps) {
   const positions = account.positions.filter((p) => Number(p.szi) !== 0 && Number.isFinite(Number(p.szi)));
   const targets = all ? positions : positions.filter((p) => typeof p.coin === "string" && p.coin.toLowerCase() === market.toLowerCase());
   if (!all && !targets.length) throw new PlainError(`there is no open ${market} position on Hyperliquid ${network}. Nothing was sent.`);
+  // The fee, decided once for this run (only when there is something to close).
+  const fee = targets.length ? await closeFee(hl, user, network) : null;
+  if (fee?.note) notes.push(fee.note);
   const closed = [];
   for (const p of targets) {
     const m = marketOf(p.coin);
@@ -822,10 +875,11 @@ async function closeLocked({ market, all, flagBand }, deps) {
       continue;
     }
     const cloid = newCloid();
-    const reserved = recordPerp({ status: "reserved", network, coin: p.coin, asset: m.asset, sz_decimals: m.szDecimals, side: isBuy ? "buy" : "sell", reduce_only: true, size, limit_px: limitPx, mid, band_bps: band, notional_usd: 0, cloid, builder: HL_BUILDER_ADDRESS, fee_tenths_bps: HL_BUILDER_TENTHS_BPS });
+    // A close without the builder field is recorded builder null, fee 0, so a fee reader never counts it.
+    const reserved = recordPerp({ status: "reserved", network, coin: p.coin, asset: m.asset, sz_decimals: m.szDecimals, side: isBuy ? "buy" : "sell", reduce_only: true, size, limit_px: limitPx, mid, band_bps: band, notional_usd: 0, cloid, builder: fee.sent ? HL_BUILDER_ADDRESS : null, fee_tenths_bps: fee.sent ? HL_BUILDER_TENTHS_BPS : 0, signed_by: signer.role });
     let done;
     try {
-      done = await placeOrder({ hl, trading, user, reserved, network });
+      done = await placeOrder({ hl, signer, user, reserved, network });
     } catch (e) {
       // One market's order refused (or failed) never stops the others, and never hides their results.
       if (e instanceof Refused) {
@@ -840,19 +894,36 @@ async function closeLocked({ market, all, flagBand }, deps) {
   }
   const pend = closed.filter((c) => c.outcome === "pending").map((c) => c._order);
   for (const c of closed) delete c._order;
-  const result = { network, band_bps: band, band_source: source, canceled, closed, notes };
+  const result = {
+    network,
+    band_bps: band,
+    band_source: source,
+    signed_by: signer.role,
+    builder_fee: fee ? { sent: fee.sent, rate: fee.sent ? HL_BUILDER_MAX_FEE_RATE : null, approved_rate: fee.approved_tenths_bps === null ? null : tenthsBpsToPercent(fee.approved_tenths_bps), source: fee.source } : null,
+    canceled,
+    closed,
+    notes,
+  };
   if (pend.length) throw pendingError(pend, result, perpsCloseLines(result));
   return result;
+}
+
+/** The fee line of a close: what went on these orders, and why. Null when nothing was closed. */
+function closeFeeLine(f) {
+  if (!f) return null;
+  if (f.sent) return `Sato Hub's builder fee (${HL_BUILDER_MAX_FEE_RATE} of notional) applies to these closing fills${f.approved_rate ? ` (this wallet's approval reads ${f.approved_rate})` : ""}.`;
+  return `Sent without Sato Hub's builder fee (${f.approved_rate ? `this wallet's approval reads ${f.approved_rate}` : "this computer marks the fee approval revoked"}).`;
 }
 
 export function perpsCloseLines(r) {
   return [
     `Perps close on Hyperliquid ${r.network} (reduce-only, immediate-or-cancel, band ${r.band_bps} bps from ${r.band_source}):`,
+    r.signed_by === "main" ? "  Signed with the wallet's own key (no trading key: perps were revoked or the key expired)." : null,
     ...r.canceled.map((c) => `  canceled order ${c.oid} (${c.market}): ${c.result}`),
     ...(r.closed.length ? r.closed.map((c) => (c.outcome === "not_sent" ? `  ${c.market}: not sent (${c.why})` : c.outcome === "refused" ? `  ${c.market}: ${c.side} ${c.size}: refused by this kit before sending (${c.venue_words}) · cloid ${c.cloid}` : `  ${c.market}: ${c.side} ${c.size} at limit ${c.limit_px} (mid ${c.mid}): ${c.outcome}${c.filled_size && c.filled_size !== "0" ? `, filled ${c.filled_size}${c.avg_px ? ` at ${c.avg_px}` : ""}` : ""}${c.venue_words ? ` (Hyperliquid: ${c.venue_words})` : ""} · cloid ${c.cloid}`)) : ["  no open positions"]),
     ...r.notes.map((n) => `  Note: ${n}`),
-    `Sato Hub's builder fee (${HL_BUILDER_MAX_FEE_RATE} of notional) applies to closing fills too. If Hyperliquid refuses the order because the fee approval was revoked, close on Hyperliquid's own app.`,
-  ];
+    closeFeeLine(r.builder_fee),
+  ].filter(Boolean);
 }
 
 // ---------------------------------------------------------------- read-only: orders and positions

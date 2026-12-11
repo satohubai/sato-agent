@@ -481,11 +481,23 @@ function heldBackLine(rows, pauseAt, cause) {
 }
 
 /**
- * What `unpause` would do now: end the pause in force, and put in force at once each raise still waiting that the pause was holding
- * back, as long as the policy that results is no looser than the owner's older policy the upgrade queued. After a restore or a
- * repair nothing is brought forward. Any other waiting raise keeps its own clock. The 24-hour total is never
- * touched. Refused while anything is frozen (repair first). `{ paused: false }` when there is no pause. `intent` is what the
- * owner's approval binds: the wallet, the pause it ends and the exact policy that results.
+ * The most an approved `unpause` brings into force before its time, after the upgrade (owner ruling 2026-12-11, "Cap it C"). The kit
+ * cannot prove the older record was written by the owner, so a limit above these (or `none`) comes in at the cap and the rest keeps
+ * its own time. A per-day cap of $100 matches the per-day limits most owners set at init.
+ */
+export const UNPAUSE_MAX_USD_PER_TX = 25;
+export const UNPAUSE_MAX_USD_PER_DAY = 100;
+const UNPAUSE_CAPS = { per_tx: ["max_usd_per_tx", UNPAUSE_MAX_USD_PER_TX], per_day: ["max_usd_per_day", UNPAUSE_MAX_USD_PER_DAY] };
+/** Parts `unpause` never brings forward: who approves, who can be paid and how checks gate a spend keep their 24 hours. */
+const UNPAUSE_NEVER_EARLY = new Set(["approval", "purchases", "recipients", "check_gate"]);
+
+/**
+ * What `unpause` would do now: end the pause in force and, after the upgrade, put in force at once the raises the pause was holding
+ * back, as long as the policy that results is no looser than the older policy the upgrade queued: the USD limits only up to
+ * UNPAUSE_MAX_USD_PER_TX / UNPAUSE_MAX_USD_PER_DAY (the rest stays pending at its own time), and never the parts in
+ * UNPAUSE_NEVER_EARLY. After a restore or a repair nothing is brought forward. Any other waiting raise keeps its own clock. The
+ * 24-hour total is never touched. Refused while anything is frozen (repair first). `{ paused: false }` when there is no pause.
+ * `intent` is what the owner's approval binds: the wallet, the pause it ends and the exact policy that results.
  */
 export function unpausePlan({ now = Date.now() } = {}) {
   return withLedgerLock(() => {
@@ -512,15 +524,26 @@ export function unpausePlan({ now = Date.now() } = {}) {
       const pending = { ...before.pending };
       for (const part of PARTS) {
         const e = pending[part.key];
-        if (!e?.values || typeof e.values !== "object") continue;
-        const values = Object.fromEntries(part.fields.filter((f) => Object.hasOwn(e.values, f)).map((f) => [f, e.values[f]]));
+        if (!e?.values || typeof e.values !== "object" || UNPAUSE_NEVER_EARLY.has(part.key)) continue;
+        let values = Object.fromEntries(part.fields.filter((f) => Object.hasOwn(e.values, f)).map((f) => [f, e.values[f]]));
+        // A USD limit comes in at most at its cap; above it (or no limit), the full limit stays pending at its own time.
+        let capped = null;
+        if (UNPAUSE_CAPS[part.key]) {
+          const [f, max] = UNPAUSE_CAPS[part.key];
+          const want = values[f] ?? null;
+          if (want === null || want > max) {
+            values = { [f]: max };
+            capped = max;
+          }
+          if (!higher(values[f], normalizePolicy(after)[f])) continue; // nothing to bring forward under the cap
+        }
         // Looser than recorded, on its own or together with what is in force now (swaps on while a cap was removed): it keeps its own clock.
         if (raisesBetween(ceiling, { ...ceiling, ...values }).length) continue;
         const already = new Set(raisesBetween(ceiling, after));
         if (raisesBetween(ceiling, { ...after, ...values }).some((r) => !already.has(r))) continue;
-        applied.push({ part: part.key, change: part.text(after, { ...after, ...values }), was_effective_at: e.effective_at ?? null });
+        applied.push({ part: part.key, change: part.text(after, { ...after, ...values }), was_effective_at: e.effective_at ?? null, ...(capped === null ? {} : { capped_at: capped }) });
         Object.assign(after, values);
-        delete pending[part.key];
+        if (capped === null) delete pending[part.key];
       }
       if (Object.keys(pending).length) after.pending = pending;
       else delete after.pending;
@@ -556,7 +579,7 @@ export function endPause(plan, { code = null } = {}) {
         ts,
         kind: "policy",
         status: "unpaused",
-        applied: again.applied.map(({ part, change }) => ({ part, change })),
+        applied: again.applied.map(({ part, change, capped_at }) => ({ part, change, ...(capped_at === undefined ? {} : { capped_at }) })),
         from: again.stored,
         to: again.after,
       });
@@ -571,7 +594,7 @@ export function endPause(plan, { code = null } = {}) {
       by: "owner approval",
       approved_with: code,
       ...(again.wallet ? { wallet: again.wallet } : {}),
-      in_force_at_once: again.applied.map(({ part, change }) => ({ part, change })),
+      in_force_at_once: again.applied.map(({ part, change, capped_at }) => ({ part, change, ...(capped_at === undefined ? {} : { capped_at }) })),
     });
     return { ended: true, ended_at: ts, ...again, row };
   });

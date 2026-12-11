@@ -10,7 +10,7 @@ import { isAddress as isEvmAddress } from "viem";
 import { createHash } from "node:crypto";
 import { addressFor, addresses, backupKeys, initWallet, loadWallet, restoreWallet, solanaSecret, walletExists } from "../src/wallet.js";
 import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, defaultStable, evmChain, evmChainKeys, explorerAddress, getChain, isEvm, isKnownChain, labelList, labelOf, majorSymbols, orList, pipeList, stableBySymbol, stablesOf } from "../src/chains.js";
-import { RAISE_DELAY_MS, allowedChains, bridgesEnabled, cancelPending, endPause, evaluate, evmChainFor, isLegacyBridgesOff, isLegacySwapsOff, loadPolicy, pendingRaises, purchasesAsk, setPolicy, swapsEnabled, unpausePlan } from "../src/policy.js";
+import { RAISE_DELAY_MS, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX, allowedChains, bridgesEnabled, cancelPending, endPause, evaluate, evmChainFor, isLegacyBridgesOff, isLegacySwapsOff, loadPolicy, pendingRaises, purchasesAsk, setPolicy, swapsEnabled, unpausePlan } from "../src/policy.js";
 import { NeedsApproval, Pending, PlainError, Refused } from "../src/errors.js";
 import { VALUE_KINDS, actions, read, record, recordCheckEvent, spentLast24h } from "../src/ledger.js";
 import { PAUSE_ENDED, UNPAUSE_HINT, inspect, integrityRefusals, lastLedgerRepair, pauseCauseText, repair } from "../src/integrity.js";
@@ -86,8 +86,9 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          24 hours when the spend record could be missing lines (it never resets the total)
   unpause [--approve <code>]             end a 24-hour pause (after the upgrade that sealed this folder, a repair or a restore)
                                          now, with the owner's approval. Without --approve it changes nothing: it prints the
-                                         plan (until when, why, the limits in force after it: after the upgrade, the owner's
-                                         limits from before it, never looser) and stops with exit 5 and a one-time code; the
+                                         plan (until when, why, the limits in force after it: after the upgrade, the ones the
+                                         folder's older record shows, never looser and at most $25 per transaction and $100 per
+                                         24 hours before their time) and stops with exit 5 and a one-time code; the
                                          same command with --approve <code> ends the pause. Never while frozen (repair first);
                                          the 24-hour total is kept; it never shortens a raise's 24 hours, nor the wait of
                                          limits set after a restore or a repair
@@ -460,11 +461,12 @@ function unpauseCard(plan) {
     w ? `wallet:          ${w.evm} (Base, BNB Chain, Arbitrum, Polygon) · Solana ${w.solana} (the same wallet; unpause never changes it)` : null,
     "what it does:    the pause ends now and spending can start again, under the limits below. The pause and this decision both stay in the ledger.",
     plan.after
-      ? `limits in force at once (${plan.applied.length ? "the owner's limits from before the upgrade, never looser" : "the ones in force now, unchanged"}):`
+      ? `limits in force at once (${plan.applied.length ? `from this folder's older record, never looser; at most $${UNPAUSE_MAX_USD_PER_TX} per transaction and $${UNPAUSE_MAX_USD_PER_DAY} per 24 hours before their time` : "the ones in force now, unchanged"}):`
       : "limits:          none are set. Nothing is spent until the owner sets them, and the first `policy set` here waits 24 hours, like a raise: unpause never shortens that wait.",
     ...(plan.after ? policyText(plan.after).split("\n").map((l) => `  ${l}`) : []),
-    plan.applied.length ? `comes into force now instead of later:\n${plan.applied.map((a) => `  ${clean(a.change, 300)}${a.was_effective_at ? ` (was due ${a.was_effective_at})` : ""}`).join("\n")}` : null,
-    plan.still_pending.length ? `still waiting on its own 24 hours (unpause never shortens a raise, nor limits set after a restore or a repair):\n${plan.still_pending.map((q) => `  ${clean(q.change, 300)} (takes effect ${q.effective_at})`).join("\n")}` : null,
+    plan.applied.length ? `comes into force now instead of later:\n${plan.applied.map((a) => `  ${clean(a.change, 300)}${a.capped_at !== undefined ? ` (capped at $${a.capped_at}; the recorded limit takes effect ${a.was_effective_at})` : a.was_effective_at ? ` (was due ${a.was_effective_at})` : ""}`).join("\n")}` : null,
+    plan.applied.length && plan.cause === "upgrade" ? `where they come from: this folder's older record, from before the upgrade. The kit cannot prove the owner wrote that record, so approve only if you set these limits yourself. The most that can come into force early is $${UNPAUSE_MAX_USD_PER_TX} per transaction and $${UNPAUSE_MAX_USD_PER_DAY} per 24 hours.` : null,
+    plan.still_pending.length ? `still waiting on its own time (unpause brings forward at most $${UNPAUSE_MAX_USD_PER_TX} per transaction and $${UNPAUSE_MAX_USD_PER_DAY} per 24 hours, never approval, purchases, recipients or Sato Hub check settings, and nothing set after a restore or a repair):\n${plan.still_pending.map((q) => `  ${clean(q.change, 300)} (takes effect ${q.effective_at})`).join("\n")}` : null,
     `spent in the last 24 hours: $${roundUsd(spent.usd)}. Kept as it is: unpause never resets it. It counts only what this folder's record shows; spends the record cannot see are not in it.`,
     "Only approve if YOU asked for this. The code shows only that the owner saw this plan and said yes in this chat; an agent that has the code could pass it too.",
   ].filter(Boolean);

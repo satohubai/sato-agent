@@ -86,10 +86,11 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          24 hours when the spend record could be missing lines (it never resets the total)
   unpause [--approve <code>]             end a 24-hour pause (after the upgrade that sealed this folder, a repair or a restore)
                                          now, with the owner's approval. Without --approve it changes nothing: it prints the
-                                         plan (until when, why, the limits that come into force at once: the ones recorded
-                                         since the pause began, never looser) and stops with exit 5 and a one-time code; the
+                                         plan (until when, why, the limits in force after it: after the upgrade, the owner's
+                                         limits from before it, never looser) and stops with exit 5 and a one-time code; the
                                          same command with --approve <code> ends the pause. Never while frozen (repair first);
-                                         the 24-hour total is kept; a raise asked for over those limits keeps its own 24 hours
+                                         the 24-hour total is kept; it never shortens a raise's 24 hours, nor the wait of
+                                         limits set after a restore or a repair
   address                               the wallet address(es) for this agent's chain(s)
   balance                                stablecoin + gas balance on this agent's chain(s)
   policy show
@@ -459,11 +460,11 @@ function unpauseCard(plan) {
     w ? `wallet:          ${w.evm} (Base, BNB Chain, Arbitrum, Polygon) · Solana ${w.solana} (the same wallet; unpause never changes it)` : null,
     "what it does:    the pause ends now and spending can start again, under the limits below. The pause and this decision both stay in the ledger.",
     plan.after
-      ? `limits in force at once (${plan.applied.length ? "the ones recorded since the pause began, never looser" : "the ones in force now, unchanged"}):`
-      : `limits:          none are set. Nothing is spent until the owner sets them, and the first \`policy set\` here waits 24 hours, like a raise.${plan.cause === "restore" ? " To have them in force at once, set them first (`policy set`), then run `unpause` again: they come into force with the end of the pause." : ""}`,
+      ? `limits in force at once (${plan.applied.length ? "the owner's limits from before the upgrade, never looser" : "the ones in force now, unchanged"}):`
+      : "limits:          none are set. Nothing is spent until the owner sets them, and the first `policy set` here waits 24 hours, like a raise: unpause never shortens that wait.",
     ...(plan.after ? policyText(plan.after).split("\n").map((l) => `  ${l}`) : []),
     plan.applied.length ? `comes into force now instead of later:\n${plan.applied.map((a) => `  ${clean(a.change, 300)}${a.was_effective_at ? ` (was due ${a.was_effective_at})` : ""}`).join("\n")}` : null,
-    plan.still_pending.length ? `still waiting on its own 24 hours (unpause never shortens a raise over the recorded limits, nor limits set again after a repair):\n${plan.still_pending.map((q) => `  ${clean(q.change, 300)} (takes effect ${q.effective_at})`).join("\n")}` : null,
+    plan.still_pending.length ? `still waiting on its own 24 hours (unpause never shortens a raise, nor limits set after a restore or a repair):\n${plan.still_pending.map((q) => `  ${clean(q.change, 300)} (takes effect ${q.effective_at})`).join("\n")}` : null,
     `spent in the last 24 hours: $${roundUsd(spent.usd)}. Kept as it is: unpause never resets it. It counts only what this folder's record shows; spends the record cannot see are not in it.`,
     "Only approve if YOU asked for this. The code shows only that the owner saw this plan and said yes in this chat; an agent that has the code could pass it too.",
   ].filter(Boolean);
@@ -617,7 +618,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
       if (r.already) return out(`This wallet is already here (Base ${r.base}, Solana ${r.solana}). Nothing changed.`, r);
       const next = loadPolicy({ unverified: true }) ? "" : `Next: the owner's limits: \`sato-agent policy set --chains <${CHAIN_SET}> --per-tx <usd|none> --per-day <usd|none>\`.\n`;
       return out(
-        `Restored this agent's wallet from the owner's backup.\n  Base:   ${r.base}\n  Solana: ${r.solana}\n${r.paused_until ? `Spending is paused until ${r.paused_until} (24 hours): the kit cannot see what this wallet spent before it came to this folder. ${UNPAUSE_HINT}\n` : ""}${next}Tell the owner: "I restored your wallet ${r.base} / ${r.solana} from your backup${r.paused_until ? `; I can't spend until ${r.paused_until}, unless you approve \`unpause\` to end that pause now (set your limits first and they come into force with it)` : ""}." These must be the addresses the owner funded.`,
+        `Restored this agent's wallet from the owner's backup.\n  Base:   ${r.base}\n  Solana: ${r.solana}\n${r.paused_until ? `Spending is paused until ${r.paused_until} (24 hours): the kit cannot see what this wallet spent before it came to this folder. ${UNPAUSE_HINT}\n` : ""}${next}Tell the owner: "I restored your wallet ${r.base} / ${r.solana} from your backup${r.paused_until ? `; I can't spend until ${r.paused_until}, unless you approve \`unpause\` to end that pause now (the limits you set here still take effect 24 hours after you set them)` : ""}." These must be the addresses the owner funded.`,
         r,
       );
     }

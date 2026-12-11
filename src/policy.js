@@ -31,8 +31,8 @@ export { Refused } from "./errors.js";
  * anyone but the owner cannot take effect before the owner's next daily look at the chat or `status`, and before it does,
  * the agent can spend at most one more day under the limits the owner set. Shorter would land while the owner sleeps;
  * longer makes a real raise slow without adding a check. There is no way to skip it from this computer: anything the owner
- * could type to skip it, the agent could type too. (One exception: the first limits set after a
- * restore into a new folder come into force with an approved `unpause`, as a brand-new folder's first limits do; see unpausePlan.)
+ * could type to skip it, the agent could type too. (`unpause` ends a 24-hour integrity pause, never this wait: it only brings
+ * forward the limits the upgrade itself queued from the owner's older policy; see unpausePlan.)
  */
 export const RAISE_DELAY_MS = 24 * 60 * 60 * 1000;
 
@@ -119,7 +119,7 @@ function parsePolicyText(text) {
  * removed the limits, a restore, or the upgrade that sealed the folder) is compared with it, so every part of it waits 24 hours
  * like any raise, instead of taking effect at once as in a brand-new folder.
  */
-/** The first line of `raises` on a policy set in a folder with a history and no limits (also how rows before `from_nothing` say so). */
+/** The first line of `raises` on a policy set in a folder with a history and no limits. */
 export const FROM_NOTHING_RAISE = "no limits were in force; this folder has a history (a repair, a restore or the upgrade), so they wait like a raise";
 
 const NOTHING_ALLOWED = Object.freeze({ max_usd_per_tx: 0, max_usd_per_day: 0, allow_recipients: [], chains: [], check_gate: "caution", on_check_unavailable: "refuse", approval: "ask", purchase_approval: "ask", swaps_off: true, bridges_off: true, max_slippage_bps: 1, max_trades_per_day: 0 });
@@ -419,8 +419,6 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
     kind: "policy",
     status: raises.length ? "raised" : "changed",
     raises,
-    // Set in a folder with a history and no limits: `unpause` may put these in force when the owner ends the pause.
-    ...(fromNothing ? { from_nothing: true } : {}),
     ...(queued.length ? { queued: queued.map(({ part, change, effective_at }) => ({ part, change, effective_at })) } : {}),
     from: base,
     to: out,
@@ -467,26 +465,25 @@ function cancelLocked(now) {
 }
 
 /**
- * The line that says which limits a pause was holding back, after the line that started the pause: after the upgrade, the line
- * that queued the owner's older policy; after a restore into a new folder, the latest limits set there from "nothing allowed" (a
- * brand-new folder would put its first limits in force at once too). After a repair, none: limits set again after a repair that
- * removed them keep their 24 hours, because that wait is the last check left on a folder whose record broke. Null when there is none.
+ * The line that says which limits a pause was holding back: after the upgrade, the line (after the one that started the pause) that
+ * queued the owner's older policy, written by the kit itself from a policy the owner had already set. After a restore or a repair,
+ * none: any limits there were set during the pause, by whoever ran `policy set`, so they keep their 24 hours like any raise; unpause
+ * then only ends the pause. Null when there is none.
  */
 function heldBackLine(rows, pauseAt, cause) {
+  if (cause !== "upgrade") return null;
   const from = Math.max(pauseAt, lastLedgerRepair(rows));
   for (let i = rows.length - 1; i > from; i--) {
     const r = rows[i];
-    if (r?.kind !== "policy" || !r.to || typeof r.to !== "object") continue;
-    if (cause === "upgrade" && r.status === "queued_at_upgrade") return r;
-    if (cause === "restore" && (r.from_nothing === true || (Array.isArray(r.raises) && r.raises[0] === FROM_NOTHING_RAISE))) return r;
+    if (r?.kind === "policy" && r.status === "queued_at_upgrade" && r.to && typeof r.to === "object") return r;
   }
   return null;
 }
 
 /**
  * What `unpause` would do now: end the pause in force, and put in force at once each raise still waiting that the pause was holding
- * back, as long as the policy that results is no looser than the limits recorded since the pause began (the upgrade's queued
- * policy, or the limits set after a restore). Any other waiting raise keeps its own clock. The 24-hour total is never
+ * back, as long as the policy that results is no looser than the owner's older policy the upgrade queued. After a restore or a
+ * repair nothing is brought forward. Any other waiting raise keeps its own clock. The 24-hour total is never
  * touched. Refused while anything is frozen (repair first). `{ paused: false }` when there is no pause. `intent` is what the
  * owner's approval binds: the wallet, the pause it ends and the exact policy that results.
  */

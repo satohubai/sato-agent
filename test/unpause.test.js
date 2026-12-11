@@ -64,7 +64,7 @@ test("upgrade pause: without --approve unpause changes nothing and prints the pl
   assert.match(plan.stdout, /^UNPAUSE: end the 24-hour pause now\. Nothing changes until the owner approves\./m);
   assert.match(plan.stdout, new RegExp(`paused until: +${sealed.paused_until.replace(/[.]/g, "\\.")}`));
   assert.match(plan.stdout, /why it exists: +the upgrade sealed this folder's older spend record/);
-  assert.match(plan.stdout, /limits in force at once \(the ones recorded since the pause began, never looser\):\n {2}chains: +base\n {2}per transaction: \$5\n {2}per 24 hours: +\$20/);
+  assert.match(plan.stdout, /limits in force at once \(the owner's limits from before the upgrade, never looser\):\n {2}chains: +base\n {2}per transaction: \$5\n {2}per 24 hours: +\$20/);
   assert.match(plan.stdout, /comes into force now instead of later:\n {2}per transaction: \$0 → \$5/);
   assert.match(plan.stdout, /spent in the last 24 hours: \$7\. Kept as it is: unpause never resets it/);
   assert.match(plan.stdout, /Only approve if YOU asked for this\. The code shows only that the owner saw this plan and said yes in this chat; an agent that has the code could pass it too\./);
@@ -205,54 +205,60 @@ test("an earlier unpause never ends a later pause", async () => {
   await assert.rejects(spend(1), (e) => e.refusals?.[0]?.rule === "spending_paused");
 });
 
-test("restore: limits set during the pause come into force with unpause; with none set, unpause ends the pause only and says how to get them at once", async () => {
+test("restore: unpause ends the pause only; limits set after the restore keep their 24 hours", async () => {
   const home = agent();
   const backup = cli(["backup", "--reveal"], { home }).stdout;
   fs.rmSync(home, { recursive: true }); // a Grok Reset wiped the folder
   const restored = cli(["restore"], { home, input: backup });
   assert.equal(restored.status, 0, restored.stderr);
   assert.match(restored.stdout, /The owner can end the pause now: run `sato-agent unpause`/);
+  assert.doesNotMatch(restored.stdout, /come into force with it/);
   process.env.SATO_AGENT_HOME = home;
   assert.equal(I.inspect().pause_cause, "restore");
-  // no limits yet: the plan ends the pause only, and says the first limits would still wait
+  // no limits yet: the plan ends the pause only, and says the first limits still wait
   const bare = cli(["unpause"]);
   assert.equal(bare.status, 5);
-  assert.match(bare.stdout, /limits: +none are set\. Nothing is spent until the owner sets them, and the first `policy set` here waits 24 hours, like a raise\. To have them in force at once, set them first/);
-  // the owner sets them first: from nothing, so they wait like a raise...
+  assert.match(bare.stdout, /limits: +none are set\. Nothing is spent until the owner sets them, and the first `policy set` here waits 24 hours, like a raise: unpause never shortens that wait\./);
+  // limits set during the pause: from nothing, so they wait like a raise, and unpause does not bring them forward
   const set = setPolicy({ chains: "base", perTx: "5", perDay: "20" });
   assert.equal(set.first, false);
   assert.equal(set.raises[0], FROM_NOTHING_RAISE);
-  assert.equal(entries().findLast((e) => e.kind === "policy").from_nothing, true);
-  // ...and unpause puts them in force with the end of the pause
+  const queued = loadPolicy().pending;
   const plan = cli(["unpause"]);
   assert.equal(plan.status, 5);
   assert.match(plan.stdout, /why it exists: +the wallet was restored into this folder/);
-  assert.match(plan.stdout, /per 24 hours: +\$20/);
+  assert.match(plan.stdout, /still waiting on its own 24 hours \(unpause never shortens a raise, nor limits set after a restore or a repair\):\n {2}per transaction: \$0 → \$5/);
+  assert.doesNotMatch(plan.stdout, /comes into force now/);
   assert.equal(cli(["unpause", "--approve", codeOf(plan)]).status, 0);
+  assert.equal(I.inspect().paused, false, "the pause is over");
   const p = loadPolicy();
-  assert.equal(p.max_usd_per_day, 20);
-  assert.deepEqual(p.chains, ["base"]);
-  assert.equal(p.pending, undefined);
-  await spend(1);
+  assert.deepEqual(p.pending, queued, "the limits keep their own time");
+  assert.deepEqual(p.chains, []);
+  assert.equal(p.max_usd_per_day, 0);
+  await assert.rejects(spend(1), (e) => e.refusals?.length > 0, "nothing is spent before then");
+  assert.equal(loadPolicy({ now: Date.parse(queued.per_day.effective_at) }).max_usd_per_day, 20);
 });
 
-test("a row from before `from_nothing` was written still counts: its first raise line says it was set from nothing", () => {
-  const home = agent();
-  const backup = cli(["backup", "--reveal"], { home }).stdout;
-  fs.rmSync(home, { recursive: true });
-  cli(["restore"], { home, input: backup });
-  process.env.SATO_AGENT_HOME = home;
-  setPolicy({ chains: "base", perTx: "5", perDay: "20" });
-  // rewrite the last line as v0.6.3 wrote it (no from_nothing), re-chaining and re-sealing it, as an older kit would have
-  const L = I.ledgerLines();
-  const { from_nothing: _f, prev: _p, ...row } = L.rows.at(-1);
-  const text = JSON.stringify({ ...row, prev: I.sha256(L.raw.at(-2)) });
-  write("ledger.jsonl", [...L.raw.slice(0, -1), text].join("\n") + "\n");
-  const seal = JSON.parse(read("integrity.json"));
-  write("integrity.json", JSON.stringify({ ...seal, ledger: { lines: L.raw.length, head: I.sha256(text) } }, null, 2) + "\n");
-  assert.deepEqual(frozenRules(), []);
-  const plan = unpausePlan();
-  assert.ok(plan.applied.some((a) => a.part === "per_day"), plan.applied.map((a) => a.part).join(","));
+test("review: a backup restored into a non-adjacent folder, no limits and a self-approved unpause: the limits still wait 24 hours", async () => {
+  const original = agent(); // still there, with its own limits
+  const backup = cli(["backup", "--reveal"], { home: original }).stdout;
+  const elsewhere = freshHome(); // another temp folder: not next to the original, so the "another bot folder" check does not see it
+  const restored = cli(["restore"], { home: elsewhere, input: backup });
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.equal(cli(["policy", "set", "--chains", "base", "--per-tx", "none", "--per-day", "none", "--approval", "auto"], { home: elsewhere }).status, 0);
+  const plan = cli(["unpause"], { home: elsewhere });
+  assert.equal(plan.status, 5, plan.stderr);
+  assert.equal(cli(["unpause", "--approve", codeOf(plan)], { home: elsewhere }).status, 0);
+  assert.equal(I.inspect().paused, false);
+  const p = loadPolicy();
+  assert.equal(p.max_usd_per_day, 0, "no limit is lifted");
+  assert.equal(p.max_usd_per_tx, 0);
+  assert.ok(p.pending.per_day && p.pending.per_tx && p.pending.chains, "every part still waits");
+  const at = Date.parse(p.pending.per_day.effective_at);
+  assert.ok(at > Date.now() + DAY - 60_000, "a full 24 hours from the policy set");
+  assert.equal(loadPolicy({ now: at - 1000 }).max_usd_per_day, 0, "still $0 a second before its time");
+  assert.equal(loadPolicy({ now: at }).max_usd_per_day, null, "the owner's no-limit only at its time");
+  await assert.rejects(spend(1), (e) => e.refusals?.length > 0);
 });
 
 test("review: a v0.1 policy (no chains) is held to base and solana: more chains asked for during the pause keep their 24 hours", () => {

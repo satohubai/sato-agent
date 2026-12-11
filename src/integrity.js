@@ -11,7 +11,7 @@
 // with no seal next to it is refused, never treated as a new install. A repair that cannot see the last 24 hours (a broken
 // ledger) pauses spending for 24 hours from the repair, and so does a restore into a folder that never held that wallet. The owner
 // can end such a pause early with an approved `sato-agent unpause` (src/policy.js unpausePlan / endPause): never while frozen, never
-// with limits looser than the ones recorded since the pause began, and never touching the 24-hour total.
+// with limits looser than the owner's recorded ones, never shortening a raise's wait, and never touching the 24-hour total.
 //
 // Honest scope: there is no secret in this. Any key would sit on this same computer, readable by the same user, so a program
 // running as this user that recomputes every hash and rewrites the seal leaves a consistent record. What it catches is the

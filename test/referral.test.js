@@ -635,8 +635,8 @@ test("v0.3.2: the version is the same everywhere, and the docs say what the cont
   const bot = readFileSync(ROOT("BOT.md"), "utf8");
   const readme = readFileSync(ROOT("README.md"), "utf8");
   const skill = readFileSync(ROOT("skills/sato-agent/SKILL.md"), "utf8");
-  assert.match(bot, /github:satohubai\/sato-agent#v0\.6\.3/);
-  assert.match(bot, /grep -q ' 0\.6\.3:' && echo "kit ready \(0\.6\.3\)"/);
+  assert.match(bot, /github:satohubai\/sato-agent#v0\.6\.4/);
+  assert.match(bot, /grep -q ' 0\.6\.4:' && echo "kit ready \(0\.6\.4\)"/);
   assert.doesNotMatch(bot, /0\.3\.[01]/);
   // the setup question comes after funding, and reads a Referral memory or a REFERRER line
   const fund = bot.indexOf("**Ask the owner to fund the wallet");

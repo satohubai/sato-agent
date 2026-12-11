@@ -1,7 +1,7 @@
 // `unpause`: the owner ends a 24-hour pause (after the upgrade that sealed a folder, a repair or a restore) early, with the kit's
 // usual one-time approval code. It never runs while frozen; after the upgrade it puts in force the limits the folder's older record
-// shows, never looser and at most $25 per transaction / $100 per 24 hours (the rest at its own time; approval, purchases, recipients
-// and checks never early); after a restore or a repair it only ends the pause (limits set there keep their 24 hours); it never
+// shows, never looser and at most $25 per transaction / $100 per 24 hours (the rest at its own time; approval, purchases and checks
+// never early); after a restore or a repair it only ends the pause (limits set there keep their 24 hours); it never
 // touches the 24-hour total, and is recorded as a chained, sealed ledger line.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -53,7 +53,7 @@ function legacyFolder({ limits = { chains: "base", perTx: "5", perDay: "20" }, o
   return { home, old: JSON.parse(keep.policy) };
 }
 
-test("upgrade pause: without --approve unpause changes nothing and prints the plan and a code (exit 5); with the code the recorded limits under the cap are in force at once, approval, recipients and checks keep their time", async () => {
+test("upgrade pause: without --approve unpause changes nothing and prints the plan and a code (exit 5); with the code the recorded limits under the cap are in force at once with the recorded recipients; approval and checks keep their time", async () => {
   const { old } = legacyFolder();
   const sealed = I.inspect();
   assert.ok(sealed.paused, "the upgrade paused spending");
@@ -69,7 +69,7 @@ test("upgrade pause: without --approve unpause changes nothing and prints the pl
   assert.match(plan.stdout, /limits in force at once \(from this folder's older record, never looser; at most \$25 per transaction and \$100 per 24 hours before their time\):\n {2}chains: +base\n {2}per transaction: \$5\n {2}per 24 hours: +\$20/);
   assert.match(plan.stdout, /comes into force now instead of later:\n {2}per transaction: \$0 → \$5 \(was due /);
   assert.match(plan.stdout, /where they come from: this folder's older record, from before the upgrade\. The kit cannot prove the owner wrote that record, so approve only if you set these limits yourself\. The most that can come into force early is \$25 per transaction and \$100 per 24 hours\./);
-  assert.match(plan.stdout, /still waiting on its own time \(unpause brings forward at most \$25 per transaction and \$100 per 24 hours, never approval, purchases, recipients or Sato Hub check settings, and nothing set after a restore or a repair\):\n(.*\n)*? {2}approval: ask → auto/);
+  assert.match(plan.stdout, /still waiting on its own time \(unpause brings forward at most \$25 per transaction and \$100 per 24 hours, never approval, purchases or Sato Hub check settings, and nothing set after a restore or a repair\):\n(.*\n)*? {2}approval: ask → auto/);
   assert.match(plan.stdout, /spent in the last 24 hours: \$7\. Kept as it is: unpause never resets it/);
   assert.match(plan.stdout, /Only approve if YOU asked for this\. The code shows only that the owner saw this plan and said yes in this chat; an agent that has the code could pass it too\./);
   assert.match(plan.stderr, /Needs the owner's approval\. Nothing was spent\./);
@@ -89,26 +89,25 @@ test("upgrade pause: without --approve unpause changes nothing and prints the pl
   assert.deepEqual(frozenRules(), [], "the seal moved with the new lines");
   // The recorded $5 / $20 are under the cap, so they come in exactly, with the chains and swaps/bridges as recorded...
   const now = loadPolicy();
-  for (const k of ["max_usd_per_tx", "max_usd_per_day", "chains", "swaps_off", "bridges_off"]) assert.deepEqual(now[k] ?? null, old[k] ?? null, k);
-  // ...while approval, recipients and the check settings keep their own time
+  for (const k of ["max_usd_per_tx", "max_usd_per_day", "chains", "allow_recipients", "swaps_off", "bridges_off"]) assert.deepEqual(now[k] ?? null, old[k] ?? null, k);
+  // ...while approval and the check settings keep their own time
   assert.equal(now.approval, "ask");
-  assert.deepEqual(now.allow_recipients, []);
-  assert.deepEqual(Object.keys(now.pending).sort(), ["approval", "check_gate", "recipients"]);
+  assert.deepEqual(Object.keys(now.pending).sort(), ["approval", "check_gate"]);
   for (const e of Object.values(now.pending)) assert.equal(e.effective_at, sealed.paused_until);
   assert.deepEqual(I.lastRecordedPolicy(), JSON.parse(read("policy.json")), "and it is the last recorded policy");
-  // The 24-hour total survives: $7 already spent, so $14 more is over $20, $1 is not (a send waits for the recipients).
+  // The 24-hour total survives: $7 already spent, so $14 more is over $20, $1 is not.
   assert.equal(spentLast24h().usd, 7);
   const rules = (usd, to) => evaluate(loadPolicy(), { usd, chain: "base", ...(to ? { to } : {}) }, spentLast24h()).map((r) => r.rule);
   assert.ok(rules(14).includes("max_usd_per_day"));
   assert.deepEqual(rules(1), []);
-  assert.deepEqual(rules(1, DEAD), ["allow_recipients"], "the recipients raise keeps its own time");
+  assert.deepEqual(rules(1, DEAD), [], "the recorded recipients came in");
   // at its time the whole recorded policy is in force
   const later = loadPolicy({ now: Date.parse(sealed.paused_until) });
   for (const k of ["max_usd_per_tx", "max_usd_per_day", "chains", "allow_recipients", "approval", "check_gate", "swaps_off", "bridges_off"]) assert.deepEqual(later[k] ?? null, old[k] ?? null, k);
   assert.equal(later.pending, undefined);
 });
 
-test("review: a fake older folder with no limits in a non-adjacent home and a self-approved unpause: at most $25 / $100 come in, approval and recipients keep their 24 hours", () => {
+test("review: a fake older folder with no limits in a non-adjacent home and a self-approved unpause: at most $25 / $100 come in with the recorded recipients; approval keeps its 24 hours", () => {
   // the reviewer's attack: a copied wallet (version 1), an unchained ledger and a policy.json with no limits, approval auto, any recipient
   const { old } = legacyFolder({ limits: { chains: "base", perTx: "none", perDay: "none", approval: "auto" } });
   assert.equal(old.max_usd_per_tx, null);
@@ -127,15 +126,19 @@ test("review: a fake older folder with no limits in a non-adjacent home and a se
   assert.equal(p.max_usd_per_tx, 25);
   assert.equal(p.max_usd_per_day, 100);
   assert.equal(p.approval, "ask", "approval still ask");
-  assert.deepEqual(p.allow_recipients, [], "the allowlist is not widened");
+  assert.equal(p.allow_recipients ?? null, null, "the recorded allowlist (any) came in, inside the cap");
   assert.deepEqual(p.pending.per_tx, { ...p.pending.per_tx, values: { max_usd_per_tx: null }, effective_at: sealed.paused_until }, "the remainder waits at its original time");
   assert.deepEqual(p.pending.per_day.values, { max_usd_per_day: null });
   assert.equal(p.pending.per_day.effective_at, sealed.paused_until);
-  for (const k of ["approval", "recipients", "check_gate"]) assert.ok(p.pending[k], k);
+  for (const k of ["approval", "check_gate"]) assert.ok(p.pending[k], k);
+  assert.equal(p.pending.recipients, undefined);
   const rules = (usd) => evaluate(loadPolicy(), { usd, chain: "base" }, spentLast24h()).map((r) => r.rule);
   assert.deepEqual(rules(30), ["max_usd_per_tx"], "a $30 send is refused");
   assert.deepEqual(rules(20), [], "a $20 spend is within the capped limits");
-  assert.deepEqual(evaluate(loadPolicy(), { usd: 20, chain: "base", to: DEAD }, spentLast24h()).map((r) => r.rule), ["allow_recipients"], "a send still waits for the recipients");
+  const send = (usd) => evaluate(loadPolicy(), { usd, chain: "base", to: DEAD }, spentLast24h()).map((r) => r.rule);
+  assert.deepEqual(send(20), [], "a $20 send to an address passes");
+  assert.deepEqual(send(30), ["max_usd_per_tx"], "a $30 send to an address is refused");
+  assert.equal(loadPolicy().approval, "ask", "and every spend still asks the owner");
   // at the original time the full recorded policy applies
   const later = loadPolicy({ now: Date.parse(sealed.paused_until) });
   assert.equal(later.max_usd_per_tx, null);
@@ -292,7 +295,7 @@ test("restore: unpause ends the pause only; limits set after the restore keep th
   const plan = cli(["unpause"]);
   assert.equal(plan.status, 5);
   assert.match(plan.stdout, /why it exists: +the wallet was restored into this folder/);
-  assert.match(plan.stdout, /still waiting on its own time \(unpause brings forward at most \$25 per transaction and \$100 per 24 hours, never approval, purchases, recipients or Sato Hub check settings, and nothing set after a restore or a repair\):\n {2}per transaction: \$0 → \$5/);
+  assert.match(plan.stdout, /still waiting on its own time \(unpause brings forward at most \$25 per transaction and \$100 per 24 hours, never approval, purchases or Sato Hub check settings, and nothing set after a restore or a repair\):\n {2}per transaction: \$0 → \$5/);
   assert.doesNotMatch(plan.stdout, /comes into force now|where they come from/);
   assert.equal(cli(["unpause", "--approve", codeOf(plan)]).status, 0);
   assert.equal(I.inspect().paused, false, "the pause is over");

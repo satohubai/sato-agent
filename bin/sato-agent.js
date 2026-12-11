@@ -203,16 +203,19 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          no payment, no gas. Joining proves control of the wallet key and lists the agent publicly; it
                                          says nothing else about it. It always stops with exit 5 and a one-time code, whatever the
                                          approval mode: the owner reads the wallets and name it lists, then the same command with
-                                         --approve <code> joins. It prints a claim code ONCE and never saves it: the owner, signed in
-                                         on satohub.ai, enters it once to link the passport. The passport id is saved on this
-                                         computer, so register links to it. A bot with a passport saved refuses to join again
+                                         --approve <code> joins. It prints a claim code ONCE and never saves it, with a one-click
+                                         claim link (https://satohub.ai/agents/claim#code=...): the owner opens the link, signs in on
+                                         satohub.ai and presses one button to link the passport (or, signed in, enters the code).
+                                         Send them only to the owner. The passport id is saved on this computer, so register links
+                                         to it. A bot with a passport saved refuses to join again
                                          unless --again (the new id then replaces the saved one)
   passport status                        the saved Sato Passport id and its page on satohub.ai (no network call)
   passport issue-claim [--passport <id>] [--chain base|solana] [--approve <code>]
                                          a new claim code for the passport, signed by this bot's wallet. On a passport with one wallet
                                          it works at once and the earlier unused codes stop working; with more than one wallet it
                                          waits 72 hours before it works (the code that works now keeps working until then, and
-                                         passport cancel-claim cancels the waiting one). Stops with exit 5 and a code, like join
+                                         passport cancel-claim cancels the waiting one). Prints the code and its one-click claim
+                                         link ONCE and never saves them. Stops with exit 5 and a code, like join
   passport pending [--passport <id>] [--chain base|solana]
                                          what is waiting to take effect on the passport, read with a signature from this bot's
                                          wallet: each wallet (the primary marked), a removal and who asked for it and who can cancel
@@ -1003,7 +1006,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
       const wrong = walletRefusals({ solana: !flags["no-solana"] && hasSolanaKeyFile() });
       if (wrong.length) throw new Refused(wrong);
       const r = await joinPassport({ name: flags.name, via: flags.via, noSolana: Boolean(flags["no-solana"]), again: Boolean(flags.again) }, { authorize: authorizeOwner });
-      // The claim code is printed here, once: it is in neither the settings, the ledger nor any file.
+      // The claim code and its one-click link are printed here, once: they are in neither the settings, the ledger nor any file.
       return out(joinLines(r).join("\n"), r);
     }
     case "passport": {

@@ -154,6 +154,29 @@ test("claim codes come from the operating system's random source and never from 
   assert.doesNotMatch(src.replace(/\/\/.*$/gm, ""), /Math\.random/, "the module never reaches for Math.random");
 });
 
+test("the claim link is <origin>/agents/claim#code=<CODE>: the code exactly as made, only in the fragment, never in the path or a query string; anything that is not a code is refused", () => {
+  const code = "SATO-AGPV-39FD-KSY6";
+  assert.equal(pj.CLAIM_LINK_PATH, "/agents/claim");
+  assert.equal(pj.claimLink(code, "https://satohub.ai"), "https://satohub.ai/agents/claim#code=SATO-AGPV-39FD-KSY6");
+  // The origin is the one the join is posted to; a path or a trailing slash on it is dropped.
+  assert.equal(pj.claimLink(code, "https://hub.test/"), "https://hub.test/agents/claim#code=SATO-AGPV-39FD-KSY6");
+  assert.equal(pj.claimLink(code, "http://127.0.0.1:4321/api/mcp"), "http://127.0.0.1:4321/agents/claim#code=SATO-AGPV-39FD-KSY6");
+  for (let i = 0; i < 50; i++) {
+    const c = pj.generateClaimCode();
+    const link = pj.claimLink(c, "https://satohub.ai");
+    const u = new URL(link);
+    assert.equal(u.origin, "https://satohub.ai");
+    assert.equal(u.pathname, "/agents/claim");
+    assert.equal(u.search, "");
+    assert.equal(u.hash, `#code=${c}`, "no encoding changed the code");
+    assert.ok(link.indexOf(c) > link.indexOf("#"), "the code only after #");
+    assert.equal(link.split(c).length - 1, 1);
+  }
+  for (const bad of ["", "sato-agpv-39fd-ksy6", "SATO-AGPV-39FD-KSY", "SATO-AGPV-39FD-KSY6&x=1", "SATO-AGPV-39FD-KSY0", null, 7]) {
+    assert.throws(() => pj.claimLink(bad, "https://satohub.ai"), PlainError, String(bad));
+  }
+});
+
 test("the claim digest is sha256('sato-passport-claim:v1:' + code) in lower-case hex, and differs from the code", () => {
   const code = "SATO-AGPV-39FD-KSY6";
   const d = pj.claimCodeDigest(code);
@@ -463,6 +486,8 @@ test("join: the owner's approval comes first (nothing posted, signed or saved wi
   assert.equal(r.profile_url, "https://satohub.ai/passport/exmpexmpexmp/profile");
   assert.match(r.claim_code, pj.CLAIM_CODE_RE);
   assert.equal(call.body.claim_sha256, pj.claimCodeDigest(r.claim_code), "Sato Hub got the digest of the code the owner is given");
+  assert.equal(r.claim_url, `https://hub.test/agents/claim#code=${r.claim_code}`, "the link is on the origin the join went to; the code only after #");
+  assert.ok(!JSON.stringify(call.body).includes(r.claim_url) && !call.url.includes(r.claim_code), "the link never goes to Sato Hub");
   assert.equal(r.claim_expires_at, "2026-10-28T18:00:00.000Z");
   // Saved: the passport field (what `register` links to) is the joined id, plus the slug and profile url.
   const saved = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
@@ -480,8 +505,15 @@ test("join: the owner's approval comes first (nothing posted, signed or saved wi
   assert.deepEqual({ status: rows[0].status, passport: rows[0].passport, via: rows[0].via, wallets: rows[0].wallets }, { status: "joined", passport: ID, via: "sato-bot", wallets: 2 });
   for (const f of everything(dir)) {
     assert.ok(!f.text.includes(r.claim_code), `${f.path} holds the claim code`);
+    assert.ok(!f.text.includes(pj.CLAIM_LINK_PATH), `${f.path} holds the claim link`);
     assert.ok(!f.text.includes(pj.claimCodeDigest(r.claim_code)), `${f.path} holds the claim digest`);
   }
+  // What `join` prints: the code on its own line, then the link, then who to send it to; the code only twice (its line and after `#`).
+  const printed = pj.joinLines(r).join("\n");
+  assert.match(printed, new RegExp(`Claim code \\(shown once; this computer does not keep it\\): ${r.claim_code}\\nClaim link \\(one click for the owner; shown once\\): https://hub\\.test/agents/claim#code=${r.claim_code}\\n`));
+  assert.ok(printed.includes(pj.CLAIM_INSTRUCTION) && printed.includes(pj.CLAIM_LINK_WARNING));
+  assert.equal(printed.split(r.claim_code).length - 1, 2);
+  assert.equal(printed.split(pj.CLAIM_LINK_PATH).length - 1, 1, "the link is printed once");
   assert.ok(entries().some((e) => e.kind === "settings" && e.status === "passport_set" && e.to === ID));
 });
 
@@ -585,8 +617,10 @@ test("a join Sato Hub answers without a claim object prints no claim code (it wo
   fresh();
   const r = await pj.joinPassport({}, { keys: KEYS, origin: ORIGIN, authorize: owner(), fetchImpl: hubFetch((call) => joined(call, { claim: null })).fetchImpl });
   assert.equal(r.claim_code, null);
+  assert.equal(r.claim_url, null, "no link either");
   const text = pj.joinLines(r).join("\n");
   assert.doesNotMatch(text, /SATO-[A-Z0-9]{4}-/);
+  assert.doesNotMatch(text, /Claim link|agents\/claim/);
   assert.match(text, /did not record a claim code for this join. `sato-agent passport issue-claim` makes one/);
   assert.equal(savedPassport(), ID, "the join itself stands");
 });
@@ -783,11 +817,18 @@ test("issue-claim: the owner's approval first, then one signed issue_claim to /a
   assert.ok(await signatureOk(call.body.wallet.address, call.body.wallet.signature, actionMessageFor(call.body)));
   assert.match(r.claim_code, pj.CLAIM_CODE_RE);
   assert.equal(r.claim_expires_at, "2026-10-28T19:00:00.000Z");
+  assert.equal(r.claim_url, `https://hub.test/agents/claim#code=${r.claim_code}`);
+  assert.ok(!JSON.stringify(call.body).includes(r.claim_code), "neither the code nor its link goes to Sato Hub");
   const lines = pj.issueClaimLines(r).join("\n");
-  assert.match(lines, new RegExp(`New claim code for ${ID} \\(shown once; this computer does not keep it\\): ${r.claim_code}`));
-  assert.match(lines, /Give this code to the agent's owner: signed in on satohub.ai, they enter it once to link the passport. It expires in 7 days./);
+  assert.match(lines, new RegExp(`New claim code for ${ID} \\(shown once; this computer does not keep it\\): ${r.claim_code}\\nClaim link \\(one click for the owner; shown once\\): https://hub\\.test/agents/claim#code=${r.claim_code}\\n`));
+  assert.match(lines, /Send the link to the agent's owner: they open it, sign in on satohub\.ai and press one button to link the passport\. The code is the fallback: signed in on satohub\.ai, they can enter it once instead\. The link and the code expire in 7 days\./);
+  assert.match(lines, /Anyone who opens the link \(or enters the code\) within 7 days and signs in becomes the passport's owner, so send it only to the owner\./);
   assert.match(lines, /Earlier unused codes for this passport stop working\./);
-  for (const f of everything(dir)) assert.ok(!f.text.includes(r.claim_code), `${f.path} holds the new claim code`);
+  assert.equal(lines.split(r.claim_code).length - 1, 2, "the code on its own line and after # in the link, nothing more");
+  for (const f of everything(dir)) {
+    assert.ok(!f.text.includes(r.claim_code), `${f.path} holds the new claim code`);
+    assert.ok(!f.text.includes(pj.CLAIM_LINK_PATH), `${f.path} holds the claim link`);
+  }
   assert.ok(entries().some((e) => e.kind === "passport" && e.status === "claim_issued" && e.passport === ID));
   // Another signing wallet, and another passport named on the command.
   const sol = await pj.issueClaim({ chain: "solana", passport: ID2 }, { keys: KEYS, fetchImpl: hub.fetchImpl, origin: ORIGIN, authorize: owner() });
@@ -868,7 +909,17 @@ test("passport status: the saved id and its page, from settings alone (no networ
 test("nothing the join flow prints uses the words verified, safe, secure, trusted or audited, and it never says more than 'proves control of the wallet key and makes the passport public'", async () => {
   fresh();
   const r = await pj.joinPassport({ name: "Grok Trader" }, { keys: KEYS, origin: ORIGIN, authorize: owner(), fetchImpl: hubFetch((call) => joined(call)).fetchImpl });
-  const printed = [...pj.joinLines(r), ...pj.issueClaimLines({ passport_id: ID, claim_code: "SATO-AAAA-AAAA-AAAA" }), pj.JOIN_SCOPE_NOTE, pj.CLAIM_INSTRUCTION];
+  const url = pj.claimLink("SATO-AAAA-AAAA-AAAA", ORIGIN);
+  const printed = [
+    ...pj.joinLines(r),
+    ...pj.issueClaimLines({ passport_id: ID, claim_code: "SATO-AAAA-AAAA-AAAA", claim_url: url }),
+    ...pj.issueClaimLines({ passport_id: ID, claim_code: "SATO-AAAA-AAAA-AAAA", claim_url: url, pending: true, claim_effective_at: null, claim_expires_at: null }),
+    pj.JOIN_SCOPE_NOTE,
+    pj.CLAIM_INSTRUCTION,
+    pj.CLAIM_LINK_WARNING,
+    pj.CLAIM_LINK_WARNING_WAITING,
+    pj.claimInstructionWaiting(null),
+  ];
   for (const l of printed) assert.doesNotMatch(l, BANNED, l);
   assert.equal(pj.JOIN_SCOPE_NOTE, "Joining proves control of this agent's wallet key and makes its passport public on satohub.ai. It says nothing else about the agent: not its code, not who owns it.");
   for (const code of ["bad_request", "bad_wallet", "stale", "bad_name", "wallet_declared_legacy", "wallet_taken", "rate_limited"]) assert.doesNotMatch(pj.explainRefusal(code, 0) ?? "", BANNED, code);
@@ -901,14 +952,20 @@ test("issue-claim on a passport with more than one wallet: the answer says the c
   assert.match(r.claim_code, pj.CLAIM_CODE_RE);
   const text = pj.issueClaimLines(r).join("\n");
   assert.match(text, new RegExp(`New claim code for ${ID} \\(shown once; this computer does not keep it\\): ${r.claim_code}`));
+  // The waiting code still prints its link, which works from the moment the code does.
+  assert.equal(r.claim_url, `https://hub.test/agents/claim#code=${r.claim_code}`);
+  assert.match(text, new RegExp(`\\nClaim link \\(one click for the owner once the code starts working; shown once\\): https://hub\\.test/agents/claim#code=${r.claim_code}\\n`));
+  assert.match(text, /Send the link to the agent's owner: once the code starts working \(the link works from then too\), they open it, sign in on satohub\.ai and press one button to link the passport\./);
+  assert.match(text, /Anyone who opens the link \(or enters the code\) in the 7 days after it starts working and signs in becomes the passport's owner, so send it only to the owner\./);
+  assert.doesNotMatch(text, /within 7 days/, "the 7 days run from when the code starts, not from now");
   assert.match(text, new RegExp(`It starts working at ${T1.replace(/\./g, "\\.")}, not before\\. The code that works now keeps working until then\\.`));
   assert.match(text, new RegExp(`any wallet on this passport, this bot's included, can cancel it \\(here: \`sato-agent passport cancel-claim --passport ${ID}\`\\)`));
   assert.match(text, /so can the linked owner on satohub\.ai/);
-  assert.match(text, new RegExp(`It expires at ${T7.replace(/\./g, "\\.")}\\.`));
+  assert.match(text, new RegExp(`The link and the code expire at ${T7.replace(/\./g, "\\.")}\\.`));
   assert.match(text, /When it starts, the earlier unused codes stop working\./);
   assert.match(text, /Note from Sato Hub: This passport has more than one wallet/);
   assert.doesNotMatch(text, /Earlier unused codes for this passport stop working/, "not as if immediate");
-  assert.doesNotMatch(text, /expires in 7 days/);
+  assert.doesNotMatch(text, /expires? in 7 days/);
   assert.doesNotMatch(text, BANNED);
   // The approval card says, before anything is signed, that with more than one wallet the code waits 72 hours.
   const card = asked[0].card.join("\n");
@@ -928,8 +985,8 @@ test("issue-claim on a passport with more than one wallet: the answer says the c
   assert.equal(odd.claim_expires_at, null);
   const oddText = pj.issueClaimLines(odd).join("\n");
   assert.match(oddText, /starts working 72 hours after it was asked for \(Sato Hub did not give the time\), not before/);
-  assert.match(oddText, /It expires 7 days after it starts working\./);
-  assert.doesNotMatch(oddText, /Earlier unused codes for this passport stop working|expires in 7 days/);
+  assert.match(oddText, /The link and the code expire 7 days after the code starts working\./);
+  assert.doesNotMatch(oddText, /Earlier unused codes for this passport stop working|expires? in 7 days/);
   // `effective_at` alone (the answer also names it that way) is read when claim_effective_at is missing.
   const alias = await pj.issueClaim({}, { keys: KEYS, origin: ORIGIN, authorize: owner(), fetchImpl: hubFetch({ status: 200, json: { ok: true, pending: true, effective_at: T1, claim_expires_at: T7 } }).fetchImpl });
   assert.equal(alias.claim_effective_at, T1);
@@ -943,7 +1000,8 @@ test("issue-claim on a passport with one wallet: pending false (or no `pending` 
     assert.equal(r.claim_effective_at, null);
     assert.equal(r.claim_expires_at, T7);
     const text = pj.issueClaimLines(r).join("\n");
-    assert.match(text, /It expires in 7 days\./);
+    assert.match(text, /The link and the code expire in 7 days\./);
+    assert.match(text, /\nClaim link \(one click for the owner; shown once\): https:\/\/hub\.test\/agents\/claim#code=SATO-/);
     assert.match(text, /Earlier unused codes for this passport stop working\./);
     assert.doesNotMatch(text, /starts working|cancel-claim|Note from Sato Hub/);
   }
@@ -1464,8 +1522,17 @@ test("CLI join: exit 5 with the card and a code (nothing sent, nothing saved); t
   assert.equal(second.status, 0, second.stderr);
   const claim = claimOf(second.stdout);
   assert.match(claim, pj.CLAIM_CODE_RE);
-  assert.equal(second.stdout.split(claim).length - 1, 1, "the code is printed once");
-  assert.match(second.stdout, /Give this code to the agent's owner: signed in on satohub.ai, they enter it once to link the passport. It expires in 7 days./);
+  // The code is printed once on its own line and once in the link, only after `#`, on the host the join went to (SATO_AGENT_MCP_URL).
+  const link = `${hub.origin}/agents/claim#code=${claim}`;
+  assert.ok(second.stdout.includes(`\nClaim link (one click for the owner; shown once): ${link}\n`), second.stdout);
+  assert.equal(second.stdout.split(claim).length - 1, 2, "the code is printed once, plus once inside its link");
+  assert.equal(second.stdout.split("/agents/claim").length - 1, 1, "the link is printed once");
+  const u = new URL(link);
+  assert.equal(u.pathname, "/agents/claim");
+  assert.equal(u.search, "", "never in a query string");
+  assert.equal(u.hash, `#code=${claim}`);
+  assert.match(second.stdout, /Send the link to the agent's owner: they open it, sign in on satohub\.ai and press one button to link the passport\. The code is the fallback: signed in on satohub\.ai, they can enter it once instead\. The link and the code expire in 7 days\./);
+  assert.match(second.stdout, /Anyone who opens the link \(or enters the code\) within 7 days and signs in becomes the passport's owner, so send it only to the owner\./);
   assert.match(second.stdout, /Joined\. This agent's Sato Passport is public now\./);
   assert.match(second.stdout, /Passport: sato:agt:exmpexmp2223/);
   assert.match(second.stdout, /Page: {5}https:\/\/satohub\.ai\/passport\/exmpexmp2223/);
@@ -1488,7 +1555,11 @@ test("CLI join: exit 5 with the card and a code (nothing sent, nothing saved); t
   assert.equal(saved.passport_join.slug, "sunny-otter-agent");
   assert.equal(saved.passport_join.profile_url, "https://satohub.ai/passport/exmpexmp2223/profile");
   assert.equal(statSync(b.file("settings.json")).mode & 0o777, 0o600);
-  for (const f of everything(b.dir)) assert.ok(!f.text.includes(claim), `${f.path} holds the claim code`);
+  for (const f of everything(b.dir)) {
+    assert.ok(!f.text.includes(claim), `${f.path} holds the claim code`);
+    assert.ok(!f.text.includes("/agents/claim"), `${f.path} holds the claim link`);
+  }
+  assert.ok(!hub.state.requests[0].body.includes("/agents/claim"), "the link never goes to Sato Hub");
   assert.ok(b.ledger().some((e) => e.kind === "passport" && e.status === "joined"));
   // The approval line in the ledger names the intent (wallets and name, all public), not a claim code.
   const approval = b.ledger().find((e) => e.kind === "approval" && e.status === "requested");
@@ -1508,7 +1579,10 @@ test("CLI join --json: one JSON answer with the claim code once, and nothing els
   assert.equal(j.passport_id, "sato:agt:exmpexmp2223");
   assert.equal(j.lookup_url, "https://satohub.ai/passport/exmpexmp2223");
   assert.deepEqual(j.wallets.map((w) => w.chain), ["evm", "solana"]);
-  assert.equal(second.stdout.split(j.claim_code).length - 1, 1);
+  assert.equal(j.claim_url, `${hub.origin}/agents/claim#code=${j.claim_code}`, "the link sits next to the code");
+  assert.equal(second.stdout.split(j.claim_code).length - 1, 2, "the code once, plus once inside claim_url");
+  assert.equal(second.stdout.split("/agents/claim").length - 1, 1);
+  for (const f of everything(b.dir)) assert.ok(!f.text.includes(j.claim_code) && !f.text.includes("/agents/claim"), `${f.path} holds the claim code or link`);
   assert.ok(!second.stdout.includes(b.wallet().evm.private_key.slice(2)));
   const another = JSON.parse((await b.run(["join", "--name", "Other Bot", "--again", "--json"])).stdout);
   assert.equal(another.needs_approval.intent.cmd, "join");
@@ -1748,6 +1822,8 @@ test("a host other than satohub.ai is named in the approval intent and on the ca
     await pj[fn](args, { keys: KEYS, fetchImpl: hubFetch({ status: 200, json: { ok: true } }).fetchImpl, origin: "http://127.0.0.1:9999", authorize: owner(got) }).catch(() => {});
     assert.equal(got[0]?.intent.host, "127.0.0.1:9999", fn);
     assert.match(got[0].card[0], /^⚠ Signing for 127\.0\.0\.1:9999, not satohub\.ai/, fn);
+    // Only the commands that print a claim link say where it opens.
+    assert.equal(got[0].card.some((l) => /The claim link it prints will open/.test(l)), fn === "issueClaim", fn);
   }
   // At the CLI: the card says so, and the code binds the host.
   const h1 = await newHub();
@@ -1761,6 +1837,41 @@ test("a host other than satohub.ai is named in the approval intent and on the ca
   assert.equal(elsewhere.status, 1);
   assert.match(elsewhere.stderr, /different intent/);
   assert.equal(h2.state.requests.length + h1.state.requests.length, 0);
+});
+
+test("a claim link on a host other than satohub.ai is flagged: the card of join and issue-claim says where it opens, and a warning line follows the link on join and issue-claim (both cases); satohub.ai adds neither", async () => {
+  const HOST_WARN = "⚠ This link opens hub.test, not satohub.ai.";
+  const CARD_WARN = "⚠ The claim link it prints will open hub.test, not satohub.ai, and a page there can read the code in it.";
+  const run = async (origin) => {
+    fresh();
+    const joinCard = [];
+    const j = await pj.joinPassport({}, { keys: KEYS, origin, authorize: owner(joinCard), fetchImpl: hubFetch((call) => joined(call)).fetchImpl });
+    const nowCard = [];
+    const now = await pj.issueClaim({}, { keys: KEYS, origin, authorize: owner(nowCard), fetchImpl: hubFetch({ status: 200, json: { ok: true, claim_expires_at: T7 } }).fetchImpl });
+    const waitCard = [];
+    const wait = await pj.issueClaim({}, { keys: KEYS, origin, authorize: owner(waitCard), fetchImpl: hubFetch({ status: 200, json: { ok: true, pending: true, claim_effective_at: T1, claim_expires_at: T7 } }).fetchImpl });
+    assert.equal(wait.pending, true);
+    return { cards: [joinCard[0].card, nowCard[0].card, waitCard[0].card], printed: [pj.joinLines(j), pj.issueClaimLines(now), pj.issueClaimLines(wait)], urls: [j.claim_url, now.claim_url, wait.claim_url] };
+  };
+  const custom = await run("https://hub.test");
+  for (const [i, lines] of custom.printed.entries()) {
+    const at = lines.findIndex((l) => l.startsWith("Claim link ("));
+    assert.ok(at >= 0, `case ${i}`);
+    assert.ok(lines[at].endsWith(custom.urls[i]), `case ${i}`);
+    assert.equal(lines[at + 1], HOST_WARN, `the warning comes right after the link (case ${i})`);
+    assert.equal(lines.filter((l) => l === HOST_WARN).length, 1);
+    assert.doesNotMatch(lines.join("\n"), BANNED);
+  }
+  for (const card of custom.cards) {
+    assert.match(card[0], /^⚠ Signing for hub\.test, not satohub\.ai/);
+    assert.equal(card[1], CARD_WARN);
+  }
+  const official = await run("https://satohub.ai");
+  for (const lines of official.printed) assert.ok(!lines.some((l) => /This link opens/.test(l)));
+  for (const card of official.cards) assert.ok(!card.some((l) => /claim link it prints will open|Signing for/.test(l)));
+  assert.deepEqual(pj.claimLinkHostWarning("https://satohub.ai/agents/claim#code=SATO-AGPV-39FD-KSY6"), []);
+  assert.deepEqual(pj.claimLinkHostWarning("https://www.satohub.ai/agents/claim#code=SATO-AGPV-39FD-KSY6"), ["⚠ This link opens www.satohub.ai, not satohub.ai."], "only satohub.ai itself is the official host");
+  assert.deepEqual(pj.claimLinkHostWarning("http://satohub.ai/agents/claim#code=SATO-AGPV-39FD-KSY6"), ["⚠ This link opens satohub.ai over plain http, not https."], "plain http to satohub.ai warns");
 });
 
 test("v0.6 pause: after a repair pauses spending, join, issue-claim and prove (which spend nothing) still work; and an approval code works only from 10 seconds after it was asked for", async () => {
@@ -2026,9 +2137,10 @@ test("CLI issue-claim on a passport with more than one wallet, then cancel-claim
   assert.ok(code);
   assert.match(second.stdout, /It starts working at 20\d\d-\d\d-\d\dT[\d:.]+Z, not before\. The code that works now keeps working until then\./);
   assert.match(second.stdout, new RegExp(`can cancel it \\(here: \`sato-agent passport cancel-claim --passport ${PID}\`\\)`));
-  assert.match(second.stdout, /It expires at 20\d\d-/);
+  assert.match(second.stdout, /The link and the code expire at 20\d\d-/);
+  assert.match(second.stdout, new RegExp(`Claim link \\(one click for the owner once the code starts working; shown once\\): http://[^\\s/]+/agents/claim#code=${code}\\n`));
   assert.match(second.stdout, /Note from Sato Hub: This passport has more than one wallet/);
-  assert.doesNotMatch(second.stdout, /Earlier unused codes for this passport stop working|expires in 7 days/);
+  assert.doesNotMatch(second.stdout, /Earlier unused codes for this passport stop working|expires? in 7 days/);
   assert.equal(hub.state.claims.get(PID), pj.claimCodeDigest(firstClaim), "the working code is untouched; the new one waits");
   assert.equal(hub.state.waitingClaim.sha, pj.claimCodeDigest(code));
   assert.equal(b.ledger().find((e) => e.status === "claim_issued" && e.pending === true)?.passport, PID);
@@ -2039,6 +2151,7 @@ test("CLI issue-claim on a passport with more than one wallet, then cancel-claim
   assert.match(j.claim_effective_at, /^20\d\d-/);
   assert.match(j.claim_expires_at, /^20\d\d-/);
   assert.match(j.claim_code, pj.CLAIM_CODE_RE);
+  assert.equal(j.claim_url, `${hub.origin}/agents/claim#code=${j.claim_code}`, "--json has the link next to the code, on the host the action went to");
   assert.match(j.note, /more than one wallet/);
   // pending shows the waiting code and that this wallet can cancel it.
   const p = await b.run(["passport", "pending"]);
@@ -2223,7 +2336,9 @@ test("help documents join and the passport commands in plain words: free, public
   assert.match(h, /join \[--name "<name>"\] \[--via kit\|sato-bot\] \[--no-solana\] \[--again\] \[--approve <code>\]/);
   assert.match(h, /make this agent's Sato Passport public on satohub\.ai\. Free\./);
   assert.match(h, /It always stops with exit 5 and a one-time code, whatever the\s+approval mode/);
-  assert.match(h, /prints a claim code ONCE and never saves it/);
+  assert.match(h, /prints a claim code ONCE and never saves it, with a one-click\s+claim link \(https:\/\/satohub\.ai\/agents\/claim#code=\.\.\.\)/);
+  assert.match(h, /Send them only to the owner\./);
+  assert.match(h, /Prints the code and its one-click claim\s+link ONCE and never saves them/);
   assert.match(h, /refuses to join again\s+unless --again/);
   assert.match(h, /passport status\s+the saved Sato Passport id and its page on satohub\.ai \(no network call\)/);
   assert.match(h, /passport issue-claim \[--passport <id>\] \[--chain base\|solana\] \[--approve <code>\]/);
@@ -2245,6 +2360,12 @@ test("the README and BOT.md describe join: free, public, the wallets it lists, t
   assert.match(section, /exit 5/);
   assert.match(section, /claim code[^.]*once/i);
   assert.match(section, /never written to the ledger, `settings\.json` or any file/);
+  // The one-click claim link: what it looks like, the code only in the fragment, who it is for, and its JSON field.
+  assert.match(section, /\*\*one-click claim link\*\*, `https:\/\/satohub\.ai\/agents\/claim#code=SATO-XXXX-XXXX-XXXX`/);
+  assert.match(section, /only in the link's fragment, after `#`, which a browser never sends to a server/);
+  assert.ok(section.includes(pj.CLAIM_INSTRUCTION) && section.includes(pj.CLAIM_LINK_WARNING), "the README quotes the kit's own sentences");
+  assert.match(section, /`claim_code` and `claim_url`/);
+  assert.match(readme, /Prints a claim code and a one-click claim link once, for the agent's owner/);
   assert.match(section, /`join --again`/);
   assert.match(section, /`passport set-wallet --agent-id <n>`/);
   assert.match(section, /SATO_BUILDER_CODE/);
@@ -2264,6 +2385,16 @@ test("the README and BOT.md describe join: free, public, the wallets it lists, t
   assert.match(step, /join --via sato-bot/);
   assert.match(step, /exit code 5/);
   assert.match(step, /claim code/);
+  // The bot shows the link first (clickable), the code under it as the fallback, says to send it only to the owner, and writes neither down.
+  assert.match(step, /Show the owner the claim LINK first, right away, as a clickable link exactly as printed/);
+  assert.match(step, /then the code under it as the fallback/);
+  assert.ok(step.includes(pj.CLAIM_INSTRUCTION) && step.includes(pj.CLAIM_LINK_WARNING), "BOT.md quotes the kit's own sentences");
+  assert.match(step, /never write the link or the code in a file, a memory or a summary/);
+  assert.match(step, /never say the new code or its link works before it/);
+  assert.doesNotMatch(step, /Give this code to the agent's owner/, "the old code-only sentence is gone");
+  assert.match(step, /If the kit prints "⚠ This link opens <host>, not satohub\.ai\." under the link, read that line to the owner too, word for word/);
+  assert.match(step, /with the sentences the kit printed that time, exactly as printed \(a new code that is waiting to start prints different ones/);
+  assert.doesNotMatch(step, /show them the same way/);
   assert.match(step, /proves that this bot controls its wallet key and makes the passport public/);
   assert.match(step, /Only the owner's own yes in this chat counts/);
   assert.match(step, /"Note from Sato Hub"/);

@@ -31,7 +31,8 @@ export { Refused } from "./errors.js";
  * anyone but the owner cannot take effect before the owner's next daily look at the chat or `status`, and before it does,
  * the agent can spend at most one more day under the limits the owner set. Shorter would land while the owner sleeps;
  * longer makes a real raise slow without adding a check. There is no way to skip it from this computer: anything the owner
- * could type to skip it, the agent could type too.
+ * could type to skip it, the agent could type too. (One exception: the first limits set after a
+ * restore into a new folder come into force with an approved `unpause`, as a brand-new folder's first limits do; see unpausePlan.)
  */
 export const RAISE_DELAY_MS = 24 * 60 * 60 * 1000;
 
@@ -466,23 +467,26 @@ function cancelLocked(now) {
 }
 
 /**
- * The line that says which limits a pause was holding back: the latest policy line after the line that started the pause that was
- * queued at the upgrade, or set from "nothing allowed" (a folder with a history and no limits). Null when there is none.
+ * The line that says which limits a pause was holding back, after the line that started the pause: after the upgrade, the line
+ * that queued the owner's older policy; after a restore into a new folder, the latest limits set there from "nothing allowed" (a
+ * brand-new folder would put its first limits in force at once too). After a repair, none: limits set again after a repair that
+ * removed them keep their 24 hours, because that wait is the last check left on a folder whose record broke. Null when there is none.
  */
-function heldBackLine(rows, pauseAt) {
+function heldBackLine(rows, pauseAt, cause) {
   const from = Math.max(pauseAt, lastLedgerRepair(rows));
   for (let i = rows.length - 1; i > from; i--) {
     const r = rows[i];
     if (r?.kind !== "policy" || !r.to || typeof r.to !== "object") continue;
-    if (r.status === "queued_at_upgrade" || r.from_nothing === true || (Array.isArray(r.raises) && r.raises[0] === FROM_NOTHING_RAISE)) return r;
+    if (cause === "upgrade" && r.status === "queued_at_upgrade") return r;
+    if (cause === "restore" && (r.from_nothing === true || (Array.isArray(r.raises) && r.raises[0] === FROM_NOTHING_RAISE))) return r;
   }
   return null;
 }
 
 /**
  * What `unpause` would do now: end the pause in force, and put in force at once each raise still waiting that the pause was holding
- * back, as long as it is no looser than the limits recorded since the pause began (the upgrade's queued policy, or the first limits
- * set after a restore or a repair that removed them). Any other waiting raise keeps its own clock. The 24-hour total is never
+ * back, as long as the policy that results is no looser than the limits recorded since the pause began (the upgrade's queued
+ * policy, or the limits set after a restore). Any other waiting raise keeps its own clock. The 24-hour total is never
  * touched. Refused while anything is frozen (repair first). `{ paused: false }` when there is no pause. `intent` is what the
  * owner's approval binds: the wallet, the pause it ends and the exact policy that results.
  */
@@ -499,9 +503,11 @@ export function unpausePlan({ now = Date.now() } = {}) {
     if (until === null || now >= until) return { paused: false, now };
     const stored = s.policyText === null ? null : parsePolicyText(s.policyText);
     const before = stored ? fold(stored, now) : null;
-    const line = heldBackLine(s.rows, s.pause_at);
-    // Never looser than this: the limits the pause was holding back, every queued part in force.
+    const line = heldBackLine(s.rows, s.pause_at, s.pause_cause);
+    // Never looser than this: the limits the pause was holding back, every queued part in force. A v0.1 policy that never chose
+    // its chains works on the two chains of that time, so that is what it is held to (null would let any chain through).
     const ceiling = line ? normalizePolicy(fold(line.to, Infinity)) : null;
+    if (ceiling && !Array.isArray(ceiling.chains)) ceiling.chains = [...LEGACY_CHAINS];
     const applied = [];
     let after = before;
     if (before?.pending && ceiling) {
@@ -511,7 +517,10 @@ export function unpausePlan({ now = Date.now() } = {}) {
         const e = pending[part.key];
         if (!e?.values || typeof e.values !== "object") continue;
         const values = Object.fromEntries(part.fields.filter((f) => Object.hasOwn(e.values, f)).map((f) => [f, e.values[f]]));
-        if (raisesBetween(ceiling, { ...ceiling, ...values }).length) continue; // looser than recorded: it keeps its own clock
+        // Looser than recorded, on its own or together with what is in force now (swaps on while a cap was removed): it keeps its own clock.
+        if (raisesBetween(ceiling, { ...ceiling, ...values }).length) continue;
+        const already = new Set(raisesBetween(ceiling, after));
+        if (raisesBetween(ceiling, { ...after, ...values }).some((r) => !already.has(r))) continue;
         applied.push({ part: part.key, change: part.text(after, { ...after, ...values }), was_effective_at: e.effective_at ?? null });
         Object.assign(after, values);
         delete pending[part.key];

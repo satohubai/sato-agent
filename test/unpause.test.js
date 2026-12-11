@@ -37,12 +37,13 @@ function agent(limits = { chains: "base,solana", perTx: "5", perDay: "20" }) {
 }
 
 /** A folder as v0.5.4 left it (wallet, policy, a ledger with no chain and a $7 spend today, no seal), as in test/hardening.test.js. */
-function legacyFolder() {
+function legacyFolder({ limits = { chains: "base", perTx: "5", perDay: "20" }, older = (p) => p } = {}) {
   const home = freshHome();
   initWallet();
-  setPolicy({ chains: "base", perTx: "5", perDay: "20" });
-  const keep = { wallet: read("wallet.json"), policy: read("policy.json") };
-  const legacy = entries().filter((r) => r.kind !== "wallet").map((r) => JSON.stringify(r)).join("\n") + "\n";
+  setPolicy(limits);
+  const keep = { wallet: read("wallet.json"), policy: JSON.stringify(older(JSON.parse(read("policy.json"))), null, 2) + "\n" };
+  // `older` rewrites the policy as an older kit wrote it, in the file and in the ledger's policy line alike
+  const legacy = entries().filter((r) => r.kind !== "wallet").map((r) => JSON.stringify(r.kind === "policy" ? { ...r, to: older(r.to) } : r)).join("\n") + "\n";
   for (const f of fs.readdirSync(home)) fs.rmSync(join(home, f), { recursive: true, force: true });
   write("wallet.json", JSON.stringify({ ...JSON.parse(keep.wallet), version: 1 }, null, 2) + "\n");
   write("policy.json", keep.policy);
@@ -216,7 +217,7 @@ test("restore: limits set during the pause come into force with unpause; with no
   // no limits yet: the plan ends the pause only, and says the first limits would still wait
   const bare = cli(["unpause"]);
   assert.equal(bare.status, 5);
-  assert.match(bare.stdout, /limits: +none are set\. After the pause ends the first `policy set` here still waits 24 hours, like a raise\. To have them in force at once, set them first/);
+  assert.match(bare.stdout, /limits: +none are set\. Nothing is spent until the owner sets them, and the first `policy set` here waits 24 hours, like a raise\. To have them in force at once, set them first/);
   // the owner sets them first: from nothing, so they wait like a raise...
   const set = setPolicy({ chains: "base", perTx: "5", perDay: "20" });
   assert.equal(set.first, false);
@@ -252,6 +253,61 @@ test("a row from before `from_nothing` was written still counts: its first raise
   assert.deepEqual(frozenRules(), []);
   const plan = unpausePlan();
   assert.ok(plan.applied.some((a) => a.part === "per_day"), plan.applied.map((a) => a.part).join(","));
+});
+
+test("review: a v0.1 policy (no chains) is held to base and solana: more chains asked for during the pause keep their 24 hours", () => {
+  const noChains = ({ chains: _c, ...p }) => p;
+  legacyFolder({ older: noChains });
+  assert.deepEqual(frozenRules(), []);
+  // nothing asked for: the v0.1 policy comes back as it was (no chains chosen, which the kit reads as base and solana)
+  assert.ok(unpausePlan().applied.some((a) => a.part === "chains"));
+  setPolicy({ chains: "base,bnb,arbitrum,polygon,solana" });
+  const plan = unpausePlan();
+  assert.ok(!plan.applied.some((a) => a.part === "chains"), plan.applied.map((a) => a.part).join(","));
+  endPause(plan, { code: "test" });
+  const p = loadPolicy();
+  assert.deepEqual(p.chains, [], "no chain is in force before the raise's own time");
+  assert.deepEqual(p.pending.chains.values.chains, ["arbitrum", "base", "bnb", "polygon", "solana"], "the raise still waits");
+  assert.equal(p.max_usd_per_day, 20, "the rest came into force");
+});
+
+test("review: parts are checked together: swaps do not come on without the slippage cap that was recorded with them", () => {
+  legacyFolder({ limits: { chains: "base", perTx: "5", perDay: "20", swapSlippageBps: "50" } });
+  setPolicy({ swapSlippageBps: "none" }); // swaps are off during the pause, so removing the cap is not a raise and applies at once
+  const plan = unpausePlan();
+  assert.ok(!plan.applied.some((a) => a.part === "swaps"), plan.applied.map((a) => a.part).join(","));
+  assert.ok(plan.applied.some((a) => a.part === "per_day"));
+  endPause(plan, { code: "test" });
+  const p = loadPolicy();
+  assert.equal(p.swaps_off, true, "swaps stay off");
+  assert.ok(p.pending.swaps, "and wait for their own time");
+});
+
+test("review: after a repair that removed the limits, limits set again keep their 24 hours; unpause ends the pause only", () => {
+  agent();
+  write("ledger.jsonl", "");
+  write("policy.json", read("policy.json").replace('"max_usd_per_day": 20', '"max_usd_per_day": 9999'));
+  I.repair();
+  assert.equal(loadPolicy(), null);
+  setPolicy({ chains: "base", perTx: "none", perDay: "none", approval: "auto" });
+  const plan = unpausePlan();
+  assert.equal(plan.cause, "repair");
+  assert.deepEqual(plan.applied, []);
+  endPause(plan, { code: "test" });
+  assert.equal(I.inspect().paused, false);
+  const p = loadPolicy();
+  assert.deepEqual(p.chains, [], "nothing is in force before the wait is over");
+  assert.ok(p.pending.per_day && p.pending.chains);
+});
+
+test("review: status and history never show an unpause line from before a repair of a broken ledger", () => {
+  legacyFolder();
+  endPause(unpausePlan(), { code: "early1" });
+  assert.match(cli(["status"]).stdout, /pause ended early: .+\(code early1\)/);
+  fs.appendFileSync(file("ledger.jsonl"), "junk\n");
+  I.repair();
+  assert.doesNotMatch(cli(["status"]).stdout, /pause ended early/);
+  assert.doesNotMatch(cli(["history"]).stdout, /early1/);
 });
 
 test("pause refusals lead with the way out, for each cause", () => {

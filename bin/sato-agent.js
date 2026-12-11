@@ -10,10 +10,10 @@ import { isAddress as isEvmAddress } from "viem";
 import { createHash } from "node:crypto";
 import { addressFor, addresses, backupKeys, initWallet, loadWallet, restoreWallet, solanaSecret, walletExists } from "../src/wallet.js";
 import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, defaultStable, evmChain, evmChainKeys, explorerAddress, getChain, isEvm, isKnownChain, labelList, labelOf, majorSymbols, orList, pipeList, stableBySymbol, stablesOf } from "../src/chains.js";
-import { RAISE_DELAY_MS, allowedChains, bridgesEnabled, cancelPending, evaluate, evmChainFor, isLegacyBridgesOff, isLegacySwapsOff, loadPolicy, pendingRaises, purchasesAsk, setPolicy, swapsEnabled } from "../src/policy.js";
+import { RAISE_DELAY_MS, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX, allowedChains, bridgesEnabled, cancelPending, endPause, evaluate, evmChainFor, isLegacyBridgesOff, isLegacySwapsOff, loadPolicy, pendingRaises, purchasesAsk, setPolicy, swapsEnabled, unpausePlan } from "../src/policy.js";
 import { NeedsApproval, Pending, PlainError, Refused } from "../src/errors.js";
 import { VALUE_KINDS, actions, read, record, recordCheckEvent, spentLast24h } from "../src/ledger.js";
-import { inspect, integrityRefusals, repair } from "../src/integrity.js";
+import { PAUSE_ENDED, UNPAUSE_HINT, inspect, integrityRefusals, lastLedgerRepair, pauseCauseText, repair } from "../src/integrity.js";
 import { purchaseChain, purchaseGate } from "../src/purchase.js";
 import { SHIP_FIELDS, clearShipTo, isReferralName, parseReferrerInput, referrer as savedReferrer, scrubAddress, setReferrer, setShipTo, settingsFromJson, shipTo, shortReferrer, shipToLines, shipToStatus } from "../src/settings.js";
 import { parsePassportId, passportResultLines, resolveForRegister, resolvePassport, savedPassport } from "../src/passport.js";
@@ -84,7 +84,15 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
   repair                                 after a freeze (ledger_tampered, policy_tampered): only when the owner asks. Puts
                                          back the last recorded limits, keeps every file it finds, and pauses spending for
                                          24 hours when the spend record could be missing lines (it never resets the total)
-  address                                the wallet address(es) for this agent's chain(s)
+  unpause [--approve <code>]             end a 24-hour pause (after the upgrade that sealed this folder, a repair or a restore)
+                                         now, with the owner's approval. Without --approve it changes nothing: it prints the
+                                         plan (until when, why, the limits in force after it: after the upgrade, the ones the
+                                         folder's older record shows, never looser and at most $25 per transaction and $100 per
+                                         24 hours before their time) and stops with exit 5 and a one-time code; the
+                                         same command with --approve <code> ends the pause. Never while frozen (repair first);
+                                         the 24-hour total is kept; it never shortens a raise's 24 hours, nor the wait of
+                                         limits set after a restore or a repair
+  address                               the wallet address(es) for this agent's chain(s)
   balance                                stablecoin + gas balance on this agent's chain(s)
   policy show
   policy set --chains <${CHAIN_SET}> --per-tx <usd|none> --per-day <usd|none>
@@ -433,6 +441,40 @@ function untilText(t) {
   return `in ${Math.floor(ms / 3_600_000)} h ${Math.floor((ms % 3_600_000) / 60_000)} min`;
 }
 
+/** Why a pause exists, in the owner's words: what started it and what the kit cannot see. */
+function pauseWhy(cause, at) {
+  const when = at ? ` at ${at}` : "";
+  if (cause === "upgrade") return `the upgrade sealed this folder's older spend record${when}. Nothing tells a real older record from one deleted and rewritten by hand, so spending waits 24 hours, once.`;
+  if (cause === "repair") return `a repair${when} found a spend record that could be missing lines (or kept a wallet file the kit did not create). Missing lines could hide spends, so spending waits 24 hours.`;
+  if (cause === "restore") return `the wallet was restored into this folder${when}. The kit cannot see what it spent before, so spending waits 24 hours.`;
+  return "the kit cannot see everything this wallet spent before, so spending waits 24 hours.";
+}
+
+/** The `unpause` lines the kit still trusts: those after the latest repair of a broken ledger (src/integrity.js reads them the same way). */
+const trustedPauseEnds = (rows) => rows.slice(lastLedgerRepair(rows) + 1).filter((e) => e.kind === "integrity" && e.status === PAUSE_ENDED);
+
+/** What `unpause` prints before the owner's yes: exactly what it would do, and what the approval code does and does not prove. */
+function unpauseCard(plan) {
+  const w = plan.wallet;
+  const spent = spentLast24h();
+  return [
+    "UNPAUSE: end the 24-hour pause now. Nothing changes until the owner approves.",
+    `paused until:    ${plan.paused_until} (${untilText(plan.paused_until)})`,
+    `why it exists:   ${pauseWhy(plan.cause, plan.paused_at)}`,
+    w ? `wallet:          ${w.evm} (Base, BNB Chain, Arbitrum, Polygon) · Solana ${w.solana} (the same wallet; unpause never changes it)` : null,
+    "what it does:    the pause ends now and spending can start again, under the limits below. The pause and this decision both stay in the ledger.",
+    plan.after
+      ? `limits in force at once (${plan.applied.length ? `from this folder's older record, never looser; at most $${UNPAUSE_MAX_USD_PER_TX} per transaction and $${UNPAUSE_MAX_USD_PER_DAY} per 24 hours before their time` : "the ones in force now, unchanged"}):`
+      : "limits:          none are set. Nothing is spent until the owner sets them, and the first `policy set` here waits 24 hours, like a raise: unpause never shortens that wait.",
+    ...(plan.after ? policyText(plan.after).split("\n").map((l) => `  ${l}`) : []),
+    plan.applied.length ? `comes into force now instead of later:\n${plan.applied.map((a) => `  ${clean(a.change, 300)}${a.capped_at !== undefined ? ` (capped at $${a.capped_at}; the recorded limit takes effect ${a.was_effective_at})` : a.was_effective_at ? ` (was due ${a.was_effective_at})` : ""}`).join("\n")}` : null,
+    plan.applied.length && plan.cause === "upgrade" ? `where they come from: this folder's older record, from before the upgrade. The kit cannot prove the owner wrote that record, so approve only if you set these limits yourself. The most that can come into force early is $${UNPAUSE_MAX_USD_PER_TX} per transaction and $${UNPAUSE_MAX_USD_PER_DAY} per 24 hours.` : null,
+    plan.still_pending.length ? `still waiting on its own time (unpause brings forward at most $${UNPAUSE_MAX_USD_PER_TX} per transaction and $${UNPAUSE_MAX_USD_PER_DAY} per 24 hours, never approval, purchases or Sato Hub check settings, and nothing set after a restore or a repair):\n${plan.still_pending.map((q) => `  ${clean(q.change, 300)} (takes effect ${q.effective_at})`).join("\n")}` : null,
+    `spent in the last 24 hours: $${roundUsd(spent.usd)}. Kept as it is: unpause never resets it. It counts only what this folder's record shows; spends the record cannot see are not in it.`,
+    "Only approve if YOU asked for this. The code shows only that the owner saw this plan and said yes in this chat; an agent that has the code could pass it too.",
+  ].filter(Boolean);
+}
+
 /** One line per raise still waiting. Shown by status, policy show and before every spend, so the owner meets it in the normal flow. */
 const pendingLines = (p) => pendingRaises(p).map((q) => `⚠ RAISE PENDING: ${clean(q.change, 300)}. It takes effect at ${q.effective_at} (${untilText(q.effective_at)}); until then the current limits apply. \`policy cancel\` cancels it.`);
 
@@ -581,7 +623,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
       if (r.already) return out(`This wallet is already here (Base ${r.base}, Solana ${r.solana}). Nothing changed.`, r);
       const next = loadPolicy({ unverified: true }) ? "" : `Next: the owner's limits: \`sato-agent policy set --chains <${CHAIN_SET}> --per-tx <usd|none> --per-day <usd|none>\`.\n`;
       return out(
-        `Restored this agent's wallet from the owner's backup.\n  Base:   ${r.base}\n  Solana: ${r.solana}\n${r.paused_until ? `Spending is paused until ${r.paused_until} (24 hours): the kit cannot see what this wallet spent before it came to this folder.\n` : ""}${next}Tell the owner: "I restored your wallet ${r.base} / ${r.solana} from your backup${r.paused_until ? `; I can't spend until ${r.paused_until}` : ""}." These must be the addresses the owner funded.`,
+        `Restored this agent's wallet from the owner's backup.\n  Base:   ${r.base}\n  Solana: ${r.solana}\n${r.paused_until ? `Spending is paused until ${r.paused_until} (24 hours): the kit cannot see what this wallet spent before it came to this folder. ${UNPAUSE_HINT}\n` : ""}${next}Tell the owner: "I restored your wallet ${r.base} / ${r.solana} from your backup${r.paused_until ? `; I can't spend until ${r.paused_until}, unless you approve \`unpause\` to end that pause now (the limits you set here still take effect 24 hours after you set them)` : ""}." These must be the addresses the owner funded.`,
         r,
       );
     }
@@ -596,10 +638,39 @@ async function main(command = cmd, args = positionals.slice(1)) {
           ...r.problems.map((p) => `  ${p.rule}${p.observed ? `: ${clean(p.observed, 300)}` : ""}`),
           "What repair did:",
           ...r.actions.map((x) => `  ${x}`),
-          r.paused_until ? `Spending is paused until ${r.paused_until}.` : "Spending works again.",
+          r.paused_until ? `Spending is paused until ${r.paused_until}. ${UNPAUSE_HINT}` : "Spending works again.",
           "Tell the owner what was wrong and what repair did, as printed here.",
         ].join("\n"),
         r,
+      );
+    }
+    case "unpause": {
+      if (rest.length) throw new UsageError("unpause [--approve <code>]");
+      // Under both locks, like repair: no spend is checked and no choice is changed while the pause is ended.
+      return withLock(
+        async () =>
+          withLock(
+            async () => {
+              const plan = unpausePlan();
+              if (!plan.paused) return out("Nothing to unpause: spending is not paused.", { paused: false });
+              // The kit's usual owner approval: exit 5 and a one-time code for this exact plan; the same command with --approve ends it.
+              await authorizeOwner(plan.intent, unpauseCard(plan));
+              const r = endPause(plan, { code: flags.approve });
+              return out(
+                [
+                  `Pause ended at ${r.ended_at}, with the owner's approval (code ${flags.approve}). It was until ${r.paused_until}, after ${pauseCauseText(r.cause)}.`,
+                  r.after ? "Limits in force now:" : "No limits are set: nothing is spent until the owner sets them (`policy set`), and in this folder they take effect 24 hours later, like a raise.",
+                  ...(r.after ? policyText(r.after).split("\n").map((l) => `  ${l}`) : []),
+                  ...pendingLines(r.after),
+                  `Spent in the last 24 hours: $${roundUsd(spentLast24h().usd)} (unchanged).`,
+                  "Recorded in the ledger; `status` shows it. Tell the owner what unpause did, as printed here.",
+                ].join("\n"),
+                { ended: true, ended_at: r.ended_at, ended_pause_until: r.paused_until, cause: r.cause, in_force_at_once: r.applied, policy: r.after, pending: r.still_pending },
+              );
+            },
+            { name: "policy" },
+          ),
+        { name: "spend" },
       );
     }
     case "address": {
@@ -1144,10 +1215,20 @@ async function main(command = cmd, args = positionals.slice(1)) {
       const since = flags.since ?? "all";
       if (!(since in windows)) throw new UsageError("--since must be one of: 24h, 7d, 30d, all");
       const cutoff = Date.now() - windows[since];
-      const list = actions().filter((a) => Date.parse(a.first_ts) >= cutoff);
+      const ledger = read();
+      const list = actions(ledger).filter((a) => Date.parse(a.first_ts) >= cutoff);
       const line = (a) =>
         `${a.first_ts}  ${kindLabel(a).padEnd(8)} ${String(a.status).padEnd(16)} ${(a.chain ?? "").padEnd(6)} ${a.kind === "register" || a.kind === "register_uri" || a.kind === "set_agent_wallet" ? `agent ${a.agent_id}` : usdText(a)} ${a.kind === "bridge" ? bridgeRowText(a) : a.to ?? a.url ?? ""}${a.explorer ? `\n    ${a.explorer}` : ""}`;
-      return out(list.map(line).join("\n") || "(no actions yet)", { since, actions: list });
+      // Pauses and their early ends are not spends, but they decide when spending could happen: listed in time order with the actions.
+      const ends = new Set(trustedPauseEnds(ledger.rows));
+      const pauses = ledger.rows.filter((e) => ((e.kind === "integrity" || e.kind === "wallet") && typeof e.paused_until === "string") || ends.has(e)).filter((e) => Date.parse(e.ts) >= cutoff);
+      const c = (v, max = 60) => clean(String(v ?? ""), max);
+      const pauseLine = (e) =>
+        e.status === PAUSE_ENDED
+          ? `${c(e.ts, 40)}  unpause  ${PAUSE_ENDED.padEnd(16)} ended the pause until ${c(e.ended_pause_until, 40)} early, with the owner's approval${e.approved_with ? ` (code ${c(e.approved_with, 20)})` : ""}`
+          : `${c(e.ts, 40)}  pause    ${c(e.status, 16).padEnd(16)} spending paused until ${c(e.paused_until, 40)}`;
+      const rows = [...list.map((a) => ({ ts: a.first_ts, text: line(a) })), ...pauses.map((e) => ({ ts: e.ts, text: pauseLine(e) }))].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+      return out(rows.map((r) => r.text).join("\n") || "(no actions yet)", { since, actions: list, pauses });
     }
     case "proof": {
       // A card the owner can post: everything on it links to the chain, so anyone can check it.
@@ -1188,6 +1269,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
       const backups = walletRows.filter((e) => e.status === "backup_shown");
       const restoredRow = [...walletRows].reverse().find((e) => e.status === "restored");
       const approvalsUsed = ledger.rows.filter((e) => e.kind === "approval" && e.status === "used").slice(-5);
+      const pauseEnded = trustedPauseEnds(ledger.rows).at(-1) ?? null;
       // One row per spend (its lines share an id), latest status wins.
       const spends = new Map();
       for (const e of ledger.rows) {
@@ -1205,7 +1287,8 @@ async function main(command = cmd, args = positionals.slice(1)) {
         [
           wallet ? `wallet:          ${wallet.base} (Base, BNB Chain, Arbitrum, Polygon) · Solana ${wallet.solana}${restoredRow ? ` (restored from a backup ${c(restoredRow.ts, 40)})` : ""}` : "wallet:          none here",
           ...seal.problems.map((x) => `⛔ FROZEN (${x.rule}): ${x.message}`),
-          seal.paused ? `⏸ spending paused until ${seal.paused_until} (${untilText(seal.paused_until)}), after a repair, a restore or the upgrade that sealed this folder` : null,
+          seal.paused ? `⏸ spending paused until ${seal.paused_until} (${untilText(seal.paused_until)}), after ${pauseCauseText(seal.pause_cause)}. ${UNPAUSE_HINT}` : null,
+          pauseEnded ? `pause ended early: ${c(pauseEnded.ts, 40)}, with the owner's approval${pauseEnded.approved_with ? ` (code ${c(pauseEnded.approved_with, 20)})` : ""}; it was until ${c(pauseEnded.ended_pause_until, 40)}, after ${pauseCauseText(pauseEnded.cause)}` : null,
           ...pendingLines(p),
           p ? policyText(p) : "choices: NOT SET",
           // Only when one is set: an agent with no address says nothing about Amazon (it is off until Sato Hub turns it on).
@@ -1215,7 +1298,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
           ownReferral().name ? `own referral name: ${ownReferral().name} (\`referral show\`)` : null,
           `spent in the last 24 hours: $${roundUsd(spent.usd)}`,
           spent.unreadable.length ? `⚠ ledger lines ${spent.unreadable.join(", ")} are unreadable; spending is stopped until the owner looks` : null,
-          `changes (latest 5):\n${changes.map((e) => `  ${c(e.ts, 40)} ${c(e.status, 40)}${e.raises?.length ? ` (${c(e.raises.join("; "), 300)})` : ""}${Array.isArray(e.queued) && e.queued.length ? ` · queued, in effect from ${c(e.queued.map((q) => q.effective_at).join(", "), 200)}` : ""}${Array.isArray(e.cancelled) ? ` (${c(e.cancelled.map((q) => q.change).join("; "), 300)})` : ""}`).join("\n") || "  (none)"}`,
+          `changes (latest 5):\n${changes.map((e) => `  ${c(e.ts, 40)} ${c(e.status, 40)}${e.raises?.length ? ` (${c(e.raises.join("; "), 300)})` : ""}${Array.isArray(e.queued) && e.queued.length ? ` · queued, in effect from ${c(e.queued.map((q) => q.effective_at).join(", "), 200)}` : ""}${Array.isArray(e.cancelled) ? ` (${c(e.cancelled.map((q) => q.change).join("; "), 300)})` : ""}${Array.isArray(e.applied) ? ` (in force at once when the pause ended: ${c(e.applied.map((q) => q.change).join("; "), 300)})` : ""}`).join("\n") || "  (none)"}`,
           `backup:          ${backups.length ? `shown ${backups.length} time${backups.length === 1 ? "" : "s"}, last ${c(backups.at(-1).ts, 40)}` : "never shown (`backup` explains it; offer it to the owner once)"}`,
           approvalsUsed.length ? `approvals used (latest 5):\n${approvalsUsed.map((e) => `  ${c(e.ts, 40)} code ${c(e.code, 20)}${Number.isFinite(e.after_s) ? `, ${e.after_s} s after it was asked` : ""}`).join("\n")}` : null,
           checks.length ? `checks skipped or unavailable (latest 5):\n${checks.map((e) => `  ${c(e.ts, 40)} ${c(e.status, 40)} ${c(e.intent?.cmd, 20)}`).join("\n")}` : null,
@@ -1231,6 +1314,8 @@ async function main(command = cmd, args = positionals.slice(1)) {
           wallet,
           frozen: seal.problems,
           paused_until: seal.paused ? seal.paused_until : null,
+          pause_cause: seal.paused ? seal.pause_cause : null,
+          pause_ended: pauseEnded,
           pending: pendingRaises(p),
           backups: { count: backups.length, last: backups.at(-1)?.ts ?? null },
           approvals_used: approvalsUsed,

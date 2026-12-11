@@ -2,13 +2,22 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
-## Unreleased
+## v0.6.4 (2026-12-11)
 
 **`join` and `passport issue-claim` print a one-click claim link.**
 
 - **What changed.** Next to the claim code, the kit now prints a link the owner can click: `https://satohub.ai/agents/claim#code=SATO-XXXX-XXXX-XXXX` (on the same Sato Hub host the join is posted to). The owner opens it, signs in on satohub.ai and presses one button to link the passport; typing the code still works as the fallback. `--json` adds `claim_url` next to `claim_code`.
 - **What is sent.** Nothing new. The code sits only in the link's fragment (after `#`), which a browser never sends to a server; Sato Hub still receives only the code's digest. The link, like the code, is printed once and never written to a file, the ledger, telemetry or memory.
 - **Who it is for.** Anyone who opens the link (or enters the code) within 7 days and signs in becomes the passport's owner, so the kit says to send it only to the owner. A new code that waits 72 hours (a passport with more than one wallet) prints its link too; the link works from the moment the code starts working.
+
+**The owner can end a 24-hour pause early: `sato-agent unpause`.**
+
+- **Why.** The first run of v0.6 on a folder from before v0.6.0 seals its older ledger and pauses spending for 24 hours; so do a `repair` of a spend record that could be missing lines and a `restore` into a new folder. A bot that skipped from v0.5.x straight to v0.6.3 hit that pause and could not pay a $0.10 fee, and the refusal told it there was "nothing to do but wait".
+- **What it does.** `unpause` without `--approve` changes nothing: it prints until when spending is paused, why, the wallet, the limits that come into force at once, the 24-hour total and what the code proves, and stops with exit 5 and a one-time code (the kit's usual approval code). The same command with `--approve <code>` ends the pause and records a chained, sealed ledger line (`kind: integrity`, `status: pause_ended`, with the pause it ended, its cause, the code and the limits that came into force). `status` shows `pause ended early: …`; `history` lists pauses and their early ends.
+- **The limits in force afterwards.** After the upgrade, the limits this folder's older record shows (the ones the upgrade queued) come into force at once, never looser, and capped at $25 per transaction and $100 per 24 hours (`UNPAUSE_MAX_USD_PER_TX`, `UNPAUSE_MAX_USD_PER_DAY`): a higher recorded limit, or `none`, comes in at the cap and takes full effect at its original time. Chains, recipients (even "any"), swaps, bridges, the slippage cap and swaps per 24 hours come in as recorded; approval, purchases and the Sato Hub check settings never come in early. The kit cannot prove that older record was written by the owner, so the plan lists the limits, says to approve only if you set them yourself, and says the most that can come into force early. Each part is checked on its own and together with what is in force, so nothing comes on without a cap recorded with it, and a v0.1 policy with no chains is held to base and solana. A raise over those limits keeps its own 24 hours. After a restore or a repair, `unpause` only ends the pause: limits set there keep their 24 hours, like any raise.
+- **What it never does:** run while anything is frozen (repair first), accept a different or missing wallet, reset or shorten the 24-hour total, or end a later pause. The code shows the owner saw the plan and said yes; an agent that has the code could pass it too, and the plan says so.
+- **Pause messages lead with the way out.** Every `spending_paused` refusal, the `status` pause line, and the `repair` and `restore` output now say what started the pause and that the owner can end it now with `unpause`. BOT.md and the skill tell the bot to offer it instead of telling the owner to wait a day, and to read every upgrade note when it skipped versions.
+- **Unchanged:** a raise still waits 24 hours (`unpause` ends a pause, never that wait), and an ordinary update of a folder that is already sealed never pauses.
 
 ## v0.6.3 (2026-12-07)
 

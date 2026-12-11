@@ -9,7 +9,9 @@
 // If anything is missing, cut short, out of order or does not match, every spend is refused (ledger_tampered, policy_tampered,
 // wallet_tampered, wallet_missing) until the owner asks for `sato-agent repair`. Deleting a file never unlocks spending: a wallet
 // with no seal next to it is refused, never treated as a new install. A repair that cannot see the last 24 hours (a broken
-// ledger) pauses spending for 24 hours from the repair, and so does a restore into a folder that never held that wallet.
+// ledger) pauses spending for 24 hours from the repair, and so does a restore into a folder that never held that wallet. The owner
+// can end such a pause early with an approved `sato-agent unpause` (src/policy.js unpausePlan / endPause): never while frozen, never
+// with limits looser than the owner's recorded ones, never shortening a raise's wait, and never touching the 24-hour total.
 //
 // Honest scope: there is no secret in this. Any key would sit on this same computer, readable by the same user, so a program
 // running as this user that recomputes every hash and rewrites the seal leaves a consistent record. What it catches is the
@@ -201,7 +203,7 @@ const ledgerProblem = (detail) => ({
   rule: "ledger_tampered",
   limit: null,
   observed: detail,
-  message: `spending is frozen: the spend record (ledger.jsonl) does not match its seal: ${detail}. That happens when the ledger is edited, cut short or deleted, or when a Grok Reset brought back an older copy of this computer. Tell the owner. Only the owner can ask for \`sato-agent repair\`; spending then stays paused for 24 hours, because the missing lines could hide spends.`,
+  message: `spending is frozen: the spend record (ledger.jsonl) does not match its seal: ${detail}. That happens when the ledger is edited, cut short or deleted, or when a Grok Reset brought back an older copy of this computer. Tell the owner. Only the owner can ask for \`sato-agent repair\`; spending then stays paused for 24 hours, because the missing lines could hide spends, unless the owner then approves \`sato-agent unpause\` to end that pause.`,
 });
 const policyProblem = (detail) => ({
   rule: "policy_tampered",
@@ -252,16 +254,38 @@ function problemsNow() {
   }
   const w = walletProblem(wallet, expected);
   if (w) problems.unshift(w);
-  // A repair or a restore that could not see the wallet's last 24 hours pauses spending; a later line never shortens a pause.
+  // A repair or a restore that could not see the wallet's last 24 hours pauses spending; a later line never shortens a pause,
+  // except the owner's approved `unpause` line, which ends the pause it was shown (up to that time) and nothing later.
   let pausedUntil = null;
-  for (const r of L.rows) {
+  let pauseAt = -1;
+  const pinned = lastLedgerRepair(L.rows);
+  L.rows.forEach((r, i) => {
     if ((r?.kind === "integrity" || r?.kind === "wallet") && typeof r.paused_until === "string") {
       const t = Date.parse(r.paused_until);
-      if (Number.isFinite(t) && (pausedUntil === null || t > pausedUntil)) pausedUntil = t;
+      if (Number.isFinite(t) && (pausedUntil === null || t > pausedUntil)) [pausedUntil, pauseAt] = [t, i];
+    } else if (i > pinned && r?.kind === "integrity" && r.status === PAUSE_ENDED && typeof r.ended_pause_until === "string") {
+      // (a line before the latest repair of a broken ledger is not trusted to end anything)
+      const t = Date.parse(r.ended_pause_until);
+      if (pausedUntil !== null && Number.isFinite(t) && pausedUntil <= t) [pausedUntil, pauseAt] = [null, -1];
     }
-  }
-  return { problems, adoptable, sealed: integ !== null && integ !== UNREADABLE, wallet: sealedWallet, expected, pausedUntil, policyText, L, integ, walletNow: wallet };
+  });
+  return { problems, adoptable, sealed: integ !== null && integ !== UNREADABLE, wallet: sealedWallet, expected, pausedUntil, pauseAt, pauseCause: pauseCauseOf(L.rows[pauseAt]), policyText, L, integ, walletNow: wallet };
 }
+
+/** The ledger status of the line the owner's approved `unpause` writes: it ends the pause in force when it was written. */
+export const PAUSE_ENDED = "pause_ended";
+
+/** What started a pause, from the line that set it: "upgrade", "repair" or "restore" (null when none, or not known). */
+function pauseCauseOf(r) {
+  if (r?.kind === "integrity" && r.status === "started") return "upgrade";
+  if (r?.kind === "integrity" && r.status === "repaired") return "repair";
+  if (r?.kind === "wallet" && r.status === "restored") return "restore";
+  return null;
+}
+
+const CAUSE_TEXT = { upgrade: "the upgrade that sealed this folder", repair: "a repair", restore: "a restore of the wallet into this folder" };
+/** "the upgrade that sealed this folder", for the cause of a pause; the three possible causes when it is not known. */
+export const pauseCauseText = (cause) => CAUSE_TEXT[cause] ?? "a repair, a restore or the upgrade that sealed this folder";
 
 /**
  * problemsNow, after sealing a pre-chain folder first if it is one (with nothing wrong in it): the upgrade happens at the first
@@ -284,28 +308,41 @@ export const expectedWallet = () => withLedgerLock(() => current().expected);
 export function snapshot() {
   return withLedgerLock(() => {
     const s = current();
-    return { problems: s.problems, paused_until: s.pausedUntil === null ? null : new Date(s.pausedUntil).toISOString(), policyText: s.policyText, rows: s.L.rows, raw: s.L.raw };
+    return {
+      problems: s.problems,
+      paused_until: s.pausedUntil === null ? null : new Date(s.pausedUntil).toISOString(),
+      pause_cause: s.pauseCause,
+      pause_at: s.pauseAt,
+      wallet: s.wallet,
+      policyText: s.policyText,
+      rows: s.L.rows,
+      raw: s.L.raw,
+    };
   });
 }
 
 /**
  * The integrity of this folder right now: `problems` (each a refusal: rule, message) stop every spend; `paused_until` (an ISO time
- * or null) is a pause after a repair or a restore. `sealed_wallet` is the wallet this folder was sealed with.
+ * or null) is a pause after a repair or a restore, `pause_cause` what started it. `sealed_wallet` is the wallet this folder was sealed with.
  */
 export function inspect({ now = Date.now() } = {}) {
   const s = withLedgerLock(current);
   const paused = s.pausedUntil !== null && now < s.pausedUntil;
-  return { problems: s.problems, adoptable: s.adoptable, sealed: s.sealed, sealed_wallet: s.wallet, paused_until: s.pausedUntil === null ? null : new Date(s.pausedUntil).toISOString(), paused };
+  return { problems: s.problems, adoptable: s.adoptable, sealed: s.sealed, sealed_wallet: s.wallet, paused_until: s.pausedUntil === null ? null : new Date(s.pausedUntil).toISOString(), pause_cause: s.pauseCause, paused };
 }
 
-/** The refusal for a pause, or null. */
+/** The sentence that tells the owner how to end a pause now, wherever a pause is shown. */
+export const UNPAUSE_HINT =
+  "The owner can end the pause now: run `sato-agent unpause`, show the owner what it prints, and run it again with `--approve <code>` only after their yes in this chat.";
+
+/** The refusal for a pause, or null. It leads with the way out, so the agent tells the owner instead of only saying "wait a day". */
 export function pauseRefusal(state, now = Date.now()) {
   if (!state.paused_until || now >= Date.parse(state.paused_until)) return null;
   return {
     rule: "spending_paused",
     limit: state.paused_until,
     observed: null,
-    message: `spending is paused until ${state.paused_until} (24 hours after a repair, a restore or the upgrade that sealed this folder), because the kit cannot see everything this wallet spent before it. Nothing to do but wait; \`status\` shows the time.`,
+    message: `spending is paused until ${state.paused_until} (24 hours after ${pauseCauseText(state.pause_cause)}). ${UNPAUSE_HINT} Otherwise it ends by itself at that time. Why it exists: the kit cannot see everything this wallet spent before then.`,
   };
 }
 

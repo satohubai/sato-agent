@@ -627,10 +627,10 @@ test("readReferral / referralView / referralFeeSentence", () => {
 test("v0.3.2: the version is the same everywhere, and the docs say what the contract says", () => {
   const pkg = JSON.parse(readFileSync(ROOT("package.json"), "utf8"));
   const lock = JSON.parse(readFileSync(ROOT("npm-shrinkwrap.json"), "utf8"));
-  assert.equal(pkg.version, "0.6.3");
-  assert.equal(lock.version, "0.6.3");
-  assert.equal(lock.packages[""].version, "0.6.3");
-  assert.equal(VERSION, "0.6.3");
+  assert.equal(pkg.version, "0.6.4");
+  assert.equal(lock.version, "0.6.4");
+  assert.equal(lock.packages[""].version, "0.6.4");
+  assert.equal(VERSION, "0.6.4");
 
   const bot = readFileSync(ROOT("BOT.md"), "utf8");
   const readme = readFileSync(ROOT("README.md"), "utf8");

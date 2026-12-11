@@ -21,8 +21,8 @@ import { isAddress as isSolanaAddress } from "@solana/kit";
 import { randomUUID } from "node:crypto";
 import { paths, readJson } from "./store.js";
 import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChainKeys, hasFeature, isEvm, labelList, labelOf, orList, pipeList } from "./chains.js";
-import { Refused } from "./errors.js";
-import { commitPolicy, folderHasHistory, lastRecordedPolicy, pauseRefusal, policyFileText, snapshot, withLedgerLock } from "./integrity.js";
+import { PlainError, Refused } from "./errors.js";
+import { PAUSE_ENDED, appendRow, commitPolicy, folderHasHistory, lastLedgerRepair, lastRecordedPolicy, pauseRefusal, policyFileText, sha256, snapshot, withLedgerLock } from "./integrity.js";
 
 export { Refused } from "./errors.js";
 
@@ -31,7 +31,8 @@ export { Refused } from "./errors.js";
  * anyone but the owner cannot take effect before the owner's next daily look at the chat or `status`, and before it does,
  * the agent can spend at most one more day under the limits the owner set. Shorter would land while the owner sleeps;
  * longer makes a real raise slow without adding a check. There is no way to skip it from this computer: anything the owner
- * could type to skip it, the agent could type too.
+ * could type to skip it, the agent could type too. (`unpause` ends a 24-hour integrity pause, never this wait: it only brings
+ * forward the limits the upgrade itself queued from the owner's older policy; see unpausePlan.)
  */
 export const RAISE_DELAY_MS = 24 * 60 * 60 * 1000;
 
@@ -118,6 +119,9 @@ function parsePolicyText(text) {
  * removed the limits, a restore, or the upgrade that sealed the folder) is compared with it, so every part of it waits 24 hours
  * like any raise, instead of taking effect at once as in a brand-new folder.
  */
+/** The first line of `raises` on a policy set in a folder with a history and no limits. */
+export const FROM_NOTHING_RAISE = "no limits were in force; this folder has a history (a repair, a restore or the upgrade), so they wait like a raise";
+
 const NOTHING_ALLOWED = Object.freeze({ max_usd_per_tx: 0, max_usd_per_day: 0, allow_recipients: [], chains: [], check_gate: "caution", on_check_unavailable: "refuse", approval: "ask", purchase_approval: "ask", swaps_off: true, bridges_off: true, max_slippage_bps: 1, max_trades_per_day: 0 });
 
 /** Apply the queued raises that are due at `now`. An entry whose time cannot be read never takes effect. */
@@ -392,7 +396,7 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
     if (part.key === "purchases" && next.purchase_approval === cmp.purchase_approval) loosened.add("approval");
     else loosened.add(part.key);
   }
-  if (fromNothing) raises.unshift("no limits were in force; this folder has a history (a repair, a restore or the upgrade), so they wait like a raise");
+  if (fromNothing) raises.unshift(FROM_NOTHING_RAISE);
   else if (!stored && recorded) raises.unshift("policy file was missing; compared with the last recorded policy");
   const touched = new Set(PARTS.filter((x) => x.opts.some((o) => opts[o] !== undefined)).map((x) => x.key));
   if (swapSlippageBps === "off") touched.add("swaps");
@@ -460,6 +464,145 @@ function cancelLocked(now) {
   return { policy: out, cancelled };
 }
 
+/**
+ * The line that says which limits a pause was holding back: after the upgrade, the line (after the one that started the pause) that
+ * queued the owner's older policy, written by the kit itself from a policy the owner had already set. After a restore or a repair,
+ * none: any limits there were set during the pause, by whoever ran `policy set`, so they keep their 24 hours like any raise; unpause
+ * then only ends the pause. Null when there is none.
+ */
+function heldBackLine(rows, pauseAt, cause) {
+  if (cause !== "upgrade") return null;
+  const from = Math.max(pauseAt, lastLedgerRepair(rows));
+  for (let i = rows.length - 1; i > from; i--) {
+    const r = rows[i];
+    if (r?.kind === "policy" && r.status === "queued_at_upgrade" && r.to && typeof r.to === "object") return r;
+  }
+  return null;
+}
+
+/**
+ * The most an approved `unpause` brings into force before its time, after the upgrade (owner ruling 2026-12-11, "Cap it C"). The kit
+ * cannot prove the older record was written by the owner, so a limit above these (or `none`) comes in at the cap and the rest keeps
+ * its own time. A per-day cap of $100 matches the per-day limits most owners set at init.
+ */
+export const UNPAUSE_MAX_USD_PER_TX = 25;
+export const UNPAUSE_MAX_USD_PER_DAY = 100;
+const UNPAUSE_CAPS = { per_tx: ["max_usd_per_tx", UNPAUSE_MAX_USD_PER_TX], per_day: ["max_usd_per_day", UNPAUSE_MAX_USD_PER_DAY] };
+/**
+ * Parts `unpause` never brings forward: who approves and how checks gate a spend keep their 24 hours. The recorded allowlist (even
+ * "any") does come in, inside the USD cap (owner ruling 2026-12-11, "Yes, within the cap").
+ */
+const UNPAUSE_NEVER_EARLY = new Set(["approval", "purchases", "check_gate"]);
+
+/**
+ * What `unpause` would do now: end the pause in force and, after the upgrade, put in force at once the raises the pause was holding
+ * back, as long as the policy that results is no looser than the older policy the upgrade queued: the USD limits only up to
+ * UNPAUSE_MAX_USD_PER_TX / UNPAUSE_MAX_USD_PER_DAY (the rest stays pending at its own time), and never the parts in
+ * UNPAUSE_NEVER_EARLY. After a restore or a repair nothing is brought forward. Any other waiting raise keeps its own clock. The
+ * 24-hour total is never touched. Refused while anything is frozen (repair first). `{ paused: false }` when there is no pause.
+ * `intent` is what the owner's approval binds: the wallet, the pause it ends and the exact policy that results.
+ */
+export function unpausePlan({ now = Date.now() } = {}) {
+  return withLedgerLock(() => {
+    const s = snapshot();
+    if (s.problems.length) {
+      throw new Refused([
+        ...s.problems,
+        { rule: "repair_first", limit: null, observed: null, message: "`unpause` ends a pause, never a freeze. Show the owner the message above; only the owner can ask for `sato-agent repair`. If the repair pauses spending, `unpause` can then end that pause, with the owner's approval." },
+      ]);
+    }
+    const until = s.paused_until === null ? null : Date.parse(s.paused_until);
+    if (until === null || now >= until) return { paused: false, now };
+    const stored = s.policyText === null ? null : parsePolicyText(s.policyText);
+    const before = stored ? fold(stored, now) : null;
+    const line = heldBackLine(s.rows, s.pause_at, s.pause_cause);
+    // Never looser than this: the limits the pause was holding back, every queued part in force. A v0.1 policy that never chose
+    // its chains works on the two chains of that time, so that is what it is held to (null would let any chain through).
+    const ceiling = line ? normalizePolicy(fold(line.to, Infinity)) : null;
+    if (ceiling && !Array.isArray(ceiling.chains)) ceiling.chains = [...LEGACY_CHAINS];
+    const applied = [];
+    let after = before;
+    if (before?.pending && ceiling) {
+      after = { ...before };
+      const pending = { ...before.pending };
+      for (const part of PARTS) {
+        const e = pending[part.key];
+        if (!e?.values || typeof e.values !== "object" || UNPAUSE_NEVER_EARLY.has(part.key)) continue;
+        let values = Object.fromEntries(part.fields.filter((f) => Object.hasOwn(e.values, f)).map((f) => [f, e.values[f]]));
+        // A USD limit comes in at most at its cap; above it (or no limit), the full limit stays pending at its own time.
+        let capped = null;
+        if (UNPAUSE_CAPS[part.key]) {
+          const [f, max] = UNPAUSE_CAPS[part.key];
+          const want = values[f] ?? null;
+          if (want === null || want > max) {
+            values = { [f]: max };
+            capped = max;
+          }
+          if (!higher(values[f], normalizePolicy(after)[f])) continue; // nothing to bring forward under the cap
+        }
+        // Looser than recorded, on its own or together with what is in force now (swaps on while a cap was removed): it keeps its own clock.
+        if (raisesBetween(ceiling, { ...ceiling, ...values }).length) continue;
+        const already = new Set(raisesBetween(ceiling, after));
+        if (raisesBetween(ceiling, { ...after, ...values }).some((r) => !already.has(r))) continue;
+        applied.push({ part: part.key, change: part.text(after, { ...after, ...values }), was_effective_at: e.effective_at ?? null, ...(capped === null ? {} : { capped_at: capped }) });
+        Object.assign(after, values);
+        if (capped === null) delete pending[part.key];
+      }
+      if (Object.keys(pending).length) after.pending = pending;
+      else delete after.pending;
+    }
+    const intent = {
+      cmd: "unpause",
+      wallet: s.wallet ? `${s.wallet.evm} / ${s.wallet.solana}` : null,
+      paused_until: s.paused_until,
+      in_force_at_once: applied.map((a) => a.part),
+      policy_sha256: after ? sha256(policyFileText(after)) : null,
+    };
+    return { paused: true, now, paused_until: s.paused_until, cause: s.pause_cause, paused_at: s.rows[s.pause_at]?.ts ?? null, wallet: s.wallet, before, after, applied, still_pending: pendingRaises(after), held_back_line: line ? { ts: line.ts ?? null, status: line.status ?? null } : null, stored, intent };
+  });
+}
+
+/**
+ * End the pause as `plan` (from unpausePlan) said, once the owner approved it with `code`: one step under the ledger lock. The plan is
+ * worked out again first and must be the same, so nothing that changed in between is put in force unseen. Writes the policy (when a
+ * part comes into force) and a chained `integrity` line, `status: "pause_ended"`, with what it ended, when, and the code it was
+ * approved with. The 24-hour total is read from the ledger as before: nothing here changes it.
+ */
+export function endPause(plan, { code = null } = {}) {
+  return withLedgerLock(() => {
+    const again = unpausePlan({ now: plan.now });
+    if (!again.paused) throw new PlainError("Spending is no longer paused. Nothing was changed.");
+    if (JSON.stringify(again.intent) !== JSON.stringify(plan.intent)) {
+      throw new PlainError("What `unpause` would do changed after the owner saw it (a limit or the pause changed). Nothing was changed. Run `sato-agent unpause` again and show the owner the new plan.");
+    }
+    const ts = iso(Date.now());
+    if (again.applied.length) {
+      commitPolicy(policyFileText(again.after), {
+        id: randomUUID(),
+        ts,
+        kind: "policy",
+        status: "unpaused",
+        applied: again.applied.map(({ part, change, capped_at }) => ({ part, change, ...(capped_at === undefined ? {} : { capped_at }) })),
+        from: again.stored,
+        to: again.after,
+      });
+    }
+    const row = appendRow({
+      id: randomUUID(),
+      ts,
+      kind: "integrity",
+      status: PAUSE_ENDED,
+      ended_pause_until: again.paused_until,
+      cause: again.cause,
+      by: "owner approval",
+      approved_with: code,
+      ...(again.wallet ? { wallet: again.wallet } : {}),
+      in_force_at_once: again.applied.map(({ part, change, capped_at }) => ({ part, change, ...(capped_at === undefined ? {} : { capped_at }) })),
+    });
+    return { ended: true, ended_at: ts, ...again, row };
+  });
+}
+
 /** The chains this policy allows (a v1 policy with no `chains` allows both). */
 export const allowedChains = (policy) => (policy && Array.isArray(policy.chains) ? policy.chains : LEGACY_CHAINS);
 
@@ -504,7 +647,7 @@ export function evaluate(policy, spend, spent) {
     ...(s.frozen ?? []),
   ];
   if (stops.length) return stops;
-  if (s.paused_until) return [pauseRefusal({ paused_until: s.paused_until }, 0)];
+  if (s.paused_until) return [pauseRefusal({ paused_until: s.paused_until, pause_cause: s.pause_cause }, 0)];
   if (!policy) {
     return [{ rule: "limits_not_set", limit: null, observed: null, message: "no spending limits are set yet: the owner runs `sato-agent policy set --chains <" + CHAINS_USAGE + "> --per-tx <usd|none> --per-day <usd|none>`" }];
   }

@@ -2,6 +2,17 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
+## Unreleased
+
+**The owner can end a 24-hour pause early: `sato-agent unpause`.**
+
+- **Why.** The first run of v0.6 on a folder from before v0.6.0 seals its older ledger and pauses spending for 24 hours; so do a `repair` of a spend record that could be missing lines and a `restore` into a new folder. A bot that skipped from v0.5.x straight to v0.6.3 hit that pause and could not pay a $0.10 fee, and the refusal told it there was "nothing to do but wait".
+- **What it does.** `unpause` without `--approve` changes nothing: it prints until when spending is paused, why, the wallet, the limits that come into force at once, the 24-hour total and what the code proves, and stops with exit 5 and a one-time code (the kit's usual approval code). The same command with `--approve <code>` ends the pause and records a chained, sealed ledger line (`kind: integrity`, `status: pause_ended`, with the pause it ended, its cause, the code and the limits that came into force). `status` shows `pause ended early: …`; `history` lists pauses and their early ends.
+- **The limits that come into force** are the ones recorded since the pause began, never looser: after the upgrade, the owner's limits from before it; after a restore or a repair that removed the limits, the ones the owner set again since. A raise over them keeps its own 24 hours. With no limits set, `unpause` only ends the pause.
+- **What it never does:** run while anything is frozen (repair first), accept a different or missing wallet, reset or shorten the 24-hour total, or end a later pause. The code shows the owner saw the plan and said yes; an agent that has the code could pass it too, and the plan says so.
+- **Pause messages lead with the way out.** Every `spending_paused` refusal, the `status` pause line, and the `repair` and `restore` output now say what started the pause and that the owner can end it now with `unpause`. BOT.md and the skill tell the bot to offer it instead of telling the owner to wait a day, and to read every upgrade note when it skipped versions.
+- **Unchanged:** a raise (a change that lets the agent do more) still waits 24 hours, and an ordinary update of a folder that is already sealed never pauses.
+
 ## v0.6.3 (2026-12-07)
 
 **Solana swaps work again. Update if your agent swaps on Solana.**

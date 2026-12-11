@@ -76,7 +76,7 @@ function totals(ledger, now, s) {
   // Swaps reserved in the window (same rule: a swap that provably never went out drops out).
   const swaps = live.filter((e) => e.kind === "swap").length;
   const paused = s.paused_until !== null && now < Date.parse(s.paused_until);
-  return { usd, swaps, unreadable: ledger.bad, frozen: s.problems, paused_until: paused ? s.paused_until : null };
+  return { usd, swaps, unreadable: ledger.bad, frozen: s.problems, paused_until: paused ? s.paused_until : null, pause_cause: paused ? s.pause_cause : null };
 }
 
 /**

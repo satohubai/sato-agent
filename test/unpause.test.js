@@ -1,0 +1,290 @@
+// `unpause`: the owner ends a 24-hour pause (after the upgrade that sealed a folder, a repair or a restore) early, with the kit's
+// usual one-time approval code. It never runs while frozen, never puts in force limits looser than the ones recorded since the pause
+// began, never touches the 24-hour total, and is recorded as a chained, sealed ledger line.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { freshHome } from "./helpers.js";
+
+const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
+const PRELOAD = fileURLToPath(new URL("./approval-preload.js", import.meta.url));
+
+const { setPolicy, loadPolicy, unpausePlan, endPause, FROM_NOTHING_RAISE } = await import("../src/policy.js");
+const { initWallet } = await import("../src/wallet.js");
+const { record, reserve, spentLast24h, entries } = await import("../src/ledger.js");
+const I = await import("../src/integrity.js");
+const { requestApproval } = await import("../src/approvals.js");
+
+const DEAD = "0x000000000000000000000000000000000000dEaD";
+const DAY = 24 * 60 * 60 * 1000;
+const frozenRules = () => I.inspect().problems.map((p) => p.rule);
+const file = (name) => join(process.env.SATO_AGENT_HOME, name);
+const read = (name) => fs.readFileSync(file(name), "utf8");
+const write = (name, text) => fs.writeFileSync(file(name), text);
+const spend = async (usd = 1) => reserve(loadPolicy(), { kind: "send", chain: "base", usd, to: DEAD });
+const cli = (args, { home = process.env.SATO_AGENT_HOME, input } = {}) =>
+  spawnSync(process.execPath, ["--import", PRELOAD, BIN, ...args], { env: { ...process.env, SATO_AGENT_HOME: home, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x", SATO_AGENT_BASE_RPC: "http://127.0.0.1:9", SATO_AGENT_SOLANA_RPC: "http://127.0.0.1:9" }, input, encoding: "utf8" });
+const codeOf = (r) => r.stderr.match(/--approve ([0-9a-f]{8})/)?.[1];
+
+function agent(limits = { chains: "base,solana", perTx: "5", perDay: "20" }) {
+  const home = freshHome();
+  initWallet();
+  setPolicy(limits);
+  return home;
+}
+
+/** A folder as v0.5.4 left it (wallet, policy, a ledger with no chain and a $7 spend today, no seal), as in test/hardening.test.js. */
+function legacyFolder() {
+  const home = freshHome();
+  initWallet();
+  setPolicy({ chains: "base", perTx: "5", perDay: "20" });
+  const keep = { wallet: read("wallet.json"), policy: read("policy.json") };
+  const legacy = entries().filter((r) => r.kind !== "wallet").map((r) => JSON.stringify(r)).join("\n") + "\n";
+  for (const f of fs.readdirSync(home)) fs.rmSync(join(home, f), { recursive: true, force: true });
+  write("wallet.json", JSON.stringify({ ...JSON.parse(keep.wallet), version: 1 }, null, 2) + "\n");
+  write("policy.json", keep.policy);
+  write("ledger.jsonl", legacy + JSON.stringify({ id: "s1", ts: new Date().toISOString(), kind: "send", status: "submitted", chain: "base", usd: 7, to: DEAD }) + "\n");
+  return { home, old: JSON.parse(keep.policy) };
+}
+
+test("upgrade pause: without --approve unpause changes nothing and prints the plan and a code (exit 5); with the code the recorded limits are in force at once", async () => {
+  const { old } = legacyFolder();
+  const sealed = I.inspect();
+  assert.ok(sealed.paused, "the upgrade paused spending");
+  assert.equal(sealed.pause_cause, "upgrade");
+  const ledgerBefore = read("ledger.jsonl");
+  const policyBefore = read("policy.json");
+
+  const plan = cli(["unpause"]);
+  assert.equal(plan.status, 5, plan.stderr);
+  assert.match(plan.stdout, /^UNPAUSE: end the 24-hour pause now\. Nothing changes until the owner approves\./m);
+  assert.match(plan.stdout, new RegExp(`paused until: +${sealed.paused_until.replace(/[.]/g, "\\.")}`));
+  assert.match(plan.stdout, /why it exists: +the upgrade sealed this folder's older spend record/);
+  assert.match(plan.stdout, /limits in force at once \(the ones recorded since the pause began, never looser\):\n {2}chains: +base\n {2}per transaction: \$5\n {2}per 24 hours: +\$20/);
+  assert.match(plan.stdout, /comes into force now instead of later:\n {2}per transaction: \$0 → \$5/);
+  assert.match(plan.stdout, /spent in the last 24 hours: \$7\. Kept as it is: unpause never resets it/);
+  assert.match(plan.stdout, /Only approve if YOU asked for this\. The code shows only that the owner saw this plan and said yes in this chat; an agent that has the code could pass it too\./);
+  assert.match(plan.stderr, /Needs the owner's approval\. Nothing was spent\./);
+  const code = codeOf(plan);
+  assert.ok(code, plan.stderr);
+  assert.ok(I.inspect().paused, "asking changes nothing");
+  assert.equal(read("policy.json"), policyBefore);
+  assert.ok(read("ledger.jsonl").startsWith(ledgerBefore), "only the approval request was added");
+  assert.deepEqual(loadPolicy().chains, [], "nothing in force yet");
+
+  const done = cli(["unpause", "--approve", code]);
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, new RegExp(`^Pause ended at .+, with the owner's approval \\(code ${code}\\)\\. It was until ${sealed.paused_until.replace(/[.]/g, "\\.")}, after the upgrade that sealed this folder\\.`));
+  assert.match(done.stdout, /Spent in the last 24 hours: \$7 \(unchanged\)\./);
+  const s = I.inspect();
+  assert.equal(s.paused, false);
+  assert.deepEqual(frozenRules(), [], "the seal moved with the new lines");
+  // The policy in force is exactly the recorded one: the one the upgrade queued, nothing looser, nothing pending.
+  const now = loadPolicy();
+  for (const k of ["max_usd_per_tx", "max_usd_per_day", "chains", "allow_recipients", "approval", "check_gate", "swaps_off", "bridges_off"]) assert.deepEqual(now[k] ?? null, old[k] ?? null, k);
+  assert.equal(now.pending, undefined);
+  assert.deepEqual(I.lastRecordedPolicy(), JSON.parse(read("policy.json")), "and it is the last recorded policy");
+  // The 24-hour total survives: $7 already spent, so $14 more is over $20, $1 is not.
+  assert.equal(spentLast24h().usd, 7);
+  await assert.rejects(spend(14), (e) => e.refusals?.some((r) => r.rule === "max_usd_per_day"));
+  await spend(1);
+  assert.equal(spentLast24h().usd, 8);
+});
+
+test("the unpause line is chained and sealed, says who/what/when, and status and history show it", () => {
+  legacyFolder();
+  const until = I.inspect().paused_until;
+  const code = codeOf(cli(["unpause"]));
+  assert.equal(cli(["unpause", "--approve", code]).status, 0);
+  const L = I.ledgerLines();
+  const i = L.rows.findLastIndex((r) => r.kind === "integrity" && r.status === I.PAUSE_ENDED);
+  assert.ok(i > 0);
+  const row = L.rows[i];
+  assert.equal(row.prev, I.sha256(L.raw[i - 1]), "chained to the line before it");
+  assert.equal(JSON.parse(read("integrity.json")).ledger.head, I.sha256(L.raw.at(-1)), "and sealed");
+  assert.equal(row.ended_pause_until, until);
+  assert.equal(row.cause, "upgrade");
+  assert.equal(row.by, "owner approval");
+  assert.equal(row.approved_with, code);
+  assert.ok(row.in_force_at_once.some((p) => p.part === "per_day"));
+  assert.equal(row.paused_until, undefined, "it never carries a pause of its own");
+  assert.ok(L.rows.some((r) => r.kind === "approval" && r.status === "used" && r.code === code), "the approval's own line, with its timing");
+  assert.ok(L.rows.some((r) => r.kind === "policy" && r.status === "unpaused"), "the limits that came into force are recorded");
+  const st = cli(["status"]).stdout;
+  assert.doesNotMatch(st, /⏸ spending paused/);
+  assert.match(st, new RegExp(`pause ended early: .+, with the owner's approval \\(code ${code}\\); it was until ${until.replace(/[.]/g, "\\.")}, after the upgrade that sealed this folder`));
+  assert.match(st, /unpaused \(in force at once when the pause ended: .*per 24 hours: \$0 → \$20/);
+  const h = cli(["history"]).stdout;
+  assert.match(h, /pause +started +spending paused until /);
+  assert.match(h, new RegExp(`unpause +pause_ended +ended the pause until .+ early, with the owner's approval \\(code ${code}\\)`));
+  // a forged end line, appended by hand without moving the seal, freezes
+  fs.appendFileSync(file("ledger.jsonl"), JSON.stringify({ ...row, id: "forged", prev: I.sha256(L.raw.at(-1)) }) + "\n");
+  assert.ok(frozenRules().includes("ledger_tampered"));
+});
+
+test("a wrong code, a code for another intent, or a plan that changed after the owner saw it is refused; nothing changes", async () => {
+  legacyFolder();
+  assert.equal(cli(["unpause", "--approve", "deadbeef"]).status, 1);
+  assert.ok(I.inspect().paused);
+  const other = await requestApproval({ cmd: "send", chain: "base", to: DEAD, usd: 1 });
+  const wrong = cli(["unpause", "--approve", other.code]);
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /different intent/);
+  assert.ok(I.inspect().paused);
+  // The owner saw one plan; a raise asked for after that changes what would come into force, so the code no longer fits.
+  const code = codeOf(cli(["unpause"]));
+  setPolicy({ perDay: "50" }); // over the recorded $20: it keeps its own 24 hours
+  const stale = cli(["unpause", "--approve", code]);
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /different intent/);
+  assert.ok(I.inspect().paused, "still paused");
+  // A plan worked out before a change is never applied either (the library refuses a stale plan).
+  const plan = unpausePlan();
+  setPolicy({ perTx: "2" });
+  assert.throws(() => endPause(plan), /changed after the owner saw it/);
+  assert.ok(I.inspect().paused);
+});
+
+test("a raise asked for during the pause over the recorded limits keeps its own clock; within them it comes into force", () => {
+  legacyFolder();
+  setPolicy({ perDay: "50" }); // more than the $20 recorded before the upgrade
+  setPolicy({ perTx: "3" }); // less than the $5 recorded: in force with the pause's end
+  const queuedDay = loadPolicy().pending.per_day;
+  const plan = unpausePlan();
+  assert.ok(plan.applied.some((a) => a.part === "per_tx") && !plan.applied.some((a) => a.part === "per_day"));
+  endPause(plan, { code: "test" });
+  const p = loadPolicy();
+  assert.equal(p.max_usd_per_tx, 3);
+  assert.equal(p.max_usd_per_day, 0, "the raise to $50 is not in force");
+  assert.deepEqual(p.pending.per_day, queuedDay, "and keeps its own time");
+  assert.equal(loadPolicy({ now: Date.parse(queuedDay.effective_at) }).max_usd_per_day, 50);
+});
+
+test("refused while frozen (repair first); after a repair, unpause ends the repair's pause and keeps the limits and the 24-hour total", async () => {
+  agent();
+  await spend(4);
+  await spend(3);
+  const limits = loadPolicy();
+  write("ledger.jsonl", read("ledger.jsonl").split("\n").slice(0, -2).join("\n") + "\n"); // the last spend line removed
+  const frozen = cli(["unpause"]);
+  assert.equal(frozen.status, 3);
+  assert.match(frozen.stderr, /REFUSED ledger_tampered/);
+  assert.match(frozen.stderr, /REFUSED repair_first: `unpause` ends a pause, never a freeze/);
+  assert.throws(() => unpausePlan(), (e) => e.refusals?.some((r) => r.rule === "repair_first"));
+  const r = I.repair();
+  assert.ok(r.paused_until);
+  assert.equal(I.inspect().pause_cause, "repair");
+  const seen = spentLast24h().usd;
+  assert.equal(seen, 4, "what the record still shows");
+  const plan = cli(["unpause"]);
+  assert.equal(plan.status, 5, plan.stderr);
+  assert.match(plan.stdout, /why it exists: +a repair at .+ found a spend record that could be missing lines/);
+  assert.match(plan.stdout, /limits in force at once \(the ones in force now, unchanged\)/);
+  assert.equal(cli(["unpause", "--approve", codeOf(plan)]).status, 0);
+  assert.equal(I.inspect().paused, false);
+  assert.deepEqual(loadPolicy(), limits, "the limits are the ones the repair kept");
+  assert.equal(spentLast24h().usd, seen, "the total is never reset");
+  await spend(1);
+  assert.equal(spentLast24h().usd, seen + 1);
+});
+
+test("an earlier unpause never ends a later pause", async () => {
+  legacyFolder();
+  endPause(unpausePlan(), { code: "test" });
+  assert.equal(I.inspect().paused, false);
+  fs.appendFileSync(file("ledger.jsonl"), "junk\n");
+  const t = Date.now();
+  I.repair({ now: t });
+  const s = I.inspect();
+  assert.ok(s.paused);
+  assert.equal(s.paused_until, new Date(t + DAY).toISOString());
+  await assert.rejects(spend(1), (e) => e.refusals?.[0]?.rule === "spending_paused");
+});
+
+test("restore: limits set during the pause come into force with unpause; with none set, unpause ends the pause only and says how to get them at once", async () => {
+  const home = agent();
+  const backup = cli(["backup", "--reveal"], { home }).stdout;
+  fs.rmSync(home, { recursive: true }); // a Grok Reset wiped the folder
+  const restored = cli(["restore"], { home, input: backup });
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.match(restored.stdout, /The owner can end the pause now: run `sato-agent unpause`/);
+  process.env.SATO_AGENT_HOME = home;
+  assert.equal(I.inspect().pause_cause, "restore");
+  // no limits yet: the plan ends the pause only, and says the first limits would still wait
+  const bare = cli(["unpause"]);
+  assert.equal(bare.status, 5);
+  assert.match(bare.stdout, /limits: +none are set\. After the pause ends the first `policy set` here still waits 24 hours, like a raise\. To have them in force at once, set them first/);
+  // the owner sets them first: from nothing, so they wait like a raise...
+  const set = setPolicy({ chains: "base", perTx: "5", perDay: "20" });
+  assert.equal(set.first, false);
+  assert.equal(set.raises[0], FROM_NOTHING_RAISE);
+  assert.equal(entries().findLast((e) => e.kind === "policy").from_nothing, true);
+  // ...and unpause puts them in force with the end of the pause
+  const plan = cli(["unpause"]);
+  assert.equal(plan.status, 5);
+  assert.match(plan.stdout, /why it exists: +the wallet was restored into this folder/);
+  assert.match(plan.stdout, /per 24 hours: +\$20/);
+  assert.equal(cli(["unpause", "--approve", codeOf(plan)]).status, 0);
+  const p = loadPolicy();
+  assert.equal(p.max_usd_per_day, 20);
+  assert.deepEqual(p.chains, ["base"]);
+  assert.equal(p.pending, undefined);
+  await spend(1);
+});
+
+test("a row from before `from_nothing` was written still counts: its first raise line says it was set from nothing", () => {
+  const home = agent();
+  const backup = cli(["backup", "--reveal"], { home }).stdout;
+  fs.rmSync(home, { recursive: true });
+  cli(["restore"], { home, input: backup });
+  process.env.SATO_AGENT_HOME = home;
+  setPolicy({ chains: "base", perTx: "5", perDay: "20" });
+  // rewrite the last line as v0.6.3 wrote it (no from_nothing), re-chaining and re-sealing it, as an older kit would have
+  const L = I.ledgerLines();
+  const { from_nothing: _f, prev: _p, ...row } = L.rows.at(-1);
+  const text = JSON.stringify({ ...row, prev: I.sha256(L.raw.at(-2)) });
+  write("ledger.jsonl", [...L.raw.slice(0, -1), text].join("\n") + "\n");
+  const seal = JSON.parse(read("integrity.json"));
+  write("integrity.json", JSON.stringify({ ...seal, ledger: { lines: L.raw.length, head: I.sha256(text) } }, null, 2) + "\n");
+  assert.deepEqual(frozenRules(), []);
+  const plan = unpausePlan();
+  assert.ok(plan.applied.some((a) => a.part === "per_day"), plan.applied.map((a) => a.part).join(","));
+});
+
+test("pause refusals lead with the way out, for each cause", () => {
+  legacyFolder();
+  const msg = I.integrityRefusals()[0].message;
+  assert.match(msg, /^spending is paused until \S+ \(24 hours after the upgrade that sealed this folder\)\. The owner can end the pause now: run `sato-agent unpause`, show the owner what it prints, and run it again with `--approve <code>` only after their yes in this chat\./);
+  assert.doesNotMatch(msg, /Nothing to do but wait/);
+  const viaSpend = cli(["send", "--chain", "base", "--to", DEAD, "--amount", "1", "--dry-run"]);
+  assert.equal(viaSpend.status, 3);
+  assert.match(viaSpend.stderr, /REFUSED spending_paused: spending is paused until .+ The owner can end the pause now: run `sato-agent unpause`/);
+  assert.match(cli(["status"]).stdout, /⏸ spending paused until .+, after the upgrade that sealed this folder\. The owner can end the pause now/);
+  agent();
+  fs.appendFileSync(file("ledger.jsonl"), "junk\n");
+  const rep = cli(["repair"]);
+  assert.match(rep.stdout, /Spending is paused until \S+\. The owner can end the pause now: run `sato-agent unpause`/);
+  assert.match(I.integrityRefusals()[0].message, /24 hours after a repair\)/);
+});
+
+test("nothing to unpause on a folder that is not paused; an ordinary update of a sealed folder never pauses (regression)", async () => {
+  const home = agent();
+  await spend(2);
+  record({ kind: "check", status: "skipped" });
+  const ledger = read("ledger.jsonl");
+  const seal = read("integrity.json");
+  // A kit update replaces only ~/.sato-agent-cli; this folder is read by the new version as it is. Every run reads it again.
+  for (const args of [["status"], ["help"], ["policy", "show"], ["history"]]) assert.equal(cli(args, { home }).status, 0);
+  assert.equal(I.inspect().paused, false);
+  assert.equal(read("integrity.json"), seal, "the seal is not rewritten by reads");
+  assert.ok(read("ledger.jsonl").startsWith(ledger));
+  assert.ok(!entries().some((e) => typeof e.paused_until === "string" || (e.kind === "integrity" && e.status === "started")), "no pause line, no second seal");
+  const r = cli(["unpause"], { home });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /Nothing to unpause: spending is not paused\./);
+  assert.equal(cli(["unpause", "extra"], { home }).status, 2);
+  await spend(1);
+});

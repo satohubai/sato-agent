@@ -18,7 +18,7 @@ const { setPolicy, loadPolicy } = await import("../src/policy.js");
 const { initWallet, loadWallet } = await import("../src/wallet.js");
 const { paths, withLock } = await import("../src/store.js");
 const { NeedsApproval, Pending, Refused } = await import("../src/errors.js");
-const { hlClient } = await import("../src/perps/hl.js");
+const { hlClient, HlHttpError, HlUnknownOutcome } = await import("../src/perps/hl.js");
 const { HL_BUILDER_ADDRESS, actionHash, l1TypedData, userTypedData, percentToTenthsBps } = await import("../src/perps/signer.js");
 const { perpsEnable, perpsRevoke, PERPS_HELP, PERPS_RISK, perpFeeSentence } = await import("../src/perps/setup.js");
 const run = await import("../src/perps/run.js");
@@ -466,6 +466,29 @@ test("an answer lost, but orderStatus knows at once: recorded, no Pending; a who
   const r2 = await perpsOpen(BUY, {}, w2.deps);
   assert.equal(r2.outcome, "rejected");
   assert.match(r2.venue_words, /Builder fee has not been approved/);
+});
+
+test("a write answered 2xx with a body that is not JSON (cut short) is an unknown outcome, never a rejection: orderStatus, then Pending", async () => {
+  const { w } = await ready();
+  const orig = w.fetchImpl;
+  const garbled = async (url, init) => {
+    const r = await orig(url, init);
+    // The order reaches the venue (and fills there); the answer arrives as a clean 200 whose body stops after `{"status":`.
+    return String(url).endsWith("/exchange") && JSON.parse(init.body).action.type === "order" ? { ok: true, status: 200, text: async () => '{"status":' } : r;
+  };
+  const hl = hlClient({ network: "testnet", fetchImpl: garbled });
+  // The client: a 2xx write that cannot be read may have landed; a 2xx read that cannot be read is only an error.
+  await assert.rejects(hlClient({ network: "testnet", fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{"status":' }) }).exchange({ action: {}, nonce: 1 }), HlUnknownOutcome);
+  await assert.rejects(hlClient({ network: "testnet", fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{"univ' }) }).meta(), (e) => e instanceof HlHttpError && !(e instanceof HlUnknownOutcome));
+  // The trade loop: orderStatus by cloid is asked (it does not know the order yet), the order is Pending (exit 4), never rejected.
+  const err = await perpsOpen(BUY, {}, { ...w.deps, hl }).then(() => null, (e) => e);
+  assert.ok(err instanceof Pending, err?.constructor?.name);
+  assert.ok(w.info.includes("orderStatus"), "orderStatus was asked");
+  const lines = perpLines();
+  assert.ok(!lines.some((l) => l.status === "rejected"), "never recorded as rejected");
+  assert.equal(lines.at(-1).status, "pending");
+  assert.equal(orders(w).length, 1, "never sent again");
+  assert.ok(perpTotals().pending.length === 1, "it stays unresolved, so opening waits for its outcome");
 });
 
 test("close and close-all: reduce-only, no Sato Hub, never stopped by opening limits, perps off or a pending order", async () => {

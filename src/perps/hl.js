@@ -22,7 +22,10 @@ export class HlUnknownOutcome extends Error {
   }
 }
 
-/** A request Hyperliquid answered with a non-2xx status or a body that is not JSON. Nothing is known to have happened. */
+/**
+ * A request Hyperliquid answered with a non-2xx status or a body that is not JSON. Nothing is known to have happened. (A write
+ * answered 2xx or 5xx whose body cannot be read is an HlUnknownOutcome instead: it may have landed.)
+ */
 export class HlHttpError extends Error {
   constructor(message, status) {
     super(message);
@@ -84,7 +87,9 @@ export function hlClient({ network, fetchImpl = globalThis.fetch, timeoutMs = HL
     try {
       json = JSON.parse(text);
     } catch {
-      // The exchange answers some refusals as plain text with a 4xx/5xx; keep the words.
+      // The exchange answers some refusals as plain text with a 4xx/5xx; keep the words. A write answered 2xx (or 5xx) with a body
+      // that is not JSON (cut short, garbled) may have landed: never read it as a refusal, check orderStatus first.
+      if (write && res.ok) throw new HlUnknownOutcome(`Hyperliquid answered ${res.status} with a body that could not be read; the action may have landed`, { network, nonce: body.nonce, status: res.status });
       if (write && res.status >= 500) throw new HlUnknownOutcome(`Hyperliquid answered ${res.status}; the action may have landed`, { network, nonce: body.nonce, status: res.status });
       throw new HlHttpError(`Hyperliquid answered ${res.status}: ${text.slice(0, 300)}`, res.status);
     }

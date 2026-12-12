@@ -132,6 +132,14 @@ function clearStale(lock, staleMs = STALE_LOCK_MS) {
 }
 
 /** Run `fn` holding a named lock (a file created exclusively). Waits up to 30 s. */
+/** withLock gave up waiting: another command held the lock for all of `waitMs`. Nothing inside `fn` ran. */
+export class LockTimeout extends Error {
+  constructor(message, name) {
+    super(message);
+    this.lock = name;
+  }
+}
+
 export async function withLock(fn, { name = "spend", waitMs = 30_000 } = {}) {
   ensureHome();
   const lock = paths.lock(name);
@@ -143,7 +151,7 @@ export async function withLock(fn, { name = "spend", waitMs = 30_000 } = {}) {
     } catch (err) {
       if (err.code !== "EEXIST") throw err;
       clearStale(lock);
-      if (Date.now() - start > waitMs) throw new Error(`another ${name} is in progress (lock ${lock}); try again`);
+      if (Date.now() - start > waitMs) throw new LockTimeout(`another ${name} is in progress (lock ${lock}); try again`, name);
       await new Promise((r) => setTimeout(r, 50 + Math.random() * 100));
     }
   }

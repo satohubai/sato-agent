@@ -34,7 +34,7 @@ import { fold, loadPolicy, perpsOn, perpsRefusals, setPolicy } from "../policy.j
 import { evmAccount, loadWallet } from "../wallet.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { NeedsApproval, PlainError, Refused } from "../errors.js";
-import { withLock } from "../store.js";
+import { LockTimeout, withLock } from "../store.js";
 import { clean } from "../text.js";
 
 export const PERPS_SCHEMA = "sato-agent.perps/v1";
@@ -527,8 +527,25 @@ export async function perpsRevoke(opts = {}) {
   // out with perps still on. This is the local tightening, so it needs no other step; every trade re-reads the policy under the
   // ledger lock just before it reserves, so an order not yet reserved is refused from here on.
   const off = await perpsOff(opts.now ?? Date.now());
-  return withLock(() => revokeLocked({ ...opts, off }), { name: "perps" });
+  const { lockWaitMs = PERPS_LOCK_WAIT_MS, ...rest } = opts;
+  try {
+    return await withLock(() => revokeLocked({ ...rest, off }), { name: "perps", waitMs: lockWaitMs });
+  } catch (e) {
+    if (!(e instanceof LockTimeout)) throw e;
+    // Another perps command kept the lock: only the first step happened. Say exactly that, so nobody reads it as revoked.
+    throw new PlainError(
+      [
+        `perps revoke did not finish: another perps command (perps enable, an order being opened or closed) kept running for ${Math.round(lockWaitMs / 1000)} seconds.`,
+        off.policy ? `Done: ${off.policy}, so no new perp order is opened from now on.` : `NOT done either: perps could not be turned off in the policy (${off.problem}).`,
+        "NOT done yet: the trading keys are not retired on this computer, the jurisdiction confirmation is not cleared, and Sato Hub's builder fee approval is not set to 0% on Hyperliquid.",
+        "Run `sato-agent perps revoke` again in a moment to finish.",
+      ].join(" "),
+    );
+  }
 }
+
+/** How long a perps command waits for another one (the "perps" lock) before it stops and says so. */
+export const PERPS_LOCK_WAIT_MS = 30_000;
 
 /** Perps off in the policy, at once. Returns { policy } or { problem }; never throws. */
 async function perpsOff(now) {

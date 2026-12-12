@@ -32,14 +32,14 @@
 import { randomBytes } from "node:crypto";
 import { hlClient, nextNonce, HlHttpError, HlUnknownOutcome } from "./hl.js";
 import { HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, HL_MAX_EXPIRES_MS, tenthsBpsToPercent } from "./signer.js";
-import { PERPS_RISK, feeRevokedLocally, jurisdictionFor, mainAccount, perpFeeSentence, perpsNetwork, readLegalCheck, tradingAccount } from "./setup.js";
+import { PERPS_LOCK_WAIT_MS, PERPS_RISK, feeRevokedLocally, jurisdictionFor, mainAccount, perpFeeSentence, perpsNetwork, readLegalCheck, tradingAccount } from "./setup.js";
 import { PERP_MARKET, fold, loadPolicy, perpsRefusals, policyShapeProblems } from "../policy.js";
 import { inspect, pauseRefusal, sealedWallet, snapshot, withLedgerLock } from "../integrity.js";
 import { perpOrders, perpTotals, read, record, recordPerp } from "../ledger.js";
 import { verifyHubSignature } from "../hub-signature.js";
 import { MCP_URL } from "../satohub.js";
 import { userAgent, userAgentOverride } from "../version.js";
-import { withLock } from "../store.js";
+import { LockTimeout, withLock } from "../store.js";
 import { NeedsApproval, Pending, PlainError, Refused } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { clean } from "../text.js";
@@ -770,7 +770,13 @@ export async function perpsClose({ market = null, all = false, slippageBps } = {
   if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "Hyperliquid mainnet is switched off in this kit build; nothing was read, signed or sent", "testnet only", "mainnet");
   if (!all && (typeof market !== "string" || !PERP_MARKET.test(market))) throw new PlainError("perps close needs --market <the market of the position, like BTC> (or use `perps close-all`)");
   const flagBand = parseBand(slippageBps);
-  return withLock(() => closeLocked({ market, all, flagBand }, { ...deps, network }), { name: "perps" });
+  const waitMs = deps.lockWaitMs ?? PERPS_LOCK_WAIT_MS;
+  try {
+    return await withLock(() => closeLocked({ market, all, flagBand }, { ...deps, network }), { name: "perps", waitMs });
+  } catch (e) {
+    if (!(e instanceof LockTimeout)) throw e;
+    throw new PlainError(`perps ${all ? "close-all" : "close"} did not start: another perps command (most likely an order being opened, or perps enable or revoke) kept running for ${Math.round(waitMs / 1000)} seconds. Nothing was sent. Run the close again in a moment; \`sato-agent perps positions\` shows what is open.`);
+  }
 }
 
 /**

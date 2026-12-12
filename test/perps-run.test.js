@@ -991,6 +991,40 @@ test("revoke sets perps_off BEFORE it waits for the perps lock (a slow enable or
   assert.equal(await rules(() => perpsOpen(BUY, {}, w.deps)), "perps_not_enabled");
 });
 
+test("the perps lock times out: revoke says perps are off but keys and fee are not revoked yet (run it again); a close says another command is running", async () => {
+  const { PlainError } = await import("../src/errors.js");
+  const { w } = await ready();
+  await perpsOpen(BUY, {}, w.deps); // a position to close
+  const keyBefore = JSON.parse(readFileSync(paths.perps(), "utf8")).networks.testnet.agent.address;
+  let rev;
+  let cls;
+  await withLock(async () => {
+    rev = await perpsRevoke({ network: "testnet", hl: w.hl, lockWaitMs: 200 }).catch((e) => e);
+    cls = await perpsClose({ market: "BTC" }, { ...w.deps, lockWaitMs: 200 }).catch((e) => e);
+  }, { name: "perps" });
+  // Revoke: the partial state, plainly, and a non-zero exit (PlainError = exit 1).
+  assert.ok(rev instanceof PlainError, String(rev));
+  assert.match(rev.message, /perps revoke did not finish/);
+  assert.match(rev.message, /Done: perps off \(in force now\), so no new perp order is opened/);
+  assert.match(rev.message, /NOT done yet: the trading keys are not retired on this computer, the jurisdiction confirmation is not cleared, and Sato Hub's builder fee approval is not set to 0% on Hyperliquid/);
+  assert.match(rev.message, /Run `sato-agent perps revoke` again/);
+  assert.equal(loadPolicy({ unverified: true }).perps_off, true, "perps are off");
+  const s = JSON.parse(readFileSync(paths.perps(), "utf8"));
+  assert.equal(s.networks.testnet.agent.address, keyBefore, "the key is not retired yet (so the message is true)");
+  assert.equal(w.fee, 50, "the fee approval is untouched on Hyperliquid");
+  // Close: nothing sent, says another command is running and to try again.
+  assert.ok(cls instanceof PlainError, String(cls));
+  assert.match(cls.message, /perps close did not start: another perps command \(most likely an order being opened, or perps enable or revoke\) kept running/);
+  assert.match(cls.message, /Nothing was sent\. Run the close again in a moment/);
+  assert.equal(w.exchange.filter((x) => x.action.type === "order").length, 1, "only the open was ever sent");
+  // Run again with the lock free: both finish.
+  const done = await perpsRevoke({ network: "testnet", hl: w.hl });
+  assert.equal(done.retired.length, 1);
+  assert.match(done.builder_fee, /set to 0%/);
+  const closed = await perpsClose({ market: "BTC" }, w.deps);
+  assert.equal(closed.all_closed, true);
+});
+
 test("a receipt that cannot be reported is a note, never a block", async () => {
   const { w } = await ready();
   w.hub.receiptDown = true;

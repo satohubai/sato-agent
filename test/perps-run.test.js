@@ -680,6 +680,35 @@ test("an expired trading key: the close is signed with the wallet's own key; a t
   assert.equal(w.exchange.length, 0);
 });
 
+test("close and close-all still fill while the ledger is frozen and while spending is paused after a repair (opening stays refused)", async () => {
+  const { inspect } = await import("../src/integrity.js");
+  const { w } = await ready();
+  await perpsOpen(BUY, {}, w.deps);
+  await perpsOpen({ ...BUY, market: "ETH", size: "0.03", leverage: "2" }, {}, w.deps);
+  assert.deepEqual(w.positions.map((p) => p.coin).sort(), ["BTC", "ETH"]);
+  // Frozen: a line added by hand breaks the ledger's chain. Opening is refused; a close still goes out and fills.
+  writeFileSync(paths.ledger(), readFileSync(paths.ledger(), "utf8") + '{"kind":"send","usd":1,"status":"submitted"}\n');
+  assert.ok(inspect().problems.some((p) => p.rule === "ledger_tampered"));
+  assert.match(await rules(() => perpsOpen(BUY, {}, w.deps)), /ledger_tampered/);
+  w.exchange.length = 0;
+  const frozen = await perpsClose({ market: "BTC" }, w.deps);
+  assert.deepEqual(frozen.closed.map((c) => [c.market, c.outcome]), [["BTC", "filled"]]);
+  assert.equal(orders(w)[0].action.orders[0].r, true, "reduce-only");
+  // Paused: the owner's repair pauses spending for 24 hours. Opening is refused; close-all still closes everything left.
+  repair();
+  const s = inspect();
+  assert.equal(s.problems.length, 0);
+  assert.ok(s.paused, "the repair paused spending");
+  assert.match(await rules(() => perpsOpen(BUY, {}, w.deps)), /spending_paused/);
+  w.exchange.length = 0;
+  w.openOrders = [{ coin: "ETH", side: "B", limitPx: "2900.0", sz: "0.01", oid: 42, timestamp: Date.now(), origSz: "0.01" }];
+  const paused = await perpsClose({ all: true }, w.deps);
+  assert.deepEqual(w.exchange.map((x) => x.action.type), ["cancel", "order"]);
+  assert.deepEqual(paused.closed.map((c) => [c.market, c.outcome]), [["ETH", "filled"]]);
+  assert.deepEqual(w.positions, []);
+  assert.ok(inspect().paused, "closing never ends the pause");
+});
+
 test("a pending opening order does not stop a close (and the close does not resolve it blindly)", async () => {
   const { w } = await ready();
   await perpsOpen(BUY, {}, w.deps); // a BTC position

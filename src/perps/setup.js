@@ -2,7 +2,8 @@
 //
 // `perps enable` is a sequence of owner steps, each with its own one-time approval code (exit 5, then the same command with
 // --approve <code> after the owner's yes in chat), never a side effect of an agent's trade:
-//   1. the owner confirms they are not a Restricted Person under Hyperliquid's terms (stored with the time);
+//   1. the owner confirms they are not a Restricted Person under Hyperliquid's terms (stored with the time, per network: a yes
+//      given on testnet never counts on mainnet);
 //   2. Hyperliquid's own legalCheck on the wallet: a refusal stops setup, and so does a check that cannot be run (fail closed);
 //   3. Sato Hub's builder fee: the exact sentence (built from HL_BUILDER_TENTHS_BPS, never typed twice), then an approval of
 //      exactly that rate (never a higher cap), read back from Hyperliquid (maxBuilderFee) before it counts;
@@ -316,14 +317,15 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
   const ctx = { code: approve };
   const done = [];
 
-  // 1. The owner's jurisdiction confirmation. Only one stored for THIS wallet counts: a restored or different wallet confirms again.
-  if (!(state.jurisdiction?.confirmed === true && same(state.jurisdiction.wallet, main.address))) {
-    const intent = { cmd: "perps enable", step: "jurisdiction", wallet: main.address, statement_sha256: sha256(JURISDICTION_STATEMENT) };
-    await ownerYes(intent, ["Perps on Hyperliquid, step 1 of 3: the owner's confirmation.", PERPS_RISK, "Hyperliquid does not allow Restricted Persons to trade. If it is true, the owner confirms this, in this chat:", `  "${JURISDICTION_STATEMENT}"`, "The kit stores the confirmation with the time. Then it asks Hyperliquid's own check (legalCheck) about this wallet, and stops if the answer is no or the check cannot be run."], ctx);
+  // 1. The owner's jurisdiction confirmation. Only one stored for THIS wallet on THIS network counts: a restored or different wallet
+  // confirms again, and a yes given on testnet never counts on mainnet (real money gets a fresh yes).
+  if (!jurisdictionIn(state, network, main.address)) {
+    const intent = { cmd: "perps enable", step: "jurisdiction", wallet: main.address, network, statement_sha256: sha256(JURISDICTION_STATEMENT) };
+    await ownerYes(intent, [`Perps on Hyperliquid ${network}, step 1 of 3: the owner's confirmation.`, PERPS_RISK, "Hyperliquid does not allow Restricted Persons to trade. If it is true, the owner confirms this, in this chat:", `  "${JURISDICTION_STATEMENT}"`, `The kit stores the confirmation with the time, for Hyperliquid ${network} only. Then it asks Hyperliquid's own check (legalCheck) about this wallet, and stops if the answer is no or the check cannot be run.`], ctx);
     state = readState().state;
-    state.jurisdiction = { confirmed: true, statement: JURISDICTION_STATEMENT, statement_sha256: sha256(JURISDICTION_STATEMENT), wallet: main.address, confirmed_at: iso(now) };
-    writeState(state, { status: "jurisdiction_confirmed", wallet: main.address, statement_sha256: sha256(JURISDICTION_STATEMENT) }, now);
-    done.push("jurisdiction confirmed by the owner and stored");
+    netOf(state, network).jurisdiction = { confirmed: true, statement: JURISDICTION_STATEMENT, statement_sha256: sha256(JURISDICTION_STATEMENT), wallet: main.address, network, confirmed_at: iso(now) };
+    writeState(state, { status: "jurisdiction_confirmed", wallet: main.address, network, statement_sha256: sha256(JURISDICTION_STATEMENT) }, now);
+    done.push(`jurisdiction confirmed by the owner and stored (Hyperliquid ${network})`);
   }
 
   // 2. Hyperliquid's legalCheck, every run, before anything is signed.
@@ -426,11 +428,20 @@ export function feeRevokedLocally(network = perpsNetwork()) {
   }
 }
 
-/** The owner's jurisdiction confirmation stored (in the sealed perps.json) for this wallet, or null. A hand-edited file is refused. */
-export function jurisdictionFor(wallet) {
-  const { state } = readState();
-  const j = state.jurisdiction;
+/**
+ * The confirmation stored under `networks[network]` for this wallet, or null. A confirmation is per network: one given on testnet
+ * never counts on mainnet. One stored at the top level of perps.json (by an earlier build of this branch, never released) counts
+ * for no network.
+ */
+function jurisdictionIn(state, network, wallet) {
+  const j = state.networks?.[network]?.jurisdiction;
   return j?.confirmed === true && same(j.wallet, wallet) ? j : null;
+}
+
+/** The owner's jurisdiction confirmation stored (in the sealed perps.json) for this wallet on `network`, or null. A hand-edited file is refused. */
+export function jurisdictionFor(wallet, network) {
+  if (network !== "testnet" && network !== "mainnet") throw new TypeError('jurisdictionFor needs the network ("testnet" or "mainnet")');
+  return jurisdictionIn(readState().state, network, wallet);
 }
 
 // ---------- perps status (read-only) ----------
@@ -473,7 +484,7 @@ export async function perpsStatus({ network = perpsNetwork(), hl = null, now = D
       ? { perps_off: !perpsOn(inForce), perp_markets: inForce.perp_markets ?? null, max_perp_notional_per_order: inForce.max_perp_notional_per_order, max_perp_notional_per_day: inForce.max_perp_notional_per_day, max_perp_leverage: inForce.max_perp_leverage ?? null, max_perp_orders_per_day: inForce.max_perp_orders_per_day, margin: "isolated" }
       : null,
     pending,
-    jurisdiction: { confirmed: Boolean(state.jurisdiction?.confirmed), confirmed_at: state.jurisdiction?.confirmed_at ?? null },
+    jurisdiction: { confirmed: n.jurisdiction?.confirmed === true, confirmed_at: n.jurisdiction?.confirmed_at ?? null },
     legal_check: legal,
     max_builder_fee: fee,
     builder: HL_BUILDER_ADDRESS,
@@ -542,9 +553,11 @@ async function revokeLocked({ network = perpsNetwork(), hl = null, now = Date.no
   // again, even when Hyperliquid cannot be reached now).
   const { state, problem } = readState({ allowTampered: true });
   if (problem) report.problems.push(`perps.json ${problem.observed}: nothing in it is trusted; every key in it was erased`);
-  const hadConfirmation = Boolean(state.jurisdiction);
+  // (every network's confirmation, and one an earlier build stored at the top level)
+  const hadConfirmation = Boolean(state.jurisdiction) || Object.values(state.networks).some((n) => n && n.jurisdiction);
   delete state.jurisdiction;
   for (const [net, n] of Object.entries(state.networks)) {
+    delete n.jurisdiction;
     n.retired ??= [];
     const gone = retireKey(n, "revoked", now);
     if (gone) report.retired.push({ network: net, address: gone });

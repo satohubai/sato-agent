@@ -119,12 +119,14 @@ test("enable: jurisdiction (stored, required first), legalCheck, the fee (exactl
   const w = fakeHl();
   const { r, steps } = await enableAll(w);
   assert.deepEqual(steps, ["jurisdiction", "builder_fee", "trading_key"]);
-  // Jurisdiction: stored with the time and the statement.
+  // Jurisdiction: stored with the time and the statement, for this network only.
   const s = perpsJson();
-  assert.equal(s.jurisdiction.confirmed, true);
-  assert.equal(s.jurisdiction.statement, JURISDICTION_STATEMENT);
-  assert.ok(Date.parse(s.jurisdiction.confirmed_at) > 0);
-  assert.match(ledgerText(), /"kind":"perps","status":"jurisdiction_confirmed"/);
+  assert.equal(s.jurisdiction, undefined);
+  assert.equal(s.networks.testnet.jurisdiction.confirmed, true);
+  assert.equal(s.networks.testnet.jurisdiction.statement, JURISDICTION_STATEMENT);
+  assert.equal(s.networks.testnet.jurisdiction.network, "testnet");
+  assert.ok(Date.parse(s.networks.testnet.jurisdiction.confirmed_at) > 0);
+  assert.match(ledgerText(), /"kind":"perps","status":"jurisdiction_confirmed","wallet":"0x[0-9a-fA-F]{40}","network":"testnet"/);
   // legalCheck read before any signing.
   assert.ok(w.info.indexOf("legalCheck") < w.info.lastIndexOf("maxBuilderFee"));
   // Builder fee: exactly the kit's rate, from the constant, to the pinned builder, signed by the main key; read back.
@@ -195,8 +197,9 @@ test("legalCheck: a refusal stops setup, and so does a check that cannot be run 
     assert.equal(first.intent.step, "jurisdiction");
     assert.equal(await rule(() => perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30", approve: first.approval.code })), want, JSON.stringify(legal));
     assert.deepEqual(w.exchange, [], "nothing signed");
-    assert.equal(perpsJson().jurisdiction.confirmed, true, "the owner's confirmation is kept");
-    assert.equal(perpsJson().networks.testnet, undefined);
+    assert.equal(perpsJson().networks.testnet.jurisdiction.confirmed, true, "the owner's confirmation is kept");
+    assert.equal(perpsJson().networks.testnet.builder_fee, undefined);
+    assert.equal(perpsJson().networks.testnet.agent, undefined);
   }
 });
 
@@ -290,7 +293,7 @@ test("revoke: perps off at once, the fee set to 0% (read back), every key retire
   assert.equal(await rule(async () => tradingAccount({ network: "testnet" })), "hl_agent_key_missing");
   assert.ok(perpsRevokeLines(r).join("\n").includes(old.address));
   // Revoke always clears the jurisdiction confirmation (it promised a revoke "if that changes").
-  assert.equal(perpsJson().jurisdiction, undefined);
+  assert.equal(perpsJson().networks.testnet.jurisdiction, undefined);
   assert.match(r.jurisdiction, /cleared/);
   assert.equal(perpsJson().networks.testnet.builder_fee.rate, "0%");
   // A new enable asks the owner again from step 1, asks for the fee again, and makes a NEW key (never the retired one).
@@ -308,7 +311,7 @@ test("a stored jurisdiction confirmation counts only for the wallet that gave it
   const other = privateKeyToAccount("0x" + "55".repeat(32)).address;
   const { commitPerps } = await import("../src/integrity.js");
   const { JURISDICTION_STATEMENT: st, PERPS_SCHEMA } = setup;
-  commitPerps(JSON.stringify({ schema: PERPS_SCHEMA, jurisdiction: { confirmed: true, statement: st, wallet: other, confirmed_at: new Date().toISOString() }, networks: {} }, null, 2) + "\n", { id: "t", ts: new Date().toISOString(), kind: "perps", status: "test" });
+  commitPerps(JSON.stringify({ schema: PERPS_SCHEMA, networks: { testnet: { retired: [], jurisdiction: { confirmed: true, statement: st, wallet: other, network: "testnet", confirmed_at: new Date().toISOString() } } } }, null, 2) + "\n", { id: "t", ts: new Date().toISOString(), kind: "perps", status: "test" });
   const err = await perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30" }).catch((e) => e);
   assert.ok(err instanceof NeedsApproval, String(err));
   assert.equal(err.intent.step, "jurisdiction");
@@ -317,7 +320,32 @@ test("a stored jurisdiction confirmation counts only for the wallet that gave it
   // Once this wallet's owner confirms, the stored record names this wallet.
   const { steps } = await enableAll(w);
   assert.deepEqual(steps, ["jurisdiction", "builder_fee", "trading_key"]);
-  assert.equal(perpsJson().jurisdiction.wallet, main);
+  assert.equal(perpsJson().networks.testnet.jurisdiction.wallet, main);
+});
+
+test("a jurisdiction confirmation is per network: a yes given on testnet never counts on mainnet (real money gets a fresh yes)", async () => {
+  const main = newHome();
+  const w = fakeHl();
+  await enableAll(w);
+  assert.ok(setup.jurisdictionFor(main, "testnet"), "testnet: confirmed");
+  assert.equal(setup.jurisdictionFor(main, "mainnet"), null, "mainnet: a testnet yes does not count");
+  assert.throws(() => setup.jurisdictionFor(main), TypeError, "the network is required");
+  // A confirmation an earlier (unreleased) build stored at the top level counts for no network.
+  const { commitPerps } = await import("../src/integrity.js");
+  const s = perpsJson();
+  const top = s.networks.testnet.jurisdiction;
+  delete s.networks.testnet.jurisdiction;
+  commitPerps(JSON.stringify({ ...s, jurisdiction: top }, null, 2) + "\n", { id: "t2", ts: new Date().toISOString(), kind: "perps", status: "test" });
+  assert.equal(setup.jurisdictionFor(main, "testnet"), null);
+  assert.equal(setup.jurisdictionFor(main, "mainnet"), null);
+  const st = await perpsStatus({ network: "testnet", hl: w.hl });
+  assert.equal(st.jurisdiction.confirmed, false);
+  // Enable asks again, for this network; the intent names it.
+  const err = await perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30" }).catch((e) => e);
+  assert.ok(err instanceof NeedsApproval, String(err));
+  assert.equal(err.intent.step, "jurisdiction");
+  assert.equal(err.intent.network, "testnet");
+  assert.match(err.card.join("\n"), /for Hyperliquid testnet only/);
 });
 
 test("revoke with Hyperliquid unreachable still turns perps off and retires the key on this computer", async () => {
@@ -338,7 +366,7 @@ test("revoke with Hyperliquid unreachable still turns perps off and retires the 
   const s = perpsJson();
   assert.equal(s.networks.testnet.builder_fee.rate, "0%");
   assert.ok(s.networks.testnet.builder_fee.revoked_at);
-  assert.equal(s.jurisdiction, undefined);
+  assert.equal(s.networks.testnet.jurisdiction, undefined);
   assert.equal(w.fee, 50);
   w.down.clear();
   setPolicy({ perps: "on" });
@@ -358,6 +386,7 @@ test("revoke on a hand-edited perps.json erases every key in it and drops the ju
   assert.match(r.jurisdiction, /cleared/);
   const after = perpsJson();
   assert.equal(after.jurisdiction, undefined);
+  assert.equal(after.networks.testnet.jurisdiction, undefined);
   assert.equal(/"private_key"/.test(readFileSync(paths.perps(), "utf8")), false);
   // The file is sealed again, so the owner can start over with `perps enable` (and confirms again).
   setPolicy({ perps: "on" });

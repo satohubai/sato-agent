@@ -563,7 +563,7 @@ async function openLocked(req, opts, deps) {
   if (notOn.length) throw new Refused(notOn);
   const user = sealedWallet()?.evm;
   if (!user) throw new PlainError("this folder has no sealed wallet: run `sato-agent init` first. Nothing was signed.");
-  if (!jurisdictionFor(user)) throw refuse("jurisdiction_not_confirmed", "the owner has not confirmed (for this wallet) that they are not a Restricted Person under Hyperliquid's terms; the owner runs `sato-agent perps enable`", null, null);
+  if (!jurisdictionFor(user, network)) throw refuse("jurisdiction_not_confirmed", `the owner has not confirmed (for this wallet, on Hyperliquid ${network}) that they are not a Restricted Person under Hyperliquid's terms; a confirmation given on another network does not count. The owner runs \`sato-agent perps enable\``, null, null);
   // The market as the owner wrote it in the policy (Hyperliquid names are case-sensitive: BTC, kPEPE).
   const coin = policy.perp_markets.find((m) => m.toLowerCase() === req.market.toLowerCase()) ?? req.market;
   const early = openLimitRefusals(policy, { coin, leverage: req.leverage, marketMax: null, notional: null, band: req.slippageBps, totals: { orders: 0, opened_notional_usd: 0 }, account: null });

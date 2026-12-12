@@ -4,11 +4,12 @@
 // A CLOSED LIST per key. The trading key (an approved Hyperliquid "agent" key) signs
 // only order, cancel, cancelByCloid, updateLeverage (isolated) and scheduleCancel. The
 // main key signs only approveBuilderFee (exactly Sato Hub's rate, or 0% to revoke),
-// approveAgent, withdraw3 back to its own address, and, so the owner can still close
-// after `perps revoke` (owner ruling 2026-12-09), order when EVERY order in it is a
-// close (reduce-only, immediate-or-cancel) and cancel. The main key never signs an
-// opening order. Every other action type (vaultTransfer, usdSend, spotSend, sendAsset,
-// twapOrder, ...) is refused before anything is signed: hl_action_not_allowed.
+// approveAgent, and, so the owner can still close after `perps revoke` (owner ruling
+// 2026-12-09), order when EVERY order in it is a close (reduce-only, immediate-or-cancel)
+// and cancel. The main key never signs an opening order, and no key signs a withdrawal
+// (no command uses one). Every other action type (vaultTransfer, usdSend, spotSend,
+// sendAsset, withdraw3, twapOrder, ...) is refused before anything is signed:
+// hl_action_not_allowed.
 //
 // The builder field: an order carries Sato Hub's builder (the pinned address at exactly
 // the kit's fee) or, only when every order in it is a close, no builder field at all
@@ -66,10 +67,13 @@ export const HL_AGENT_MAX_VALID_MS = 180 * 24 * 3600 * 1000;
 const AGENT_NAME = /^([\x20-\x7e]{0,40}) valid_until (\d{13})$/;
 
 export const TRADING_ACTIONS = Object.freeze(["order", "cancel", "cancelByCloid", "updateLeverage", "scheduleCancel"]);
-/** The main key's list. Its `order` is closes only (every order reduce-only + Ioc), checked in the order builder. */
-export const MAIN_ACTIONS = Object.freeze(["approveBuilderFee", "approveAgent", "withdraw3", "order", "cancel"]);
+/**
+ * The main key's list. Its `order` is closes only (every order reduce-only + Ioc), checked in the order builder. No withdrawal:
+ * no command of the kit withdraws, so withdraw3 is not on any list (the owner withdraws on Hyperliquid's own app).
+ */
+export const MAIN_ACTIONS = Object.freeze(["approveBuilderFee", "approveAgent", "order", "cancel"]);
 /** Named here so a reader sees them; the closed list refuses these and every other type alike. */
-export const NEVER_SIGNED = Object.freeze(["vaultTransfer", "usdSend", "spotSend", "sendAsset", "twapOrder", "usdClassTransfer", "subAccountTransfer", "tokenDelegate", "convertToMultiSigUser"]);
+export const NEVER_SIGNED = Object.freeze(["vaultTransfer", "usdSend", "spotSend", "sendAsset", "withdraw3", "twapOrder", "usdClassTransfer", "subAccountTransfer", "tokenDelegate", "convertToMultiSigUser"]);
 
 const ZERO = "0x0000000000000000000000000000000000000000";
 
@@ -225,17 +229,6 @@ const USER = {
     },
     // An unnamed agent is signed with agentName "" and sent without the field (the SDK's behaviour).
     post: (w) => (w.agentName === "" ? (({ agentName, ...rest }) => rest)(w) : w),
-  },
-  withdraw3: {
-    primaryType: "HyperliquidTransaction:Withdraw",
-    fields: [["hyperliquidChain", "string"], ["destination", "string"], ["amount", "string"], ["time", "uint64"]],
-    nonceField: "time",
-    build(a, { signer }) {
-      onlyKeys(a, ["type", "destination", "amount", "time"], "withdraw3");
-      address(a.destination, "destination");
-      if (!sameAddress(a.destination, signer)) throw notAllowed("a withdrawal goes only back to the signing account's own address", a.destination);
-      return { destination: a.destination, amount: decimal(a.amount, "amount"), time: uint(a.time, "time", { min: 1 }), type: "withdraw3" };
-    },
   },
 };
 

@@ -76,8 +76,8 @@ for (const v of V.l1) {
 for (const v of V.user_signed) {
   test(`user-signed ${v.name}: typed data and signature match the SDK`, async () => {
     const type = v.input.type;
-    if (type === "usdSend") {
-      // Never signed by the kit, on either key.
+    if (type === "usdSend" || type === "withdraw3") {
+      // Never signed by the kit, on either key (no command sends or withdraws).
       for (const role of ["main", "trading"]) {
         await assert.rejects(signAction({ account, role, network: "testnet", action: v.input }), (e) => ruleOf(e) === "hl_action_not_allowed");
       }
@@ -87,7 +87,6 @@ for (const v of V.user_signed) {
     assert.deepEqual(splitSignature(raw), v.signature);
     if (v.isMainnet) return;
     let input = v.input;
-    if (type === "withdraw3") assert.equal(input.destination, account.address);
     const extra = type === "approveAgent" ? { expectedAgent: input.agentAddress, now: input.nonce } : {};
     if (type === "approveAgent" && !/ valid_until \d{13}$/.test(input.agentName)) {
       // The SDK signs an agent with no expiry; the kit never does.
@@ -127,9 +126,11 @@ test("every type off the list is refused on both keys before signing", async () 
 });
 
 test("each key signs only its own list", async () => {
-  // The lists, exactly: the main key gains order (closes only) and cancel, nothing else (owner ruling 2026-12-09).
+  // The lists, exactly: the main key gains order (closes only) and cancel, nothing else (owner ruling 2026-12-09), and no
+  // withdrawal (no command uses one).
   assert.deepEqual([...TRADING_ACTIONS], ["order", "cancel", "cancelByCloid", "updateLeverage", "scheduleCancel"]);
-  assert.deepEqual([...MAIN_ACTIONS], ["approveBuilderFee", "approveAgent", "withdraw3", "order", "cancel"]);
+  assert.deepEqual([...MAIN_ACTIONS], ["approveBuilderFee", "approveAgent", "order", "cancel"]);
+  assert.ok(NEVER_SIGNED.includes("withdraw3"));
   for (const t of MAIN_ACTIONS.filter((x) => !TRADING_ACTIONS.includes(x))) await rejectsWith(testnet("trading", { type: t }), "hl_action_not_allowed");
   for (const t of TRADING_ACTIONS.filter((x) => !MAIN_ACTIONS.includes(x))) await rejectsWith(testnet("main", { type: t }), "hl_action_not_allowed");
   await rejectsWith(testnet("owner", order()), "hl_role_unknown");
@@ -323,12 +324,15 @@ test("approveAgent: only the kit's own trading key, always with an expiry in (no
   assert.equal(body.action.agentName, ` valid_until ${NOW + DAY}`);
 });
 
-test("withdraw3: back to the signer's own address only", async () => {
-  const wd = (over) => signAction({ account, role: "main", network: "testnet", action: { type: "withdraw3", destination: account.address, amount: "5", time: 1, ...over } });
-  await wd({});
-  await wd({ destination: account.address.toLowerCase() });
-  await rejectsWith(wd({ destination: "0x1111111111111111111111111111111111111111" }), "hl_action_not_allowed");
-  await rejectsWith(wd({ amount: "5.0" }), "hl_action_not_allowed");
+test("withdraw3 is never signed, on either key, not even back to the signer's own address (no command withdraws)", async () => {
+  let signed = 0;
+  const spy = { address: account.address, signTypedData: async (x) => (signed++, account.signTypedData(x)) };
+  for (const role of ["main", "trading"]) {
+    for (const destination of [account.address, account.address.toLowerCase(), "0x1111111111111111111111111111111111111111"]) {
+      await rejectsWith(signAction({ account: spy, role, network: "testnet", action: { type: "withdraw3", destination, amount: "5", time: 1 } }), "hl_action_not_allowed");
+    }
+  }
+  assert.equal(signed, 0);
 });
 
 test("msgpack: integer and string boundaries, floats refused", () => {

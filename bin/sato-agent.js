@@ -12,7 +12,7 @@ import { addressFor, addresses, backupKeys, initWallet, loadWallet, restoreWalle
 import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, defaultStable, evmChain, evmChainKeys, explorerAddress, getChain, isEvm, isKnownChain, labelList, labelOf, majorSymbols, orList, pipeList, stableBySymbol, stablesOf } from "../src/chains.js";
 import { RAISE_DELAY_MS, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX, allowedChains, bridgesEnabled, cancelPending, endPause, evaluate, evmChainFor, isLegacyBridgesOff, isLegacySwapsOff, loadPolicy, pendingRaises, perpsOn, purchasesAsk, setPolicy, swapsEnabled, unpausePlan } from "../src/policy.js";
 import { PERPS_HELP, perpsEnable, perpsRevoke, perpsRevokeLines, perpsStatus, perpsStatusLines } from "../src/perps/setup.js";
-import { perpsClose, perpsCloseLines, perpsOpen, perpsOpenLines, perpsOrders, perpsOrdersLines, perpsPositions, perpsPositionsLines } from "../src/perps/run.js";
+import { perpsClose, perpsCloseExitCode, perpsCloseLines, perpsOpen, perpsOpenLines, perpsOrders, perpsOrdersLines, perpsPositions, perpsPositionsLines } from "../src/perps/run.js";
 import { NeedsApproval, Pending, PlainError, Refused } from "../src/errors.js";
 import { VALUE_KINDS, actions, read, record, recordCheckEvent, spentLast24h } from "../src/ledger.js";
 import { PAUSE_ENDED, UNPAUSE_HINT, inspect, integrityRefusals, lastLedgerRepair, pauseCauseText, repair } from "../src/integrity.js";
@@ -1710,6 +1710,8 @@ async function main(command = cmd, args = positionals.slice(1)) {
       }
       if (rest[0] === "close" || rest[0] === "close-all") {
         const r = await perpsClose({ market: flags.market ?? null, all: rest[0] === "close-all", slippageBps: flags["slippage-bps"] });
+        // A target that did not fill (not sent, refused, rejected, partly filled) is never exit 0, in --json mode too.
+        process.exitCode = perpsCloseExitCode(r) || process.exitCode;
         return out(perpsCloseLines(r).join("\n"), r);
       }
       if (rest[0] === "orders") {

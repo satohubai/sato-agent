@@ -758,6 +758,54 @@ test("close-all with three markets: one pending, one refused, one filled: every 
   assert.match(bin, /instanceof Pending\) \{[\s\S]{0,300}result: err\.result[\s\S]{0,200}err\.lines\.join/);
 });
 
+test("a close where a target did not fill is never exit 0: all_closed false for rejected, refused and not sent; true only when all filled", async () => {
+  const { w } = await ready();
+  const three = () => [
+    { coin: "BTC", szi: "0.002", positionValue: "96.4", leverage: { type: "isolated", value: 2 } },
+    { coin: "ETH", szi: "-0.03", positionValue: "90.0", leverage: { type: "isolated", value: 2 } },
+    { coin: "SOL", szi: "0.5", positionValue: "75.0", leverage: { type: "isolated", value: 2 } },
+  ];
+  // BTC fills, ETH is rejected by Hyperliquid (no match), SOL is refused by the kit before sending.
+  w.positions = three();
+  w.orderModeFor = { ETH: "error" };
+  const send = w.hl.send.bind(w.hl);
+  const hl = { ...w.hl, send: (args) => (args.action.type === "order" && args.action.orders[0].a === 0 ? Promise.reject(new Refused([{ rule: "hl_action_not_allowed", message: "refused for the test", limit: null, observed: null }])) : send(args)) };
+  const r = await perpsClose({ all: true }, { ...w.deps, hl });
+  assert.deepEqual(Object.fromEntries(r.closed.map((c) => [c.market, c.outcome])), { BTC: "filled", ETH: "rejected", SOL: "refused" });
+  assert.equal(r.all_closed, false);
+  assert.equal(run.perpsCloseExitCode(r), 1);
+  assert.match(perpsCloseLines(r).join("\n"), /NOT every position was closed: ETH \(rejected\), SOL \(refused\)/);
+  // One market, rejected: the same.
+  w.positions = three();
+  w.orderModeFor = { BTC: "error" };
+  const one = await perpsClose({ market: "BTC" }, w.deps);
+  assert.equal(one.closed[0].outcome, "rejected");
+  assert.equal(one.all_closed, false);
+  assert.equal(run.perpsCloseExitCode(one), 1);
+  // Not sent (no price for the market just now).
+  w.positions = three();
+  w.orderModeFor = {};
+  const mids = w.mids;
+  w.mids = { ...mids, SOL: undefined };
+  const ns = await perpsClose({ market: "SOL" }, { ...w.deps, hl: hlClient({ network: "testnet", fetchImpl: w.fetchImpl }) });
+  w.mids = mids;
+  assert.equal(ns.closed[0].outcome, "not_sent");
+  assert.equal(ns.all_closed, false);
+  assert.equal(run.perpsCloseExitCode(ns), 1);
+  // Every target filled (and close-all with nothing left to close): exit 0, no warning line.
+  w.positions = three();
+  const ok = await perpsClose({ all: true }, w.deps);
+  assert.equal(ok.all_closed, true);
+  assert.equal(run.perpsCloseExitCode(ok), 0);
+  assert.doesNotMatch(perpsCloseLines(ok).join("\n"), /NOT every position/);
+  const none = await perpsClose({ all: true }, w.deps);
+  assert.deepEqual(none.closed, []);
+  assert.equal(none.all_closed, true);
+  // The CLI sets the exit code from it, in --json mode too.
+  const bin = readFileSync(new URL("../bin/sato-agent.js", import.meta.url), "utf8");
+  assert.match(bin, /const r = await perpsClose\([^\n]*\n[^\n]*\n\s*process\.exitCode = perpsCloseExitCode\(r\) \|\| process\.exitCode;\n\s*return out\(perpsCloseLines\(r\)/);
+});
+
 test("close band: the kit never picks one; --slippage-bps narrow-only; over 1000 refused", async () => {
   const { w } = await ready({ slippage: null });
   await perpsOpen(BUY, {}, w.deps).catch(() => null); // no owner band: opening is refused (nothing to close yet)

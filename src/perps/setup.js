@@ -98,7 +98,8 @@ export const PERPS_HELP = `  perps enable --key-days <1-180> [--approve <code>]
                                          wallet's own key to sign the close. When this wallet's approval of Sato Hub's
                                          builder fee reads 0% on Hyperliquid, the close is sent without the fee.
   perps close-all [--slippage-bps <n>]   cancel every open perp order, then close every position (reduce-only); the same
-                                         key and fee rules as perps close
+                                         key and fee rules as perps close. Both exit 1 when any position did not close in
+                                         full (not sent, refused, rejected or partly filled; all_closed false in --json)
   perps orders                           read-only: open orders on Hyperliquid and this kit's perp orders of the last 24 hours
   perps positions                        read-only: open positions (size, entry, value, leverage, liquidation price)`;
 

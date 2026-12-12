@@ -902,11 +902,18 @@ async function closeLocked({ market, all, flagBand }, deps) {
     builder_fee: fee ? { sent: fee.sent, rate: fee.sent ? HL_BUILDER_MAX_FEE_RATE : null, approved_rate: fee.approved_tenths_bps === null ? null : tenthsBpsToPercent(fee.approved_tenths_bps), source: fee.source } : null,
     canceled,
     closed,
+    // True only when every position this command set out to close filled in full. Anything else (not sent, refused by the kit,
+    // rejected, partly filled, unknown) is false, and the CLI exits non-zero, so a caller never reads a close that did not
+    // happen as done.
+    all_closed: closed.every((c) => c.outcome === "filled"),
     notes,
   };
   if (pend.length) throw pendingError(pend, result, perpsCloseLines(result));
   return result;
 }
+
+/** The exit code of a finished `perps close` / `close-all`: 0 when every target filled, 1 when any did not (all_closed false). */
+export const perpsCloseExitCode = (r) => (r?.all_closed === true ? 0 : 1);
 
 /** The fee line of a close: what went on these orders, and why. Null when nothing was closed. */
 function closeFeeLine(f) {
@@ -923,6 +930,7 @@ export function perpsCloseLines(r) {
     ...(r.closed.length ? r.closed.map((c) => (c.outcome === "not_sent" ? `  ${c.market}: not sent (${c.why})` : c.outcome === "refused" ? `  ${c.market}: ${c.side} ${c.size}: refused by this kit before sending (${c.venue_words}) · cloid ${c.cloid}` : `  ${c.market}: ${c.side} ${c.size} at limit ${c.limit_px} (mid ${c.mid}): ${c.outcome}${c.filled_size && c.filled_size !== "0" ? `, filled ${c.filled_size}${c.avg_px ? ` at ${c.avg_px}` : ""}` : ""}${c.venue_words ? ` (Hyperliquid: ${c.venue_words})` : ""} · cloid ${c.cloid}`)) : ["  no open positions"]),
     ...r.notes.map((n) => `  Note: ${n}`),
     closeFeeLine(r.builder_fee),
+    r.all_closed === false ? `NOT every position was closed: ${r.closed.filter((c) => c.outcome !== "filled").map((c) => `${c.market} (${c.outcome === "not_sent" ? "not sent" : c.outcome})`).join(", ")}. \`sato-agent perps positions\` shows what is still open; run the close again, or close on Hyperliquid's own app.` : null,
   ].filter(Boolean);
 }
 

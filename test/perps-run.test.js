@@ -19,7 +19,7 @@ const { initWallet, loadWallet } = await import("../src/wallet.js");
 const { paths, withLock } = await import("../src/store.js");
 const { NeedsApproval, Pending, Refused } = await import("../src/errors.js");
 const { hlClient, HlHttpError, HlUnknownOutcome } = await import("../src/perps/hl.js");
-const { HL_BUILDER_ADDRESS, actionHash, l1TypedData, userTypedData, percentToTenthsBps } = await import("../src/perps/signer.js");
+const { HL_BUILDER_ADDRESS, HL_MAINNET_ENABLED, actionHash, l1TypedData, userTypedData, percentToTenthsBps } = await import("../src/perps/signer.js");
 const { perpsEnable, perpsRevoke, PERPS_HELP, PERPS_RISK, perpFeeSentence } = await import("../src/perps/setup.js");
 const run = await import("../src/perps/run.js");
 const { perpsOpen, perpsClose, perpsOrders, perpsPositions, perpsOpenLines, perpsCloseLines, perpsOrdersLines, perpsPositionsLines, resolvePending, perpReceiptBody } = run;
@@ -967,6 +967,13 @@ test("docs and copy: every new command in the README with the risk and fee sente
   for (const cmd of ["perps open", "perps close", "perps close-all", "perps orders", "perps positions"]) assert.ok(perps.includes(cmd), cmd);
   assert.ok(perps.includes(PERPS_RISK));
   assert.ok(perps.includes(perpFeeSentence()), "the fee sentence, word for word");
+  // The network words follow HL_MAINNET_ENABLED: the help is built from it, and the README's testnet-only paragraph must go when
+  // it flips (docs/perps-mainnet-flip.md lists every place).
+  assert.match(PERPS_HELP, HL_MAINNET_ENABLED ? /opt-in; mainnet; testnet with SATO_AGENT_HL_TESTNET=1/ : /opt-in; testnet only in this build/);
+  if (HL_MAINNET_ENABLED) assert.doesNotMatch(perps, /testnet only|testnet-only build/i, "README still says testnet only");
+  else assert.match(perps, /\*\*This build: testnet only\.\*\* .*`HL_MAINNET_ENABLED = false`/);
+  const flip = read("docs/perps-mainnet-flip.md");
+  for (const f of ["test/perps-signer.test.js", "test/perps-run.test.js", "test/perps-setup.test.js", "test/perps-policy.test.js", "SATO_PERPS_TESTNET", "CHANGELOG.md"]) assert.ok(flip.includes(f), f);
   assert.doesNotMatch(read("skills/sato-agent/SKILL.md"), /perps|Hyperliquid/i);
   const sample = { network: "testnet", market: "BTC", side: "buy", size: "0.002", leverage: 2, mid: 1, limit_px: "1", band_bps: 100, cloid: "0x", oid: 1, outcome: "filled", filled_size: "0.002", avg_px: "1", venue_words: null, route_id: "r", builder: { rate: "0.05%", address: HL_BUILDER_ADDRESS }, notes: [] };
   const BANNED = /\breturns?\b|P&L|\bPnL\b|win rate|strateg|\bsignals?\b|\bsafe(ly|ty)?\b|\bsecur(e|ed|ity|ely)\b|guarantee|risk-free|takes your key/i;

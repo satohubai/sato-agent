@@ -63,9 +63,12 @@ export const TRADING_KEY_LINES = Object.freeze([
   "The key expires after the days you choose (at most 180). `sato-agent perps revoke` retires it sooner, and a retired or expired key is never used again.",
 ]);
 
+/** Which Hyperliquid network this build trades on, from HL_MAINNET_ENABLED (never typed in copy: flipping the flag flips the words). */
+export const PERPS_NETWORK_TEXT = HL_MAINNET_ENABLED ? "mainnet; testnet with SATO_AGENT_HL_TESTNET=1" : "testnet only in this build";
+
 /** The perps lines of `sato-agent help`. */
 export const PERPS_HELP = `  perps enable --key-days <1-180> [--approve <code>]
-                                         perps on Hyperliquid (opt-in; testnet only in this build). Needs every perps limit
+                                         perps on Hyperliquid (opt-in; ${PERPS_NETWORK_TEXT}). Needs every perps limit
                                          chosen first: policy set --perps on --perp-markets <BTC,ETH> --perp-max-order
                                          <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day
                                          <n|none> (no defaults; turning perps on and any raise wait 24 hours). Then three owner
@@ -103,7 +106,7 @@ const iso = (ms) => new Date(ms).toISOString();
 const refuse = (rule, message, limit = null, observed = null) => new Refused([{ rule, limit, observed, message }]);
 const same = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
 
-/** The network perps use in this run: testnet with SATO_AGENT_HL_TESTNET=1, else mainnet (whose writes are off in this build). */
+/** The network perps use in this run: testnet with SATO_AGENT_HL_TESTNET=1, else mainnet (whose writes are off while HL_MAINNET_ENABLED is false). */
 export const perpsNetwork = (env = process.env) => (env.SATO_AGENT_HL_TESTNET === "1" ? "testnet" : "mainnet");
 
 function checkNow(now) {

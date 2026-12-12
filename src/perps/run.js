@@ -628,7 +628,7 @@ async function openLocked(req, opts, deps) {
   const reserved = withLedgerLock(() => {
     const s = snapshot();
     if (s.problems.length) throw new Refused(s.problems);
-    const p = pauseRefusal({ paused_until: s.paused_until }, now);
+    const p = pauseRefusal({ paused_until: s.paused_until, pause_cause: s.pause_cause }, now);
     if (p) throw new Refused([p]);
     let onDisk = null;
     try {

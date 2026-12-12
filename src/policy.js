@@ -645,9 +645,11 @@ export const UNPAUSE_MAX_USD_PER_DAY = 100;
 const UNPAUSE_CAPS = { per_tx: ["max_usd_per_tx", UNPAUSE_MAX_USD_PER_TX], per_day: ["max_usd_per_day", UNPAUSE_MAX_USD_PER_DAY] };
 /**
  * Parts `unpause` never brings forward: who approves and how checks gate a spend keep their 24 hours. The recorded allowlist (even
- * "any") does come in, inside the USD cap (owner ruling 2026-12-11, "Yes, within the cap").
+ * "any") does come in, inside the USD cap (owner ruling 2026-12-11, "Yes, within the cap"). Nor do the perps parts: turning perps on
+ * and each perps limit wait 24 hours even in a new folder, and no kit before v0.6.0 (the only older record an upgrade queues) had
+ * perps, so a perps part in that record was not written by one; the perps notional is not under the USD cap either.
  */
-const UNPAUSE_NEVER_EARLY = new Set(["approval", "purchases", "check_gate"]);
+const UNPAUSE_NEVER_EARLY = new Set(["approval", "purchases", "check_gate", ...PARTS.filter((x) => x.key.startsWith("perp")).map((x) => x.key)]);
 
 /**
  * What `unpause` would do now: end the pause in force and, after the upgrade, put in force at once the raises the pause was holding

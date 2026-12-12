@@ -418,3 +418,20 @@ test("nothing to unpause on a folder that is not paused; an ordinary update of a
   assert.equal(cli(["unpause", "extra"], { home }).status, 2);
   await spend(1);
 });
+
+test("perps: an older record that says perps are on never brings them forward; every perps part keeps its 24 hours (perps × unpause)", () => {
+  // No kit before v0.6.0 had perps, so perps parts in the older record were written by hand. They wait like any perps raise.
+  const perpsOnOlder = (p) => ({ ...p, perps_off: false, perp_markets: ["BTC"], max_perp_notional_per_order: null, max_perp_notional_per_day: null, max_perp_leverage: 50, max_perp_orders_per_day: null });
+  legacyFolder({ older: perpsOnOlder });
+  assert.ok(I.inspect().paused);
+  const plan = unpausePlan();
+  const PERP_KEYS = ["perps", "perp_markets", "perp_order", "perp_day", "perp_leverage", "perp_orders"];
+  assert.deepEqual(plan.applied.filter((a) => PERP_KEYS.includes(a.part)), [], "no perps part in force at once");
+  assert.deepEqual(PERP_KEYS.filter((k) => !plan.still_pending.some((q) => q.part === k)), [], "every perps part still waits");
+  assert.ok(plan.applied.some((a) => a.part === "per_tx"), "the spending limits still come in under the cap");
+  endPause(plan, { code: "00000000" });
+  assert.equal(I.inspect().paused, false);
+  const p = loadPolicy();
+  assert.notEqual(p.perps_off, false, "perps stay off until their own time");
+  assert.equal(p.max_perp_leverage ?? 0, 0);
+});

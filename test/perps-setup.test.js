@@ -522,8 +522,9 @@ test("copy: the fee sentence comes from the constant; the trading key's limits a
   const readme = read("README.md");
   const skill = read("skills/sato-agent/SKILL.md");
   const readmePerps = readme.slice(readme.indexOf("## Perps on Hyperliquid"), readme.indexOf("\n## ", readme.indexOf("## Perps on Hyperliquid") + 5));
-  // Perps are kit-only for v1 (owner ruling 12-08): the skill that ships to Grok Bots never mentions them.
-  assert.doesNotMatch(skill, /perps enable|perps revoke|--perps\b|Hyperliquid/i);
+  // Since v0.6.6 a Grok Bot running the kit may use perps at its owner's request (owner ruling 2026-12-19, replacing the 12-08
+  // kit-only ruling): the skill names them and sends the bot to BOT.md's owner-approval flow (pinned in the next test).
+  assert.match(skill, /Perps on Hyperliquid/);
   assert.match(readmePerps, /typed by anyone who controls this computer's terminal, an AI agent included/);
   assert.match(readmePerps, /not proof that the owner typed them/);
   assert.ok(readmePerps.length > 200, "the README has a perps section");
@@ -537,6 +538,72 @@ test("copy: the fee sentence comes from the constant; the trading key's limits a
   const statusText = perpsStatusLines({ network: "testnet", mainnet_writes: false, perps: "off", pending: [], limits: null, jurisdiction: { confirmed: false }, legal_check: { status: "allowed" }, max_builder_fee: null, builder: HL_BUILDER_ADDRESS, trading_key: null, retired_keys: 0, perps_file: null }).join("\n");
   const BANNED = /\breturns?\b|P&L|\bPnL\b|win rate|strateg|\bsignals?\b|\bsafe(ly|ty)?\b|\bsecur(e|ed|ity|ely)\b|guarantee|risk-free/i;
   for (const [name, text] of [["help", help], ["fee", perpFeeSentence()], ["risk", PERPS_RISK], ["jurisdiction", JURISDICTION_STATEMENT], ["key", key], ["status", statusText], ["README perps", readmePerps], ["revoke lines", perpsRevokeLines({ network: "testnet", policy: "perps off", retired: [], jurisdiction: "confirmation cleared", builder_fee: "set to 0%", venue_key: "replaced", problems: [] }).join("\n")]]) {
+    assert.doesNotMatch(text, BANNED, `${name} uses a banned word: ${text.match(BANNED)?.[0]}`);
+  }
+});
+
+test("v0.6.6: a Grok Bot running the kit may use perps at its owner's request; BOT.md and the skill name the owner-approval flow; no Grok check in the code", () => {
+  const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
+  const bot = read("BOT.md");
+  const skill = read("skills/sato-agent/SKILL.md");
+  const readme = read("README.md");
+  const slice = (text, from, to) => {
+    const a = text.indexOf(from);
+    assert.ok(a >= 0, `missing: ${from}`);
+    const b = text.indexOf(to, a + from.length);
+    assert.ok(b > a, `missing after ${from}: ${to}`);
+    return text.slice(a, b);
+  };
+  // The old "never" is gone everywhere a Grok Bot or a reader looks.
+  assert.doesNotMatch(bot, /never run a `perps` command|they are not part of this setup/);
+  assert.doesNotMatch(readme, /not part of the Grok Bot skill|self-run kit only/);
+  assert.doesNotMatch(read("src/perps/run.js"), /never in the Grok Bot skill/);
+
+  // BOT.md: the upgrade note, then the section under "What you can do".
+  const note = slice(bot, "After upgrading to 0.6.6,", "\n");
+  assert.match(note, /You may now use perps on Hyperliquid when your owner asks for them/);
+  assert.match(note, /Hyperliquid's own `legalCheck` decides/);
+  assert.ok(bot.indexOf("After upgrading to 0.6.6,") < bot.indexOf("After upgrading to 0.6.5,"), "the newest note comes first");
+  const perps = slice(bot, "- **Perps on Hyperliquid.**", "\n- **Check before installing anything:**");
+  assert.ok(bot.indexOf("## What you can do") < bot.indexOf("- **Perps on Hyperliquid.**"));
+  assert.ok(perps.includes(PERPS_RISK), "the risk sentence, word for word");
+  assert.ok(perps.includes(perpFeeSentence()), "the README's fee sentence, word for word");
+  assert.match(perps, /Only when the owner asks/);
+  assert.match(perps, /Never suggest a market, side, size or leverage, and never open a position on your own/);
+  assert.match(perps, /The limits are the owner's; there are no defaults/);
+  assert.match(perps, /policy set --perps on --perp-markets/);
+  assert.match(perps, /perps enable --key-days <1-180>/);
+  assert.match(perps, /three owner steps, and each stops with exit code 5 and a code/);
+  assert.match(perps, /re-run the same command with `--approve <code>` only after their yes in this chat\. Never approve a step, or confirm the statement, on your own\./);
+  assert.match(perps, /`hl_user_restricted`/);
+  assert.match(perps, /`hl_legal_check_unavailable`/);
+  assert.match(perps, /Tell the owner plainly, with Hyperliquid's answer as the kit printed it, and stop\. It is Hyperliquid's decision/);
+  assert.match(perps, /The owner funds the Hyperliquid account by hand; the kit never signs a deposit or a spot-to-perps transfer/);
+  assert.match(bot, /Every swap, send, payment, bridge, perp order or purchase goes through `~\/sato-agent-NAME` commands/);
+
+  // The skill a Grok Bot loads: the same flow, short, pointing at BOT.md.
+  const sk = slice(skill, "**Perps on Hyperliquid (0.6.6):**", "\n\n");
+  assert.ok(sk.includes(PERPS_RISK));
+  assert.match(sk, /only when the owner asks; follow BOT\.md's "Perps on Hyperliquid"/);
+  assert.match(sk, /each stopping with exit 5: show the owner what the kit printed and re-run with `--approve <code>` only after their yes/);
+  assert.match(sk, /If `legalCheck` says no or cannot be run, tell the owner Hyperliquid's answer plainly and stop/);
+  assert.match(sk, /The owner funds Hyperliquid by hand/);
+  assert.match(skill, /\*\*Upgrading to 0\.6\.6:\*\*/);
+  assert.match(skill, /`unpause`, `perps`\./);
+
+  // README: a Grok Bot is included, and legalCheck decides.
+  const readmePerps = slice(readme, "## Perps on Hyperliquid", "\n## ");
+  assert.match(readmePerps, /a Grok Bot included/);
+  assert.match(readmePerps, /Hyperliquid's own `legalCheck` decides whether a wallet may trade/);
+
+  // Behaviour unchanged: the kit's perps code has no Grok or location check of its own (comments left out).
+  for (const f of ["src/perps/run.js", "src/perps/setup.js", "src/perps/hl.js", "src/perps/signer.js"]) {
+    const code = read(f).replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.doesNotMatch(code, /\bgrok\b|\bxai\b/i, `${f} has a Grok check`);
+  }
+
+  const BANNED = /\breturns?\b|P&L|\bPnL\b|win rate|strateg|\bsignals?\b|\bsafe(ly|ty)?\b|\bsecur(e|ed|ity|ely)\b|guarantee|risk-free|takes your key/i;
+  for (const [name, text] of [["BOT.md perps", perps], ["BOT.md 0.6.6 note", note], ["SKILL perps", sk]]) {
     assert.doesNotMatch(text, BANNED, `${name} uses a banned word: ${text.match(BANNED)?.[0]}`);
   }
 });

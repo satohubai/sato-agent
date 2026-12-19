@@ -1082,7 +1082,7 @@ test("orders and positions are read-only and never print a key", async () => {
   assert.doesNotMatch(text, /unrealized|pnl/i);
 });
 
-test("docs and copy: every new command in the README with the risk and fee sentences; no banned words; the Grok skill has no perps", () => {
+test("docs and copy: every new command in the README with the risk and fee sentences; no banned words; the Grok skill names perps (v0.6.6)", () => {
   const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
   const readme = read("README.md");
   const start = readme.indexOf("## Perps on Hyperliquid");
@@ -1097,7 +1097,9 @@ test("docs and copy: every new command in the README with the risk and fee sente
   else assert.match(perps, /\*\*This build: testnet only\.\*\* .*`HL_MAINNET_ENABLED = false`/);
   const flip = read("docs/perps-mainnet-flip.md");
   for (const f of ["test/perps-signer.test.js", "test/perps-run.test.js", "test/perps-setup.test.js", "test/perps-policy.test.js", "SATO_PERPS_TESTNET", "CHANGELOG.md"]) assert.ok(flip.includes(f), f);
-  assert.doesNotMatch(read("skills/sato-agent/SKILL.md"), /perps|Hyperliquid/i);
+  // Since v0.6.6 a Grok Bot running the kit may use perps at its owner's request (owner ruling 2026-12-19); the flow is pinned
+  // in test/perps-setup.test.js ("v0.6.6: a Grok Bot running the kit may use perps ...").
+  assert.match(read("skills/sato-agent/SKILL.md"), /Perps on Hyperliquid \(0\.6\.6\)/);
   const sample = { network: "testnet", market: "BTC", side: "buy", size: "0.002", leverage: 2, mid: 1, limit_px: "1", band_bps: 100, cloid: "0x", oid: 1, outcome: "filled", filled_size: "0.002", avg_px: "1", venue_words: null, route_id: "r", builder: { rate: "0.05%", address: HL_BUILDER_ADDRESS }, notes: [] };
   const BANNED = /\breturns?\b|P&L|\bPnL\b|win rate|strateg|\bsignals?\b|\bsafe(ly|ty)?\b|\bsecur(e|ed|ity|ely)\b|guarantee|risk-free|takes your key/i;
   for (const [name, text] of [

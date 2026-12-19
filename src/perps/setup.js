@@ -1,4 +1,5 @@
-// Perps on Hyperliquid, set up by the owner: `perps enable`, `perps status`, `perps revoke`. Opt-in, in the self-run kit only.
+// Perps on Hyperliquid, set up by the owner: `perps enable`, `perps status`, `perps revoke`. Opt-in, for any agent running the kit,
+// a Grok Bot included, at its owner's request (owner ruling 2026-12-19). Hyperliquid's legalCheck decides who may trade.
 //
 // `perps enable` is a sequence of owner steps, each with its own one-time approval code (exit 5, then the same command with
 // --approve <code> after the owner's yes in chat), never a side effect of an agent's trade:

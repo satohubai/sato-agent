@@ -1681,7 +1681,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
       return out(rows.map((o) => (o.status_now ? statusLines(o.status_now).join("\n") : `Order ${o.order_id} (${o.chain}): paid ${o.usd} USDC; status unavailable (${o.error})`)).join("\n"), { orders: rows });
     }
     case "perps": {
-      // Perps on Hyperliquid (opt-in, self-run kit only): owner setup, status and revoke (src/perps/setup.js); open, close,
+      // Perps on Hyperliquid (opt-in, any agent running the kit, a Grok Bot included, at its owner's request): owner setup, status and revoke (src/perps/setup.js); open, close,
       // close-all and the read-only orders and positions (src/perps/run.js).
       if (rest[0] === "enable") {
         const r = await perpsEnable({ approve: flags.approve ?? null, keyDays: flags["key-days"] });

@@ -393,6 +393,7 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
   const inForce = perpsRefusals(policy, { now }).length === 0;
   return {
     network,
+    account: main.address,
     done,
     ready: true,
     perps_in_force: inForce,
@@ -481,6 +482,7 @@ export async function perpsStatus({ network = perpsNetwork(), hl = null, now = D
     network,
     mainnet_writes: HL_MAINNET_ENABLED,
     set_up: setUp,
+    account: wallet,
     perps: onNow ? "on" : asked && perpsOn(fold(policy, Infinity)) ? "waiting" : "off",
     limits: inForce
       ? { perps_off: !perpsOn(inForce), perp_markets: inForce.perp_markets ?? null, max_perp_notional_per_order: inForce.max_perp_notional_per_order, max_perp_notional_per_day: inForce.max_perp_notional_per_day, max_perp_leverage: inForce.max_perp_leverage ?? null, max_perp_orders_per_day: inForce.max_perp_orders_per_day, margin: "isolated" }
@@ -498,6 +500,24 @@ export async function perpsStatus({ network = perpsNetwork(), hl = null, now = D
 
 const usdText = (v) => (v === undefined ? "not set" : v === null ? "no limit" : `$${v}`);
 
+/**
+ * Where the owner funds perps: the wallet's own EVM address on Hyperliquid (the account every perp order trades for), never the
+ * trading key's address, which is printed next to it and holds nothing.
+ */
+export const fundLine = (account) =>
+  `Hyperliquid account: fund this address on Hyperliquid ${account} (this wallet's own EVM address), never the trading key's address. Fund only what perps may use there: that amount is the real limit.`;
+
+/** `perps enable` for a person. */
+export function perpsEnableLines(r) {
+  return [
+    `Perps set up on Hyperliquid ${r.network}.`,
+    ...r.done.map((d) => `  ${d}`),
+    `  trading key ${r.trading_key.address}, valid until ${r.trading_key.valid_until}`,
+    r.perps_in_force ? "Perps limits are in force." : `Perps limits are not in force yet${r.waiting_until ? `: perps turn on at ${r.waiting_until}` : ""}. Nothing is opened before then.`,
+    fundLine(r.account),
+  ];
+}
+
 /** `perps status` for a person. */
 export function perpsStatusLines(s) {
   const l = s.limits;
@@ -512,6 +532,7 @@ export function perpsStatusLines(s) {
     `Hyperliquid legalCheck: ${s.legal_check.status}${s.legal_check.userAllowed !== undefined ? ` (userAllowed ${s.legal_check.userAllowed}${s.legal_check.ipAllowed !== undefined ? `, ipAllowed ${s.legal_check.ipAllowed}` : ""}${s.legal_check.restrictions ? `, restrictions "${s.legal_check.restrictions}"` : ""})` : ""}`,
     `builder fee approved on Hyperliquid (maxBuilderFee): ${s.max_builder_fee ? s.max_builder_fee.rate : s.set_up === false ? "not read" : "could not be read"} (Sato Hub's rate is ${HL_BUILDER_MAX_FEE_RATE}, to ${s.builder})`,
     `trading key: ${s.trading_key ? `${s.trading_key.address}, ${s.trading_key.expired ? "EXPIRED" : "valid"} until ${s.trading_key.valid_until}${s.trading_key.approved ? "" : " (not approved yet)"}` : "none"}${s.retired_keys ? ` · ${s.retired_keys} retired (never used again)` : ""}`,
+    s.account && s.set_up !== false ? fundLine(s.account) : null,
     PERPS_RISK,
   ].filter(Boolean);
 }

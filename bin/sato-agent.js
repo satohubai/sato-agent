@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { addressFor, addresses, backupKeys, initWallet, loadWallet, restoreWallet, solanaSecret, walletExists } from "../src/wallet.js";
 import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, defaultStable, evmChain, evmChainKeys, explorerAddress, getChain, isEvm, isKnownChain, labelList, labelOf, majorSymbols, orList, pipeList, stableBySymbol, stablesOf } from "../src/chains.js";
 import { RAISE_DELAY_MS, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX, allowedChains, bridgesEnabled, cancelPending, endPause, evaluate, evmChainFor, isLegacyBridgesOff, isLegacySwapsOff, loadPolicy, pendingRaises, perpsOn, purchasesAsk, setPolicy, swapsEnabled, unpausePlan } from "../src/policy.js";
-import { PERPS_HELP, perpsEnable, perpsRevoke, perpsRevokeLines, perpsStatus, perpsStatusLines } from "../src/perps/setup.js";
+import { PERPS_HELP, perpsEnable, perpsEnableLines, perpsRevoke, perpsRevokeLines, perpsStatus, perpsStatusLines } from "../src/perps/setup.js";
 import { perpsClose, perpsCloseExitCode, perpsCloseLines, perpsOpen, perpsOpenLines, perpsOrders, perpsOrdersLines, perpsPositions, perpsPositionsLines } from "../src/perps/run.js";
 import { NeedsApproval, Pending, PlainError, Refused } from "../src/errors.js";
 import { VALUE_KINDS, actions, read, record, recordCheckEvent, spentLast24h } from "../src/ledger.js";
@@ -1685,16 +1685,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
       // close-all and the read-only orders and positions (src/perps/run.js).
       if (rest[0] === "enable") {
         const r = await perpsEnable({ approve: flags.approve ?? null, keyDays: flags["key-days"] });
-        return out(
-          [
-            `Perps set up on Hyperliquid ${r.network}.`,
-            ...r.done.map((d) => `  ${d}`),
-            `  trading key ${r.trading_key.address}, valid until ${r.trading_key.valid_until}`,
-            r.perps_in_force ? "Perps limits are in force." : `Perps limits are not in force yet${r.waiting_until ? `: perps turn on at ${r.waiting_until}` : ""}. Nothing is opened before then.`,
-            "Fund only what perps may use on Hyperliquid: that amount is the real limit.",
-          ].join("\n"),
-          r,
-        );
+        return out(perpsEnableLines(r).join("\n"), r);
       }
       if (rest[0] === "status") {
         const s = await perpsStatus();

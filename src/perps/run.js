@@ -1,6 +1,6 @@
 // Perps on Hyperliquid, the trade loop: `perps open`, `perps close`, `perps close-all`, and the read-only `perps orders` and
 // `perps positions`. Opt-in, for any agent running the kit, a Grok Bot included, at its owner's request (owner ruling
-// 2026-12-19; BOT.md "Perps on Hyperliquid"). Hyperliquid's own legalCheck decides who may trade; the kit adds no Grok or location check.
+// 2026-12-19; BOT.md "Perps on Hyperliquid"). Hyperliquid's own legalCheck decides who may trade; the kit adds no Grok check of its own.
 //
 // The rule is the swaps' rule: Sato Hub suggests and discloses; the kit decides and signs. Opening one order is, in order:
 //   1. plan     the kit's own checks first (integrity, the spending pause, the owner's perps limits IN FORCE, the stored

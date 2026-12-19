@@ -2,6 +2,10 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
+## v0.6.6 (2026-12-19)
+
+**A Grok Bot running the kit may use perps on Hyperliquid at its owner's request.** BOT.md has a "Perps on Hyperliquid" section and the Grok skill (`skills/sato-agent/SKILL.md`) a short one: the bot acts only when the owner asks, tells the owner the risk and Sato Hub's builder fee word for word, uses the owner's perps limits (no defaults), shows the owner each of the three `perps enable` steps and approves one only after the owner's yes, relays Hyperliquid's `legalCheck` answer plainly when it says no or cannot be run, and leaves funding Hyperliquid to the owner, by hand. Hyperliquid's own `legalCheck` decides who may trade; the kit adds no Grok or location check of its own. No code path changed: `legalCheck`, the limits, the approvals, the builder pin and the signer allow-list are as in v0.6.5. Nothing changes for an agent that does not turn perps on.
+
 ## v0.6.5 (2026-12-19)
 
 **Perps on Hyperliquid, opt-in for a self-run kit, now run on mainnet** (testnet with `SATO_AGENT_HL_TESTNET=1`): `perps enable | status | revoke | open | close | close-all | orders | positions`, off until the owner sets every perps limit and turns perps on (see README, "Perps on Hyperliquid"). The builder fee approval, the trading key and the notional counted against the perps limits are per network, and `perps enable` asks again on mainnet, the jurisdiction confirmation included: a yes given on testnet does not count there. Not part of the Grok Bot setup in this release (v0.6.6 changed that); nothing changes for an agent that does not turn perps on.

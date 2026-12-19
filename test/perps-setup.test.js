@@ -462,6 +462,68 @@ test("enable and revoke each hold the perps lock for the whole command", async (
   assert.ok(en instanceof Error, "enable stopped on its own (an owner step or perps off), not interleaved");
 });
 
+test("status says \"fund this address on Hyperliquid\" only when legalCheck allows the wallet and an approved, unexpired trading key is sealed", async () => {
+  const FUND = /fund this address on Hyperliquid/;
+  const statusOf = async (w, opts = {}) => {
+    const s = await perpsStatus({ network: "testnet", hl: w.hl, ...opts });
+    return { s, text: perpsStatusLines(s).join("\n") };
+  };
+  // perps.json is written at step 1, before legalCheck runs: a wallet Hyperliquid restricts is never told to fund it.
+  for (const [name, legal, down, want] of [
+    ["restricted (the machine answer \"a\")", { acceptedTerms: false, userAllowed: true, restrictions: "a" }, [], "hl_user_restricted"],
+    ["restricted (userAllowed false)", { ipAllowed: true, acceptedTerms: true, userAllowed: false }, [], "hl_user_restricted"],
+    ["unavailable", { ipAllowed: true, acceptedTerms: true, userAllowed: true }, ["legalCheck"], "hl_legal_check_unavailable"],
+  ]) {
+    const main = newHome();
+    const w = fakeHl({ legal, down: new Set(down) });
+    const first = await perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30" }).catch((e) => e);
+    assert.equal(first.intent.step, "jurisdiction", name);
+    assert.equal(await rule(() => perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30", approve: first.approval.code })), want, name);
+    assert.ok(existsSync(paths.perps()), `${name}: perps.json exists after step 1`);
+    const { s, text } = await statusOf(w);
+    assert.notEqual(s.set_up, false, name);
+    assert.equal(s.account, main, `${name}: account stays in the JSON`);
+    assert.doesNotMatch(text, FUND, name);
+  }
+
+  // Fully enabled: the line is shown, with the wallet's own address.
+  const main = newHome();
+  const w = fakeHl();
+  await enableAll(w);
+  const on = await statusOf(w);
+  assert.equal(on.s.legal_check.status, "allowed");
+  assert.equal(on.s.trading_key.approved, true);
+  assert.match(on.text, FUND);
+  assert.ok(on.text.includes(main));
+  // Then Hyperliquid restricts the wallet, or cannot be asked: no line.
+  w.legal = { acceptedTerms: false, userAllowed: true, restrictions: "a" };
+  assert.doesNotMatch((await statusOf(w)).text, FUND, "restricted after setup");
+  w.legal = { ipAllowed: true, acceptedTerms: true, userAllowed: true };
+  w.down.add("legalCheck");
+  assert.doesNotMatch((await statusOf(w)).text, FUND, "legalCheck unavailable after setup");
+  w.down.delete("legalCheck");
+  assert.match((await statusOf(w)).text, FUND, "allowed again");
+  // An expired trading key: no line.
+  const expired = await statusOf(w, { now: Date.now() + 31 * DAY });
+  assert.equal(expired.s.trading_key.expired, true);
+  assert.doesNotMatch(expired.text, FUND, "expired key");
+  // A perps.json that does not match its seal: no line.
+  const sealedText = readFileSync(paths.perps(), "utf8");
+  writeFileSync(paths.perps(), sealedText.replace("}", ' ,"x":1}'));
+  const tampered = await statusOf(w);
+  assert.ok(tampered.s.perps_file, JSON.stringify(tampered.s.perps_file));
+  assert.equal(tampered.s.account, main);
+  assert.doesNotMatch(tampered.text, FUND, "tampered perps.json");
+  writeFileSync(paths.perps(), sealedText);
+  assert.match((await statusOf(w)).text, FUND, "restored");
+  // After revoke: no line, account still in the JSON.
+  await perpsRevoke({ network: "testnet", hl: w.hl });
+  const revoked = await statusOf(w);
+  assert.equal(revoked.s.legal_check.status, "allowed");
+  assert.equal(revoked.s.account, main);
+  assert.doesNotMatch(revoked.text, FUND, "after revoke");
+});
+
 test("status is read-only: limits, on/waiting, jurisdiction, legalCheck, maxBuilderFee, the key's address and expiry, never the key", async () => {
   newHome();
   const w = fakeHl();

@@ -532,7 +532,9 @@ export function perpsStatusLines(s) {
     `Hyperliquid legalCheck: ${s.legal_check.status}${s.legal_check.userAllowed !== undefined ? ` (userAllowed ${s.legal_check.userAllowed}${s.legal_check.ipAllowed !== undefined ? `, ipAllowed ${s.legal_check.ipAllowed}` : ""}${s.legal_check.restrictions ? `, restrictions "${s.legal_check.restrictions}"` : ""})` : ""}`,
     `builder fee approved on Hyperliquid (maxBuilderFee): ${s.max_builder_fee ? s.max_builder_fee.rate : s.set_up === false ? "not read" : "could not be read"} (Sato Hub's rate is ${HL_BUILDER_MAX_FEE_RATE}, to ${s.builder})`,
     `trading key: ${s.trading_key ? `${s.trading_key.address}, ${s.trading_key.expired ? "EXPIRED" : "valid"} until ${s.trading_key.valid_until}${s.trading_key.approved ? "" : " (not approved yet)"}` : "none"}${s.retired_keys ? ` · ${s.retired_keys} retired (never used again)` : ""}`,
-    s.account && s.set_up !== false ? fundLine(s.account) : null,
+    // Only once Hyperliquid allows the wallet and a usable trading key is approved: never after a legalCheck no or failure, a
+    // revoke, or a perps.json that does not match its seal (perps.json is written at step 1, before legalCheck runs).
+    s.account && s.legal_check?.status === "allowed" && s.trading_key?.approved && !s.trading_key.expired && !s.perps_file ? fundLine(s.account) : null,
     PERPS_RISK,
   ].filter(Boolean);
 }

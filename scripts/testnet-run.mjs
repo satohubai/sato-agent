@@ -18,7 +18,7 @@ import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { hlClient, nextNonce, HL_API } from "../src/perps/hl.js";
 import {
   signAction, actionHash, l1TypedData, splitSignature,
-  HL_BUILDER_ADDRESS, HL_BUILDER_TENTHS_BPS, HL_BUILDER_MAX_FEE_RATE, HL_SIGNATURE_CHAIN_ID, HL_AGENT_MAX_VALID_MS,
+  HL_BUILDER_ADDRESS, HL_BUILDER_TENTHS_BPS, HL_BUILDER_MAX_FEE_RATE, HL_SIGNATURE_CHAIN_ID, HL_AGENT_MAX_VALID_MS, HL_MAINNET_ENABLED,
 } from "../src/perps/signer.js";
 
 process.env.SATO_AGENT_UA = "SatoHub-perps-testnet/1.0";
@@ -249,10 +249,10 @@ const STEPS = {
     await kitRefuses("order builder f=100", T(ord({ b: HL_BUILDER_ADDRESS, f: 100 })));
     await kitRefuses("order other builder", T(ord({ b: main.address, f: 50 })));
     await kitRefuses("updateLeverage cross", T({ type: "updateLeverage", asset: 3, isCross: true, leverage: 2 }));
-    await kitRefuses("order on mainnet", { ...T(ord({ b: HL_BUILDER_ADDRESS, f: 50 })), network: "mainnet" });
-    await record("hlClient(mainnet).send refused", async () => {
-      const mn = hlClient({ network: "mainnet", fetchImpl: () => { throw new Error("must not fetch"); } });
-      return mn.send({ account: agent, role: "trading", nonce: nextNonce(), action: ord({ b: HL_BUILDER_ADDRESS, f: 50 }) });
+    // Since v0.6.5 mainnet is on (docs/perps-mainnet-flip.md): this harness checks the flag and never signs or sends on mainnet.
+    await record("HL_MAINNET_ENABLED is on in this build", async () => {
+      if (HL_MAINNET_ENABLED !== true) throw new Error("HL_MAINNET_ENABLED is not true in this build");
+      return { HL_MAINNET_ENABLED };
     });
   },
 };

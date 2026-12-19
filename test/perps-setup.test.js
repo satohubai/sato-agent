@@ -106,8 +106,28 @@ test("a frozen folder sets nothing up (ledger_tampered); nothing is read or sign
   assert.equal(existsSync(paths.perps()), false);
 });
 
-test("mainnet is refused before anything (HL_MAINNET_ENABLED stays false)", async () => {
+test(signer.HL_MAINNET_ENABLED ? "mainnet (HL_MAINNET_ENABLED = true): enable asks the owner for the mainnet confirmation first; nothing is read or stored before the yes, and nothing signed before legalCheck" : "mainnet is refused before anything (HL_MAINNET_ENABLED stays false)", async () => {
   newHome();
+  if (signer.HL_MAINNET_ENABLED) {
+    const noRequest = hlClient({ network: "mainnet", fetchImpl: () => assert.fail("no request before the owner's yes") });
+    const asked = await perpsEnable({ network: "mainnet", hl: noRequest, keyDays: "30" }).then(() => null, (e) => e);
+    assert.ok(asked instanceof NeedsApproval, String(asked));
+    assert.equal(asked.intent.step, "jurisdiction");
+    assert.equal(asked.intent.network, "mainnet");
+    assert.equal(existsSync(paths.perps()), false);
+    // With the yes: the confirmation is stored for mainnet only, then Hyperliquid's legalCheck is read from mainnet /info (a stub
+    // that refuses every request: setup fails closed) and nothing is signed or sent to /exchange.
+    const urls = [];
+    const blocked = hlClient({ network: "mainnet", fetchImpl: async (url) => { urls.push(url); throw new TypeError("blocked in tests"); } });
+    assert.notEqual(await rule(() => perpsEnable({ network: "mainnet", hl: blocked, keyDays: "30", approve: asked.approval.code })), null);
+    assert.ok(urls.length > 0 && urls.every((u) => u === "https://api.hyperliquid.xyz/info"), JSON.stringify(urls));
+    const s = perpsJson();
+    assert.equal(s.networks.mainnet.jurisdiction.network, "mainnet");
+    assert.equal(s.networks.testnet?.jurisdiction, undefined);
+    assert.equal(s.networks.mainnet.agent, undefined);
+    assert.equal(s.networks.mainnet.builder_fee, undefined);
+    return;
+  }
   assert.equal(signer.HL_MAINNET_ENABLED, false);
   const hl = hlClient({ network: "mainnet", fetchImpl: () => assert.fail("no request") });
   assert.equal(await rule(() => perpsEnable({ network: "mainnet", hl, keyDays: "30" })), "hl_mainnet_disabled");

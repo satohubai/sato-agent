@@ -25,7 +25,8 @@
 //     read fails, they go without it only when the sealed perps.json marks the fee revoked on this network; otherwise they
 //     carry it as before, with a note. A failed read never stops a close.
 // A close sent without the builder field is recorded with builder null and fee_tenths_bps 0. Opening is unchanged: it needs
-// the approval and always carries the builder field. Mainnet stays refused while HL_MAINNET_ENABLED is false, for closing too.
+// the approval and always carries the builder field. Perps run on mainnet (HL_MAINNET_ENABLED, since v0.6.5; testnet with
+// SATO_AGENT_HL_TESTNET=1); a build with the flag false refuses mainnet for every order, closing too.
 //
 // One perps action at a time: every command here that signs holds the "perps" lock (as `perps enable` and `perps revoke` do).
 

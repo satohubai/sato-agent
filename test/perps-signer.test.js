@@ -28,8 +28,8 @@ test("fixture: pinned SDK commit, the SDK's test key, both networks", () => {
   assert.ok(V.l1.length >= 20 && V.user_signed.length >= 12);
 });
 
-test("constants: mainnet off; builder is the kit's pinned fee recipient; 5 bps = f 50 = \"0.05%\"", () => {
-  assert.equal(HL_MAINNET_ENABLED, false);
+test("constants: mainnet on (v0.6.5); builder is the kit's pinned fee recipient; 5 bps = f 50 = \"0.05%\"", () => {
+  assert.equal(HL_MAINNET_ENABLED, true);
   assert.equal(HL_BUILDER_ADDRESS, SATO_FEE_RECIPIENT);
   assert.equal(HL_BUILDER_TENTHS_BPS, 50);
   assert.equal(HL_BUILDER_MAX_FEE_RATE, "0.05%");
@@ -221,7 +221,30 @@ test("no-builder close: msgpack, action hash and signature match an independentl
   assert.equal(recovered, account.address);
 });
 
-test("mainnet is refused (HL_MAINNET_ENABLED = false), for signing and for sending", async () => {
+test(`mainnet ${HL_MAINNET_ENABLED ? "signs as Mainnet and sends to api.hyperliquid.xyz (HL_MAINNET_ENABLED = true; a stub, never the network)" : "is refused (HL_MAINNET_ENABLED = false)"}, for signing and for sending`, async () => {
+  if (HL_MAINNET_ENABLED) {
+    // L1: the same hash, signed under the mainnet source ("a"), and recoverable to the signer.
+    const nonce = 1733500000000;
+    const body = await signAction({ account, role: "trading", network: "mainnet", action: order(), nonce });
+    const hash = actionHash(body.action, nonce);
+    const sigHex = `0x${BigInt(body.signature.r).toString(16).padStart(64, "0")}${BigInt(body.signature.s).toString(16).padStart(64, "0")}${body.signature.v.toString(16)}`;
+    assert.equal(await recoverTypedDataAddress({ ...l1TypedData(hash, true), signature: sigHex }), account.address);
+    assert.notEqual(await recoverTypedDataAddress({ ...l1TypedData(hash, false), signature: sigHex }).catch(() => null), account.address, "not a testnet signature");
+    // User-signed: hyperliquidChain is "Mainnet".
+    const fee = await signAction({ account, role: "main", network: "mainnet", action: { type: "approveBuilderFee", maxFeeRate: HL_BUILDER_MAX_FEE_RATE, builder: HL_BUILDER_ADDRESS, nonce } });
+    assert.equal(fee.action.hyperliquidChain, "Mainnet");
+    // The closed list is the same on mainnet.
+    await rejectsWith(signAction({ account, role: "trading", network: "mainnet", action: { type: "withdraw3", destination: account.address, amount: "1", time: nonce } }), "hl_action_not_allowed");
+    await rejectsWith(signAction({ account, role: "trading", network: "mainnet", action: order({}, null), nonce }), "builder_not_pinned");
+    await rejectsWith(signAction({ account, role: "trading", network: "Mainnet", action: order(), nonce: 1 }), "hl_network_unknown");
+    // Sending: to the mainnet /exchange URL, through the stub only.
+    const urls = [];
+    const hl = hlClient({ network: "mainnet", fetchImpl: async (url) => (urls.push(url), new Response(JSON.stringify({ status: "ok", response: { type: "default" } }))) });
+    assert.equal(hl.url, HL_API.mainnet);
+    assert.deepEqual(await hl.send({ account, role: "trading", action: order(), nonce: nonce + 1 }), { status: "ok", response: { type: "default" } });
+    assert.deepEqual(urls, [`${HL_API.mainnet}/exchange`]);
+    return;
+  }
   let signed = 0;
   const spy = { address: account.address, signTypedData: async () => (signed++, "0x") };
   await rejectsWith(signAction({ account: spy, role: "trading", network: "mainnet", action: order(), nonce: 1 }), "hl_mainnet_disabled");

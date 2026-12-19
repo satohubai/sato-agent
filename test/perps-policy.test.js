@@ -145,14 +145,21 @@ test("the seal covers the perps parts: a hand edit of any of them freezes (polic
   }
 });
 
-test("CLI: policy set takes the perps flags (a raise, announced), policy show lists perps, perps enable on mainnet exits 3", async () => {
+test("CLI: policy set takes the perps flags (a raise, announced), policy show lists perps, perps on mainnet (the default network) never reach the network from a test", async () => {
   const { spawnSync } = await import("node:child_process");
   const { fileURLToPath } = await import("node:url");
+  const { HL_MAINNET_ENABLED } = await import("../src/perps/signer.js");
   const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
-  const home = join(mkdtempSync(join(tmpdir(), "sato-agent-perps-cli-")), "agent");
-  const env = { ...process.env, SATO_AGENT_HOME: home };
+  // SATO_AGENT_HL_TESTNET is unset, which means Hyperliquid mainnet: every fetch in the CLI is refused before it leaves and logged.
+  const NO_NETWORK = new URL("./stubs/no-network.mjs", import.meta.url).href;
+  const dir = mkdtempSync(join(tmpdir(), "sato-agent-perps-cli-"));
+  const home = join(dir, "agent");
+  const fetchLog = join(dir, "fetch.log");
+  writeFileSync(fetchLog, "");
+  const env = { ...process.env, SATO_AGENT_HOME: home, SATO_TEST_FETCH_LOG: fetchLog, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/unreachable" };
   delete env.SATO_AGENT_HL_TESTNET;
-  const run = (...args) => spawnSync(process.execPath, [BIN, ...args], { env, encoding: "utf8" });
+  const run = (...args) => spawnSync(process.execPath, ["--import", NO_NETWORK, BIN, ...args], { env, encoding: "utf8", timeout: 60_000 });
+  const tried = () => readFileSync(fetchLog, "utf8").split("\n").filter(Boolean);
   assert.equal(run("init").status, 0);
   assert.equal(run("policy", "set", "--chains", "base", "--per-tx", "10", "--per-day", "20").status, 0);
   const show0 = run("policy", "show");
@@ -166,16 +173,36 @@ test("CLI: policy set takes the perps flags (a raise, announced), policy show li
   assert.deepEqual(j.queued.map((q) => q.part).sort(), ["perp_day", "perp_leverage", "perp_markets", "perp_order", "perp_orders", "perps"]);
   assert.match(j.announce, /perps: off → on/);
   assert.match(run("policy", "show").stdout, /perps: {11}off \(Hyperliquid/);
+  assert.deepEqual(tried(), [], "init and policy reach no network");
   const en = run("perps", "enable", "--key-days", "30");
-  assert.equal(en.status, 3);
-  assert.match(en.stderr, /hl_mainnet_disabled/);
-  // Slice 5: `perps open` exists; on mainnet it is refused before anything is read (close too). Unknown subcommands are usage.
   const open = run("perps", "open", "--market", "BTC", "--side", "buy", "--size", "0.001", "--leverage", "2");
-  assert.equal(open.status, 3);
-  assert.match(open.stderr, /hl_mainnet_disabled/);
   const close = run("perps", "close-all");
-  assert.equal(close.status, 3);
-  assert.match(close.stderr, /hl_mainnet_disabled/);
+  if (HL_MAINNET_ENABLED) {
+    // enable: step 1 asks the owner for the MAINNET jurisdiction confirmation (exit 5) before anything is read.
+    assert.equal(en.status, 5, en.stderr);
+    assert.match(en.stdout + en.stderr, /Perps on Hyperliquid mainnet, step 1 of 3/);
+    // open: the perps limits are still waiting their 24 hours, so it stops on this computer (exit 3) before any read.
+    assert.equal(open.status, 3, open.stderr);
+    assert.match(open.stderr, /perps_not_enabled/);
+    assert.deepEqual(tried(), [], "enable and open stop before any request");
+    // close-all: never stopped by the limits. With no price band chosen it stops before any read (exit 3).
+    assert.equal(close.status, 3, close.stderr);
+    assert.match(close.stderr, /perp_price_band/);
+    assert.deepEqual(tried(), [], "close-all stops before any request");
+    // With a band it goes on to read Hyperliquid mainnet: the stub refuses the read, and nothing is signed or sent.
+    const banded = run("perps", "close-all", "--slippage-bps", "50");
+    assert.equal(banded.status, 1, banded.stderr);
+    assert.match(banded.stderr, /could not be read.*Nothing was sent/);
+    assert.ok(tried().length > 0 && tried().every((u) => u === "https://api.hyperliquid.xyz/info"), tried().join(", "));
+  } else {
+    // Slice 5: `perps open` exists; on mainnet it is refused before anything is read (close too).
+    for (const r of [en, open, close]) {
+      assert.equal(r.status, 3);
+      assert.match(r.stderr, /hl_mainnet_disabled/);
+    }
+    assert.deepEqual(tried(), []);
+  }
+  // Unknown subcommands are usage.
   assert.equal(run("perps", "trade").status, 2);
   assert.match(run("help").stdout, /perps enable --key-days <1-180>/);
 });

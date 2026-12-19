@@ -1,7 +1,7 @@
 // Hyperliquid HTTP client for the kit. Reads go to /info with no key. Writes go to
 // /exchange, signed on this machine by src/perps/signer.js (its closed list decides
-// what can be signed at all). Mainnet writes are refused while HL_MAINNET_ENABLED is
-// false; mainnet reads are allowed. Every request has a timeout and names the kit
+// what can be signed at all). Mainnet writes are on (HL_MAINNET_ENABLED, since v0.6.5); a
+// build with the flag false refuses them, never reads. Every request has a timeout and names the kit
 // in its user-agent (userAgent(), `sato-agent/<version>` unless SATO_AGENT_UA is set).
 
 import { userAgent } from "../version.js";
@@ -117,7 +117,7 @@ export function hlClient({ network, fetchImpl = globalThis.fetch, timeoutMs = HL
     extraAgents: (user) => info({ type: "extraAgents", user: userField(user) }),
     userRole: (user) => info({ type: "userRole", user: userField(user) }),
 
-    /** POST an already-signed body to /exchange. Mainnet refused while HL_MAINNET_ENABLED is false. */
+    /** POST an already-signed body to /exchange. Mainnet is refused only in a build with HL_MAINNET_ENABLED false. */
     async exchange(body) {
       if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "Hyperliquid mainnet is switched off in this kit build; nothing was sent", "testnet only", "mainnet");
       return post("/exchange", body, { write: true });

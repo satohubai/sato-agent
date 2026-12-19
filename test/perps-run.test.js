@@ -3,7 +3,7 @@
 // the order "filled" status, clearinghouseState with an isolated position, legalCheck with restrictions "a", maxBuilderFee 50.
 // Covers every opening refusal of spec §2b, plan verification, account leverage, the unknown-outcome path (orderStatus by cloid,
 // Pending, never a retry), closing with Sato Hub down and limits used up, one action at a time, the ledger lines, the receipt
-// shape, mainnet refused, and the revoke ordering fix.
+// shape, mainnet following HL_MAINNET_ENABLED (on since v0.6.5; never the real network), and the revoke ordering fix.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -18,7 +18,7 @@ const { setPolicy, loadPolicy } = await import("../src/policy.js");
 const { initWallet, loadWallet } = await import("../src/wallet.js");
 const { paths, withLock } = await import("../src/store.js");
 const { NeedsApproval, Pending, Refused } = await import("../src/errors.js");
-const { hlClient, HlHttpError, HlUnknownOutcome } = await import("../src/perps/hl.js");
+const { hlClient, HlHttpError, HlUnknownOutcome, HL_API } = await import("../src/perps/hl.js");
 const { HL_BUILDER_ADDRESS, HL_MAINNET_ENABLED, actionHash, l1TypedData, userTypedData, percentToTenthsBps } = await import("../src/perps/signer.js");
 const { perpsEnable, perpsRevoke, PERPS_HELP, PERPS_RISK, perpFeeSentence } = await import("../src/perps/setup.js");
 const run = await import("../src/perps/run.js");
@@ -302,9 +302,21 @@ test("refusals on this computer, before Hyperliquid or Sato Hub is asked anythin
     assert.match(await rules(() => perpsOpen(BUY, {}, w.deps)), /spending_paused/);
     assert.equal(orders(w).length, 0);
   });
-  await t.test("hl_mainnet_disabled: open and close refuse mainnet before any read", async () => {
+  await t.test(HL_MAINNET_ENABLED ? "mainnet (HL_MAINNET_ENABLED = true): open and close pass the network guard and stop at the kit's own checks (no mainnet confirmation, no mainnet key); nothing is read, signed or sent" : "hl_mainnet_disabled: open and close refuse mainnet before any read", async () => {
     const { w } = await ready();
     const hl = hlClient({ network: "mainnet", fetchImpl: () => assert.fail("no request") });
+    if (HL_MAINNET_ENABLED) {
+      // The folder was set up on testnet only: the jurisdiction yes given there does not count on mainnet, so opening stops on
+      // this computer, before Hyperliquid or Sato Hub is asked.
+      assert.equal(await rules(() => perpsOpen(BUY, {}, { ...w.deps, network: "mainnet", hl, fetchImpl: () => assert.fail("no Sato Hub call") })), "jurisdiction_not_confirmed");
+      // Closing needs no confirmation; with a refusing fetch it stops at the first mainnet read, and nothing is sent.
+      const sent = [];
+      const blocked = hlClient({ network: "mainnet", fetchImpl: async (url) => { sent.push(url); throw new TypeError("blocked in tests"); } });
+      await assert.rejects(perpsClose({ all: true }, { ...w.deps, network: "mainnet", hl: blocked }), /could not be read.*Nothing was sent/);
+      assert.ok(sent.length > 0 && sent.every((u) => u === `${HL_API.mainnet}/info`), JSON.stringify(sent));
+      assert.equal(orders(w).length, 0);
+      return;
+    }
     assert.equal(await rules(() => perpsOpen(BUY, {}, { ...w.deps, network: "mainnet", hl, fetchImpl: () => assert.fail("no Sato Hub call") })), "hl_mainnet_disabled");
     assert.equal(await rules(() => perpsClose({ all: true }, { ...w.deps, network: "mainnet", hl })), "hl_mainnet_disabled");
   });

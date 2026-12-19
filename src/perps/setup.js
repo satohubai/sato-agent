@@ -108,7 +108,7 @@ const iso = (ms) => new Date(ms).toISOString();
 const refuse = (rule, message, limit = null, observed = null) => new Refused([{ rule, limit, observed, message }]);
 const same = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
 
-/** The network perps use in this run: testnet with SATO_AGENT_HL_TESTNET=1, else mainnet (whose writes are off while HL_MAINNET_ENABLED is false). */
+/** The network perps use in this run: testnet with SATO_AGENT_HL_TESTNET=1, else mainnet (whose writes a build with HL_MAINNET_ENABLED false refuses). */
 export const perpsNetwork = (env = process.env) => (env.SATO_AGENT_HL_TESTNET === "1" ? "testnet" : "mainnet");
 
 function checkNow(now) {

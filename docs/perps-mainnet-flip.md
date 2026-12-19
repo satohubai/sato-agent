@@ -1,6 +1,6 @@
 # Perps: switching Hyperliquid mainnet on (checklist)
 
-This build is testnet-only: `HL_MAINNET_ENABLED = false` in `src/perps/signer.js`. Switching mainnet on is a reviewed release made only after the owner's go. Never flip it in a feature branch. Each step below has to be done in the same release, because a flipped flag must not leave testnet-only copy or testnet-only tests behind.
+**Done in v0.6.5** (the owner's go, 2026-12-19): `HL_MAINNET_ENABLED = true` in `src/perps/signer.js`, with every step below. The list stays as the record, and as the steps to follow in reverse should mainnet ever be switched off again. Before v0.6.5 the build was testnet-only. Switching mainnet on is a reviewed release made only after the owner's go. Never flip it in a feature branch. Each step below has to be done in the same release, because a flipped flag must not leave testnet-only copy or testnet-only tests behind.
 
 ## 1. The constant
 

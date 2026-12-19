@@ -28,8 +28,11 @@ import { keccak256, concatHex, toHex, isAddress, getAddress } from "viem";
 import { Refused } from "../errors.js";
 import { packb } from "./msgpack.js";
 
-/** Mainnet writes stay off until a reviewed release after the owner's go. Reads are not affected. */
-export const HL_MAINNET_ENABLED = false;
+/**
+ * Mainnet writes: on since v0.6.5 (the owner's go, 2026-12-19; docs/perps-mainnet-flip.md). The one switch: false refuses every
+ * mainnet signature and send (hl_mainnet_disabled), reads are never affected. Testnet is chosen with SATO_AGENT_HL_TESTNET=1.
+ */
+export const HL_MAINNET_ENABLED = true;
 
 /** Sato Hub's builder address (the same pinned recipient as src/swap/evm.js SATO_FEE_RECIPIENT; a test keeps them equal). */
 export const HL_BUILDER_ADDRESS = "0xcEE53Eb001d4d1743EF9df333Dcf45bC38622bE9";
@@ -285,7 +288,7 @@ export function splitSignature(sig) {
  * Returns the /exchange body: { action, nonce, signature[, expiresAfter] } (never a vaultAddress).
  *
  *  role: "trading" (the approved agent key) or "main" (the wallet's own key)
- *  network: "testnet" or "mainnet" (mainnet refused while HL_MAINNET_ENABLED is false)
+ *  network: "testnet" or "mainnet" (mainnet is refused only in a build with HL_MAINNET_ENABLED false)
  *  account: a viem local account ({ address, signTypedData })
  *  nonce: L1 actions only (user-signed actions carry their own nonce/time field)
  *  expectedAgent: approveAgent only, the address of the trading key the kit made; any other agentAddress is refused

@@ -2,6 +2,10 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
+## v0.6.5 (2026-12-19)
+
+**Perps on Hyperliquid, opt-in for a self-run kit, now run on mainnet** (testnet with `SATO_AGENT_HL_TESTNET=1`): `perps enable | status | revoke | open | close | close-all | orders | positions`, off until the owner sets every perps limit and turns perps on (see README, "Perps on Hyperliquid"). The builder fee approval, the trading key and the notional counted against the perps limits are per network, and `perps enable` asks again on mainnet, the jurisdiction confirmation included: a yes given on testnet does not count there. Not part of the Grok Bot setup; nothing changes for an agent that does not turn perps on.
+
 ## v0.6.4 (2026-12-11)
 
 **`join` and `passport issue-claim` print a one-click claim link.**

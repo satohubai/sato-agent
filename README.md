@@ -51,7 +51,7 @@ Each Bot keeps its own wallet, limits and ledger, even on the same Grok Bot comp
 ## Quickstart (any machine)
 
 ```sh
-npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.4
+npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.5
 alias sato-agent=~/.sato-agent-cli/node_modules/.bin/sato-agent
 # npm may print "ERESOLVE overriding peer dependency" three times (the Solana x402
 # library's helpers ask for an older @solana/kit). That is expected; the tests run on these versions.
@@ -109,6 +109,8 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | `status` | Limits, spend in the last 24 hours, limit changes, recent spends. Also the wallet line (`wallet: <EVM address> (Base, BNB Chain, Arbitrum, Polygon) · Solana <address>`, with "(restored from a backup <time>)" if so), `⛔ FROZEN (<rule>): ...` or `⏸ spending paused until <time>` (with its cause and how the owner can end it now) when either applies, `pause ended early: <time>, with the owner's approval (code <c>)` after an `unpause`, `⚠ RAISE PENDING` for each raise that waits, "backup: shown N times, last <time>" or "never shown", and the latest 5 approvals used (each as "<time> code <c>, N s after it was asked"), so the owner can spot an approval they never gave. |
 
 Add `--json` to any command for machine-readable output.
+
+**Upgrading to v0.6.5:** nothing changes for a working agent. New, opt-in, for a self-run kit: perps on Hyperliquid, which run on mainnet (testnet with `SATO_AGENT_HL_TESTNET=1`); see "Perps on Hyperliquid (opt-in)". The builder fee approval, the trading key and the notional counted against your perps limits are per network, and `perps enable` asks again on mainnet, the jurisdiction confirmation included: a yes given on testnet does not count there.
 
 **Upgrading to v0.6.4:** `join` and `passport issue-claim` print a one-click claim link (`https://satohub.ai/agents/claim#code=…`) next to the claim code, and `sato-agent unpause` lets the owner end a 24-hour pause now, with their approval (see "Ending a pause early"). Nothing changes for an agent that was working.
 

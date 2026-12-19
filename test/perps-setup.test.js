@@ -119,7 +119,7 @@ test(signer.HL_MAINNET_ENABLED ? "mainnet (HL_MAINNET_ENABLED = true): enable as
     // that refuses every request: setup fails closed) and nothing is signed or sent to /exchange.
     const urls = [];
     const blocked = hlClient({ network: "mainnet", fetchImpl: async (url) => { urls.push(url); throw new TypeError("blocked in tests"); } });
-    assert.notEqual(await rule(() => perpsEnable({ network: "mainnet", hl: blocked, keyDays: "30", approve: asked.approval.code })), null);
+    assert.equal(await rule(() => perpsEnable({ network: "mainnet", hl: blocked, keyDays: "30", approve: asked.approval.code })), "hl_legal_check_unavailable");
     assert.ok(urls.length > 0 && urls.every((u) => u === "https://api.hyperliquid.xyz/info"), JSON.stringify(urls));
     const s = perpsJson();
     assert.equal(s.networks.mainnet.jurisdiction.network, "mainnet");

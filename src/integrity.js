@@ -334,6 +334,16 @@ export function inspect({ now = Date.now() } = {}) {
   return { problems: s.problems, adoptable: s.adoptable, sealed: s.sealed, sealed_wallet: s.wallet, paused_until: s.pausedUntil === null ? null : new Date(s.pausedUntil).toISOString(), pause_cause: s.pauseCause, paused };
 }
 
+/**
+ * `inspect`, strictly read-only (for `doctor`): an older folder that the first read would seal is reported as `adoptable` and
+ * left as it is, so `doctor` never seals a folder or starts the upgrade pause.
+ */
+export function peekIntegrity({ now = Date.now() } = {}) {
+  const s = withLedgerLock(problemsNow);
+  const paused = s.pausedUntil !== null && now < s.pausedUntil;
+  return { problems: s.problems, adoptable: s.adoptable, sealed: s.sealed, paused_until: s.pausedUntil === null ? null : new Date(s.pausedUntil).toISOString(), pause_cause: s.pauseCause, paused };
+}
+
 /** The sentence that tells the owner how to end a pause now, wherever a pause is shown. */
 export const UNPAUSE_HINT =
   "The owner can end the pause now: run `sato-agent unpause`, show the owner what it prints, and run it again with `--approve <code>` only after their yes in this chat.";

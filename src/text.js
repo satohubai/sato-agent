@@ -27,6 +27,20 @@ export function cleanBody(value) {
   return String(value).replace(/\r\n?/g, "\n").replace(/(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "");
 }
 
+/** How the owner updates the kit: the README's install line, for a given version tag. */
+export const kitUpdateCommand = (version) => `npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v${version}`;
+
+/**
+ * The one line shown when a verified Sato Hub answer says a newer kit is needed (src/kit-update.js). `notice` is what
+ * readKitUpdate returned. Information only: it changes no check, limit or approval, and the kit never updates itself.
+ */
+export function kitUpdateLine(notice) {
+  if (!notice) return null;
+  let reason = clean(notice.reason, 240);
+  if (reason && !/[.!?…]$/.test(reason)) reason += ".";
+  return `A newer Sato Agent kit is available (you run ${notice.installed}, this route needs ${notice.min_version} or later). Sato Hub says: ${reason} Update: ${kitUpdateCommand(notice.min_version)}${notice.url ? ` (details: ${notice.url})` : ""}. Nothing about this swap's checks changes; tell the owner, the kit does not update itself.`;
+}
+
 /**
  * Sato Hub's launch pause (v0.5.3): while it is on, a swap or bridge request is answered with `withheld: { rule: "P0", reason }`,
  * no venue and no transaction. Returns the plain sentence to show the owner (the server's reason, cleaned and cut, then what that

@@ -40,8 +40,10 @@ import { describeToken, renderTokenCard, runSwap, swapLines } from "../src/swap/
 import { BRIDGE_SOURCES, BridgeUsage, bridgeLines, bridgeRowText, bridgeStatus, bridgeStatusLines, runBridge } from "../src/bridge/run.js";
 import { checkBuilds, renderReceipts } from "../src/build-check.js";
 import { normalizeCluster } from "../src/receipts.js";
-import { clean, cleanBody, cleanStrings } from "../src/text.js";
+import { clean, cleanBody, cleanStrings, kitUpdateLine } from "../src/text.js";
 import { recordSwapOutcome } from "../src/last-outcome.js";
+import { lastKitUpdate } from "../src/kit-update.js";
+import { doctorReport, doctorLines } from "../src/doctor.js";
 
 // The chains a command takes, as `a|b` in its usage line: from the registry's feature flags (src/chains.js).
 const CHAIN_ALL = pipeList(chainKeys());
@@ -258,6 +260,8 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          keys and money (Sato Check). It describes; it never blocks.
   recommend "<goal>" [--chain <chain>]   a stack for a build goal, from Sato Hub
   status                                 choices, spend in the last 24 h, changes, recent spends
+  doctor                                 read-only health check: kit version, pause, chains, last swap note, perps
+                                         (no network call, writes nothing, never prints a key)
   history [--since 24h|7d|30d|all]       every action, one row each, with its explorer link
   proof                                  a shareable card: this agent's wallet, onchain id and every action with its tx link
 ${PERPS_HELP}
@@ -1715,6 +1719,11 @@ async function main(command = cmd, args = positionals.slice(1)) {
       }
       throw new UsageError("perps enable --key-days <1-180> [--approve <code>] | perps status | perps revoke | perps open --market <BTC> --side <buy|sell> --size <n> --leverage <n> [--slippage-bps <n>] | perps close --market <BTC> | perps close-all | perps orders | perps positions");
     }
+    case "doctor": {
+      // Read-only (src/doctor.js): no network call, no file written, the wallet's key never read.
+      const r = doctorReport();
+      return out(doctorLines(r).map((l) => clean(l, 600)).join("\n"), r);
+    }
     case "help":
       return console.log(HELP);
     default:
@@ -1743,8 +1752,12 @@ main().catch((err) => {
     if (typeof err?.code === "string") rules.push(err.code); // e.g. solana_swap.route_unbuildable; anything not a plain rule id is dropped
     recordSwapOutcome({ exit, rules });
   }
+  // A swap stopped after Sato Hub's VERIFIED answer said a newer kit is needed: that notice is still shown (information only,
+  // on stderr; it changes nothing about the refusal or the exit code). Never for an unverified answer (src/kit-update.js).
+  const kitUpdate = cmd === "swap" ? lastKitUpdate() : null;
+  if (kitUpdate && !flags.json) errLine(clean(kitUpdateLine(kitUpdate), 1000));
   if (err instanceof Refused) {
-    if (flags.json) console.log(scrubAddress(json({ refused: err.refusals })));
+    if (flags.json) console.log(scrubAddress(json({ refused: err.refusals, ...(kitUpdate ? { kit_update: kitUpdate } : {}) })));
     else errLine(err.message);
     process.exit(3);
   }

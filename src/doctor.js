@@ -1,0 +1,124 @@
+// `sato-agent doctor`: a short, read-only health report for the owner or the bot.
+//
+// It prints the kit version, the spending pause, the chains the owner chose, the last swap note (src/last-outcome.js) and
+// whether perps is on. It is strictly read-only: it never writes a file (it never seals an older folder, never starts a pause,
+// never deletes the last-swap note), never asks the network anything, and never reads or prints a key or a secret. The wallet
+// file is only checked for being there; its contents are never opened here.
+
+import fs from "node:fs";
+import { VERSION } from "./version.js";
+import { home, paths } from "./store.js";
+import { peekIntegrity, pauseCauseText } from "./integrity.js";
+import { allowedChains, loadPolicy, perpsOn } from "./policy.js";
+import { labelOf } from "./chains.js";
+import { peekSwapOutcome } from "./last-outcome.js";
+import { clean } from "./text.js";
+
+/** Plain words for the rule ids a stopped swap most often leaves; any other id is shown as it is. */
+const RULE_TEXT = {
+  max_usd_per_tx: "the swap was above the owner's per-trade limit",
+  max_usd_per_day: "the swap would have gone over the owner's 24-hour limit",
+  max_trades_per_day: "the owner's trades-per-day limit was reached",
+  max_slippage_bps: "the slippage asked for was above the owner's cap",
+  chain_not_allowed: "the owner has not chosen this chain",
+  chains_not_set: "the owner has not chosen any chain yet",
+  limits_not_set: "the owner has not set spending limits yet",
+  swaps_not_enabled: "swaps are off in the owner's choices",
+  spending_paused: "spending was paused (after an upgrade, a repair or a restore)",
+  signature_unverified: "Sato Hub's answer could not be shown to be signed by Sato Hub",
+  signature_stale: "Sato Hub's signed answer was too old",
+  sato_paused: "Sato Hub had paused swaps",
+  sato_quote_unavailable: "Sato Hub did not return a quote",
+  response_mismatch: "Sato Hub's answer was about a different swap",
+  fee_missing: "the quote carried no Sato Hub fee",
+  fee_disclosure_missing: "the quote did not state its fee",
+  simulation_not_ok: "the simulation did not pass",
+  tx_withheld: "Sato Hub returned no transaction (no route)",
+  "solana_swap.jupiter_instruction_unrecognized": "the kit did not recognise an instruction in Jupiter's route (an update may fix this)",
+  "solana_swap.sim_failed": "the Solana simulation failed (often slippage or too little balance)",
+  "solana_swap.route_unbuildable": "no buildable route was found",
+  "solana_swap.no_route": "Jupiter found no route",
+  "solana_swap.token_not_a_mint": "the address given is not a token mint",
+};
+
+const EXIT_TEXT = {
+  0: "confirmed",
+  1: "stopped by an error",
+  2: "stopped: the command was not written correctly",
+  3: "refused by a check",
+  5: "stopped for the owner's approval",
+};
+
+const ruleText = (rule) => RULE_TEXT[rule] ?? RULE_TEXT[rule.replace(/^[a-z]+_swap\./, "")] ?? null;
+
+/** The report as data. Read-only (see the top of this file). `now` for tests. */
+export function doctorReport({ now = Date.now() } = {}) {
+  const hasHome = fs.existsSync(home());
+  const report = {
+    version: VERSION,
+    // The kit has no update check of its own and doctor asks the network nothing; a Sato Hub swap answer says so when a route needs a newer kit.
+    latest: { checked: false, note: "not checked: the kit has no update check of its own; a Sato Hub swap answer says when a route needs a newer kit" },
+    folder: hasHome ? "present" : "none",
+    wallet: hasHome && fs.existsSync(paths.wallet()) ? "present" : "none",
+    frozen: [],
+    pause: { paused: false, until: null, cause: null, sealed: null },
+    chains: null,
+    perps: null,
+    last_swap: null,
+  };
+  if (!hasHome) return report;
+
+  try {
+    const s = peekIntegrity({ now });
+    report.frozen = s.problems.map((p) => p.rule);
+    report.pause = { paused: s.paused, until: s.paused ? s.paused_until : null, cause: s.paused ? s.pause_cause : null, sealed: s.sealed, ...(s.adoptable ? { not_sealed_yet: true } : {}) };
+  } catch (err) {
+    report.pause = { paused: null, until: null, cause: null, sealed: null, error: clean(err.message, 200) };
+  }
+
+  let policy = null;
+  try {
+    policy = loadPolicy({ unverified: true, now });
+  } catch {
+    policy = null;
+  }
+  report.chains = policy ? allowedChains(policy) : null;
+  report.perps = policy ? (perpsOn(policy) ? "on" : "off") : null;
+
+  const o = peekSwapOutcome(now);
+  if (o) {
+    report.last_swap = {
+      exit: o.exit,
+      at: o.at,
+      outcome: EXIT_TEXT[o.exit] ?? `ended with exit ${o.exit}`,
+      rules: o.rules.map((rule) => ({ rule, reason: ruleText(rule) })),
+    };
+  }
+  return report;
+}
+
+/** The report as plain lines. */
+export function doctorLines(r) {
+  const lines = [];
+  lines.push(`kit version:  ${r.version} (whether a newer one exists is not checked here; a Sato Hub swap answer says when a route needs one)`);
+  if (r.folder === "none") {
+    lines.push("agent folder: none here (run `sato-agent init` to create a wallet)");
+    return lines;
+  }
+  lines.push(`wallet:       ${r.wallet === "present" ? "present (`address` prints it; doctor never reads the key)" : "none here"}`);
+  if (r.frozen.length) lines.push(`⛔ frozen:     ${r.frozen.join(", ")} (\`status\` says what to do)`);
+  if (r.pause.error) lines.push(`pause:        could not be read (${r.pause.error})`);
+  else if (r.pause.paused) lines.push(`pause:        spending paused until ${r.pause.until}, after ${pauseCauseText(r.pause.cause)} (\`status\` says how to end it early)`);
+  else if (r.pause.not_sealed_yet) lines.push("pause:        none yet; this folder is from before v0.6 and will be sealed (with a 24-hour pause) by the next command that reads it");
+  else lines.push("pause:        none (spending is not paused by the kit)");
+  lines.push(`chains:       ${r.chains === null ? "none chosen yet (`policy set --chains ...`)" : r.chains.length ? r.chains.map((c) => labelOf(c)).join(", ") : "none"}`);
+  lines.push(`perps:        ${r.perps === null ? "off (no choices set yet)" : r.perps === "on" ? "on in the owner's choices (`perps status` for details)" : "off"}`);
+  if (!r.last_swap) lines.push("last swap:    no note (none in the last day, or it was already sent with the next quote)");
+  else {
+    const s = r.last_swap;
+    const rules = s.rules.map((x) => (x.reason ? `${x.rule}: ${x.reason}` : x.rule)).join("; ");
+    lines.push(`last swap:    ${s.outcome} (exit ${s.exit}, ${s.at})${rules ? `: ${rules}` : ""}`);
+  }
+  lines.push("Sato Hub's own pause is not read here (doctor asks the network nothing); a paused swap says so when it is tried.");
+  return lines;
+}

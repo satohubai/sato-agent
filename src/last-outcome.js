@@ -42,6 +42,21 @@ export function recordSwapOutcome({ exit, rules }, now = Date.now()) {
 }
 
 /**
+ * Read the note WITHOUT deleting it (for `doctor`): { exit, rules, at } or null when there is none, it is older than a day,
+ * or it cannot be read. The note is still sent (and deleted) with the next swap quote. Never throws, never writes.
+ */
+export function peekSwapOutcome(now = Date.now()) {
+  try {
+    if (!fs.existsSync(file())) return null;
+    const o = JSON.parse(fs.readFileSync(file(), "utf8"));
+    if (!o || !Number.isInteger(o.exit) || o.exit < 0 || o.exit > 255 || typeof o.at !== "number" || now - o.at > MAX_AGE_MS || now < o.at) return null;
+    return { exit: o.exit, rules: cleanRules(o.rules), at: new Date(o.at).toISOString() };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Read and delete the note: the header value to send ("exit=3;rules=a,b"), or null when there
  * is none, it is older than a day, or it cannot be read. Never throws.
  */

@@ -51,6 +51,7 @@ import { usdcUnits, unitsToUsd } from "../amount.js";
 import { loadWallet, solanaSecret } from "../wallet.js";
 import { userAgent } from "../version.js";
 import { TOKEN_2022_PROGRAM, USDC_MINT, explorer, rpc as defaultRpc } from "../solana.js";
+import { isWrappedBtcId, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal } from "../chains.js";
 import { FEE_CEILING_BPS, feeTierRefusals, pairTier } from "./fee-tier.js";
 
 /** Same 20 s guard as ../solana.js, but the timer is cleared once the call settles (a swap makes many calls). */
@@ -448,10 +449,14 @@ const majorToken = (s) => ({
  * when the address is not a readable mint, and an Error for something that is not an address.
  */
 export async function resolveSolanaToken(mintOrSymbol, deps = {}) {
-  const raw = String(mintOrSymbol ?? "").trim();
+  let raw = String(mintOrSymbol ?? "").trim();
   const sym = SYMBOLS[raw.toUpperCase()] ?? Object.values(SYMBOLS).find((s) => s.mint === raw);
   if (sym) return majorToken(sym);
-  if (!isAddress(raw)) throw new Error(`"${raw}" is not USDC, SOL or a Solana mint address (a base58 address, 32 to 44 characters)`);
+  // The pinned cbBTC, by name (BTC or cbBTC) or by its mint. Another wrapped-BTC name (WBTC) is a different token on Solana.
+  const byName = wrappedBtcByName("solana", raw);
+  if (byName && !byName.pin) throw new Error(wrappedBtcNameRefusal("solana", byName));
+  if (byName?.pin) raw = byName.pin.mint;
+  if (!isAddress(raw)) throw new Error(`"${raw}" is not USDC, SOL, cbBTC or a Solana mint address (a base58 address, 32 to 44 characters)`);
   const r = deps.rpc ?? defaultRpc();
   let value;
   try {
@@ -459,7 +464,25 @@ export async function resolveSolanaToken(mintOrSymbol, deps = {}) {
   } catch (err) {
     throw new Error(`the mint ${raw} could not be read from the chain (${String(err.message).slice(0, 160)}); nothing was signed`);
   }
-  return parseMintAccount(value, raw);
+  const info = parseMintAccount(value, raw);
+  return isWrappedBtcId("solana", raw) ? asWrappedBtc(info) : info;
+}
+
+/**
+ * The pinned cbBTC as read from the chain: its program and decimals must be the pin's, or it is refused (never counted as BTC). It stays a
+ * "token" to this module's own balance accounting (major: null: the swap and the fee are measured exactly as for a token, and the fee is
+ * taken on the USDC / SOL side, never in cbBTC: the kit's fee accounts are USDC and wrapped SOL only), but `wrapped_btc` names it a major
+ * for the fee TIER, sizing and the limits. Its issuer's mint and freeze authorities are shown, not asked about per trade (as USDC's are not).
+ */
+function asWrappedBtc(info) {
+  const pin = wrappedBtcById("solana", info.mint);
+  if (info.decimals !== pin.decimals || info.program !== pin.program) {
+    throw new Refused([refuse("solana_swap.wrapped_btc_mismatch", `the mint ${info.mint} is ${info.program_name} with ${info.decimals} decimals, but the kit pins ${pin.symbol} as Token with ${pin.decimals}; it is not counted as BTC and nothing was signed`)]);
+  }
+  // The chain-read notes stay (they name the authorities as the chain reports them); the per-trade confirms are dropped: the program is pinned
+  // to classic Token (no extensions), so the only one would be the issuer's freeze authority, which USDC carries too and is not asked about.
+  const notes = [`${pin.symbol} is Coinbase's wrapped BTC (the mint the kit pins); it is priced at the BTC price.`, ...(info.notes ?? [])];
+  return { ...info, symbol: pin.symbol, wrapped_btc: pin.symbol, confirm: [], notes };
 }
 
 /** Throws Refused (`solana_swap.token_extension_refused`) when the mint's extensions rule it out. */
@@ -470,8 +493,10 @@ export function assertSolanaTokenTradable(token) {
 
 /** A token as one side of a swap. A long-tail token's `symbol` is its mint address. */
 function tokenSide(info) {
-  return { symbol: info.major ?? info.mint, mint: info.mint, decimals: info.decimals, program: info.program, major: info.major, label: info.major ?? shortMint(info.mint), info };
+  return { symbol: info.major ?? info.mint, mint: info.mint, decimals: info.decimals, program: info.program, major: info.major, wrappedBtc: info.wrapped_btc ?? null, label: info.major ?? info.wrapped_btc ?? shortMint(info.mint), info };
 }
+/** The symbol a side is classified under for the fee TIER: USDC / SOL, the pinned cbBTC (a major for the tier), or null for a token. */
+const tierSymbol = (s) => s.major ?? s.wrappedBtc ?? null;
 
 const unitsOf = (s, amount) => (s.major === "USDC" ? usdcUnits(amount) : s.major === "SOL" ? solLamports(amount) : tokenUnits(amount, s.decimals, s.label));
 
@@ -493,6 +518,9 @@ async function parseIntent({ from, to, amount, slippageBps }, d) {
   const ib = await resolveSolanaToken(to, d);
   if (ia.mint === ib.mint) throw new Error("a swap needs two different assets");
   if (!ia.major && !ib.major) {
+    // cbBTC with a token: the fee is never taken in cbBTC (the fee accounts are USDC and wSOL only), so there is no leg to take it on.
+    const btc = ia.wrapped_btc ? ia : ib.wrapped_btc ? ib : null;
+    if (btc) throw new Refused([refuse("solana_swap.wrapped_btc_with_token", `a swap of ${btc.wrapped_btc} for a long-tail token (or back) is not supported: Sato Hub's fee is never taken in ${btc.wrapped_btc} or in the token, so there is no leg to take it on. Swap through USDC or SOL instead`)]);
     throw new Refused([refuse("solana_swap.token_to_token", "one side of a swap must be USDC or SOL; swapping one token straight for another is not supported yet")]);
   }
   for (const t of [ia, ib]) assertSolanaTokenTradable(t);
@@ -892,7 +920,7 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
   if (feeBps === 0) throw new Refused([refuse("solana_swap.fee_missing", NO_FEE_MESSAGE)]);
   // The disclosed tier is required and the fee must be its published rate (a lower fee is `fee_below_tier`); a USDC <-> SOL pair
   // is held to the major ceiling. All before anything is built.
-  const tierRefusals = feeTierRefusals({ bps: feeBps, tier: pairTier(a.major, b.major), disclosedTier: d.satoFeeTier, prefix: "solana_swap." });
+  const tierRefusals = feeTierRefusals({ bps: feeBps, tier: pairTier(tierSymbol(a), tierSymbol(b)), disclosedTier: d.satoFeeTier, prefix: "solana_swap." });
   if (tierRefusals.length) throw new Refused(tierRefusals);
   // The fee account is pinned per mint of the fee side (USDC or wSOL; never the long-tail
   // token). A different one from the caller (or a response) is a kit release, not something to follow.
@@ -1564,7 +1592,8 @@ export async function verifySolanaSwapPlan(plan, intent, deps = {}) {
   if (plan.from !== want.from.symbol || plan.to !== want.to.symbol || plan.mint_in !== want.from.mint || plan.mint_out !== want.to.mint) fail("solana_swap.intent", "the plan swaps different assets than asked");
   if (want.from.symbol === want.to.symbol) fail("solana_swap.intent", "a swap needs two different assets");
   // One side is USDC or SOL; the other may be any mint that is read and allowed again here, from the chain.
-  if (!want.from.major && !want.to.major) fail("solana_swap.token_to_token", "one side of a swap must be USDC or SOL; swapping one token straight for another is not supported yet");
+  if (!want.from.major && !want.to.major && (want.from.wrappedBtc || want.to.wrappedBtc)) fail("solana_swap.wrapped_btc_with_token", "a swap of cbBTC for a long-tail token (or back) is not supported: Sato Hub's fee is never taken in cbBTC or in the token");
+  else if (!want.from.major && !want.to.major) fail("solana_swap.token_to_token","one side of a swap must be USDC or SOL; swapping one token straight for another is not supported yet");
   for (const s of [want.from, want.to]) refusals.push(...s.info.refusals);
   const tail = want.from.major ? (want.to.major ? null : want.to) : want.from;
   if (tail && plan.token && plan.token.mint === tail.mint && (plan.token.decimals !== tail.decimals || plan.token.program !== tail.program)) {
@@ -1605,7 +1634,7 @@ export async function verifySolanaSwapPlan(plan, intent, deps = {}) {
   const pinnedFee = SATO_FEE_ACCOUNTS[feeSide.mint]; // undefined when neither side is major (already refused above)
   if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > FEE_BPS_MAX) fail("solana_swap.fee_account", `the fee rate ${feeBps} bps is outside 0-${FEE_BPS_MAX}`);
   // The tier ceilings: a USDC <-> SOL pair may not cost more than 0.15%; a disclosed tier must match the kit's reading.
-  else refusals.push(...feeTierRefusals({ bps: feeBps, tier: pairTier(want.from.major, want.to.major), disclosedTier: intent?.fee_tier, prefix: "solana_swap." }));
+  else refusals.push(...feeTierRefusals({ bps: feeBps, tier: pairTier(tierSymbol(want.from), tierSymbol(want.to)), disclosedTier: intent?.fee_tier, prefix: "solana_swap." }));
   if (feeBps > 0 && plan.fee.account !== pinnedFee) fail("solana_swap.fee_account", `the fee account ${plan.fee?.account} is not the pinned ${feeSide.symbol} referral account ${pinnedFee}`);
   if (feeBps > 0 && plan.fee.mint !== undefined && plan.fee.mint !== feeSide.mint) fail("solana_swap.fee_account", `the plan takes its fee in ${plan.fee.mint}; the fee is only ever taken in ${feeSide.symbol}`);
   if (feeBps > 0 && plan.fee.leg !== undefined && plan.fee.leg !== feeLeg) fail("solana_swap.fee_account", `the plan takes its fee from the ${plan.fee.leg}; for this swap it comes from the ${feeLeg}`);

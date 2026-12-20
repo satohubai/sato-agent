@@ -5,6 +5,8 @@
 // Sato Hub's fee is always taken in the major side, never in the long-tail token:
 //   buying a long-tail token    fee in the input  (chargeFeeBy=currency_in, flags 0x280)
 //   selling a long-tail token   fee in the output (chargeFeeBy=currency_out, FEE_ON_DST 0x40, flags 0x2c0)
+//   USDC <-> the chain's pinned wrapped BTC (cbBTC, BTCB; never WBTC, a token): a major pair, but the fee is never taken in the BTC: in the input when
+//   buying it, in the output (FEE_ON_DST) when selling it. A wrapped BTC against a long-tail token is refused (no fee leg).
 // The fee side is read from Sato Hub's disclosure (`sato_fee_side`: "in" | "out"), or inferred from
 // which side is the major when the field is absent, and the decoded calldata must match it exactly.
 //
@@ -57,7 +59,7 @@
 import { decodeFunctionData, encodeFunctionData, erc20Abi, getAddress, isAddress, parseEventLogs, toHex } from "viem";
 import { Pending, Refused, Rejected } from "../errors.js";
 import { assertClientChain, clients, signAndSend } from "../base.js";
-import { DEFAULT_EVM_CHAIN, NATIVE_PLACEHOLDER, defaultStable, evmChain, explorerTx, isStableSymbol, kyberApiBase, lockName, majorTokens, orList, stableByAddress } from "../chains.js";
+import { DEFAULT_EVM_CHAIN, NATIVE_PLACEHOLDER, defaultStable, evmChain, explorerTx, isStableSymbol, isWrappedBtcId, kyberApiBase, lockName, majorTokens, orList, stableByAddress, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal, wrappedBtcSymbols } from "../chains.js";
 import { loadPolicy } from "../policy.js";
 import { record, release, reserve } from "../ledger.js";
 import { withLock } from "../store.js";
@@ -94,6 +96,12 @@ export const SATO_FEE_RECIPIENT = "0xcEE53Eb001d4d1743EF9df333Dcf45bC38622bE9";
  * only a trade with a long-tail token may cost more. Sato Hub sets its rate within that without a kit release.
  */
 export const MAX_SATO_FEE_BPS = FEE_CEILING_BPS;
+/**
+ * May Sato Hub's fee be taken in this token? A major that is not the chain's wrapped BTC: a stable, the native coin, the wrapped native.
+ * The pinned wrapped BTC is a major for sizing, the limits and the fee TIER only, never a fee asset (owner ruling 2026-12-20; Sato Hub's
+ * own rule is the same): its fee is always on the other leg.
+ */
+export const isFeeAsset = (t) => Boolean(t?.major) && !t.wrappedBtc;
 /** The kit's own fee tier for a swap intent: "stable", "major" or "token". */
 export const tierOf = (intent) => pairTier(intent.tokenIn.major ? intent.tokenIn.symbol : null, intent.tokenOut.major ? intent.tokenOut.symbol : null);
 export const BASE_CHAIN_ID = BASE.chainId;
@@ -361,7 +369,14 @@ export async function resolveBaseToken(addressOrSymbol, deps = {}) {
   const raw = String(addressOrSymbol ?? "").trim();
   const known = majorOf(raw, chain);
   if (known) return { ...known };
-  if (!isAddress(raw, { strict: false })) throw new Error(`"${raw}" is not ${majorList(chain)} or a token's 0x contract address on ${label}`);
+  // A pinned wrapped BTC, by name (its own symbol, or BTC where the chain pins one) or by address. Another wrapped-BTC name is a
+  // different token here, and BTC where the chain pins two is ambiguous: both refused with what to say instead.
+  const byName = wrappedBtcByName(chain, raw);
+  if (byName && !byName.pin) throw new Error(wrappedBtcNameRefusal(chain, byName));
+  const pin = byName?.pin ?? wrappedBtcById(chain, raw);
+  if (pin) return readWrappedBtc(chain, pin, deps);
+  const btcWords = wrappedBtcSymbols(chain);
+  if (!isAddress(raw, { strict: false })) throw new Error(`"${raw}" is not ${majorList(chain)}${btcWords.length === 1 ? `, BTC (${btcWords[0]})` : btcWords.length ? `, ${btcWords.join(", ")}` : ""} or a token's 0x contract address on ${label}`);
   if (!isAddress(raw)) throw new Error(`"${raw}" is not a valid address: its capital letters do not match the checksum (a typo?)`);
   const address = getAddress(raw);
   if (address === ZERO_ADDRESS) throw new Error("the zero address is not a token");
@@ -389,6 +404,30 @@ export async function resolveBaseToken(addressOrSymbol, deps = {}) {
 }
 
 /**
+ * A pinned wrapped BTC of the chain (src/chains.js `wrappedBtc`), with its decimals READ FROM THE CHAIN and held to the pin: a contract at
+ * that address that reports other decimals (or none) is refused (wrapped_btc_decimals_mismatch / token_unreadable), never counted as BTC.
+ * Returns a major ({ ..., major: true, wrappedBtc: true, oracle: "BTC" }): priced from BTC/USD, never a fee asset (isFeeAsset).
+ */
+async function readWrappedBtc(chain, pin, deps) {
+  const address = getAddress(pin.address);
+  const label = evmChain(chain).label;
+  const pub = (deps.c ?? deps.getClient?.() ?? clients(undefined, chain)).pub;
+  let decimals;
+  try {
+    const code = await pub.getCode({ address });
+    if (!code || code === "0x") throw new Error("no contract at the pinned address");
+    decimals = await pub.readContract({ address, abi: erc20Abi, functionName: "decimals" });
+  } catch (err) {
+    throw unreadable(`${pin.symbol} at ${address} could not be read from ${label} (${errText(err).slice(0, 160)}), so nothing is bought, sold or sent`, address);
+  }
+  const d = typeof decimals === "bigint" ? Number(decimals) : decimals;
+  if (d !== pin.decimals) {
+    throw new Refused([refusal("wrapped_btc_decimals_mismatch", `the contract at ${address} reports ${String(decimals).slice(0, 20)} decimals, but the kit pins ${pin.symbol} on ${label} at ${pin.decimals}; it is not counted as BTC and nothing was signed`, pin.decimals, String(decimals).slice(0, 20))]);
+  }
+  return { address, symbol: pin.symbol, name: pin.name, decimals: d, native: false, major: true, wrappedBtc: true, oracle: "BTC" };
+}
+
+/**
  * How a token is named in the plan, the approval and the ledger. A major is its symbol. EVERY other token carries its short
  * address beside its symbol ("PEPE 0x6982…1933"): a symbol is whatever the contract's creator wrote (it can look like another
  * token's, with homoglyphs or an RTL mark), the address is what the approval is really about.
@@ -407,10 +446,14 @@ function buildIntent(tokenInRaw, tokenOutRaw, amount, slippageBps, chain = DEFAU
   const stable = defaultStable(chain).symbol;
   if (same(tokenIn.address, tokenOut.address)) throw new Error("--from and --to are the same token");
   if (tokenIn.major && tokenOut.major) {
-    // Between the main assets one side must be a stable (USDC <-> ETH, USDC <-> WETH); never ETH <-> WETH or the like.
-    if (!isStableSymbol(chain, tokenIn.symbol) && !isStableSymbol(chain, tokenOut.symbol)) throw new Error(`only ${stable} <-> ${c.native.symbol} and ${stable} <-> ${c.wrappedNative.symbol} swaps are supported between the main assets on ${c.label}`);
+    // Between the main assets one side must be a stable (USDC <-> ETH, USDC <-> WETH, USDC <-> cbBTC); never ETH <-> WETH or the like.
+    if (!isStableSymbol(chain, tokenIn.symbol) && !isStableSymbol(chain, tokenOut.symbol)) throw new Error(`only ${stable} <-> ${c.native.symbol} and ${stable} <-> ${c.wrappedNative.symbol}${wrappedBtcSymbols(chain).map((w) => ` and ${stable} <-> ${w}`).join("")} swaps are supported between the main assets on ${c.label}`);
   } else if (!tokenIn.major && !tokenOut.major) {
     throw new Error(`one side of a swap must be ${majorWords(chain)}: a swap of one token for another token is not supported yet`);
+  } else if (tokenIn.wrappedBtc || tokenOut.wrappedBtc) {
+    // A wrapped BTC against a long-tail token: the only leg the fee could be taken on would be the BTC, which is never a fee asset.
+    const btc = tokenIn.wrappedBtc ? tokenIn : tokenOut;
+    throw new Refused([refusal("wrapped_btc_with_token", `a swap of ${btc.symbol} for a long-tail token (or back) is not supported: Sato Hub's fee is never taken in ${btc.symbol} or in the token, so there is no leg to take it on. Swap through ${majorWords(chain)} instead`)]);
   }
   const amountIn = decimalToUnits(amount, tokenIn.decimals, `${tokenIn.symbol} amount`);
   // 500 bps is the most the owner's policy can allow; a library caller is held to the same cap.
@@ -429,8 +472,11 @@ function buildIntent(tokenInRaw, tokenOutRaw, amount, slippageBps, chain = DEFAU
     amountIn,
     slippageBps,
     longTail,
-    /** Where the Sato Hub fee is expected: on the input when buying a long-tail token (and between majors), on the output when selling one. */
-    feeSide: longTail === "in" ? "out" : "in",
+    /**
+     * Where the Sato Hub fee is expected: on the input when buying a long-tail token (and between majors), on the output when selling one,
+     * and on the output when selling the wrapped BTC (the fee is never taken in BTC: it lands on the USDC side).
+     */
+    feeSide: longTail === "in" || (longTail === null && tokenIn.wrappedBtc) ? "out" : "in",
   };
 }
 
@@ -440,7 +486,12 @@ function buildIntent(tokenInRaw, tokenOutRaw, amount, slippageBps, chain = DEFAU
  */
 export function parseIntent({ from, to, amount, slippageBps, chain = DEFAULT_EVM_CHAIN }) {
   const side = (v, label) => {
-    if (v && typeof v === "object" && typeof v.address === "string" && Number.isInteger(v.decimals)) return v;
+    if (v && typeof v === "object" && typeof v.address === "string" && Number.isInteger(v.decimals)) {
+      // The pinned wrapped BTC is only taken as resolved by resolveBaseToken (its decimals read from the chain and held to the pin).
+      if (isWrappedBtcId(chain, v.address) && !v.wrappedBtc) throw new Error(`${label}: ${wrappedBtcById(chain, v.address).symbol} must be resolved first (resolveBaseToken / resolveIntent)`);
+      return v;
+    }
+    if (wrappedBtcByName(chain, v)) throw new Error(`${label}: a wrapped BTC must be resolved first (resolveBaseToken / resolveIntent): its decimals are read from the chain`);
     const t = majorOf(v, chain);
     if (t) return t;
     if (isAddress(String(v ?? "").trim(), { strict: false })) throw new Error(`${label}: a token address must be resolved first (resolveBaseToken / resolveIntent)`);
@@ -452,7 +503,9 @@ export function parseIntent({ from, to, amount, slippageBps, chain = DEFAULT_EVM
 /** parseIntent for any token: addresses are resolved (decimals, symbol, name read from the chain) first. The chain is `deps.chain` (default Base). */
 export async function resolveIntent({ from, to, amount, slippageBps }, deps = {}) {
   const resolve = async (v, label) => {
-    if (v && typeof v === "object" && typeof v.address === "string" && Number.isInteger(v.decimals)) return v;
+    // An already-resolved token passes through, except the pinned wrapped BTC without its flag: it is read again (decimals held to the pin).
+    if (v && typeof v === "object" && typeof v.address === "string" && Number.isInteger(v.decimals) && !(isWrappedBtcId(chainKeyOf(deps), v.address) && !v.wrappedBtc)) return v;
+    if (v && typeof v === "object" && typeof v.address === "string") v = v.address;
     try {
       return await resolveBaseToken(v, deps);
     } catch (err) {
@@ -635,7 +688,7 @@ function staticChecks(response, intent) {
       feeSide = sideField;
       feeSideDisclosed = true;
       const feeToken = feeSide === "in" ? intent.tokenIn : intent.tokenOut;
-      if (!feeToken.major) out.push(refusal("fee_side_not_major", `Sato Hub's fee would be taken in ${labelOf(feeToken)}, not in ${feeAssetWords(chain)}; this kit only accepts the fee on the ${feeAssetSlash(chain)} side`, intent.feeSide, feeSide));
+      if (!isFeeAsset(feeToken)) out.push(refusal("fee_side_not_major", `Sato Hub's fee would be taken in ${labelOf(feeToken)}, not in ${feeAssetWords(chain)}; this kit only accepts the fee on the ${feeAssetSlash(chain)} side`, intent.feeSide, feeSide));
     }
   }
 
@@ -769,9 +822,9 @@ export function checkRouterCalldata(data, { intent, minOut, feeBps, feeSide = "i
     if (takenFromOutput !== (feeSide === "out")) {
       const actualToken = takenFromOutput ? intent.tokenOut : intent.tokenIn;
       // Nothing was disclosed and the transaction takes the fee in a long-tail token: that is the major-side rule, not a disclosure mismatch.
-      const rule = feeSideInferred && !actualToken.major ? "fee_side_not_major" : "fee_not_as_disclosed";
+      const rule = feeSideInferred && !isFeeAsset(actualToken) ? "fee_side_not_major" : "fee_not_as_disclosed";
       const where = takenFromOutput ? "from the tokens bought instead of the tokens sold" : "from the tokens sold instead of the tokens bought";
-      out.push(refusal(rule, `the transaction takes its fee ${where}${actualToken.major ? "" : `, so in ${labelOf(actualToken)}, not in ${feeAssetWords(chain)}`}`, feeSide === "out" ? "taken from the output (FEE_ON_DST)" : "taken from the input", `flags 0x${flags.toString(16)}`));
+      out.push(refusal(rule, `the transaction takes its fee ${where}${isFeeAsset(actualToken) ? "" : `, so in ${labelOf(actualToken)}, not in ${feeAssetWords(chain)}`}`, feeSide === "out" ? "taken from the output (FEE_ON_DST)" : "taken from the input", `flags 0x${flags.toString(16)}`));
     }
   }
   return {

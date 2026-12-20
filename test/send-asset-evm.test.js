@@ -280,7 +280,7 @@ test("token amounts: all is the whole balance, more than the balance and more de
   assert.equal(await rule(send.planSend({ chain: "base", to: PEPE, amount: "1", asset: PEPE }, { c: w.c, simulate: simulation({ units: 1n }) })), "recipient_is_token_contract");
   assert.equal(await rule(send.planSend({ chain: "base", to: "0x0000000000000000000000000000000000000000", amount: "1", asset: PEPE }, { c: w.c, simulate: simulation({ units: 1n }) })), "recipient_zero_address");
   await assert.rejects(send.planSend({ chain: "base", to: TO, amount: "1", asset: "0x2222222222222222222222222222222222222222" }, { c: w.c, simulate: simulation({ units: 1n }) }), /there is no contract at/);
-  await assert.rejects(send.planSend({ chain: "base", to: TO, amount: "1", asset: "DOGE" }, { c: w.c, simulate: simulation({ units: 1n }) }), /--asset: "DOGE" is not USDC, ETH, WETH or a token's 0x contract address on Base/);
+  await assert.rejects(send.planSend({ chain: "base", to: TO, amount: "1", asset: "DOGE" }, { c: w.c, simulate: simulation({ units: 1n }) }), /--asset: "DOGE" is not USDC, ETH, WETH, BTC \(cbBTC\) or a token's 0x contract address on Base/);
 });
 
 // ------------------------------------------------------------------ limits across kinds, and the broadcast rules
@@ -381,11 +381,80 @@ for (const [key, list] of Object.entries(LISTED)) {
   }
 }
 
-test("a wrapped BTC (WBTC on Arbitrum, cbBTC on Base) has no oracle here: unpriced, $0", async () => {
-  for (const [chain, address] of [["arbitrum", "0x2f2a2543B76A4166549F7aaB2e75Bef0aefC5B0f"], ["base", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"]]) {
-    const w = world({ chainKey: chain, tokens: { [address]: { balance: 10n ** 9n, decimals: 8, symbol: "BTC" } } });
-    const { plan } = await run({ chain, amount: "0.5", asset: address }, w, { simulate: simulation({ units: 50_000_000n }) });
-    assert.deepEqual([plan.unpriced, plan.usd, plan.asset.kind], [true, null, "token"]);
+// ------------------------------------------------------------------ wrapped BTC (2026-12-20: priced from BTC/USD, no longer $0)
+
+const BTC_PINS = [
+  ["base", "cbBTC", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf", 8],
+  ["arbitrum", "cbBTC", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf", 8],
+  ["bnb", "BTCB", "0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c", 18],
+];
+/** A feed stand-in that answers BTC only (anything else fails the test): the kit must ask for BTC, never the chain's coin. */
+const btcOracle = (usd = 100_000) => async (asset, { chain }) => {
+  assert.equal(asset, "BTC", "a wrapped BTC is priced from BTC/USD");
+  return { asset, usd, age_s: 30, source: `chainlink:${chain}:btc-test`, updated_at: "2026-12-20T00:00:00.000Z" };
+};
+
+test("a pinned wrapped BTC (cbBTC, BTCB) is priced from BTC/USD on every chain that pins one, by symbol, by BTC and by address", async () => {
+  for (const [chain, symbol, address, decimals] of BTC_PINS) {
+    const units = 10n ** BigInt(decimals) / 100n; // 0.01 BTC
+    const w = world({ chainKey: chain, tokens: { [address]: { balance: 10n ** BigInt(decimals), decimals, symbol } } });
+    const names = [symbol, symbol.toLowerCase(), address.toLowerCase(), "BTC", "btc"];
+    for (const asset of names) {
+      const { plan } = await run({ chain, amount: "0.01", asset }, w, { simulate: simulation({ units }), oraclePrice: btcOracle() });
+      assert.deepEqual([plan.asset.kind, plan.asset.symbol, plan.asset.address, plan.unpriced, plan.usd], ["wrapped_btc", symbol, address, false, 1000], `${asset} on ${chain}`);
+      assert.equal(plan.valuation.oracle.asset, "BTC");
+    }
+  }
+});
+
+test("WBTC is never a major (owner ruling 2026-12-20): on Arbitrum and Polygon it stays an ordinary token, unpriced, $0, as before", async () => {
+  for (const [chain, address] of [["arbitrum", "0x2f2a2543B76A4166549F7aaB2e75Bef0aefC5B0f"], ["polygon", "0x1BFD67037B42Cf73acF2047067bd4F2C47D9BfD6"]]) {
+    const w = world({ chainKey: chain, tokens: { [address]: { balance: 10n ** 9n, decimals: 8, symbol: "WBTC" } } });
+    const { plan } = await run({ chain, amount: "0.5", asset: address }, w, { simulate: simulation({ units: 50_000_000n }), oraclePrice: async () => assert.fail("WBTC is never priced") });
+    assert.deepEqual([plan.unpriced, plan.usd, plan.asset.kind], [true, null, "token"], chain);
+  }
+});
+
+test("wrapped BTC names: a wrapped BTC that is not pinned on a chain is never mapped onto the pin", async () => {
+  const w = world({ chainKey: "arbitrum" });
+  await assert.rejects(run({ chain: "arbitrum", amount: "0.01", asset: "WBTC" }, w, { simulate: simulation({ units: 1n }), oraclePrice: btcOracle() }), /on Arbitrum the kit's wrapped BTC is cbBTC \(0xcbB7.*\); "WBTC" is a different token there/);
+  const b = world({ chainKey: "base" });
+  await assert.rejects(run({ chain: "base", amount: "0.01", asset: "WBTC" }, b, { simulate: simulation({ units: 1n }), oraclePrice: btcOracle() }), /--asset: on Base the kit's wrapped BTC is cbBTC \(0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf\); "WBTC" is a different token there/);
+  const p = world({ chainKey: "polygon" });
+  await assert.rejects(run({ chain: "polygon", amount: "0.01", asset: "BTC" }, p, { simulate: simulation({ units: 1n }), oraclePrice: btcOracle() }), /--asset: "BTC" is not USDC, USDT, POL, WPOL or a token's 0x contract address on Polygon/, "Polygon pins no wrapped BTC");
+});
+
+test("a wrapped BTC whose chain-read decimals differ from the pin is refused, never priced as BTC", async () => {
+  const [, , address] = BTC_PINS[0];
+  const w = world({ chainKey: "base", tokens: { [address]: { balance: 10n ** 18n, decimals: 18, symbol: "cbBTC" } } });
+  assert.equal(await rule(run({ chain: "base", amount: "0.01", asset: "cbBTC" }, w, { simulate: simulation({ units: 1n }), oraclePrice: btcOracle() })), "wrapped_btc_decimals_mismatch");
+});
+
+test("no BTC price (a stale or unreadable feed): the wrapped BTC is not sent", async () => {
+  const [, , address] = BTC_PINS[0];
+  const w = world({ chainKey: "base", tokens: { [address]: { balance: 10n ** 8n, decimals: 8, symbol: "cbBTC" } } });
+  const stale = async () => {
+    throw new PriceUnavailable("BTC/USD feed is 9000s old (max 7200s)", { asset: "BTC" });
+  };
+  await assert.rejects(run({ chain: "base", amount: "0.01", asset: "cbBTC" }, w, { simulate: simulation({ units: 1_000_000n }), oraclePrice: stale }), (e) => e.refusals?.[0]?.rule === "price_unavailable" && /no independent BTC price/.test(e.refusals[0].message));
+});
+
+test("a wrapped BTC send counts real dollars against max_usd_per_tx (it used to count $0)", async () => {
+  setPolicy({ perTx: "500", perDay: "none" });
+  try {
+    const [, , address] = BTC_PINS[0];
+    const w = world({ chainKey: "base", tokens: { [address]: { balance: 10n ** 8n, decimals: 8, symbol: "cbBTC" } } });
+    const go = async (amount, units) => {
+      const { plan, deps } = await run({ chain: "base", amount, asset: "cbBTC" }, w, { simulate: simulation({ units }), oraclePrice: btcOracle(100_000) });
+      return send.executeSend(plan, deps);
+    };
+    await assert.rejects(go("0.01", 1_000_000n), (e) => e.refusals?.[0]?.rule === "max_usd_per_tx" && e.refusals[0].observed === 1000, "0.01 cbBTC at $100,000 is $1,000, over the $500 cap");
+    const used = spentLast24h().usd;
+    await go("0.004", 400_000n); // $400
+    assert.equal(spentLast24h().usd - used, 400);
+    assert.deepEqual([lastRow().asset, lastRow().usd, lastRow().unpriced], ["cbBTC 0xcbB7…33Bf", 400, undefined]);
+  } finally {
+    setPolicy({ perTx: "none", perDay: "none" });
   }
 });
 

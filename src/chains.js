@@ -18,8 +18,9 @@ import { arbitrum, base, bsc, polygon } from "viem/chains";
 // against), a send of any of these counts its amount as dollars, decimals-aware. Each entry is pinned: the symbol and decimals were read
 // from the chain (2026-10-12; `test/send-asset-stables-live.test.js` re-reads them with SATO_AGENT_LIVE_READ=1) and the address is the one the
 // issuer or the chain's explorer publishes. The kit refuses a token at one of these addresses whose chain-read decimals differ.
-// Nothing else is priced here: a wrapped BTC (WBTC, cbBTC) or any other token is unpriced and counts $0.
-//   USDbC (Base)         Coinbase's bridged USDC: basescan.org/token/0xd9aAEc86B65D86f6A7B5B1b0c42FFA531710b6CA
+// Nothing else counts 1:1. A chain's pinned wrapped BTC (`wrappedBtc`, below: cbBTC or BTCB; never WBTC) is priced from Chainlink's BTC/USD feed; any other token
+// (a wrapped BTC that is not pinned on that chain included) is unpriced and counts $0.
+//   USDbC (Base)        Coinbase's bridged USDC: basescan.org/token/0xd9aAEc86B65D86f6A7B5B1b0c42FFA531710b6CA
 //   DAI / USDS           Sky (MakerDAO): the issuer's per-chain list, docs.sky.money/developers/deployments (Base, Arbitrum)
 //   USDT (Base)          the Base bridge's USDT (an L2StandardERC20: l1Token() is Ethereum's USDT 0xdAC1…1ec7, l2Bridge() is the OP
 //                        StandardBridge predeploy; read 2026-10-12). Not issued by Tether on Base: it is the bridge's token, 1:1 with L1 USDT
@@ -32,6 +33,26 @@ import { arbitrum, base, bsc, polygon } from "viem/chains";
 //   USDT (Solana)        tether.to/en/supported-protocols; Token program, 6 decimals
 //   PYUSD (Solana)       developer.paypal.com/docs/pyusd; Token-2022, 6 decimals
 const stable = (symbol, address, decimals) => ({ symbol, address, decimals });
+
+// WRAPPED BTC (owner rulings 2026-12-20): cbBTC and BTCB, where pinned below, are major assets like ETH and SOL. Each is priced from
+// Chainlink's BTC/USD feed (1:1 with BTC: one that trades away from BTC is held to the feed's tolerance on a swap and refused beyond it), so a
+// swap sizes from the BTC price and a send counts real dollars against the owner's limits. It is a major for sizing, the limits and the fee
+// TIER only, never a fee asset: Sato Hub's fee is always taken on the other leg (USDC, the native coin, its wrapped form), and a wrapped BTC
+// against a long-tail token is refused (there would be no other leg to take the fee on). Each pin was read 2026-12-20 from the chain (symbol
+// and decimals by eth_call / getAccountInfo; `test/wrapped-btc-live.test.js` re-reads them with SATO_AGENT_LIVE_READ=1) and from the source
+// named; the kit refuses a token at one of these addresses whose chain-read decimals (and, on Solana, token program) differ from the pin.
+// WBTC is deliberately NOT pinned on any chain (owner ruling 2026-12-20: "BTC should have different BPS than WBTC - there is a premium to
+// trade WBTC since its on ETH. It should still incur the standard 75 bps"): WBTC stays an ordinary token everywhere, unpriced here and charged
+// the token tier, which is what Sato Hub discloses for it. Any other wrapped BTC that is not pinned on a chain is an ordinary token there too.
+//   cbBTC (Base)      Coinbase's own page, coinbase.com/cbbtc (FAQ address table: Base 0xcbB7…33Bf); chain: symbol "cbBTC", 8 decimals
+//   cbBTC (Arbitrum)  the same Coinbase table (Arbitrum: the same address as on Base); chain: symbol "cbBTC", 8 decimals, and the contract's
+//                     code is byte-identical to Base's cbBTC
+//   cbBTC (Solana)    the same Coinbase table (Solana: the cbbtcf3…iMij mint below); chain: Token program, 8 decimals, mint and freeze authority
+//                     held by the issuer (as Circle holds USDC's)
+//   BTCB (BNB Chain)  Binance's BTC-pegged token: BNB Chain's own BTCB guide (bnbchain.org/en/blog/btcb-on-binance-smart-chain-101) names
+//                     it "the official and unique address of BTCB on BSC"; not re-read on binance.com. Chain: name "BTCB Token", symbol "BTCB",
+//                     18 decimals (NOT 8). Not a stablecoin.
+const wrappedBtc = (symbol, name, address, decimals) => ({ symbol, name, address, decimals, oracle: "BTC" });
 
 /** The placeholder KyberSwap (and Sato Hub's gate) use for a chain's native coin. */
 export const NATIVE_PLACEHOLDER = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
@@ -86,11 +107,17 @@ const REGISTRY = deepFreeze({
       stable("USDT", "0xfde4C96c8593536E31F229EA8f37b2ADa2699bb2", 6),
       stable("USDS", "0x820C137fa70C8691f0e44Dc420a5e53c168921Dc", 18),
     ],
+    wrappedBtc: [wrappedBtc("cbBTC", "Coinbase Wrapped BTC", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf", 8)],
     chainlink: {
       // ETH/USD on Base. Heartbeat 20 min, deviation 0.15%.
       native: { address: "0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70", maxAgeS: 2 * 3600, tolerancePct: 3 },
       // Feeds Chainlink publishes on this chain for assets that live elsewhere. SOL/USD: heartbeat 24 h, deviation 0.5%.
-      other: { SOL: { address: "0x975043adBb80fc32276CbF9Bbcfd4A601a12462D", maxAgeS: 26 * 3600, tolerancePct: 5 } },
+      // BTC/USD (the standard proxy, like the ETH and SOL ones above; read 2026-12-20: description "BTC / USD", 8 decimals, 40 rounds with a
+      // longest gap of 1201 s, so a 20-minute heartbeat; Chainlink lists Base BTC/USD at 1200 s / 0.1%). Also prices Solana's cbBTC.
+      other: {
+        SOL: { address: "0x975043adBb80fc32276CbF9Bbcfd4A601a12462D", maxAgeS: 26 * 3600, tolerancePct: 5 },
+        BTC: { address: "0x64c911996D3c6aC71f9b455B1E8E7266BcbD848F", maxAgeS: 2 * 3600, tolerancePct: 3 },
+      },
     },
     kyber: {
       slug: "base",
@@ -142,10 +169,12 @@ const REGISTRY = deepFreeze({
       stable("DAI", "0x1AF3F329e8BE154074D8769D1FFa4eE058B1DBc3", 18),
       stable("USD1", "0x8d0D000Ee44948FC98c9B98A4FA4921476f08B0d", 18),
     ],
+    wrappedBtc: [wrappedBtc("BTCB", "BTCB Token", "0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c", 18)],
     chainlink: {
       // BNB/USD: heartbeat 27 s, deviation 0.1%, rounds about every 33 s. Five minutes without an update is stale.
       native: { address: "0x0567F2323251f0Aab15c8dFb1967E4e8A7D42aeE", maxAgeS: 300, tolerancePct: 3 },
-      other: {},
+      // BTC/USD: Chainlink lists heartbeat 60 s, deviation 0.1% (path btc-usd); read 2026-12-20: "BTC / USD", 8 decimals, longest gap 70 s in 30 rounds.
+      other: { BTC: { address: "0x264990fbd0A4796A3E3d8E37C4d5F87a3aCa5Ebf", maxAgeS: 300, tolerancePct: 3 } },
     },
     kyber: { slug: "bsc", router: KYBER_ROUTER, executor: KYBER_EXECUTOR },
     erc8004Registry: ERC8004_REGISTRY,
@@ -183,10 +212,12 @@ const REGISTRY = deepFreeze({
       stable("DAI", "0xDA10009cBd5D07dd0CeCc66161FC93D7c9000da1", 18),
       stable("USDS", "0x6491c05A82219b8D1479057361ff1654749b876b", 18),
     ],
+    wrappedBtc: [wrappedBtc("cbBTC", "Coinbase Wrapped BTC", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf", 8)],
     chainlink: {
       // ETH/USD: heartbeat 1755 s (29 min), deviation 0.05%. Two hours matches Base's ETH feed.
       native: { address: "0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612", maxAgeS: 2 * 3600, tolerancePct: 3 },
-      other: {},
+      // BTC/USD: Chainlink lists heartbeat 1755 s, deviation 0.05% (path btc-usd); read 2026-12-20: "BTC / USD", 8 decimals. The sequencer check below applies.
+      other: { BTC: { address: "0x6ce185860a4963106506C203335A2910413708e9", maxAgeS: 2 * 3600, tolerancePct: 3 } },
       // L2 Sequencer Uptime feed (Chainlink's guidance for L2 prices): an answer of 1 is "down", and for graceS after it comes back up
       // the price is not trusted. Read before every price on this chain.
       sequencer: { address: "0xFdB631F5EE196F0ed6FAa767959853A9F217697D", graceS: 3600 },
@@ -273,7 +304,9 @@ const REGISTRY = deepFreeze({
       { symbol: "USDT", mint: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", decimals: 6, program: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" },
       { symbol: "PYUSD", mint: "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", decimals: 6, program: "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" },
     ],
-    // Chainlink publishes SOL/USD on Base, not on Solana: the independent SOL price is read through that chain's feeds.
+    // cbBTC: Coinbase's mint (exact case), Token program, 8 decimals. Priced from Base's BTC/USD feed (`via` below).
+    wrappedBtc: [{ symbol: "cbBTC", name: "Coinbase Wrapped BTC", mint: "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", decimals: 8, program: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", oracle: "BTC" }],
+    // Chainlink publishes SOL/USD (and BTC/USD) on Base, not on Solana: the independent SOL and BTC prices are read through that chain's feeds.
     chainlink: { via: "base" },
     debridgeChainId: DEBRIDGE_SOLANA_CHAIN_ID,
     x402: { v1Name: "solana", caip2: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp" },
@@ -415,6 +448,44 @@ export function majorSymbols(key) {
   return [...Object.keys(c.stables), c.native.symbol, ...(c.wrappedNative ? [c.wrappedNative.symbol] : [])];
 }
 
+/** The names an owner may use for a wrapped BTC (upper case). "BTC" means the chain's pinned one (where there is exactly one). */
+export const WRAPPED_BTC_NAMES = Object.freeze(["BTC", "CBBTC", "WBTC", "BTCB"]);
+const NO_PINS = Object.freeze([]);
+/** A chain's pinned wrapped BTCs ([{ symbol, name, address | mint, decimals, oracle: "BTC" }, ...]); empty when it pins none. */
+export const wrappedBtcsOf = (key) => (isKnownChain(key) ? REGISTRY[key].wrappedBtc ?? NO_PINS : NO_PINS);
+/** The pinned wrapped BTC at `id` (an EVM address in any letter case, or a Solana mint, exact case) on chain `key`, or null. */
+export function wrappedBtcById(key, id) {
+  if (id === undefined || id === null) return null;
+  return wrappedBtcsOf(key).find((w) => (w.address ? String(id).toLowerCase() === w.address.toLowerCase() : String(id) === w.mint)) ?? null;
+}
+/** Is `id` a pinned wrapped BTC of chain `key`? */
+export const isWrappedBtcId = (key, id) => wrappedBtcById(key, id) !== null;
+/**
+ * What a NAME means on chain `key`: { pin } when it is a pin's own symbol (any letter case), or "BTC" on a chain that pins exactly one;
+ * { ambiguous: "BTC" } for "BTC" on a chain that pins two (none today); { other } for another wrapped-BTC name (WBTC on
+ * Base: a different token there, never silently swapped for the pin); null for any other word, or on a chain that pins none.
+ */
+export function wrappedBtcByName(key, name) {
+  const pins = wrappedBtcsOf(key);
+  const n = String(name ?? "").trim().toUpperCase();
+  if (!pins.length || !WRAPPED_BTC_NAMES.includes(n)) return null;
+  const own = pins.find((w) => w.symbol.toUpperCase() === n);
+  if (own) return { pin: own };
+  if (n === "BTC") return pins.length === 1 ? { pin: pins[0] } : { ambiguous: "BTC" };
+  return { other: n };
+}
+/** The plain refusal text for a wrapped-BTC name that names no single pin on this chain (wrappedBtcByName gave { other } or { ambiguous }). */
+export function wrappedBtcNameRefusal(key, byName) {
+  const pins = wrappedBtcsOf(key);
+  const list = pins.map((w) => `${w.symbol} (${w.address ?? w.mint})`).join(" and ");
+  const label = getChain(key).label;
+  if (byName?.ambiguous) return `on ${label} the kit pins two wrapped BTCs, ${list}; say which: ${pins.map((w) => w.symbol).join(" or ")}`;
+  const say = pins.length === 1 ? `BTC or ${pins[0].symbol}` : pins.map((w) => w.symbol).join(" or ");
+  return `on ${label} the kit's wrapped BTC is ${list}; "${byName?.other}" is a different token there. Say ${say} for the kit's, or give the other token's ${pins[0].address ? "contract" : "mint"} address to trade it as an ordinary token`;
+}
+/** The pinned wrapped BTCs' symbols on chain `key`, in registry order (["cbBTC"] on Base). */
+export const wrappedBtcSymbols = (key) => wrappedBtcsOf(key).map((w) => w.symbol);
+
 /** The Chainlink feed for `asset` ("ETH", "SOL", ...) read through chain `key`: its native feed, or one of its `other` feeds. Null if none. */
 export function chainlinkFeed(key, asset) {
   const c = evmChain(key);
@@ -457,5 +528,20 @@ for (const key of evmChainKeys()) {
     if (seen.has(o.address.toLowerCase()) || !Number.isInteger(o.decimals)) throw new Error(`chains.js: ${key}'s otherStables entry ${o.symbol} repeats an address or has no decimals`);
     seen.add(o.address.toLowerCase());
   }
+  const pins = c.wrappedBtc ?? [];
+  if (!Array.isArray(pins) || new Set(pins.map((w) => w.symbol.toUpperCase())).size !== pins.length) throw new Error(`chains.js: ${key}'s wrappedBtc must be a list with one entry per symbol`);
+  for (const w of pins) {
+    if (!EVM_ADDRESS.test(w.address) || seen.has(w.address.toLowerCase()) || !Number.isInteger(w.decimals) || w.oracle !== "BTC") throw new Error(`chains.js: ${key}'s wrappedBtc ${w.symbol} is malformed, repeats another pin's address, or is not priced as BTC`);
+    seen.add(w.address.toLowerCase());
+    if (!WRAPPED_BTC_NAMES.includes(w.symbol.toUpperCase()) || w.symbol.toUpperCase() === "BTC" || Object.hasOwn(c.stables, w.symbol.toUpperCase())) throw new Error(`chains.js: ${key}'s wrappedBtc symbol ${w.symbol} is not a wrapped-BTC name, or is a stable's`);
+  }
+  if (pins.length && !c.chainlink.other?.BTC) throw new Error(`chains.js: ${key} pins a wrapped BTC but has no BTC/USD feed`);
   if (!c.rpcDefaults.length) throw new Error(`chains.js: ${key} has no RPC endpoint`);
+}
+for (const key of chainKeys().filter((k) => REGISTRY[k].kind === "solana")) {
+  for (const w of REGISTRY[key].wrappedBtc ?? []) {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(w.mint) || !Number.isInteger(w.decimals) || w.oracle !== "BTC" || !REGISTRY[oracleChainOf(key)]?.chainlink?.other?.BTC) {
+      throw new Error(`chains.js: ${key}'s wrappedBtc is malformed, or the chain its price is read through has no BTC/USD feed`);
+    }
+  }
 }

@@ -265,7 +265,7 @@ test("Base: the quote says 30% goes to the referrer when the signed answer recor
   const p = await prepareSwap(baseReq, baseRig({ answer: (r) => ({ ...r, referral: referral(REF_EVM_MIXED) }) }).deps);
   assert.equal(p.display.referral.recorded, true, "the answer's address is compared normalized");
   const text = swapLines(p.display).join("\n");
-  assert.match(text, /Sato Hub fee: 0\.15% \(15 bps, ETH\/SOL with USDC\)/);
+  assert.match(text, /Sato Hub fee: 0\.15% \(15 bps, ETH\/SOL\/cbBTC with USDC\)/);
   assert.match(text, new RegExp(`30% of it goes to the referrer ${REF_EVM.slice(0, 6)}…${REF_EVM.slice(-4)}`));
   assert.match(text, /\(paid weekly in USDC\); it is not an extra charge/);
   assert.ok(!/didn't record/.test(text));

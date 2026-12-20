@@ -8,7 +8,8 @@
 //            (src/base.js), and a send is never retried.
 //
 // USD for the limits: a stablecoin 1:1 (decimals-aware); the native coin and the wrapped native from the Chainlink feed (no feed, no
-// send); any other token has NO price here: it counts $0 against the limits and is recorded `usd: null`, `unpriced: true`. It is
+// send); the chain's pinned wrapped BTC (src/chains.js `wrappedBtc`: cbBTC, BTCB; never WBTC, which stays an unpriced token) from the BTC/USD feed (no feed, no send; since
+// 2026-12-20, before which it counted $0); any other token has NO price here: it counts $0 against the limits and is recorded `usd: null`, `unpriced: true`. It is
 // never refused for lacking a price, and nothing asks any venue for a quote.
 
 import { encodeFunctionData, erc20Abi, isAddress, zeroAddress } from "viem";
@@ -61,6 +62,8 @@ export async function resolveEvmAsset(chain, raw, deps = {}) {
     const symbol = cleanTokenText(t.symbol, 24);
     return { kind: "token", symbol, name: t.name ?? null, address: t.address, decimals: t.decimals, label: tokenLabel(symbol, t.address), id: t.address };
   }
+  // The pinned wrapped BTC: decimals read from the chain and held to the pin (resolveBaseToken), priced as BTC. Its address is shown too.
+  if (t.wrappedBtc) return { kind: "wrapped_btc", symbol: t.symbol, name: t.name ?? null, address: t.address, decimals: t.decimals, label: tokenLabel(t.symbol, t.address), id: t.address, oracle: "BTC" };
   const kind = t.native ? "native" : isStableSymbol(chain, t.symbol) ? "stable" : "wrapped";
   return { kind, symbol: t.symbol, name: t.name ?? null, address: t.native ? null : t.address, decimals: t.decimals, label: t.symbol, id: t.symbol };
 }
@@ -169,11 +172,12 @@ export async function planEvmSend({ chain, to, amount, asset: rawAsset }, deps =
 
   // A coin with a price feed is priced from it, or not sent: the same rule as the swaps.
   let oracle = null;
-  if (native || asset.kind === "wrapped") {
+  const oracleAsset = asset.kind === "wrapped_btc" ? "BTC" : spec.native.oracle;
+  if (native || asset.kind === "wrapped" || asset.kind === "wrapped_btc") {
     try {
-      oracle = await (deps.oraclePrice ?? oraclePrice)(spec.native.oracle, { chain });
+      oracle = await (deps.oraclePrice ?? oraclePrice)(oracleAsset, { chain });
     } catch (err) {
-      if (err instanceof PriceUnavailable) throw refuse("price_unavailable", `no independent ${spec.native.oracle} price right now (${err.message}); the kit does not send ${asset.symbol} without one`);
+      if (err instanceof PriceUnavailable) throw refuse("price_unavailable", `no independent ${oracleAsset} price right now (${err.message}); the kit does not send ${asset.symbol} without one`);
       throw err;
     }
   }
@@ -269,7 +273,7 @@ export async function planEvmSend({ chain, to, amount, asset: rawAsset }, deps =
     valuation = { basis: "stable" };
   } else if (oracle) {
     usd = usdUp(Number(unitsToText(units, asset.decimals)) * oracle.usd);
-    valuation = { basis: "oracle", oracle: { asset: spec.native.oracle, usd: oracle.usd, age_s: oracle.age_s, source: oracle.source } };
+    valuation = { basis: "oracle", oracle: { asset: oracleAsset, usd: oracle.usd, age_s: oracle.age_s, source: oracle.source } };
   } else {
     unpriced = true;
     valuation = { basis: "none" };

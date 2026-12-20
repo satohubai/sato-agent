@@ -38,7 +38,7 @@ import { spentLast24h } from "../ledger.js";
 import { NeedsApproval, Refused } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { oraclePrice, oracleTolerancePct, quoteWithinOracle, PriceUnavailable } from "../price.js";
-import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChain, evmChainKeys, getChain, isEvm, isKnownChain, isStableSymbol, labelOf, oracleChainOf, orList } from "../chains.js";
+import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChain, evmChainKeys, getChain, isEvm, isKnownChain, isStableSymbol, labelOf, oracleChainOf, orList, wrappedBtcByName, wrappedBtcsOf } from "../chains.js";
 import { callTool, gateTargetsText, gateView, looksLikeLink, resolveTokenViaHub, runCheck, swapGateRefusals } from "../satohub.js";
 import { verifyHubSignature } from "../hub-signature.js";
 import { addressFor, addresses } from "../wallet.js";
@@ -66,19 +66,29 @@ export const SLIPPAGE_HARD_CAP_BPS = 500;
 export const DEFAULT_SLIPPAGE_BPS = Object.freeze({ majors: 50, token: 150 });
 
 // The major assets of each chain, by symbol: its decimals, and the oracle asset that prices it (the volatile ones). An EVM
-// chain's are its registry entry's: every stable (no oracle), then the native coin and the wrapped native (both priced as the native).
+// chain's are its registry entry's: every stable (no oracle), then the native coin and the wrapped native (both priced as the native),
+// then the chain's pinned wrapped BTC (priced as BTC; a major for sizing, the limits and the fee tier, never a fee asset).
+const btcMajor = (key) => Object.fromEntries(wrappedBtcsOf(key).map((w) => [w.symbol, { decimals: w.decimals, oracle: w.oracle, wrappedBtc: true }]));
 const evmMajors = (key) => {
   const c = evmChain(key);
   return {
     ...Object.fromEntries(Object.values(c.stables).map((s) => [s.symbol, { decimals: s.decimals }])),
     [c.native.symbol]: { decimals: c.native.decimals, oracle: c.native.oracle },
     [c.wrappedNative.symbol]: { decimals: c.wrappedNative.decimals, oracle: c.native.oracle },
+    ...btcMajor(key),
   };
 };
 const MAJORS = {
   ...Object.fromEntries(evmChainKeys().map((k) => [k, evmMajors(k)])),
-  solana: { USDC: { decimals: 6 }, SOL: { decimals: 9, oracle: "SOL" } },
+  solana: { USDC: { decimals: 6 }, SOL: { decimals: 9, oracle: "SOL" }, ...btcMajor("solana") },
 };
+/** The majors a long-tail token may be traded against: every major but the wrapped BTC (no fee leg there). */
+const tokenMajors = (chain) => Object.keys(MAJORS[chain]).filter((s) => !MAJORS[chain][s].wrappedBtc);
+/**
+ * The side Sato Hub's fee is taken on, for a sized swap: the input when it is a fee asset (a major that is not the wrapped BTC),
+ * else the output. Buying a token: the input; selling one: the output; selling the wrapped BTC for USDC: the output (USDC).
+ */
+const feeSideOfSized = (sized) => (sized.fromAsset.kind === "major" && !sized.fromAsset.wrappedBtc ? "in" : "out");
 /**
  * Is this resolved asset one of the chain's stablecoins, by the symbol it is shown under? Its amount is its USD value. A
  * long-tail token is always shown with its short address beside its symbol, so it can never pass for one.
@@ -88,7 +98,7 @@ const isStableAsset = (chain, asset) => isStableSymbol(chain, asset.symbol);
  * The assets named in "--amount all ... give an amount". On Base and Solana this is the line v0.3 printed ("USDC, ETH, WETH or SOL"),
  * kept as it was; every other chain names its own.
  */
-const amountAllAssets = (chain) => orList(chain === DEFAULT_EVM_CHAIN || chain === "solana" ? ["USDC", "ETH", "WETH", "SOL"] : Object.keys(MAJORS[chain]));
+const amountAllAssets = (chain) => orList(chain === DEFAULT_EVM_CHAIN || chain === "solana" ? ["USDC", "ETH", "WETH", "SOL"] : tokenMajors(chain));
 /** The options an oracle read takes on this chain: an EVM chain reads its own feeds; Solana's SOL/USD is read where Chainlink publishes it. */
 const oracleOpts = (chain) => (isEvm(chain) ? { chain } : {});
 /** Symbols a token must not be shown under without its address: a scam token can call itself USDC. */
@@ -156,7 +166,7 @@ async function resolveAsset(chain, raw, deps, label) {
     Object.assign(new Error(
       isEvm(chain)
         ? `${label}: on ${chain} the kit swaps ${Object.keys(MAJORS[chain]).join(", ")}, or a token by its 0x contract address (or a link); "${clean(raw, 60)}" is none of those`
-        : `${label}: on solana the kit swaps USDC, SOL, or a token by its mint address (or a link); "${clean(raw, 60)}" is none of those. A ticker or name is not enough (many tokens share one): pass the token's mint address, the "CA" on DexScreener or Birdeye, the "Token" address on Solscan, or the address that usually ends in "pump" on pump.fun`,
+        : `${label}: on solana the kit swaps ${Object.keys(MAJORS.solana).join(", ")}, or a token by its mint address (or a link); "${clean(raw, 60)}" is none of those. A ticker or name is not enough (many tokens share one): pass the token's mint address, the "CA" on DexScreener or Birdeye, the "Token" address on Solscan, or the address that usually ends in "pump" on pump.fun`,
     ), { code: "swap.asset_not_recognized" });
   let asset;
   try {
@@ -164,16 +174,24 @@ async function resolveAsset(chain, raw, deps, label) {
       const t = await (deps.resolveBaseToken ?? evm.resolveBaseToken)(input, evmDeps(deps, chain));
       const short = shortBaseAddress(t.address);
       const shown = t.major ? t.symbol : t.symbol === short ? short : `${t.symbol} ${short}`;
-      asset = { kind: t.major ? "major" : "token", symbol: shown, id: t.address, decimals: t.decimals, oracle: t.major ? MAJORS[chain][t.symbol]?.oracle : undefined, arg: t, name: t.name ?? null, info: t };
+      // The pinned wrapped BTC is a major priced as BTC (src/swap/evm.js reads its decimals from the chain and holds them to the pin).
+      const oracle = t.major ? (t.wrappedBtc ? "BTC" : MAJORS[chain][t.symbol]?.oracle) : undefined;
+      asset = { kind: t.major ? "major" : "token", symbol: shown, id: t.address, decimals: t.decimals, oracle, wrappedBtc: Boolean(t.wrappedBtc), arg: t, name: t.name ?? null, info: t };
     } else {
       const t = await (deps.resolveSolanaToken ?? sol.resolveSolanaToken)(input, deps.solDeps ?? {});
       (deps.assertSolanaTokenTradable ?? sol.assertSolanaTokenTradable)(t);
-      asset = { kind: t.major ? "major" : "token", symbol: t.major ?? shortMint(t.mint), id: t.mint, decimals: t.decimals, oracle: t.major ? MAJORS.solana[t.major]?.oracle : undefined, arg: t.major ?? t.mint, name: null, info: t };
+      if (t.wrapped_btc) {
+        // cbBTC: read from the chain by the Solana module (program and decimals held to the pin), traded by its mint, priced as BTC.
+        asset = { kind: "major", symbol: t.wrapped_btc, id: t.mint, decimals: t.decimals, oracle: "BTC", wrappedBtc: true, arg: t.mint, name: null, info: t };
+      } else {
+        asset = { kind: t.major ? "major" : "token", symbol: t.major ?? shortMint(t.mint), id: t.mint, decimals: t.decimals, oracle: t.major ? MAJORS.solana[t.major]?.oracle : undefined, arg: t.major ?? t.mint, name: null, info: t };
+      }
     }
   } catch (err) {
     if (err instanceof Refused) throw err;
     const looksRight = isEvm(chain) ? isEvmAddress(input) : isSolanaMint(input);
-    if (!looksRight && !(input.toUpperCase() in MAJORS[chain])) throw generic();
+    const namedMajor = Object.keys(MAJORS[chain]).some((s) => s.toUpperCase() === input.toUpperCase()) || wrappedBtcByName(chain, input) !== null;
+    if (!looksRight && !namedMajor) throw generic();
     throw Object.assign(new Error(`${label}: ${err.message}`), typeof err?.code === "string" ? { code: err.code } : {});
   }
   asset.hub = hub;
@@ -307,7 +325,13 @@ export async function sizeSwap({ chain, from, to, amount, slippageBps }, deps = 
   if (fromAsset.id === toAsset.id) throw new Error("--from and --to are the same asset");
   const tailIn = fromAsset.kind === "token";
   const tailOut = toAsset.kind === "token";
-  if (tailIn && tailOut) throw refuse("token_to_token", `one side of a swap must be ${orList(Object.keys(table))}; swapping one token straight for another is not supported yet`);
+  if (tailIn && tailOut) throw refuse("token_to_token", `one side of a swap must be ${orList(tokenMajors(chain))}; swapping one token straight for another is not supported yet`);
+  // A wrapped BTC against a long-tail token: Sato Hub's fee is never taken in BTC or in the token, so there is no leg to take it on.
+  // Refused here, before anything is read or Sato Hub is asked (Sato Hub refuses the same pair).
+  if ((tailIn || tailOut) && (fromAsset.wrappedBtc || toAsset.wrappedBtc)) {
+    const btc = fromAsset.wrappedBtc ? fromAsset : toAsset;
+    throw refuse("wrapped_btc_with_token", `a swap of ${btc.symbol} for a long-tail token (or back) is not supported: Sato Hub's fee is never taken in ${btc.symbol} or in the token, so there is no leg to take it on. Swap through ${orList(tokenMajors(chain))} instead`);
+  }
   const longTail = tailIn ? "in" : tailOut ? "out" : null;
   if (!longTail && !isStableAsset(chain, fromAsset) && !isStableAsset(chain, toAsset)) throw new Error(`one side of a swap must be ${orList(Object.keys(getChain(chain).stables))} (this version)`);
   const tail = tailIn ? fromAsset : tailOut ? toAsset : null;
@@ -316,7 +340,8 @@ export async function sizeSwap({ chain, from, to, amount, slippageBps }, deps = 
   let amountText = String(amount);
   let amountIsAll = false;
   if (/^all$/i.test(amountText)) {
-    if (!tailIn) throw new Error(`--amount all sells the whole balance of a token; for ${amountAllAssets(chain)} give an amount`);
+    // A token, or the pinned wrapped BTC (an ERC-20 / SPL token too: no gas reserve to keep), may be sold whole.
+    if (!tailIn && !fromAsset.wrappedBtc) throw new Error(`--amount all sells the whole balance of a token; for ${amountAllAssets(chain)} give an amount`);
     let units;
     try {
       units = await (deps.tokenBalance ?? defaultTokenBalance)(chain, fromAsset, deps);
@@ -574,10 +599,11 @@ async function satoSolanaDisclosure(sized, deps) {
   // traded, and a disclosed tier dearer than the kit's reading is refused.
   const tierRefusals = feeTierRefusals({ bps: body.sato_fee_bps, tier: tierOfSized(sized), disclosedTier: body.sato_fee_tier });
   if (tierRefusals.length) throw new Refused(tierRefusals);
-  // Where the fee is taken: the major side, never the token. A Sato Hub that says otherwise is not followed; one that is silent is
-  // read as the side the kit pins (the kit's own fee accounts are USDC and wrapped SOL only, so the fee can land nowhere else).
-  const wantSide = sized.fromAsset.kind === "major" ? "in" : "out";
-  const majorAsset = sized.fromAsset.kind === "major" ? sized.fromAsset : sized.toAsset;
+  // Where the fee is taken: the major side, never the token, and never the wrapped BTC (cbBTC -> USDC: the USDC output). A Sato Hub that
+  // says otherwise is not followed; one that is silent is read as the side the kit pins (the kit's own fee accounts are USDC and wrapped
+  // SOL only, so the fee can land nowhere else).
+  const wantSide = feeSideOfSized(sized);
+  const majorAsset = wantSide === "in" ? sized.fromAsset : sized.toAsset;
   if (body.sato_fee_side !== undefined && body.sato_fee_side !== null && body.sato_fee_side !== wantSide) {
     throw refuse("fee_side_mismatch", `Sato Hub's signed quote puts its fee on the ${body.sato_fee_side === "out" ? "output" : "input"} leg; for this swap the kit takes it on the ${wantSide === "out" ? "output" : "input"} leg (the ${majorAsset.symbol} side); nothing was signed`);
   }

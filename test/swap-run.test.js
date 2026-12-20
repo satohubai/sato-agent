@@ -491,8 +491,8 @@ test("a token for a token is refused, clearly, on both chains", async () => {
   assert.deepEqual(await rules(sizeSwap({ chain: "solana", from: BONK, to: WIF, amount: "5" }, solRig(bonkBuyPlan(), { mints: { [BONK]: mintEntry(), [WIF]: mintEntry() } }).deps)), ["token_to_token"]);
   await assert.rejects(sizeSwap({ chain: "base", from: DEGEN, to: PEPE, amount: "5" }, baseRig(buyPlan()).deps), /one side of a swap must be USDC, ETH or WETH/);
   // a symbol that is not a major is not guessed at
-  await assert.rejects(sizeSwap({ chain: "base", from: "USDC", to: "PEPE", amount: "5" }, baseRig(buyPlan()).deps), /USDC, ETH, WETH, or a token by its 0x contract address/);
-  await assert.rejects(sizeSwap({ chain: "solana", from: "USDC", to: "BONK", amount: "5" }, solRig(bonkBuyPlan()).deps), /swaps USDC, SOL, or a token by its mint address/);
+  await assert.rejects(sizeSwap({ chain: "base", from: "USDC", to: "PEPE", amount: "5" }, baseRig(buyPlan()).deps), /USDC, ETH, WETH, cbBTC, or a token by its 0x contract address/);
+  await assert.rejects(sizeSwap({ chain: "solana", from: "USDC", to: "BONK", amount: "5" }, solRig(bonkBuyPlan()).deps), /swaps USDC, SOL, cbBTC, or a token by its mint address/);
 });
 
 test("slippage is picked per trade: 50 bps between majors, 150 with a token, plus a Solana token's own transfer fee, never above 500; the owner's flag and cap still win", async () => {
@@ -656,7 +656,7 @@ test("ask mode: the approval request says the fee in plain words (published rate
     assert.equal(token.fee_line, "Sato Hub fee: 0.75% for a token trade (this approval allows up to 1%).");
     const major = await needs(runSwap({ chain: "base", from: "USDC", to: "ETH", amount: "50" }, {}, { oraclePrice: eth(2500) }));
     assert.equal(major.intent.fee_tier, "major");
-    assert.match(major.message, /Sato Hub fee: 0\.15% for ETH or SOL with USDC \(this approval allows up to 0\.15%\)\./);
+    assert.match(major.message, /Sato Hub fee: 0\.15% for ETH, SOL or cbBTC with USDC \(this approval allows up to 0\.15%\)\./);
   } finally {
     owner();
   }

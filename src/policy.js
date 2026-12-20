@@ -795,6 +795,7 @@ export function evmChainFor(requested, feature, policy = loadPolicy()) {
 export function evaluate(policy, spend, spent) {
   const { to, chain, kind, slippage_bps } = spend;
   // A token with no price (a send of an ordinary token) counts $0: the limits cannot measure it, and it is never refused for lacking a price.
+  // The chain's pinned wrapped BTC is NOT such a token: its sends carry a real USD figure from the BTC/USD feed (src/chains.js `wrappedBtc`).
   const usd = spend.unpriced === true ? 0 : spend.usd;
   const s = typeof spent === "number" ? { usd: spent, unreadable: [] } : spent;
   // An unreadable ledger line, or a ledger, policy or wallet that does not match its seal, stops everything before any other

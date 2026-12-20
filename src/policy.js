@@ -278,7 +278,9 @@ export function perpPartsMissing(p) {
 /** Perps are on AND every perps part is set, in this policy (pass the policy in force for "now"). */
 export const perpsEnabled = (p) => perpsOn(p) && perpPartsMissing(p).length === 0;
 
-const PERPS_SET_LINE = "`sato-agent policy set --perps on --perp-markets <BTC,ETH,...> --perp-max-order <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day <n|none>`";
+/** The owner's perps limits command, with placeholders only (BTC and ETH are examples of the form): the kit never picks a market or a limit. */
+export const PERPS_SET_COMMAND = "sato-agent policy set --perps on --perp-markets <BTC,ETH,...> --perp-max-order <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day <n|none>";
+const PERPS_SET_LINE = `\`${PERPS_SET_COMMAND}\``;
 
 /**
  * Why perps cannot be used under this policy, as refusals (empty = they can): `perps_not_enabled` (off, or still waiting) and

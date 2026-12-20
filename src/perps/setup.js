@@ -448,6 +448,43 @@ export function jurisdictionFor(wallet, network) {
 }
 
 // ---------- perps status (read-only) ----------
+/** A Hyperliquid amount (a decimal string, or a finite number) as a number >= 0; anything else (null, "", [], text) is null, never 0. */
+function amount(v) {
+  if (typeof v === "number") return Number.isFinite(v) && v >= 0 ? v : null;
+  if (typeof v === "string" && /^\d+(\.\d+)?$/.test(v.trim())) return Number(v);
+  return null;
+}
+
+/**
+ * Does the wallet's Hyperliquid account hold funds? Perps account value first (clearinghouseState); funded when above 0. When it
+ * reads 0 the spot balances are read too (spotClearinghouseState): under a unified or portfolio-margin account Hyperliquid reports
+ * every balance there and says the perps state is not meaningful, while under a standard account spot funds must be moved to perps
+ * first. The kit does not read which mode the account is in, so spot funds are "unknown", never "empty" and never "fund this".
+ * "empty" only when both read 0. Each read that fails or comes back in a shape the kit cannot read is unknown with its reason.
+ */
+async function readFunding(hl, wallet) {
+  let perps;
+  try {
+    perps = amount((await hl.clearinghouseState(wallet))?.marginSummary?.accountValue);
+  } catch {
+    perps = null;
+  }
+  if (perps === null) return { status: "unknown", reason: "perps_unreadable" };
+  if (perps > 0) return { status: "funded", account_value: perps };
+  let spot;
+  try {
+    const balances = (await hl.info({ type: "spotClearinghouseState", user: wallet }))?.balances;
+    if (!Array.isArray(balances)) throw new Error("no balances");
+    spot = balances.map((b) => ({ coin: typeof b?.coin === "string" ? clean(b.coin, 20) : null, total: amount(b?.total) }));
+    if (spot.some((b) => b.coin === null || b.total === null)) throw new Error("unreadable balance");
+  } catch {
+    return { status: "unknown", reason: "spot_unreadable", account_value: perps };
+  }
+  const held = spot.filter((b) => b.total > 0);
+  if (held.length) return { status: "unknown", reason: "spot_holds", account_value: perps, spot: held };
+  return { status: "empty", account_value: perps };
+}
+
 export async function perpsStatus({ network = perpsNetwork(), hl = null, now = Date.now() } = {}) {
   checkNow(now);
   const f = perpsFile();
@@ -482,14 +519,7 @@ export async function perpsStatus({ network = perpsNetwork(), hl = null, now = D
   // Whether the account holds funds is asked only where the fund-this-address line is shown (Hyperliquid allows the wallet, an
   // approved unexpired trading key, a perps.json that matches its seal): the same gate, so a restricted wallet is never read further.
   let funding = { status: "not read" };
-  if (wallet && setUp && legal.status === "allowed" && trading_key?.approved && !trading_key.expired && !f.problem) {
-    try {
-      const v = Number((await hl.clearinghouseState(wallet))?.marginSummary?.accountValue);
-      funding = Number.isFinite(v) && v >= 0 ? { status: v > 0 ? "funded" : "empty", account_value: v } : { status: "unknown" };
-    } catch {
-      funding = { status: "unknown" };
-    }
-  }
+  if (wallet && setUp && legal.status === "allowed" && trading_key?.approved && !trading_key.expired && !f.problem) funding = await readFunding(hl, wallet);
   const status = {
     network,
     mainnet_writes: HL_MAINNET_ENABLED,
@@ -524,20 +554,22 @@ export function perpsChecklist(s) {
   const markets = Array.isArray(s.limits?.perp_markets) ? s.limits.perp_markets : [];
   const restricted = s.legal_check?.status === "restricted";
   const ENABLE = "sato-agent perps enable --key-days <1-180>";
+  const NO_WALLET = "sato-agent init";
   const hlWords = "Hyperliquid's legalCheck does not allow this wallet (Hyperliquid decides)";
 
   // 1. perps on, markets picked (by the owner, in the policy).
   const T1 = "perps on and markets picked";
   const one = s.perps === "on" && markets.length ? step(1, "perps_on_markets", T1, "ready", `on; markets ${markets.join(", ")}`)
     : s.perps === "waiting" ? step(1, "perps_on_markets", T1, "not_ready", `turning perps on was asked for and waits 24 hours (${s.pending.map((p) => `${p.part} from ${p.effective_at}`).join(", ")})`)
-    : s.perps === "on" ? step(1, "perps_on_markets", T1, "not_ready", "perps are on but no market is picked", PERPS_SET_COMMAND)
-    : step(1, "perps_on_markets", T1, "not_ready", "perps are off", PERPS_SET_COMMAND);
+    : s.perps === "on" ? step(1, "perps_on_markets", T1, "not_ready", `perps are on but no market is picked${restricted ? `; ${hlWords}` : ""}`, restricted ? null : PERPS_SET_COMMAND)
+    : step(1, "perps_on_markets", T1, "not_ready", `perps are off${restricted ? `; ${hlWords}` : ""}`, restricted ? null : PERPS_SET_COMMAND);
 
   // 2. Sato Hub's builder fee approved on Hyperliquid (maxBuilderFee, read from Hyperliquid).
   const T2 = "Sato Hub's builder fee approved on Hyperliquid";
   const rate = `Sato Hub's rate is ${HL_BUILDER_MAX_FEE_RATE}`;
   const fee = s.max_builder_fee;
   const two = s.set_up === false ? step(2, "builder_fee", T2, "unknown", "not read: perps are not set up on this computer, so Hyperliquid was not asked about this wallet", ENABLE)
+    : !s.account ? step(2, "builder_fee", T2, "unknown", "not read: there is no sealed wallet on this computer, so Hyperliquid was not asked", NO_WALLET)
     : !fee ? step(2, "builder_fee", T2, "unknown", "Hyperliquid's maxBuilderFee could not be read just now", restricted ? null : ENABLE)
     : fee.tenths_bps >= HL_BUILDER_TENTHS_BPS ? step(2, "builder_fee", T2, "ready", `approved up to ${fee.rate} (${rate})`)
     : step(2, "builder_fee", T2, "not_ready", `${fee.tenths_bps === 0 ? "not approved (0%)" : `approved only up to ${fee.rate}`} (${rate})${restricted ? `; ${hlWords}` : ""}`, restricted ? null : ENABLE);
@@ -546,14 +578,19 @@ export function perpsChecklist(s) {
   const T3 = "the Hyperliquid account funded";
   const usable = s.trading_key?.approved && !s.trading_key.expired;
   const fundNext = `fund ${s.account} on Hyperliquid (this wallet's own address, never the trading key's)`;
+  const fund = s.funding ?? {};
+  const spotList = (fund.spot ?? []).map((b) => `${b.coin} ${b.total}`).join(", ");
   const three = s.set_up === false ? step(3, "funded", T3, "unknown", "not read: perps are not set up on this computer, so Hyperliquid was not asked", ENABLE)
+    : !s.account ? step(3, "funded", T3, "unknown", "not read: there is no sealed wallet on this computer, so Hyperliquid was not asked", NO_WALLET)
     : restricted ? step(3, "funded", T3, "not_ready", `${hlWords}; there is nothing to fund`)
     : s.legal_check?.status !== "allowed" ? step(3, "funded", T3, "unknown", `not read: Hyperliquid's legalCheck is ${s.legal_check?.status ?? "unread"}`)
     : s.perps_file ? step(3, "funded", T3, "not_ready", `perps.json does not match its seal (${s.perps_file.problem}); only the owner can ask for perps revoke`)
     : !usable ? step(3, "funded", T3, "not_ready", s.trading_key ? (s.trading_key.expired ? "the trading key has expired" : "the trading key is not approved yet") : "no trading key yet", ENABLE)
-    : s.funding?.status === "funded" ? step(3, "funded", T3, "ready", `account value $${s.funding.account_value} on Hyperliquid`)
-    : s.funding?.status === "empty" ? step(3, "funded", T3, "not_ready", "account value $0 on Hyperliquid", fundNext)
-    : step(3, "funded", T3, "unknown", "Hyperliquid's account state could not be read just now", fundNext);
+    : fund.status === "funded" ? step(3, "funded", T3, "ready", `perps account value $${fund.account_value} on Hyperliquid`)
+    : fund.status === "empty" ? step(3, "funded", T3, "not_ready", "perps account value $0 and no spot balance on Hyperliquid", fundNext)
+    : fund.reason === "spot_holds" ? step(3, "funded", T3, "unknown", `perps account value $0, but Hyperliquid spot holds ${spotList}. Under a unified or portfolio-margin account that spot balance is the collateral; under a standard account it must be moved to perps in Hyperliquid's app. The kit does not read which, so it does not say`)
+    : fund.reason === "spot_unreadable" ? step(3, "funded", T3, "unknown", "perps account value $0, and Hyperliquid's spot balances (spotClearinghouseState) could not be read just now")
+    : step(3, "funded", T3, "unknown", "Hyperliquid's perps account state (clearinghouseState) could not be read just now");
 
   // 4. ready to open: every step above ready. The market is the owner's first pick; side, size and leverage are the owner's to give.
   const openCmd = `sato-agent perps open --market ${markets[0] ?? "<a picked market>"} --side <buy|sell> --size <coin units> --leverage <n>`;

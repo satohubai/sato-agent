@@ -20,8 +20,8 @@ const ALL = { perps: "on", perpMarkets: "ETH,BTC", perpMaxOrder: "100", perpMaxD
 const LATER = () => Date.now() + RAISE_DELAY_MS + 1000;
 
 /** A Hyperliquid testnet in memory: legalCheck, maxBuilderFee, extraAgents, clearinghouseState; every /exchange write is accepted. */
-function fakeHl({ legal = { ipAllowed: true, acceptedTerms: true, userAllowed: true }, fee = 0, value = "0.0", down = new Set() } = {}) {
-  const world = { legal, fee, value, agents: [], down, info: [], exchange: [] };
+function fakeHl({ legal = { ipAllowed: true, acceptedTerms: true, userAllowed: true }, fee = 0, value = "0.0", spot = [], spotRaw = undefined, valueRaw = undefined, down = new Set() } = {}) {
+  const world = { legal, fee, value, spot, spotRaw, valueRaw, agents: [], down, info: [], exchange: [] };
   const answer = (x) => ({ ok: true, status: 200, text: async () => JSON.stringify(x) });
   world.fetchImpl = async (url, init) => {
     const body = JSON.parse(init.body);
@@ -31,7 +31,8 @@ function fakeHl({ legal = { ipAllowed: true, acceptedTerms: true, userAllowed: t
       if (body.type === "legalCheck") return answer(world.legal);
       if (body.type === "maxBuilderFee") return answer(world.fee);
       if (body.type === "extraAgents") return answer(world.agents);
-      if (body.type === "clearinghouseState") return answer({ marginSummary: { accountValue: world.value, totalNtlPos: "0.0" }, withdrawable: world.value, assetPositions: [] });
+      if (body.type === "clearinghouseState") return answer({ marginSummary: { accountValue: "valueRaw" in world && world.valueRaw !== undefined ? world.valueRaw : world.value, totalNtlPos: "0.0" }, withdrawable: world.value, assetPositions: [] });
+      if (body.type === "spotClearinghouseState") return answer(world.spotRaw !== undefined ? world.spotRaw : { balances: world.spot });
       return answer(null);
     }
     const a = body.action;
@@ -129,19 +130,42 @@ test("step 2: the builder fee is ready at Sato Hub's rate, not ready at 0% or be
 test("step 3: funded is ready, an empty account says whom to fund, an unreadable one is unknown, and Hyperliquid's no is never worked around", () => {
   const three = (patch) => perpsChecklist({ ...base(), ...patch }).steps[2];
   assert.equal(three({}).state, "ready");
-  assert.match(three({}).detail, /account value \$25/);
+  assert.match(three({}).detail, /perps account value \$25/);
   const empty = three({ funding: { status: "empty", account_value: 0 } });
   assert.equal(empty.state, "not_ready");
   assert.match(empty.next, /^fund 0x1111111111111111111111111111111111111111 on Hyperliquid \(this wallet's own address, never the trading key's\)$/);
-  const unread = three({ funding: { status: "unknown" } });
+  const unread = three({ funding: { status: "unknown", reason: "perps_unreadable" } });
   assert.equal(unread.state, "unknown");
-  assert.match(unread.detail, /could not be read just now/);
-  // Hyperliquid restricts the wallet: not ready, Hyperliquid decides, and no step offers a command that would go on.
-  const restricted = perpsChecklist({ ...base(), legal_check: { status: "restricted", userAllowed: true, restrictions: "a" }, max_builder_fee: { tenths_bps: 0, rate: "0%" }, funding: { status: "not read" } });
-  assert.equal(restricted.steps[2].state, "not_ready");
-  assert.match(restricted.steps[2].detail, /Hyperliquid decides/);
-  assert.deepEqual(restricted.steps.slice(1).map((x) => x.next), [null, null, null]);
-  assert.equal(restricted.ready, false);
+  assert.match(unread.detail, /clearinghouseState\) could not be read just now/);
+  assert.equal(unread.next, null, "an unreadable account is never told to deposit");
+  const spotHeld = three({ funding: { status: "unknown", reason: "spot_holds", account_value: 0, spot: [{ coin: "USDC", total: 12.5 }] } });
+  assert.equal(spotHeld.state, "unknown");
+  assert.match(spotHeld.detail, /perps account value \$0, but Hyperliquid spot holds USDC 12\.5/);
+  assert.match(spotHeld.detail, /unified or portfolio-margin account that spot balance is the collateral/);
+  assert.equal(spotHeld.next, null, "funds on Hyperliquid are never told to fund again");
+  const spotUnread = three({ funding: { status: "unknown", reason: "spot_unreadable", account_value: 0 } });
+  assert.equal(spotUnread.state, "unknown");
+  assert.match(spotUnread.detail, /spotClearinghouseState\) could not be read just now/);
+  assert.equal(spotUnread.next, null);
+  assert.match(empty.detail, /perps account value \$0 and no spot balance/);
+  // Hyperliquid restricts the wallet: Hyperliquid decides, and NO step offers a command that would go on. Perps off, fee not
+  // approved and nothing funded: the worst case for a command leaking out.
+  for (const patch of [{ perps: "off", limits: null }, { perps: "on", limits: { perp_markets: [] } }]) {
+    const restricted = perpsChecklist({ ...base(), ...patch, legal_check: { status: "restricted", userAllowed: true, restrictions: "a" }, max_builder_fee: { tenths_bps: 0, rate: "0%" }, funding: { status: "not read" } });
+    assert.deepEqual(restricted.steps.map((x) => x.next), [null, null, null, null], JSON.stringify(patch));
+    assert.equal(restricted.steps[0].state, "not_ready");
+    assert.match(restricted.steps[0].detail, /Hyperliquid decides/);
+    assert.equal(restricted.steps[2].state, "not_ready");
+    assert.match(restricted.steps[2].detail, /Hyperliquid decides/);
+    assert.equal(restricted.ready, false);
+  }
+  // No sealed wallet: Hyperliquid was not asked, and the reason says so (not "could not be read").
+  const noWallet = perpsChecklist({ ...base(), account: null, max_builder_fee: null, legal_check: { status: "not read (no sealed wallet)" }, funding: { status: "not read" } });
+  for (const i of [1, 2]) {
+    assert.equal(noWallet.steps[i].state, "unknown");
+    assert.match(noWallet.steps[i].detail, /no sealed wallet on this computer, so Hyperliquid was not asked/);
+    assert.doesNotMatch(noWallet.steps[i].detail, /could not be read/);
+  }
   // legalCheck could not be asked: unknown, with the reason.
   const down = three({ legal_check: { status: "unavailable" }, funding: { status: "not read" } });
   assert.equal(down.state, "unknown");
@@ -216,7 +240,7 @@ test("set up, perps on, fee approved, account empty: only funding is left; then 
   const empty = await perpsStatus({ network: "testnet", hl: w.hl, now: LATER() });
   assert.deepEqual(stateOf(empty), ["ready", "ready", "not_ready", "not_ready"]);
   assert.equal(empty.funding.status, "empty");
-  assert.match(text(empty), new RegExp(`3\\. the Hyperliquid account funded: not ready, account value \\$0 on Hyperliquid\\n {5}next: fund ${enabled.account} on Hyperliquid`));
+  assert.match(text(empty), new RegExp(`3\\. the Hyperliquid account funded: not ready, perps account value \\$0 and no spot balance on Hyperliquid\\n {5}next: fund ${enabled.account} on Hyperliquid`));
   assert.match(text(empty), /4\. ready to open: not ready, after step 3\n {5}next: sato-agent perps open --market BTC --side/); // the policy keeps markets sorted: the first one is BTC
   // Funded: every step ready.
   w.value = "125.5";
@@ -229,7 +253,76 @@ test("set up, perps on, fee approved, account empty: only funding is left; then 
   w.down.add("clearinghouseState");
   const unread = await perpsStatus({ network: "testnet", hl: w.hl, now: LATER() });
   assert.deepEqual(stateOf(unread), ["ready", "ready", "unknown", "unknown"]);
-  assert.match(unread.checklist.steps[2].detail, /account state could not be read just now/);
+  assert.match(unread.checklist.steps[2].detail, /clearinghouseState\) could not be read just now/);
+  assert.equal(unread.checklist.steps[2].next, null);
+});
+
+test("step 3 reads spot too: spot funds with perps 0 are unknown (never \"fund this\"); both 0 is empty; a spot read that fails or is unreadable is unknown", async () => {
+  newHome();
+  const w = fakeHl({ fee: HL_BUILDER_TENTHS_BPS });
+  await enableAll(w);
+  const read = async () => {
+    const s = await perpsStatus({ network: "testnet", hl: w.hl, now: LATER() });
+    return { s, three: s.checklist.steps[2] };
+  };
+  // Spot USDC funded, perps 0 (a unified or portfolio-margin account reports everything in spot).
+  w.spot = [{ coin: "USDC", token: 0, total: "250.0", hold: "0.0" }, { coin: "HYPE", token: 150, total: "0.0", hold: "0.0" }];
+  let { s, three } = await read();
+  assert.ok(w.info.includes("spotClearinghouseState"), "spot is read through the same client");
+  assert.equal(s.funding.status, "unknown");
+  assert.equal(three.state, "unknown");
+  assert.match(three.detail, /perps account value \$0, but Hyperliquid spot holds USDC 250/);
+  assert.doesNotMatch(three.detail, /HYPE/, "a zero balance is not listed");
+  assert.equal(three.next, null);
+  assert.doesNotMatch(JSON.stringify(s.checklist), /"next":"fund /, "no deposit command while funds sit in spot");
+  assert.deepEqual(stateOf(s), ["ready", "ready", "unknown", "unknown"]);
+  // Both 0 (and no balances at all): empty, with the fund command.
+  w.spot = [{ coin: "USDC", token: 0, total: "0.0", hold: "0.0" }];
+  ({ s, three } = await read());
+  assert.equal(s.funding.status, "empty");
+  assert.equal(three.state, "not_ready");
+  assert.match(three.next, /^fund 0x/);
+  w.spot = [];
+  ({ s, three } = await read());
+  assert.equal(s.funding.status, "empty");
+  // The spot read fails: unknown, with the reason, and no fund command.
+  w.down.add("spotClearinghouseState");
+  ({ s, three } = await read());
+  assert.equal(three.state, "unknown");
+  assert.match(three.detail, /spotClearinghouseState\) could not be read just now/);
+  assert.equal(three.next, null);
+  w.down.delete("spotClearinghouseState");
+  // A spot answer in a shape the kit cannot read, or a balance it cannot parse, is unknown, never "no funds".
+  for (const raw of [null, {}, { balances: "x" }, { balances: [{ coin: "USDC", total: null }] }, { balances: [{ coin: "USDC", total: "" }] }, { balances: [{ total: "5" }] }]) {
+    w.spotRaw = raw;
+    ({ s, three } = await read());
+    assert.equal(three.state, "unknown", JSON.stringify(raw));
+    assert.equal(three.next, null, JSON.stringify(raw));
+  }
+  w.spotRaw = undefined;
+  // Perps funded: funded whatever spot holds, and spot is not even asked.
+  w.value = "40.25";
+  w.info.length = 0;
+  ({ s, three } = await read());
+  assert.equal(three.state, "ready");
+  assert.ok(!w.info.includes("spotClearinghouseState"));
+});
+
+test("an amount that is null, empty, an array, text or negative is unknown, never $0", async () => {
+  newHome();
+  const w = fakeHl({ fee: HL_BUILDER_TENTHS_BPS });
+  await enableAll(w);
+  for (const raw of [null, "", [], {}, "abc", "-5", "1e3", Number.NaN, true]) {
+    w.valueRaw = raw;
+    const s = await perpsStatus({ network: "testnet", hl: w.hl, now: LATER() });
+    assert.equal(s.funding.status, "unknown", JSON.stringify(raw));
+    assert.equal(s.funding.reason, "perps_unreadable", JSON.stringify(raw));
+    assert.equal(s.checklist.steps[2].state, "unknown", JSON.stringify(raw));
+    assert.equal(s.checklist.steps[2].next, null);
+  }
+  w.valueRaw = undefined;
+  w.value = "12";
+  assert.equal((await perpsStatus({ network: "testnet", hl: w.hl, now: LATER() })).funding.status, "funded");
 });
 
 test("the builder fee read live: revoked (0%) is not ready, unreadable is unknown", async () => {
@@ -254,18 +347,18 @@ test("Hyperliquid restricts the wallet: Hyperliquid decides, the account is not 
   w.legal = { acceptedTerms: false, userAllowed: true, restrictions: "a" };
   w.info.length = 0;
   const s = await perpsStatus({ network: "testnet", hl: w.hl, now: LATER() });
-  assert.ok(!w.info.includes("clearinghouseState"), "no balance read for a restricted wallet");
+  assert.ok(!w.info.includes("clearinghouseState") && !w.info.includes("spotClearinghouseState"), "no balance read for a restricted wallet");
   assert.equal(s.funding.status, "not read");
   assert.equal(s.checklist.steps[2].state, "not_ready");
   assert.match(text(s), /does not allow this wallet \(Hyperliquid decides\)/);
-  assert.deepEqual(s.checklist.steps.slice(1).map((x) => x.next), [null, null, null]);
+  assert.deepEqual(s.checklist.steps.map((x) => x.next), [null, null, null, null]);
   assert.doesNotMatch(text(s), /fund this address on Hyperliquid/);
   // legalCheck cannot be asked: unknown, balance not read either.
   w.legal = { ipAllowed: true, acceptedTerms: true, userAllowed: true };
   w.down.add("legalCheck");
   w.info.length = 0;
   const down = await perpsStatus({ network: "testnet", hl: w.hl, now: LATER() });
-  assert.ok(!w.info.includes("clearinghouseState"));
+  assert.ok(!w.info.includes("clearinghouseState") && !w.info.includes("spotClearinghouseState"));
   assert.equal(down.checklist.steps[2].state, "unknown");
   assert.match(down.checklist.steps[2].detail, /legalCheck is unavailable/);
 });

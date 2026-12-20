@@ -40,8 +40,10 @@ import { describeToken, renderTokenCard, runSwap, swapLines } from "../src/swap/
 import { BRIDGE_SOURCES, BridgeUsage, bridgeLines, bridgeRowText, bridgeStatus, bridgeStatusLines, runBridge } from "../src/bridge/run.js";
 import { checkBuilds, renderReceipts } from "../src/build-check.js";
 import { normalizeCluster } from "../src/receipts.js";
-import { clean, cleanBody, cleanStrings } from "../src/text.js";
+import { clean, cleanBody, cleanStrings, kitUpdateLine } from "../src/text.js";
 import { recordSwapOutcome } from "../src/last-outcome.js";
+import { kitUpdateShown, lastKitUpdate, markKitUpdateShown } from "../src/kit-update.js";
+import { doctorReport, doctorLines } from "../src/doctor.js";
 
 // The chains a command takes, as `a|b` in its usage line: from the registry's feature flags (src/chains.js).
 const CHAIN_ALL = pipeList(chainKeys());
@@ -258,6 +260,9 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          keys and money (Sato Check). It describes; it never blocks.
   recommend "<goal>" [--chain <chain>]   a stack for a build goal, from Sato Hub
   status                                 choices, spend in the last 24 h, changes, recent spends
+  doctor                                 health check: kit version, pause, chains, last swap note, perps. No network call;
+                                         reads the wallet file only for its two addresses, as status does; never prints a
+                                         key; holds the ledger lock briefly; changes no record
   history [--since 24h|7d|30d|all]       every action, one row each, with its explorer link
   proof                                  a shareable card: this agent's wallet, onchain id and every action with its tx link
 ${PERPS_HELP}
@@ -968,6 +973,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
         return out(`DRY RUN: every check passed. Nothing was signed or sent, and nothing counts against the limits.\n${shown}${would}`, { dry_run: true, would_need_approval: Boolean(d.confirm_reasons?.length), ...d });
       }
       say(shown);
+      if (!flags.json && d.kit_update) markKitUpdateShown(); // the notice was the last line above: a later refusal does not repeat it
       const r = await prepared.execute();
       // A confirmed swap leaves a note too (v0.6.3): exit 0 and "<chain>_swap.confirmed", nothing else (no signature, amount,
       // token or address), sent once with the next swap quote like a failure's note (src/last-outcome.js).
@@ -1715,6 +1721,11 @@ async function main(command = cmd, args = positionals.slice(1)) {
       }
       throw new UsageError("perps enable --key-days <1-180> [--approve <code>] | perps status | perps revoke | perps open --market <BTC> --side <buy|sell> --size <n> --leverage <n> [--slippage-bps <n>] | perps close --market <BTC> | perps close-all | perps orders | perps positions");
     }
+    case "doctor": {
+      // src/doctor.js: no network call, no record changed, the wallet file read only for its two addresses, no key printed.
+      const r = doctorReport();
+      return out(doctorLines(r).map((l) => clean(l, 600)).join("\n"), r);
+    }
     case "help":
       return console.log(HELP);
     default:
@@ -1743,8 +1754,12 @@ main().catch((err) => {
     if (typeof err?.code === "string") rules.push(err.code); // e.g. solana_swap.route_unbuildable; anything not a plain rule id is dropped
     recordSwapOutcome({ exit, rules });
   }
+  // A swap stopped after Sato Hub's VERIFIED answer said a newer kit is needed: that notice is still shown (information only,
+  // on stderr; it changes nothing about the refusal or the exit code). Never for an unverified answer (src/kit-update.js).
+  const kitUpdate = cmd === "swap" ? lastKitUpdate() : null;
+  if (kitUpdate && !flags.json && !kitUpdateShown()) errLine(clean(kitUpdateLine(kitUpdate), 1000));
   if (err instanceof Refused) {
-    if (flags.json) console.log(scrubAddress(json({ refused: err.refusals })));
+    if (flags.json) console.log(scrubAddress(json({ refused: err.refusals, ...(kitUpdate ? { kit_update: kitUpdate } : {}) })));
     else errLine(err.message);
     process.exit(3);
   }

@@ -43,7 +43,8 @@ import { callTool, gateTargetsText, gateView, looksLikeLink, resolveTokenViaHub,
 import { verifyHubSignature } from "../hub-signature.js";
 import { addressFor, addresses } from "../wallet.js";
 import { usdcUnits, roundUsd } from "../amount.js";
-import { clean, cleanBody, satoPausedMessage } from "../text.js";
+import { clean, cleanBody, kitUpdateLine, satoPausedMessage } from "../text.js";
+import { noteKitUpdate, verifiedKitUpdate } from "../kit-update.js";
 import { clients as baseClients } from "../base.js";
 import * as evm from "./evm.js";
 import * as sol from "./solana.js";
@@ -550,6 +551,9 @@ async function satoSolanaDisclosure(sized, deps) {
   } catch (err) {
     throw refuse("signature_unverified", `Sato Hub's quote could not be shown to come from Sato Hub (${err.message}); nothing was signed`);
   }
+  // Sato Hub's update notice for an older kit, read only now that the signature is verified (src/kit-update.js). Display only:
+  // no check below reads it, and it never stops or changes a swap.
+  const kitUpdate = verifiedKitUpdate(body);
   // The signed answer must be about THIS swap: same chain, pair and amount.
   const mismatch = [
     String(body.chain ?? "").toLowerCase() !== "solana" && "chain",
@@ -585,7 +589,7 @@ async function satoSolanaDisclosure(sized, deps) {
     throw refuse("fee_side_mismatch", `Sato Hub's signed quote takes its fee in ${clean(body.sato_fee_token, 60)}; the kit only accepts it in ${majorAsset.symbol}; nothing was signed`);
   }
   // `tier` is the tier Sato Hub DISCLOSED (feeTierRefusals above refused a missing or dearer one): the fee is held to its published rate.
-  return { feeBps: body.sato_fee_bps, tier: body.sato_fee_tier, disclosure: body.disclosure ?? null, route_id: body.route_id ?? null, receipt_url: body.receipt_url ?? null, side: body.sato_fee_side ?? null, referral: referralView(referrer, body.referral, body.sato_fee_bps), gate: gateSeen };
+  return { feeBps: body.sato_fee_bps, tier: body.sato_fee_tier, disclosure: body.disclosure ?? null, route_id: body.route_id ?? null, receipt_url: body.receipt_url ?? null, side: body.sato_fee_side ?? null, referral: referralView(referrer, body.referral, body.sato_fee_bps), gate: gateSeen, kit_update: kitUpdate };
 }
 
 // ---------------------------------------------------------------- prepare
@@ -622,6 +626,7 @@ export function swapIntent(sized, reasonCodes = [], { skipCheck = false } = {}) 
  * `deps.sized` reuses a sizing already done by the caller.
  */
 export async function prepareSwap(req, deps = {}) {
+  noteKitUpdate(null); // a notice is only ever from THIS swap's verified answer
   const sized = deps.sized ?? (await sizeSwap(req, deps));
   return isEvm(sized.chain) ? prepareEvm(sized, deps) : prepareSolana(sized, deps);
 }
@@ -737,6 +742,7 @@ async function prepareSolana(sized, deps) {
     sato_fee: { bps: fee.feeBps, tier: fee.tier, percent: feePercent(fee.feeBps), disclosure: fee.disclosure, route_id: fee.route_id, receipt_url: fee.receipt_url, side: fee.side ?? (plan.fee?.leg === "output" ? "out" : "in"), asset: plan.fee?.symbol ?? null },
     referral: fee.referral,
     ...(fee.gate ? { sato_hub_gate: fee.gate } : {}),
+    ...(fee.kit_update ? { kit_update: fee.kit_update } : {}),
     disclosure: plan.disclosure,
     simulation: verification.simulated,
     oracle: oracleDisplay(sized, deviation),
@@ -921,6 +927,9 @@ export function swapLines(d) {
   for (const n of d.notes ?? []) lines.push(n);
   lines.push(`The kit's own simulation passed: ${JSON.stringify(d.simulation)}`);
   if (d.confirm_reasons?.length) lines.push(`Needs the owner's approval before it is signed, because: ${d.confirm_reasons.map((r) => r.text).join("; ")}.`);
+  // Sato Hub's signed notice that a newer kit is needed (information only; read after the signature was verified).
+  const update = kitUpdateLine(d.kit_update);
+  if (update) lines.push(update);
   return lines;
 }
 

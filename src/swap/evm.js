@@ -64,6 +64,7 @@ import { withLock } from "../store.js";
 import { callTool as satoCallTool, gateView } from "../satohub.js";
 import { unitsToUsd } from "../amount.js";
 import { satoPausedMessage } from "../text.js";
+import { verifiedKitUpdate } from "../kit-update.js";
 import { userAgent } from "../version.js";
 import { FEE_CEILING_BPS, feePercent, feeTierRefusals, pairTier } from "./fee-tier.js";
 import { readReferral, referralView, referrerRefusalMessage } from "./referral.js";
@@ -1301,6 +1302,8 @@ export async function verifyBaseSwapPlan(response, intent, deps = {}) {
   const paused = satoPausedMessage(response, "swap"); // also here: a response handed straight to the verifier
   if (paused) throw new Refused([refusal("sato_paused", paused)]);
   const signature = await checkSignature(response, deps, now);
+  // Sato Hub's update notice for an older kit, read only now that the signature is verified. Display only: nothing below reads it.
+  const kitUpdate = verifiedKitUpdate(response);
 
   if (response.unavailable) {
     throw new Refused([refusal("tx_withheld", `Sato Hub found no route${Array.isArray(response.tried) ? ` (tried ${response.tried.length} venue${response.tried.length === 1 ? "" : "s"})` : ""}`)]);
@@ -1382,6 +1385,8 @@ export async function verifyBaseSwapPlan(response, intent, deps = {}) {
     sell_back: sellBack,
     simulation: sim,
     signature,
+    /** Sato Hub's notice that a newer kit is needed (src/kit-update.js), or null. Display only. */
+    kit_update: kitUpdate,
   });
   VERIFIED.add(plan);
   return plan;
@@ -1438,6 +1443,7 @@ export function summarizeBaseSwapPlan(plan) {
           simulated_only: true,
         }
       : null,
+    ...(plan.kit_update ? { kit_update: plan.kit_update } : {}),
     simulation: {
       source: plan.simulation.source,
       sell_leaves: d(-plan.simulation.in_delta, plan.token_in),

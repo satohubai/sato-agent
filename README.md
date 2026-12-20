@@ -51,7 +51,7 @@ Each Bot keeps its own wallet, limits and ledger, even on the same Grok Bot comp
 ## Quickstart (any machine)
 
 ```sh
-npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.6
+npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.7
 alias sato-agent=~/.sato-agent-cli/node_modules/.bin/sato-agent
 # npm may print "ERESOLVE overriding peer dependency" three times (the Solana x402
 # library's helpers ask for an older @solana/kit). That is expected; the tests run on these versions.
@@ -110,6 +110,8 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | `status` | Limits, spend in the last 24 hours, limit changes, recent spends. Also the wallet line (`wallet: <EVM address> (Base, BNB Chain, Arbitrum, Polygon) · Solana <address>`, with "(restored from a backup <time>)" if so), `⛔ FROZEN (<rule>): ...` or `⏸ spending paused until <time>` (with its cause and how the owner can end it now) when either applies, `pause ended early: <time>, with the owner's approval (code <c>)` after an `unpause`, `⚠ RAISE PENDING` for each raise that waits, "backup: shown N times, last <time>" or "never shown", and the latest 5 approvals used (each as "<time> code <c>, N s after it was asked"), so the owner can spot an approval they never gave. |
 
 Add `--json` to any command for machine-readable output.
+
+**Upgrading to v0.6.7:** two things change for a working agent that sends or swaps wrapped bitcoin; the rest is new and opt-in. (1) Wrapped BTC is now a known major asset, like ETH and SOL: cbBTC on Base, Arbitrum and Solana, BTCB on BNB Chain. A send of cbBTC or BTCB now counts against `max_usd_per_tx` and `max_usd_per_day` at the BTC/USD price (before, it counted $0), and a swap of it with a stablecoin is charged the major rate (0.15%, not the token rate 0.75%), with the fee taken in the stablecoin. WBTC is not pinned: it stays an ordinary token, unpriced, at the token rate. Sato Hub's matching fee change must be live before you use this kit (it is). (2) `sato-agent doctor` prints a health check, and a swap answer from Sato Hub can now carry one plain line saying a newer kit is needed (information only; the kit never updates itself). (3) `perps status` ends with a four-step checklist until perps are ready to trade. Your wallet, limits, history and approvals stay as they are.
 
 **Upgrading to v0.6.6:** nothing changes for a working agent. A Grok Bot running the kit may now use perps on Hyperliquid when its owner asks (BOT.md, "Perps on Hyperliquid"): the same opt-in as before, with the owner's limits, the three `perps enable` steps approved by the owner, and Hyperliquid's own `legalCheck` deciding whether the wallet may trade. No code path changed.
 

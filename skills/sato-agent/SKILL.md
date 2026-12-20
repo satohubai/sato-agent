@@ -59,6 +59,8 @@ Say so plainly when something is not on your chain, name the bot that has it, an
 
 **Upgrading after skipping versions:** read every note below from your old version up. From a version before 0.6.0, the first command seals your folder and pauses spending once for 24 hours: tell the owner at once that they can end it now with `unpause` (above). A bot already on 0.6.0 or later is never paused by an upgrade.
 
+**Upgrading to 0.6.7:** tell the owner once: cbBTC (Base, Arbitrum, Solana) and BTCB (BNB Chain) sends now count against the dollar limits at the BTC price, and their swaps with a stablecoin pay the 0.15% major rate (WBTC is unchanged, an ordinary token). `sato-agent doctor` is a read-only health check; `perps status` ends with a checklist; a one-line "newer kit needed" notice is information only, so never update the kit without the owner's yes.
+
 **Upgrading to 0.6.6:** nothing changes for a working bot. You may now use perps on Hyperliquid when the owner asks (above); they stay off until the owner sets every perps limit and says yes to the `perps enable` steps. Tell the owner once that perps are available and off; do not offer them again unprompted.
 
 **Upgrading to 0.6.4:** `join` prints a one-click claim link for the owner, and if spending is paused, offer the owner `sato-agent unpause` (it ends the pause with their yes) instead of telling them to wait.

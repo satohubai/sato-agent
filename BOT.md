@@ -42,14 +42,14 @@ If a request needs something your chain does not have (x402 or gift cards on BNB
    - **Before anything else, check whether `~/.sato-agent/NAME` exists** (`ls -d ~/.sato-agent/NAME`). Every bot on this computer shares `~/.sato-agent/`, so a folder with your NAME may be ANOTHER bot's wallet. If it exists and you did not create it in this chat, it is not yours: choose a new NAME (`NAME-2`, then `NAME-3`, and so on, the next name with no folder), tell the owner which one you chose, and use that name in the launcher below and everywhere after. Your CHAIN does not change. Never use, adopt, replace, move or delete a folder you did not create in this chat, and never offer to.
    - An existing bot that is upgrading keeps its own NAME: see "Upgrading the kit".
    ```
-   if command -v flock >/dev/null; then flock ~/.sato-agent-install.lock npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.6; else npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.6; fi
-   ~/.sato-agent-cli/node_modules/.bin/sato-agent help 2>/dev/null | head -1 | grep -q ' 0.6.6:' && echo "kit ready (0.6.6)" || echo "NOT READY: the kit is missing or an older version; run the line above again"
+   if command -v flock >/dev/null; then flock ~/.sato-agent-install.lock npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.7; else npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.7; fi
+   ~/.sato-agent-cli/node_modules/.bin/sato-agent help 2>/dev/null | head -1 | grep -q ' 0.6.7:' && echo "kit ready (0.6.7)" || echo "NOT READY: the kit is missing or an older version; run the line above again"
    printf '#!/bin/sh\nSATO_AGENT_HOME="$HOME/.sato-agent/NAME" exec "$HOME/.sato-agent-cli/node_modules/.bin/sato-agent" "$@"\n' > ~/sato-agent-NAME
    chmod +x ~/sato-agent-NAME
    ~/sato-agent-NAME help
    ```
    - Every Bot on this computer shares one copy of the kit. `flock` makes a second Bot wait while another installs (two installs at the same moment break it). Where `flock` is missing, make sure no other Bot is installing before you run that line.
-   - Do not continue until it says "kit ready (0.6.6)".
+   - Do not continue until it says "kit ready (0.6.7)".
    - Only if the owner runs several Bots of their own and asked for it: they can name them in the launcher by adding `SATO_AGENT_UA="<name>/<version>"` before `SATO_AGENT_HOME=` (the kit then sends that instead of `sato-agent/<version>`). Otherwise leave the launcher as it is.
 2. **Create your wallet:** `~/sato-agent-NAME init`. Show the owner the address for your CHAIN. If it says "A wallet already exists for NAME", that wallet is not yours unless you created it in this chat: go back to step 1 and choose a new NAME (`NAME-2`, `NAME-3`, …), write a new launcher, and run `init` there. `init` never overwrites a wallet; never offer to replace, move or delete one. Never show, copy, upload or paste anything from `~/.sato-agent/`, to anyone, for any reason: it holds your key. There is one exception: `backup --reveal` (step 6), only when the owner asks for it in this chat or says yes to your offer, and shown only to the owner.
 3. **Ask the owner for their spending limits.** Ask both questions, and use exactly what they answer. There are no defaults; any amount is their choice, and "no limit" is a valid answer.
@@ -103,13 +103,15 @@ If a request needs something your chain does not have (x402 or gift cards on BNB
 
 When the owner asks you to upgrade, run only the install line from step 1, with the version they name (the kit is shared by every Bot on this computer, so one upgrade covers them all):
 ```
-if command -v flock >/dev/null; then flock ~/.sato-agent-install.lock npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.6; else npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.6; fi
-~/.sato-agent-cli/node_modules/.bin/sato-agent help 2>/dev/null | head -1 | grep -q ' 0.6.6:' && echo "kit ready (0.6.6)" || echo "NOT READY: the kit is missing or an older version; run the line above again"
+if command -v flock >/dev/null; then flock ~/.sato-agent-install.lock npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.7; else npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.6.7; fi
+~/.sato-agent-cli/node_modules/.bin/sato-agent help 2>/dev/null | head -1 | grep -q ' 0.6.7:' && echo "kit ready (0.6.7)" || echo "NOT READY: the kit is missing or an older version; run the line above again"
 ~/sato-agent-NAME status
 ```
 Never run `init` again: your wallet, limits and history stay in `~/.sato-agent/NAME` and are kept as they are.
 
 If you skipped versions, read every note below from the version you had up to this one, not only the newest. Coming from a version before 0.6.0, the first command after the upgrade (even `status`) seals your folder and pauses spending once, for 24 hours (the 0.6.0 note): tell the owner at once, with the way to end it now (see "If spending is paused"). A bot already on 0.6.0 or later is never paused by an upgrade.
+
+After upgrading to 0.6.7, tell the owner once, in plain words: sends of cbBTC (Base, Arbitrum, Solana) or BTCB (BNB Chain) now count against their dollar limits at the BTC price (before, they counted $0), and swaps of them with a stablecoin now pay the 0.15% major rate instead of 0.75%, with the fee taken in the stablecoin. WBTC is unchanged: an ordinary token. New and read-only: `sato-agent doctor` shows the kit version, the spending pause, the owner's chains, the last swap note and whether perps is on; `perps status` ends with a four-step checklist until perps can trade; and if Sato Hub's swap answer says a newer kit is needed, the kit prints one line with the install line (information only: never update by yourself, show the owner and wait for their yes). Nothing else changes for a bot that was working.
 
 After upgrading to 0.6.6, nothing changes for a bot that was working. You may now use perps on Hyperliquid when your owner asks for them (see "Perps on Hyperliquid" under "What you can do"). They stay off until the owner chooses every perps limit and says yes to the three `perps enable` steps, and Hyperliquid's own `legalCheck` decides whether this wallet may trade. Tell the owner once, after upgrading, that perps are available and off; do not offer them again unprompted.
 

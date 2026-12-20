@@ -1,15 +1,16 @@
 // `sato-agent doctor`: a short, read-only health report for the owner or the bot.
 //
 // It prints the kit version, the spending pause, the chains the owner chose, the last swap note (src/last-outcome.js) and
-// whether perps is on. It is strictly read-only: it never writes a file (it never seals an older folder, never starts a pause,
-// never deletes the last-swap note), never asks the network anything, and never reads or prints a key or a secret. The wallet
-// file is only checked for being there; its contents are never opened here.
+// whether perps is on. It changes no record: it never seals an older folder, never starts a pause, never deletes the last-swap
+// note, and never asks the network anything. It reads the wallet file only for its two addresses, as `status` does (the
+// integrity check parses wallet.json; only the addresses leave it), and never prints a key. It holds the ledger lock briefly
+// (the lock file is created and removed, and the folder's mode is set to 0700 as every command does).
 
 import fs from "node:fs";
 import { VERSION } from "./version.js";
 import { home, paths } from "./store.js";
 import { peekIntegrity, pauseCauseText } from "./integrity.js";
-import { allowedChains, loadPolicy, perpsOn } from "./policy.js";
+import { loadPolicy, perpsOn } from "./policy.js";
 import { labelOf } from "./chains.js";
 import { peekSwapOutcome } from "./last-outcome.js";
 import { clean } from "./text.js";
@@ -49,9 +50,18 @@ const EXIT_TEXT = {
   5: "stopped for the owner's approval",
 };
 
+/** A chain's display name; a key this kit does not know (a hand-edited policy) is shown as it is, cleaned, never a crash. */
+function chainLabel(c) {
+  try {
+    return labelOf(c);
+  } catch {
+    return clean(String(c), 40);
+  }
+}
+
 const ruleText = (rule) => RULE_TEXT[rule] ?? RULE_TEXT[rule.replace(/^[a-z]+_swap\./, "")] ?? null;
 
-/** The report as data. Read-only (see the top of this file). `now` for tests. */
+/** The report as data. Changes no record (see the top of this file). `now` for tests. */
 export function doctorReport({ now = Date.now() } = {}) {
   const hasHome = fs.existsSync(home());
   const report = {
@@ -82,7 +92,8 @@ export function doctorReport({ now = Date.now() } = {}) {
   } catch {
     policy = null;
   }
-  report.chains = policy ? allowedChains(policy) : null;
+  // A v0.1 policy has no `chains` field: shown as not set, never as the legacy default the spend checks fall back to.
+  report.chains = policy && Array.isArray(policy.chains) ? policy.chains.map((c) => clean(String(c), 40)) : null;
   report.perps = policy ? (perpsOn(policy) ? "on" : "off") : null;
 
   const o = peekSwapOutcome(now);
@@ -105,13 +116,13 @@ export function doctorLines(r) {
     lines.push("agent folder: none here (run `sato-agent init` to create a wallet)");
     return lines;
   }
-  lines.push(`wallet:       ${r.wallet === "present" ? "present (`address` prints it; doctor never reads the key)" : "none here"}`);
+  lines.push(`wallet:       ${r.wallet === "present" ? "present (`address` prints it; doctor reads the wallet file only for its two addresses and never prints a key)" : "none here"}`);
   if (r.frozen.length) lines.push(`⛔ frozen:     ${r.frozen.join(", ")} (\`status\` says what to do)`);
   if (r.pause.error) lines.push(`pause:        could not be read (${r.pause.error})`);
   else if (r.pause.paused) lines.push(`pause:        spending paused until ${r.pause.until}, after ${pauseCauseText(r.pause.cause)} (\`status\` says how to end it early)`);
   else if (r.pause.not_sealed_yet) lines.push("pause:        none yet; this folder is from before v0.6 and will be sealed (with a 24-hour pause) by the next command that reads it");
   else lines.push("pause:        none (spending is not paused by the kit)");
-  lines.push(`chains:       ${r.chains === null ? "none chosen yet (`policy set --chains ...`)" : r.chains.length ? r.chains.map((c) => labelOf(c)).join(", ") : "none"}`);
+  lines.push(`chains:       ${r.chains === null ? "not set (`policy set --chains ...`)" : r.chains.length ? r.chains.map(chainLabel).join(", ") : "none"}`);
   lines.push(`perps:        ${r.perps === null ? "off (no choices set yet)" : r.perps === "on" ? "on in the owner's choices (`perps status` for details)" : "off"}`);
   if (!r.last_swap) lines.push("last swap:    no note (none in the last day, or it was already sent with the next quote)");
   else {

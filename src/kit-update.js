@@ -74,14 +74,24 @@ export function readKitUpdate(body, installed = VERSION) {
 // The notice seen in the last verified swap answer this run, so the CLI can still show it when a later check refuses the swap
 // (a refusal is when the owner most needs to know an update exists). Display only: nothing reads it to decide anything.
 let lastNotice = null;
+let shown = false;
 
-/** Remember a notice read from a verified answer (or clear it with null). */
+/** Remember a notice read from a verified answer (or clear it with null). A new notice has not been shown yet. */
 export function noteKitUpdate(notice) {
   lastNotice = notice ?? null;
+  shown = false;
 }
 
 /** The notice remembered this run, or null. */
 export const lastKitUpdate = () => lastNotice;
+
+/** The CLI printed the swap's lines (the notice included): a later refusal does not print it again. */
+export function markKitUpdateShown() {
+  shown = true;
+}
+
+/** Whether the remembered notice was already printed this run. */
+export const kitUpdateShown = () => shown;
 
 /**
  * For the swap paths, right after the signature check passed: read the notice, remember it, return it. Never throws (a notice

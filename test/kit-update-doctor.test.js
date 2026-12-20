@@ -208,7 +208,7 @@ const FAKE_KEY = `0x${"ab".repeat(32)}`;
 /** Every file in the agent folder with its size and mtime, to show doctor writes nothing. */
 const snapshotHome = () => Object.fromEntries(readdirSync(home).map((f) => [f, (({ size, mtimeMs }) => `${size}:${mtimeMs}`)(statSync(join(home, f)))]));
 
-test("doctor: version, pause, chains, the last swap note and perps; read-only; never a key or a secret", () => {
+test("doctor: version, pause, chains, the last swap note and perps; changes no record; never a key or a secret", () => {
   recordSwapOutcome({ exit: 3, rules: ["max_usd_per_tx", "solana_swap.jupiter_instruction_unrecognized", "made_up_rule"] });
   // A fixture secret in the environment and in a stray file in the folder: neither may reach the report.
   writeFileSync(join(home, "notes.txt"), `PRIVATE_KEY=${FAKE_KEY}\n`);
@@ -253,7 +253,109 @@ test("doctor: version, pause, chains, the last swap note and perps; read-only; n
     if (args.includes("--json")) assert.deepEqual(JSON.parse(out.stdout).chains, ["base", "solana"]);
     else assert.match(out.stdout, /kit version:/);
   }
-  assert.deepEqual(snapshotHome(), before, "the CLI wrote nothing either");
+  assert.deepEqual(snapshotHome(), before, "the CLI changed no file in the folder either (the ledger lock it held is gone)");
+});
+
+// ------------------------------------------------------------------ doctor on odd folders (each test gets its own folder)
+
+const { entries } = await import("../src/ledger.js");
+const runDoctor = (dir, args = []) => spawnSync(process.execPath, [BIN, "doctor", ...args], { env: { ...process.env, SATO_AGENT_HOME: dir, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/unreachable" }, encoding: "utf8" });
+
+/** A new folder with a wallet and the owner's choices, then policy.json rewritten by `edit` (as a hand edit would). */
+function folderWithPolicy(edit) {
+  const dir = freshHome();
+  initWallet();
+  setPolicy({ chains: "base,solana", perTx: "10", perDay: "30" });
+  const p = JSON.parse(readFileSync(join(dir, "policy.json"), "utf8"));
+  writeFileSync(join(dir, "policy.json"), JSON.stringify(edit(p), null, 2) + "\n");
+  return dir;
+}
+
+test("doctor: a chain this kit does not know (a hand-edited policy) is shown as written, never a crash", () => {
+  const dir = folderWithPolicy((p) => ({ ...p, chains: ["base", "avalanche"] }));
+  const r = doctorReport();
+  assert.deepEqual(r.chains, ["base", "avalanche"]);
+  assert.match(doctorLines(r).join("\n"), /chains: +Base, avalanche/);
+  const text = runDoctor(dir);
+  assert.equal(text.status, 0, text.stderr);
+  for (const part of ["kit version:", "pause:", "chains:       Base, avalanche", "perps:", "last swap:"]) assert.ok(text.stdout.includes(part), part);
+  const json = runDoctor(dir, ["--json"]);
+  assert.equal(json.status, 0, json.stderr);
+  const j = JSON.parse(json.stdout);
+  assert.deepEqual(j.chains, ["base", "avalanche"]);
+  assert.equal(j.version, VERSION);
+  assert.ok("pause" in j && "perps" in j && "last_swap" in j);
+});
+
+test("doctor: a v0.1 policy with no `chains` shows chains as not set, never the legacy default", () => {
+  const dir = folderWithPolicy(({ chains: _c, ...rest }) => rest);
+  const r = doctorReport();
+  assert.equal(r.chains, null);
+  assert.match(doctorLines(r).join("\n"), /chains: +not set/);
+  const json = runDoctor(dir, ["--json"]);
+  assert.equal(json.status, 0, json.stderr);
+  assert.equal(JSON.parse(json.stdout).chains, null);
+});
+
+test("doctor on a pre-v0.6 (unsealed) folder seals nothing: no integrity.json, the ledger and the wallet version unchanged", () => {
+  // A folder as v0.5.4 left it: wallet.json at version 1, policy.json, and a ledger with no chain and no seal.
+  const dir = freshHome();
+  initWallet();
+  setPolicy({ chains: "base", perTx: "5", perDay: "20" });
+  const wallet = JSON.parse(readFileSync(join(dir, "wallet.json"), "utf8"));
+  const policy = readFileSync(join(dir, "policy.json"), "utf8");
+  const legacy = entries().filter((r) => r.kind !== "wallet").map((r) => JSON.stringify(r)).join("\n") + "\n";
+  for (const f of readdirSync(dir)) spawnSync("rm", ["-rf", join(dir, f)]);
+  writeFileSync(join(dir, "wallet.json"), JSON.stringify({ ...wallet, version: 1 }, null, 2) + "\n");
+  writeFileSync(join(dir, "policy.json"), policy);
+  writeFileSync(join(dir, "ledger.jsonl"), legacy);
+  const ledgerBefore = readFileSync(join(dir, "ledger.jsonl"));
+
+  const r = doctorReport();
+  assert.equal(r.pause.not_sealed_yet, true);
+  assert.equal(r.pause.paused, false);
+  assert.match(doctorLines(r).join("\n"), /will be sealed \(with a 24-hour pause\) by the next command that reads it/);
+  const cli = runDoctor(dir);
+  assert.equal(cli.status, 0, cli.stderr);
+
+  assert.equal(existsSync(join(dir, "integrity.json")), false, "no seal written");
+  assert.deepEqual(readFileSync(join(dir, "ledger.jsonl")), ledgerBefore, "the ledger is byte for byte the same");
+  assert.equal(JSON.parse(readFileSync(join(dir, "wallet.json"), "utf8")).version, 1, "the wallet is not stamped");
+});
+
+// ------------------------------------------------------------------ the notice on the CLI's refusal path
+
+const STUB = `--import=${new URL("./stubs/kit-update-register.mjs", import.meta.url).href}`;
+const SWAP = ["swap", "--chain", "solana", "--from", "USDC", "--to", "SOL", "--amount", "11"];
+const runSwapCli = (mode, extra = []) => {
+  const dir = freshHome();
+  return spawnSync(process.execPath, [BIN, ...SWAP, ...extra], { env: { ...process.env, NODE_OPTIONS: STUB, SATO_STUB_KIT: mode, SATO_AGENT_HOME: dir, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/unreachable" }, encoding: "utf8" });
+};
+const NOTICE_START = "A newer Sato Agent kit is available";
+const count = (s, sub) => s.split(sub).length - 1;
+
+test("CLI: a swap refused after a verified answer with kit_update prints the notice on stderr; --json puts kit_update next to refused", () => {
+  const r = runSwapCli("before_display");
+  assert.equal(r.status, 3, r.stderr);
+  assert.equal(count(r.stderr, NOTICE_START), 1, "once, on stderr");
+  assert.match(r.stderr, /this route needs 99\.0\.0 or later/);
+  assert.match(r.stderr, /does not recognise \(stub\)/, "the refusal itself is still printed");
+  assert.equal(count(r.stdout, NOTICE_START), 0);
+
+  const j = runSwapCli("before_display", ["--json"]);
+  assert.equal(j.status, 3, j.stderr);
+  const out = JSON.parse(j.stdout);
+  assert.equal(out.refused[0].rule, "solana_swap.jupiter_instruction_unrecognized");
+  assert.equal(out.kit_update.min_version, "99.0.0");
+  assert.equal(out.kit_update.url, "https://github.com/satohubai/sato-agent");
+  assert.equal(count(j.stderr, NOTICE_START), 0, "no text line in --json mode");
+});
+
+test("CLI: a notice already printed with the swap's lines is not printed again when signing is then refused", () => {
+  const r = runSwapCli("at_execute");
+  assert.equal(r.status, 3, r.stderr);
+  assert.equal(count(r.stdout, NOTICE_START), 1, "shown once with the swap's lines");
+  assert.equal(count(r.stderr, NOTICE_START), 0, "not repeated by the refusal");
 });
 
 test("doctor with no agent folder creates none", () => {

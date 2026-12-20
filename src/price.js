@@ -8,8 +8,9 @@
 // an onchain read through the owner's own RPC.
 //
 // LIMITS, said plainly:
-//   - Only ETH and SOL. There is no feed here for owner-allowlisted ERC-20s,
-//     and this module does not guess one.
+//   - Only the feeds src/chains.js pins: each chain's native coin, SOL, and BTC
+//     (which prices each chain's ONE pinned wrapped BTC, taken as 1:1 with BTC).
+//     There is no feed here for any other ERC-20, and this module does not guess one.
 //   - A feed updates on a heartbeat or when the price moves by its deviation
 //     threshold, so it can be a little behind the market. It is a sanity
 //     bound, not a price to trade at.
@@ -29,6 +30,8 @@ export const FEEDS = {
   ETH: (({ address, maxAgeS }) => ({ address, maxAgeS }))(chainlinkFeed("base", "ETH")),
   SOL: (({ address, maxAgeS }) => ({ address, maxAgeS }))(chainlinkFeed("base", "SOL")),
 };
+// (BTC/USD, which prices each chain's pinned wrapped BTC, is read the same way through `chainlinkFeed(chain, "BTC")`; it is not added to
+// these two v0.3-named tables, whose shape older callers rely on.)
 
 // How far a quote's implied USD price may sit from the feed before the kit
 // stops and asks. Percent. Each number adds up the honest reasons two fair
@@ -42,6 +45,10 @@ export const FEEDS = {
 //          market, and SOL pools are thinner than ETH's.
 // These are judgement calls, not measurements. A quote outside them is a
 // reason to stop and look, not proof that the quote is wrong.
+//   BTC 3 (src/chains.js, every chain): as ETH (deep markets, a 0.05-0.1%
+//          deviation threshold). The pinned wrapped BTC is taken at the BTC
+//          price: one that trades more than this away from BTC is not swapped
+//          (quote_off_market).
 export const ORACLE_TOLERANCE_PCT = { ETH: chainlinkFeed("base", "ETH").tolerancePct, SOL: chainlinkFeed("base", "SOL").tolerancePct };
 
 /** The tolerance (percent) for `asset` priced through chain `chain`'s feeds; null if that chain has no such feed. */
@@ -87,7 +94,7 @@ function defaultClient(chain) {
  */
 export async function oraclePrice(asset, { publicClient, now = Date.now(), chain = DEFAULT_EVM_CHAIN } = {}) {
   const feed = chainlinkFeed(chain, asset);
-  if (!feed) throw new PriceUnavailable(`no price feed for ${asset}; only ETH and SOL are supported`, { asset });
+  if (!feed) throw new PriceUnavailable(`no price feed for ${asset} on ${evmChain(chain).label}; only the feeds the kit pins (the chain's coin, SOL and BTC where Chainlink publishes them) are supported`, { asset });
   const source = `chainlink:${chain}:${feed.address}`;
   const c = publicClient ?? defaultClient(chain);
 

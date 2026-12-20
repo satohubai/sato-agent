@@ -161,7 +161,7 @@ test("Solana: the ceiling is 1% for a token pair, and USDC <-> SOL is held to 0.
 
 test("the approval line uses the published table and the tier ceiling", () => {
   assert.equal(F.approvalFeeLine("token"), "Sato Hub fee: 0.75% for a token trade (this approval allows up to 1%).");
-  assert.equal(F.approvalFeeLine("major"), "Sato Hub fee: 0.15% for ETH or SOL with USDC (this approval allows up to 0.15%).");
+  assert.equal(F.approvalFeeLine("major"), "Sato Hub fee: 0.15% for ETH, SOL or cbBTC with USDC (this approval allows up to 0.15%).");
   assert.equal(F.approvalFeeLine("stable"), "Sato Hub fee: 0.03% for a stablecoin pair (this approval allows up to 0.03%).");
 });
 

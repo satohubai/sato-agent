@@ -360,25 +360,25 @@ test("sizing a swap on BNB Chain: the BNB price comes from BNB's own feed, a sta
   assert.deepEqual([usdc.usd, usdc.volatile], [10, null], "a stable pair needs no oracle");
   // the wording is the chain's own
   await assert.rejects(sizeSwap({ chain: "bnb", from: "BNB", to: "WBNB", amount: "1", slippageBps: 50 }, { oraclePrice }), /one side of a swap must be USDT or USDC \(this version\)/);
-  await assert.rejects(sizeSwap({ chain: "bnb", from: "USDT", to: "DAI", amount: "1", slippageBps: 50 }, { oraclePrice }), /on bnb the kit swaps USDT, USDC, BNB, WBNB, or a token by its 0x contract address/);
+  await assert.rejects(sizeSwap({ chain: "bnb", from: "USDT", to: "DAI", amount: "1", slippageBps: 50 }, { oraclePrice }), /on bnb the kit swaps USDT, USDC, BNB, WBNB, BTCB, or a token by its 0x contract address/);
   await assert.rejects(sizeSwap({ chain: "bnb", from: "USDT", to: "BNB", amount: "all", slippageBps: 50 }, { oraclePrice }), /for USDT, USDC, BNB or WBNB give an amount/);
   // and the intent the owner approves, and the lines they read
   const intent = swapIntent(sellBnb);
   assert.deepEqual([intent.chain, intent.fee_tier, intent.fee_max_bps], ["bnb", "major", 15]);
   const { approvalFeeLine, feeText } = await import("../src/swap/fee-tier.js");
-  assert.equal(approvalFeeLine("major", "bnb"), "Sato Hub fee: 0.15% for BNB or WBNB with USDT or USDC (this approval allows up to 0.15%).");
-  assert.equal(feeText(15, "major", "arbitrum"), "0.15% (15 bps, ETH/WETH with USDC or USDT)");
-  // Base and Solana keep v0.3's words
-  assert.equal(approvalFeeLine("major", "base"), "Sato Hub fee: 0.15% for ETH or SOL with USDC (this approval allows up to 0.15%).");
-  assert.equal(approvalFeeLine("major"), "Sato Hub fee: 0.15% for ETH or SOL with USDC (this approval allows up to 0.15%).");
-  assert.equal(feeText(15, "major", "solana"), "0.15% (15 bps, ETH/SOL with USDC)");
+  assert.equal(approvalFeeLine("major", "bnb"), "Sato Hub fee: 0.15% for BNB, WBNB or BTCB with USDT or USDC (this approval allows up to 0.15%).");
+  assert.equal(feeText(15, "major", "arbitrum"), "0.15% (15 bps, ETH/WETH/cbBTC with USDC or USDT)");
+  // Base and Solana keep v0.3's words, plus the pinned cbBTC (2026-12-20)
+  assert.equal(approvalFeeLine("major", "base"), "Sato Hub fee: 0.15% for ETH, SOL or cbBTC with USDC (this approval allows up to 0.15%).");
+  assert.equal(approvalFeeLine("major"), "Sato Hub fee: 0.15% for ETH, SOL or cbBTC with USDC (this approval allows up to 0.15%).");
+  assert.equal(feeText(15, "major", "solana"), "0.15% (15 bps, ETH/SOL/cbBTC with USDC)");
   const lines = swapLines({
     chain: "bnb", venue: "kyberswap", sell: { asset: "USDT", amount: "10" }, buy: { asset: "BNB", quoted: "0.013", minimum: "0.0129", slippage_bps: 50 }, usd_held_to_limits: 10, usd_basis: "usdc_amount",
     sato_fee: { bps: 15, tier: "major", asset: "USDT", disclosure: "" }, simulation: {},
   });
   assert.match(lines[0], /^BNB Chain swap via kyberswap: sell 10 USDT/);
   assert.ok(lines.some((l) => l.includes("Held to your limits as $10 (from the USDT amount).")));
-  assert.ok(lines.some((l) => l.includes("0.15% (15 bps, BNB/WBNB with USDT or USDC), taken in USDT")));
+  assert.ok(lines.some((l) => l.includes("0.15% (15 bps, BNB/WBNB/BTCB with USDT or USDC), taken in USDT")));
 });
 
 test("a bare 0x address with no --chain is the bot's own EVM chain; with two it must be named", async () => {

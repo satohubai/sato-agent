@@ -323,7 +323,7 @@ test("swap: a token for a token is refused (exit 3), and --amount all is only fo
   assert.match(all.stderr, /--amount all sells the whole balance of a token/);
   const sym = await run(["swap", "--chain", "solana", "--from", "USDC", "--to", "BONK", "--amount", "5", "--dry-run"]);
   assert.equal(sym.code, 1);
-  assert.match(sym.stderr, /swaps USDC, SOL, or a token by its mint address/);
+  assert.match(sym.stderr, /swaps USDC, SOL, cbBTC, or a token by its mint address/);
 });
 
 test("swap: a token that stops a sale is refused before anything is asked; high slippage stops for the owner in auto mode (exit 5) before any quote", async () => {

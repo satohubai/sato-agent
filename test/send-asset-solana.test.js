@@ -177,7 +177,7 @@ test("any SPL mint: read from the chain, shown by its short mint, counts $0 and 
 
 test("a mint that is not a mint, a token held outside the standard account, and a transfer the simulation rejects are refused before signing", async () => {
   assert.equal(await rule(plan({ amount: "1", asset: MINT }, chain({ accounts: { [MINT]: { owner: SYSTEM, data: ["", "base64"] } } }))), "asset_not_a_mint");
-  await assert.rejects(plan({ amount: "1", asset: "DOGE" }, chain()), /--asset: "DOGE" is not SOL, USDC or a Solana mint address/);
+  await assert.rejects(plan({ amount: "1", asset: "DOGE" }, chain()), /--asset: "DOGE" is not SOL, USDC, cbBTC or a Solana mint address/);
   const elsewhere = { pubkey: "Fh1iDPeqBqRKeQv1Wi5Y7yNK8wFh5vVfSqwqKq6F9qBd", account: { data: { parsed: { info: { tokenAmount: { amount: "5" } } } } } };
   assert.equal(await rule(plan({ amount: "1", asset: MINT }, chain({ held: [elsewhere], accounts: { [MINT]: mintAccount() } }))), "token_account_not_standard");
   const w = chain({ held: [await tokenAccount(MINT, 5_000_000n)], accounts: { [MINT]: mintAccount() }, simErr: { InstructionError: [0, "Custom"] } });
@@ -190,6 +190,36 @@ test("wrapped SOL is a token with a price: its mint, Chainlink SOL/USD, 9 decima
   const w = chain({ held: [await tokenAccount(WSOL, 2_000_000_000n)], accounts: { [WSOL]: mintAccount({ decimals: 9 }) } });
   const p = await plan({ amount: "1", asset: WSOL }, w);
   assert.deepEqual([p.asset.kind, p.asset.label, p.usd, p.unpriced], ["wrapped", "wSOL", 150, false]);
+});
+
+test("cbBTC (the pinned mint) is priced from BTC/USD, by name or mint, and counts real dollars against max_usd_per_tx; a mismatch is refused", async () => {
+  const CBBTC = "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij";
+  const btc = (usd = 100_000) => async (asset, opts) => {
+    assert.equal(asset, "BTC", "cbBTC is priced from BTC/USD");
+    assert.equal(opts.chain, undefined, "read through the default chain (Base)");
+    return { asset, usd, age_s: 30, source: "chainlink:base:btc-test" };
+  };
+  const w = chain({ held: [await tokenAccount(CBBTC, 100_000_000n)], accounts: { [CBBTC]: mintAccount({ decimals: 8, freeze: true }) } });
+  for (const asset of ["cbBTC", "CBBTC", "btc", CBBTC]) {
+    const p = await plan({ amount: "0.01", asset }, w, { oraclePrice: btc() });
+    assert.deepEqual([p.asset.kind, p.asset.symbol, p.asset.mint, p.usd, p.unpriced], ["wrapped_btc", "cbBTC", CBBTC, 1000, false], asset);
+  }
+  await assert.rejects(plan({ amount: "0.01", asset: "WBTC" }, w, { oraclePrice: btc() }), /"WBTC" is a different token there/);
+  const stale = async () => {
+    throw new PriceUnavailable("BTC/USD is stale");
+  };
+  assert.equal(await rule(plan({ amount: "0.01", asset: "cbBTC" }, w, { oraclePrice: stale })), "price_unavailable");
+  // the chain's decimals (or program) must be the pin's
+  const odd = chain({ held: [await tokenAccount(CBBTC, 100_000_000n)], accounts: { [CBBTC]: mintAccount({ decimals: 9 }) } });
+  assert.equal(await rule(plan({ amount: "0.01", asset: "cbBTC" }, odd, { oraclePrice: btc() })), "wrapped_btc_mismatch");
+  // the limits see the dollars
+  setPolicy({ perTx: "500", perDay: "none" });
+  try {
+    const big = await plan({ amount: "0.01", asset: "cbBTC" }, w, { oraclePrice: btc() });
+    await assert.rejects(send.executeSend(big, { rpc: w.rpc, ...confirm }), (e) => e.refusals?.[0]?.rule === "max_usd_per_tx" && e.refusals[0].observed === 1000);
+  } finally {
+    setPolicy({ perTx: "none", perDay: "none" });
+  }
 });
 
 // ------------------------------------------------------------------ Token-2022

@@ -8,8 +8,10 @@
 //   execute  reserve against the limits, record the signature, broadcast, poll: the same tail every Solana spend shares
 //            (`broadcastAndConfirm`, src/solana.js). A send is never retried.
 //
-// USD for the limits: USDC 1:1; SOL and wrapped SOL from the Chainlink feed (no feed, no send); any other mint has no price here: it counts
-// $0 against the limits and is recorded `usd: null`, `unpriced: true`. It is never refused for lacking a price.
+// USD for the limits: USDC 1:1; SOL and wrapped SOL from the Chainlink feed (no feed, no send); the pinned cbBTC (src/chains.js
+// `wrappedBtc`, its program and decimals held to the pin) from Chainlink's BTC/USD feed on Base (no feed, no send; since 2026-12-20, before
+// which it counted $0); any other mint has no price here: it counts $0 against the limits and is recorded `usd: null`, `unpriced: true`.
+// It is never refused for lacking a price.
 
 import {
   AccountRole,
@@ -36,7 +38,7 @@ import { release, reserve } from "../ledger.js";
 import { PriceUnavailable, oraclePrice } from "../price.js";
 import { unitsToText, unitsToUsd } from "../amount.js";
 import { loadWallet, solanaSecret } from "../wallet.js";
-import { otherStableByMint, otherStablesOf } from "../chains.js";
+import { isWrappedBtcId, otherStableByMint, otherStablesOf, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal } from "../chains.js";
 import { TOKEN_2022_PROGRAM, USDC_MINT, broadcastAndConfirm, explorer, rpc as defaultRpc } from "../solana.js";
 import { WSOL_MINT, parseMintAccount, solLamports, tokenUnits } from "../swap/solana.js";
 import { clean } from "../text.js";
@@ -91,9 +93,13 @@ export async function resolveSolanaAsset(raw, r) {
   // USDT and PYUSD (the registry's extra stablecoins) can be named by symbol; they are then read by their mint.
   const listed = otherStablesOf("solana").find((o) => o.symbol.toLowerCase() === input.toLowerCase());
   if (listed) input = listed.mint;
+  // The pinned cbBTC by name (BTC or cbBTC); another wrapped-BTC name (WBTC) is a different token on Solana: give its mint.
+  const btcName = wrappedBtcByName("solana", input);
+  if (btcName && !btcName.pin) throw new Error(`--asset: ${wrappedBtcNameRefusal("solana", btcName)}`);
+  if (btcName?.pin) input = btcName.pin.mint;
   if (/^sol$/i.test(input)) return { kind: "native", symbol: "SOL", name: "Solana", mint: null, address: null, decimals: 9, label: "SOL", id: "SOL", program: null, info: null };
   if (/^usdc$/i.test(input) || input === USDC_MINT) return { kind: "stable", symbol: "USDC", name: "USD Coin", mint: USDC_MINT, address: USDC_MINT, decimals: 6, label: "USDC", id: "USDC", program: TOKEN_PROGRAM_ADDRESS, info: null };
-  if (!isAddress(input)) throw new Error(`--asset: "${clean(input, 60)}" is not SOL, USDC or a Solana mint address (a base58 address, 32 to 44 characters)`);
+  if (!isAddress(input)) throw new Error(`--asset: "${clean(input, 60)}" is not SOL, USDC, cbBTC or a Solana mint address (a base58 address, 32 to 44 characters)`);
   let value;
   try {
     ({ value } = await withTimeout(r.getAccountInfo(address(input), { encoding: "base64", commitment: "confirmed" }).send()));
@@ -118,6 +124,14 @@ export async function resolveSolanaAsset(raw, r) {
       throw refuse("stable_mismatch", `the mint ${shortMint(input)} is ${info.program_name} with ${info.decimals} decimals, but the kit pins ${known.symbol} as ${known.program === TOKEN_2022_PROGRAM ? "Token-2022" : "Token"} with ${known.decimals}; it is not counted as a stablecoin and nothing was signed`);
     }
     return { kind: "stable", symbol: known.symbol, name: null, mint: input, address: input, decimals: info.decimals, label: tokenLabel(known.symbol, input, 4), id: input, program: info.program, info };
+  }
+  if (isWrappedBtcId("solana", input)) {
+    // Priced at the BTC price on the registry's word for WHICH mint this is; the chain's program and decimals must agree with the pin.
+    const pin = wrappedBtcById("solana", input);
+    if (info.decimals !== pin.decimals || info.program !== pin.program) {
+      throw refuse("wrapped_btc_mismatch", `the mint ${shortMint(input)} is ${info.program_name} with ${info.decimals} decimals, but the kit pins ${pin.symbol} as Token with ${pin.decimals}; it is not priced as BTC and nothing was signed`);
+    }
+    return { kind: "wrapped_btc", symbol: pin.symbol, name: pin.name, mint: input, address: input, decimals: info.decimals, label: tokenLabel(pin.symbol, input, 4), id: input, program: info.program, info, oracle: "BTC" };
   }
   return {
     kind: wrapped ? "wrapped" : "token",
@@ -263,11 +277,13 @@ export async function planSolanaSend({ to, amount, asset: rawAsset }, deps = {})
   }
 
   let oracle = null;
-  if (native || asset.kind === "wrapped") {
+  // SOL and wSOL at the SOL price, the pinned cbBTC at the BTC price: both read from Chainlink's feeds on Base (`{}`: the default chain).
+  const oracleAsset = asset.kind === "wrapped_btc" ? "BTC" : "SOL";
+  if (native || asset.kind === "wrapped" || asset.kind === "wrapped_btc") {
     try {
-      oracle = await (deps.oraclePrice ?? oraclePrice)("SOL", {});
+      oracle = await (deps.oraclePrice ?? oraclePrice)(oracleAsset, {});
     } catch (err) {
-      if (err instanceof PriceUnavailable) throw refuse("price_unavailable", `no independent SOL price right now (${err.message}); the kit does not send ${asset.symbol} without one`);
+      if (err instanceof PriceUnavailable) throw refuse("price_unavailable", `no independent ${oracleAsset} price right now (${err.message}); the kit does not send ${asset.symbol} without one`);
       throw err;
     }
   }
@@ -379,7 +395,7 @@ export async function planSolanaSend({ to, amount, asset: rawAsset }, deps = {})
     valuation = { basis: "stable" };
   } else if (oracle) {
     usd = usdUp(Number(unitsToText(units, asset.decimals)) * oracle.usd);
-    valuation = { basis: "oracle", oracle: { asset: "SOL", usd: oracle.usd, age_s: oracle.age_s, source: oracle.source } };
+    valuation = { basis: "oracle", oracle: { asset: oracleAsset, usd: oracle.usd, age_s: oracle.age_s, source: oracle.source } };
   } else {
     unpriced = true;
     valuation = { basis: "none" };

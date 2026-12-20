@@ -1,7 +1,7 @@
 // Sato Hub's swap fee, by tier (owner ruling, 2026-10-10):
 //
 //   stable  stablecoin <-> stablecoin       3 bps (0.03%)
-//   major   ETH / WETH / SOL <-> USDC, and major <-> major       15 bps (0.15%)
+//   major   ETH / WETH / SOL / the chain's pinned wrapped BTC <-> USDC, and major <-> major       15 bps (0.15%)
 //   token   any trade with a long-tail token                      75 bps (0.75%)
 //
 // A fourth tier, cross_chain (25 bps, 0.25%), is the fee on a bridge (src/bridge/dln.js). It is display and a ceiling only: it is NOT
@@ -22,6 +22,12 @@
 // expensive than the kit's reading is an overcharge and is refused (`fee_tier_mismatch`). A quote without a disclosed
 // tier is refused (`fee_tier_missing`); the kit's own reading is no stand-in. The fee side is always decided by the kit's own majors (USDC / ETH / WETH / SOL), whatever the tier.
 // Where the fee is taken is unchanged: always on the major side, never in the long-tail token (checked elsewhere).
+//
+// Wrapped BTC (2026-12-20): each chain's pinned wrapped BTC (src/chains.js `wrappedBtc`: cbBTC on Base, Arbitrum and Solana, BTCB on
+// BNB Chain) is a major HERE, so cbBTC <-> USDC is "major" (15 bps) and a Sato Hub that still discloses "token" (75 bps) for it is
+// refused as `fee_tier_mismatch`. WBTC is never pinned (owner ruling 2026-12-20): it stays a token, and its "token" disclosure is accepted. It is never a FEE asset: the fee stays on the USDC / native side (src/swap/evm.js
+// `isFeeAsset`, src/swap/run.js), and a wrapped BTC against a long-tail token is refused before Sato Hub is asked. A wrapped BTC that is
+// not the chain's pin is an ordinary token.
 
 import { DEFAULT_EVM_CHAIN, getChain, orList, stableSymbols } from "../chains.js";
 
@@ -58,18 +64,19 @@ export function pairTier(a, b) {
 export const feePercent = (bps) => `${(Number(bps) / 100).toFixed(2)}%`;
 
 /**
- * What the "major" tier is, in words, on a chain: "ETH/SOL with USDC" is what v0.3 said on its two chains and still is (their
- * output is unchanged); any other chain says its own: "BNB with USDT or USDC".
+ * What the "major" tier is, in words, on a chain: "ETH/SOL/cbBTC with USDC" on Base and Solana (v0.3's "ETH/SOL with USDC" plus the
+ * pinned wrapped BTC, 2026-12-20); any other chain says its own: "BNB/WBNB/BTCB with USDT or USDC".
  */
 function majorTierWords(chain, joiner) {
   if (chain === undefined || chain === DEFAULT_EVM_CHAIN || chain === "solana") return null;
   const c = getChain(chain);
-  return `${c.native.symbol}${joiner === "/" ? "/" : " or "}${c.wrappedNative.symbol} with ${orList(Object.keys(c.stables))}`;
+  const parts = [c.native.symbol, c.wrappedNative.symbol, ...(c.wrappedBtc ?? []).map((w) => w.symbol)];
+  return `${joiner === "/" ? parts.join("/") : orList(parts)} with ${orList(Object.keys(c.stables))}`;
 }
 
 /** "0.75% (75 bps, any other token)": the percent first, then the bps and the tier in words. `chain` makes the words that chain's. */
 export function feeText(bps, tier, chain) {
-  const words = { stable: "stablecoin pair", major: majorTierWords(chain, "/") ?? "ETH/SOL with USDC", token: "a token trade", cross_chain: "cross-chain" }[tier];
+  const words = { stable: "stablecoin pair", major: majorTierWords(chain, "/") ?? "ETH/SOL/cbBTC with USDC", token: "a token trade", cross_chain: "cross-chain" }[tier];
   return `${feePercent(bps)} (${bps} bps${words ? `, ${words}` : ""})`;
 }
 
@@ -165,7 +172,7 @@ export const approvalFeeCeiling = (tier) => TIER_CEILING_BPS[tier] ?? FEE_CEILIN
 export function approvalFeeLine(tier, chain) {
   const pct = (bps) => `${Number((bps / 100).toFixed(2))}%`;
   const own = majorTierWords(chain, "or");
-  const words = { stable: " for a stablecoin pair", major: own ? ` for ${own}` : " for ETH or SOL with USDC", token: " for a token trade" }[tier] ?? "";
+  const words = { stable: " for a stablecoin pair", major: own ? ` for ${own}` : " for ETH, SOL or cbBTC with USDC", token: " for a token trade" }[tier] ?? "";
   return `Sato Hub fee: ${pct(PUBLISHED_FEE_BPS[tier] ?? approvalFeeCeiling(tier))}${words} (this approval allows up to ${pct(approvalFeeCeiling(tier))}).`;
 }
 

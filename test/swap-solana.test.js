@@ -331,7 +331,7 @@ test("plan: amounts are strict (no rounding), an asset is USDC, SOL or a mint ad
   await bad({ from: "USDC", to: "SOL", amount: "0" }, /not a positive USDC amount/);
   await bad({ from: "SOL", to: "USDC", amount: "-1" }, /not a SOL amount/);
   await bad({ from: "USDC", to: "USDC", amount: "1" }, /two different assets/);
-  await bad({ from: "USDC", to: "BONK", amount: "1" }, /"BONK" is not USDC, SOL or a Solana mint address/);
+  await bad({ from: "USDC", to: "BONK", amount: "1" }, /"BONK" is not USDC, SOL, cbBTC or a Solana mint address/);
   await bad({ from: "USDC", to: "SOL", amount: "1", slippageBps: 0 }, /slippage/);
   await bad({ from: "USDC", to: "SOL", amount: "1", slippageBps: 501 }, /slippage/);
   await bad({ from: "USDC", to: "SOL", amount: "1", slippageBps: 12.5 }, /slippage/);
@@ -1909,7 +1909,7 @@ test("tokens: an address that is not a readable mint is refused or errors, never
   const bad = Buffer.from(mintEntry().data[0], "base64"); bad.writeUInt32LE(7, 0);
   await refused({ ...mintEntry(), data: [bad.toString("base64"), "base64"] }, /malformed authority field/);
   // Not an address at all, and an RPC that fails: errors before anything is signed.
-  await assert.rejects(S.resolveSolanaToken("BONK", { rpc: rpcFor(mint, null) }), /"BONK" is not USDC, SOL or a Solana mint address/);
+  await assert.rejects(S.resolveSolanaToken("BONK", { rpc: rpcFor(mint, null) }), /"BONK" is not USDC, SOL, cbBTC or a Solana mint address/);
   await assert.rejects(S.resolveSolanaToken(mint, { rpc: fakeRpc(BONK_BUY, { accountsThrow: "rpc down" }).rpc }), /could not be read from the chain \(rpc down\); nothing was signed/);
 });
 

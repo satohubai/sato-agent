@@ -187,7 +187,7 @@ test("a token address: decimals, symbol and name are read from the chain, and th
 
 test("a malformed address, a bad checksum or the zero address is a plain input error, with no chain read", async () => {
   const pub = fakeTokenPub(DEGEN_CHAIN);
-  await assert.rejects(evm.resolveBaseToken("DAI", { c: { pub } }), /not USDC, ETH, WETH or a token's 0x contract address/);
+  await assert.rejects(evm.resolveBaseToken("DAI", { c: { pub } }), /not USDC, ETH, WETH, BTC \(cbBTC\) or a token's 0x contract address/);
   await assert.rejects(evm.resolveBaseToken("0x1234", { c: { pub } }), /not USDC, ETH, WETH/);
   await assert.rejects(evm.resolveBaseToken("", { c: { pub } }), /not USDC, ETH, WETH/);
   const wrongCase = DEGEN_ADDRESS.replace("4ed4E862", "4ED4e862"); // same letters, wrong capitals: a typo

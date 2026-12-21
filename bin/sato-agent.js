@@ -5,7 +5,7 @@
 // 5 needs the owner's approval (nothing spent).
 
 import { parseArgs } from "node:util";
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 import { isAddress as isEvmAddress } from "viem";
 import { createHash } from "node:crypto";
 import { addressFor, addresses, backupKeys, initWallet, loadWallet, restoreWallet, solanaSecret, walletExists } from "../src/wallet.js";
@@ -382,10 +382,13 @@ const limitText = (v) => (v === null ? "no limit" : `$${v}`);
 const say = (text) => {
   if (!flags.json) console.log(text);
 };
-/** The terminal command that prints this folder's backup as text: `sato-agent backup --reveal`, with this folder's SATO_AGENT_HOME when one is set. */
+/**
+ * The shell command that prints this folder's backup as text. It names the binary that is running, by its absolute path (no documented
+ * install puts `sato-agent` on PATH), and this folder's absolute SATO_AGENT_HOME when one is set, so it runs from any folder.
+ */
 const backupRevealCommand = () => {
-  const quoted = `'${home().replace(/'/g, `'\\''`)}'`;
-  return `${process.env.SATO_AGENT_HOME ? `SATO_AGENT_HOME=${quoted} ` : ""}sato-agent backup --reveal`;
+  const quote = (path) => `'${resolve(path).replace(/'/g, `'\\''`)}'`;
+  return `${process.env.SATO_AGENT_HOME ? `SATO_AGENT_HOME=${quote(home())} ` : ""}${quote(process.argv[1])} backup --reveal`;
 };
 
 /**
@@ -626,22 +629,22 @@ async function main(command = cmd, args = positionals.slice(1)) {
       if (wrong.length) throw new Refused(wrong);
       const name = process.env.SATO_AGENT_HOME ? basename(home()) : null;
       // Machine-readable output is what an AI host captures, stores and replays, so the keys never go in it: --json gets the
-      // addresses and the command that prints the keys as text, for the owner to read (backupKeys() is never called for --json).
+      // addresses, and --reveal --json a refusal with the command that prints the keys as text, for the owner to read
+      // (backupKeys() is never called for --json). Only the refusal names a path on this computer.
       if (flags.json) {
-        const a = addresses();
-        const command = backupRevealCommand();
         if (flags.reveal) {
           throw new Refused([
             {
               rule: "backup_keys_not_in_json",
               limit: null,
               observed: "--json",
-              message: `The private keys are never in --json output (a host that reads JSON may keep it). Nothing was shown or recorded. They are printed only as text, for the owner to read: run \`${command}\` (without --json), only when the owner asks for the backup.`,
-              command,
+              message: `The private keys are never in --json output (a host that reads JSON may keep it). Nothing was shown or recorded. They are printed only as text, for the owner to read. Only when the owner asks for the backup: run the same launcher again without \`--json\` (\`command\` is that command in full).`,
+              command: backupRevealCommand(),
             },
           ]);
         }
-        return out("", { reveal: false, keys_in_json: false, evm_address: a.base, solana_address: a.solana, command });
+        const a = addresses();
+        return out("", { reveal: false, keys_in_json: false, evm_address: a.base, solana_address: a.solana });
       }
       const k = backupKeys();
       if (!flags.reveal) {

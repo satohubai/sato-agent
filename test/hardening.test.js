@@ -5,9 +5,11 @@
 import assert from "node:assert/strict";
 import { spawnSync, spawn } from "node:child_process";
 import fs from "node:fs";
-import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { getBase58Decoder } from "@solana/kit";
 import { freshHome } from "./helpers.js";
 
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
@@ -469,13 +471,34 @@ function keyForms() {
   const w = JSON.parse(read("wallet.json"));
   const k = backupKeys();
   const sol = Buffer.from(w.solana.secret_key_b64, "base64");
-  return [w.evm.private_key.slice(2).toLowerCase(), BigInt(w.evm.private_key).toString(), k.solana_private_key, w.solana.secret_key_b64, sol.toString("hex"), sol.subarray(0, 32).toString("hex")];
+  const seed = sol.subarray(0, 32);
+  return [
+    w.evm.private_key.slice(2).toLowerCase(),
+    BigInt(w.evm.private_key).toString(),
+    k.solana_private_key,
+    w.solana.secret_key_b64,
+    sol.toString("hex"),
+    seed.toString("hex"),
+    getBase58Decoder().decode(seed),
+    seed.toString("base64").replace(/=+$/, ""),
+    [...sol].join(","), // the 64-number array parseBackup accepts
+    [...seed].join(","),
+  ];
 }
-const holdsKey = (text, forms) => forms.some((f) => text.toLowerCase().includes(f.toLowerCase()));
+/** Is any form in `text`? Letter case is ignored, and so is white space (a byte array can be printed one number per line). */
+const holdsKey = (text, forms) => {
+  const t = text.toLowerCase();
+  const packed = t.replace(/\s+/g, "");
+  return forms.some((f) => t.includes(f.toLowerCase()) || packed.includes(f.toLowerCase()));
+};
 
-test("CLI backup --json never carries a key: --reveal --json is refused (exit 3) with the command to run in a terminal, and nothing is logged", () => {
+test("CLI backup --json never carries a key: --reveal --json is refused (exit 3) with the command to run in a terminal, and nothing is logged", async () => {
   agent();
+  await requestApproval({ cmd: "test" }); // so there is an approvals.json to look in
   const forms = keyForms();
+  assert.equal(new Set(forms).size, 10);
+  assert.ok(forms.every((f) => f.length >= 40 && holdsKey(`x ${f} x`, [f])));
+  assert.ok(holdsKey(JSON.stringify(forms[8].split(",").map(Number), null, 2), [forms[8]]), "a pretty-printed byte array is caught");
   const r = cli(["backup", "--reveal", "--json"]);
   assert.equal(holdsKey(r.stdout + r.stderr, forms), false, "no form of either private key in machine-readable output");
   assert.equal(r.status, 3, "a handled refusal, not a crash");
@@ -484,22 +507,59 @@ test("CLI backup --json never carries a key: --reveal --json is refused (exit 3)
   const [refusal] = body.refused;
   assert.equal(refusal.rule, "backup_keys_not_in_json");
   assert.match(refusal.message, /never in --json output/);
-  assert.match(refusal.command, /sato-agent backup --reveal$/);
+  assert.match(refusal.message, /[Rr]un the same launcher again without `--json`/);
+  assert.match(refusal.command, / backup --reveal$/);
   assert.doesNotMatch(refusal.command, /--json/);
   assert.equal(entries().filter((e) => e.status === "backup_shown").length, 0, "nothing was shown, so no showing is recorded");
-  // Without --reveal: the addresses and the same command, still no key.
+  for (const f of ["ledger.jsonl", "approvals.json"]) assert.equal(holdsKey(read(f), forms), false, `${f} holds no form of a key`);
+  // Without --reveal: the addresses, still no key, and nothing about where the folder is.
   const plain = cli(["backup", "--json"]);
   assert.equal(plain.status, 0, plain.stderr);
   assert.equal(holdsKey(plain.stdout + plain.stderr, forms), false);
-  const p = JSON.parse(plain.stdout);
-  assert.equal(p.reveal, false);
-  assert.equal(p.keys_in_json, false);
-  assert.deepEqual([p.evm_address, p.solana_address], [addresses().base, addresses().solana]);
-  assert.equal(p.command, refusal.command);
+  assert.deepEqual(JSON.parse(plain.stdout), { reveal: false, keys_in_json: false, evm_address: addresses().base, solana_address: addresses().solana });
+  assert.equal((plain.stdout + plain.stderr).includes(process.env.SATO_AGENT_HOME), false, "a successful answer does not print the home path");
   // The text path for the owner is unchanged: --reveal without --json still prints both keys.
   const shown = cli(["backup", "--reveal"]);
   assert.equal(shown.status, 0);
   assert.ok(shown.stdout.includes(forms[0]) && shown.stdout.includes(forms[2]));
+});
+
+test("the refusal's command runs as given: the binary that is running, this folder's home, spaces and single quotes included", () => {
+  const base = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "sato-agent-cmd-")));
+  const elsewhere = join(base, "elsewhere");
+  fs.mkdirSync(elsewhere);
+  // As npm installs it: a link named sato-agent in a .bin folder that is not on PATH.
+  const bin = join(base, "the owner's cli", ".bin", "sato-agent");
+  fs.mkdirSync(dirname(bin), { recursive: true });
+  fs.symlinkSync(BIN, bin);
+  // HOME is a temp folder everywhere here, so no case can reach a real agent folder. NODE_OPTIONS names a file by relative path.
+  const env = (extra = {}) => {
+    const e = { ...process.env, HOME: join(base, "user"), SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x", SATO_AGENT_BASE_RPC: "http://127.0.0.1:9", SATO_AGENT_SOLANA_RPC: "http://127.0.0.1:9" };
+    delete e.SATO_AGENT_HOME;
+    delete e.NODE_OPTIONS;
+    return { ...e, ...extra };
+  };
+  const cases = [
+    { name: "plain", set: join(base, "plain") },
+    { name: "a space and a single quote", set: join(base, "the bot's own", "agent 'one'") },
+    { name: "relative", set: "rel home", folder: join(base, "rel home") },
+    { name: "not set", set: undefined, folder: join(base, "user", ".sato-agent") },
+  ];
+  for (const { name, set, folder = set } of cases) {
+    const vars = env(set === undefined ? {} : { SATO_AGENT_HOME: set });
+    const run = (args) => spawnSync(process.execPath, [bin, ...args], { cwd: base, env: vars, encoding: "utf8" });
+    assert.equal(run(["init"]).status, 0, name);
+    const refused = run(["backup", "--reveal", "--json"]);
+    assert.equal(refused.status, 3, name);
+    const { command } = JSON.parse(refused.stdout).refused[0];
+    assert.equal(command.startsWith("SATO_AGENT_HOME="), set !== undefined, name);
+    const got = spawnSync("/bin/sh", ["-c", command], { cwd: elsewhere, env: env(), encoding: "utf8" });
+    assert.equal(got.status, 0, `${name}: the command runs`);
+    process.env.SATO_AGENT_HOME = folder;
+    const forms = keyForms();
+    assert.ok(/^WALLET BACKUP/.test(got.stdout) && got.stdout.includes(forms[0]) && got.stdout.includes(forms[2]), `${name}: it is this folder's text backup`);
+    assert.equal(entries().filter((e) => e.status === "backup_shown").length, 1, `${name}: only the text run is recorded`);
+  }
 });
 
 test("an EVM key in wallet.json that viem cannot use is never echoed in an error message", () => {

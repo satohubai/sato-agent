@@ -3,8 +3,8 @@
 // One GET to Sato Hub (/api/swap/preview, its swap-preview/v1 answer). It is NOT the swap path:
 //   - it reads nothing in this agent's folder (no wallet, settings, limits, approvals, ledger or last-swap note) and writes
 //     nothing, so it works before `init` and leaves no folder behind;
-//   - it sends the chain, the two tokens and the amount, and the kit's name and version as every request does: no wallet address, no referral name, no note about
-//     an earlier swap. src/satohub.js callTool takes and clears that note, so this never goes through it;
+//   - it sends the chain, the two tokens and the amount, with the user agent every request carries (src/version.js): no wallet
+//     address, no referral name, no note about an earlier swap. src/satohub.js callTool takes and clears that note, so this never goes through it;
 //   - nothing in the answer can be signed, and an answer that says otherwise is refused.
 //
 // The answer is held to the same signature check as a swap answer (src/hub-signature.js, two minutes), and must be about the
@@ -422,7 +422,7 @@ async function run(input, deps) {
   const readable = body !== null && typeof body === "object" && !Array.isArray(body);
   if (!readable) return res.status === 503 ? down(HTTP_503) : noPrice(1, "unreadable_answer", "Sato Hub's answer could not be read.");
 
-  const now = clock(); // one reading, so the check and what is said about it agree
+  const now = clock(); // one reading, so the check and what is said about it agree; the quote's age takes a later one (below)
   let signature;
   try {
     signature = await verifyHubSignature(body, { fetchImpl, now, maxAgeMs: ANSWER_MAX_AGE_MS, ...(deps.jwks ? { jwks: deps.jwks } : {}), ...(deps.pinned ? { pinned: deps.pinned } : {}) });
@@ -469,5 +469,6 @@ async function run(input, deps) {
     return res.status === 503 ? down(message, extra) : noPrice(1, "no_quote", message, extra);
   }
   if (res.status !== 200) return down(HTTP_503);
-  return priceCard(body, ask, signature, now) ?? noPrice(1, "unreadable_answer", "Sato Hub's answer has no amount the kit can read, so no price is shown.");
+  // Read again: the check can spend seconds fetching the key list, and the quote ages meanwhile.
+  return priceCard(body, ask, signature, clock()) ?? noPrice(1, "unreadable_answer", "Sato Hub's answer has no amount the kit can read, so no price is shown.");
 }

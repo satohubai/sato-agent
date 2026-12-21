@@ -174,7 +174,8 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          over the token needs the owner's approval (exit 5) even when the agent acts on its own.
   ${PRICE_USAGE}
                                          an estimate of what a swap on Base would give, from Sato Hub, before there is a wallet:
-                                         it reads no wallet or settings, writes nothing, and sends the chain, the tokens and the amount.
+                                         it reads no wallet or settings, writes nothing, and sends the chain, the tokens and the amount,
+                                         with the kit's name and version as its user agent (or the one SATO_AGENT_UA sets).
                                          Shows the source, the Sato Hub fee and how old the quote is. Nothing is signed or sent; a
                                          real swap gets a new quote. A token the kit does not know needs --from-decimals or
                                          --to-decimals (the token's page on a block explorer shows the number). No price: exit 1;

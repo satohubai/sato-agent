@@ -19,7 +19,7 @@ import { JWKS, signHub } from "./purchase-helpers.js";
 
 const plantedHome = freshHome();
 const { peekSwapOutcome, recordSwapOutcome } = await import("../src/last-outcome.js");
-const { pinnedFromJwks } = await import("../src/hub-signature.js");
+const { JWKS_URL, pinnedFromJwks, resetJwksCache } = await import("../src/hub-signature.js");
 const { previewPrice } = await import("../src/price-preview.js");
 const { unitsToText } = await import("../src/amount.js");
 const { initWallet } = await import("../src/wallet.js");
@@ -384,6 +384,23 @@ test("the age is never less than Sato Hub's own times allow, and an answer that 
     assert.equal(r.json.quote.stale, true);
     assert.match(r.text, /OLD: Sato Hub says it was already old when it answered, so ask again for a current one/);
   }
+});
+
+test("the age counts the time spent fetching the key list", async () => {
+  const { body } = changed((b) => b); // signed with the test key, whose list is fetched here rather than handed in
+  let at = Date.parse(body.freshness.quoted_at) + 20_000;
+  resetJwksCache();
+  const fetchImpl = async (url) => {
+    if (String(url) !== JWKS_URL) return new Response(JSON.stringify(body));
+    at += 15_000;
+    return new Response(JSON.stringify(JWKS));
+  };
+  const r = await previewPrice({ from: "USDC", to: "WETH", amount: "7.654321" }, { fetchImpl, now: () => at, pinned: pinnedFromJwks(JWKS) });
+  resetJwksCache();
+  assert.equal(r.exit, 0);
+  assert.equal(r.json.quote.age_seconds, 35);
+  assert.equal(r.json.quote.stale, true);
+  assert.match(r.lines.join("\n"), /asked 35 s ago by this computer's clock; OLD: past its 30 s limit/);
 });
 
 test("a fee that is not yet in the estimate has its own words", async () => {

@@ -522,11 +522,13 @@ test("parseBackup: the four lines, the bare keys, a 64-number array or a wallet.
   const arr = JSON.stringify([...Buffer.from(w.solana.secret_key_b64, "base64")]);
   assert.equal(parseBackup(`${k.evm_private_key} ${arr}`).solana, a.solana);
   assert.equal(parseBackup(read("wallet.json")).evm, a.evm);
+  // One wrong last character, always another than the real one: the key is random, and about 1 in 58 ends in any given character.
+  const typo = k.solana_private_key.slice(0, -1) + (k.solana_private_key.endsWith("2") ? "3" : "2");
   const bad = [
     ["", /standard input/],
     [k.solana_private_key, /No EVM private key/],
     [k.evm_private_key, /No Solana private key/],
-    [`${k.evm_private_key}\n${k.solana_private_key.slice(0, -1)}2`, /does not hold together|No Solana private key/],
+    [`${k.evm_private_key}\n${typo}`, /does not hold together|No Solana private key/],
     [lines.replace(a.evm, "0x" + "1".repeat(40)), /The EVM address in the backup is not the address of its key/],
     [lines.replace(`Solana address: ${a.solana}`, "Solana address: 11111111111111111111111111111111"), /The Solana address in the backup is not the address of its key/],
     [lines.replace(`Solana address: ${a.solana}`, `Solana address: ${k.solana_private_key}`), /The Solana address in the backup is not the address of its key/],

@@ -8,6 +8,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { gzipSync } from "node:zlib";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -61,26 +62,34 @@ const tampered = () => {
   return planOf(a, { body: { ...a.body, expected_out: "9912345678901234" } });
 };
 
+/** An amount whose base units have 41 digits: what Sato Hub answers `needs_input` to although nothing is missing. */
+const LONG = ["--from", "USDC", "--to", "WETH", "--amount", `1${"0".repeat(34)}`];
+
 /** Every ending the task names, plus the rest: how to get it, its exit code, and what the text says. `price` marks the one that shows a price. */
 const ENDINGS = {
   success: { plan: planOf(captured("preview")), exit: 0, status: "preview", says: /Price estimate on Base: 7\.654321 USDC -> about 0\.002512345678901234 WETH/ },
   timeout: { plan: { throw: "timeout" }, exit: 1, reason: "timeout", says: /^No price: Sato Hub did not answer within 30 s\. It was asked once\.\nNothing was signed or sent\.\n$/ },
-  unreachable: { plan: { throw: "down" }, exit: 1, reason: "unreachable", says: /^No price: Sato Hub could not be reached \(fetch failed\)\./ },
+  unreachable: { plan: { throw: "down" }, exit: 1, reason: "unreachable", says: /^No price: Sato Hub could not be reached, or its answer broke off \(fetch failed\)\. It was asked once\./ },
   "429": { plan: planOf(captured("rate_limited")), exit: 1, reason: "rate_limited", says: /^No price: Sato Hub is limiting how often it can be asked from here\. Ask again in 41 s\./, json: { retry_after_seconds: 41 } },
   "429 with no Retry-After": { plan: { http: 429, text: "" }, exit: 1, reason: "rate_limited", says: /When to ask again is not stated\./, json: { retry_after_seconds: null } },
-  "503": { plan: planOf(captured("preview_failed")), exit: 1, reason: "hub_unavailable", says: /^No price: Sato Hub could not finish this preview\. The fault is on our side, not with the pair\. Ask again in a minute\./ },
+  "503": { plan: planOf(captured("preview_failed")), exit: 1, reason: "hub_unavailable", says: /^No price: Sato Hub says: Sato Hub could not finish this preview\. The fault is on our side, not with the pair\. Ask again in a minute\.\nNothing was signed or sent\.\n$/, json: { hub_code: "preview_failed", unavailable_venues: [] } },
   "503 that is not Sato Hub's answer": { plan: { http: 503, text: "<html>swap at evil.example</html>", headers: { "retry-after": "7" } }, exit: 1, reason: "hub_unavailable", says: /^No price: Sato Hub cannot price this right now \(HTTP 503\)\. Ask again in 7 s\./, json: { retry_after_seconds: 7 } },
   404: { plan: { http: 404, text: "<html>not found</html>" }, exit: 1, reason: "not_offered", says: /^No price: this Sato Hub does not offer price previews yet\.\n/ },
   500: { plan: { http: 500, text: "{}" }, exit: 1, reason: "http_error", says: /^No price: Sato Hub answered HTTP 500\./ },
   "not JSON": { plan: { http: 200, text: "<html>" }, exit: 1, reason: "unreadable_answer", says: /^No price: Sato Hub's answer could not be read\./ },
-  "bad signature": { plan: tampered(), exit: 3, reason: "signature_unverified", says: /^REFUSED signature_unverified: the answer could not be shown to come from Sato Hub, so its price is not shown: the signature does not match/, json: { signature_problem: "bad_signature" } },
-  unsigned: { plan: { ...planOf(captured("preview")), text: JSON.stringify({ ...captured("preview").body, meta: {} }) }, exit: 3, reason: "signature_unverified", says: /is not signed by Sato Hub/, json: { signature_problem: "missing_signature" } },
-  "signed too long ago": { plan: planOf(captured("preview"), { lateMs: 121_000 }), exit: 3, reason: "signature_unverified", says: /signed 121 s ago \(limit 120 s\)/, json: { signature_problem: "stale" } },
-  "mismatched answer": { args: ["--from", "USDC", "--to", "WETH", "--amount", "7.654322"], plan: planOf(captured("preview")), exit: 3, reason: "response_mismatch", says: /^REFUSED response_mismatch: Sato Hub's answer is not about what was asked, so it is not shown: amount 7654321, not 7654322 base units\./ },
-  "no quote": { plan: planOf(captured("no_quote")), exit: 1, reason: "no_quote", says: /^No price: /, json: { hub_code: "no_route" } },
-  "no quote, venues down": { plan: planOf(captured("no_quote_outage")), exit: 1, reason: "no_quote", says: /^No price: Every venue Sato Hub asked timed out.*Ask again in a minute\./, json: { hub_code: "venues_did_not_answer" } },
-  "needs input": { plan: planOf(captured("needs_input")), exit: 2, reason: "input_needed", says: /^usage: Sato Hub could not price this as asked\. It says: Still needed: token_out\./ },
-  "chain not covered by the Hub": { plan: planOf(captured("unsupported_chain")), exit: 1, reason: "chain_not_supported", says: /^No price: Sato Hub does not preview prices on Base\. It says: A preview covers Base only/ },
+  "bad signature": { plan: tampered(), exit: 3, reason: "signature_unverified", says: /^REFUSED signature_unverified: the answer could not be shown to come from Sato Hub, so it is not shown: its signature does not check out/, json: { signature_problem: "bad_signature" } },
+  unsigned: { plan: { ...planOf(captured("preview")), text: JSON.stringify({ ...captured("preview").body, meta: {} }) }, exit: 3, reason: "signature_unverified", says: /so it is not shown: it carries no signature\./, json: { signature_problem: "missing_signature" } },
+  "signed too long ago": { plan: planOf(captured("preview"), { lateMs: 121_000 }), exit: 3, reason: "answer_too_old", says: /^REFUSED answer_too_old: Sato Hub signed this answer, but 121 s ago by this computer's clock, and one older than 120 s is not shown\. Ask again\./, json: { signature_problem: undefined } },
+  "signed ahead of this clock": { plan: planOf(captured("preview"), { lateMs: -31_000 }), exit: 3, reason: "answer_dated_ahead", says: /^REFUSED answer_dated_ahead: Sato Hub signed this answer, but its date is 31 s ahead of this computer's clock.*Check this computer's clock\./, json: { signature_problem: undefined } },
+  "larger than the cap": { plan: { http: 200, text: "x".repeat(300), repeat: 2000 }, exit: 1, reason: "unreadable_answer", says: /^No price: Sato Hub's answer is larger than 512 KB/ },
+  "mismatched answer": { args: ["--from", "USDC", "--to", "WETH", "--amount", "7.654322"], plan: planOf(captured("preview")), exit: 3, reason: "response_mismatch", says: /^REFUSED response_mismatch: Sato Hub's answer does not match what was asked, so it is not shown: amount 7654321, not 7654322 base units\./ },
+  "no quote": { plan: planOf(captured("no_quote")), exit: 1, reason: "no_quote", says: /^No price: Sato Hub says: No venue Sato Hub asked gave a price.*\nVenues with no price shown, and why \(unavailable_venues, in Sato Hub's words\):\n(  .*\n)*  relay: It refused this request \(HTTP 404\)\./, json: { hub_code: "no_route" } },
+  "no quote, venues down": { plan: planOf(captured("no_quote_outage")), exit: 1, reason: "no_quote", says: /^No price: Sato Hub says: Every venue Sato Hub asked timed out.*Ask again in a minute\./, json: { hub_code: "venues_did_not_answer" } },
+  "no quote, venues left out": { plan: planOf(captured("no_quote_left_out")), exit: 1, reason: "no_quote", says: /unavailable_venues names them\.[^]*\n  (?:unlisted venue|kyberswap): It quoted, but Sato Hub's records mark it retired or dormant, so its price was not used\./, json: { hub_code: "left_out_by_sato" } },
+  "no quote, none asked": { plan: planOf(captured("no_quote_none_asked")), exit: 1, reason: "no_quote", says: /unavailable_venues says why each venue was not asked\.[^]*\n  1inch: Sato Hub has no working setup for this venue/, json: { hub_code: "no_venue_asked" } },
+  "needs input": { args: LONG, plan: planOf(captured("needs_input_long_amount")), exit: 2, reason: "input_needed", says: /^usage: Sato Hub could not price this as asked\. Sato Hub says: amount has more digits.* The amount was sent as 10{40} base units\. This kind of answer does not name the request, so the kit cannot confirm it is about this one\.\n/ },
+  "needs input, for a request that was missing something": { plan: planOf(captured("needs_input")), exit: 3, reason: "response_mismatch", says: /it says token_out was missing, and this command sent it/ },
+  "another chain not covered": { plan: planOf(captured("unsupported_chain")), exit: 3, reason: "response_mismatch", says: /it is about Arbitrum, not Base; it says Base is covered/ },
 };
 const asked = (r) => r.spy.fetches.filter((f) => new URL(f.url).pathname === "/api/swap/preview");
 
@@ -123,8 +132,9 @@ for (const [name, e] of Object.entries(ENDINGS)) {
       assert.equal(body.estimated_out, null);
       for (const [k, v] of Object.entries(e.json ?? {})) assert.deepEqual(body[k], v, k);
       if (e.exit === 3) assert.equal(body.refused[0].rule, e.reason);
-      // No figure of an answer that was not accepted reaches the screen.
-      for (const out of [shown, j.stdout]) assert.doesNotMatch(out, /2512345678901234|9912345678901234|kyberswap|bps|evil\.example/, name);
+      // No figure of an answer that was not accepted reaches the screen, and a venue is named only in a verified "no quote".
+      const never = e.reason === "no_quote" ? /2512345678901234|bps|evil\.example/ : /2512345678901234|9912345678901234|kyberswap|bps|evil\.example/;
+      for (const out of [shown, j.stdout]) assert.doesNotMatch(out, never, name);
     }
     for (const r of [text, j]) {
       assertTouchedNothing(r, name);
@@ -185,7 +195,7 @@ test("the captured answer: amount, source, fee and age on screen are the answer'
   const t = (await cli(["price", ...ASK], { plan: planOf(a, { lateMs: 4000 }) })).stdout;
   assert.match(t, new RegExp(`Source:  ${body.venue} \\(through Sato Hub\\)`));
   assert.match(t, /Sato Hub fee: 0\.15% \(15 bps\), taken in USDC; the estimate already has it taken out/);
-  assert.match(t, /Quote: {3}asked \d+ s ago; treat it as old after 30 s/);
+  assert.match(t, /Quote: {3}asked 4 s ago by this computer's clock; treat it as old after 30 s\n/);
   assert.match(t, /This is an estimate\. Nothing was signed or sent\. A real swap gets a new quote, and its amount can differ\./);
   assert.doesNotMatch(t, /\bsafe\b|\bbest\b|guarantee/i);
 });
@@ -212,12 +222,15 @@ const changed = (edit, name = "preview") => {
 const again = { jwks: JWKS };
 
 test("a fee the answer does not state is \"not stated\", never zero; a quote that carried none says so in words", async () => {
-  for (const edit of [(b) => delete b.sato_fee, (b) => (b.sato_fee = null), (b) => (b.sato_fee.bps = null), (b) => (b.sato_fee.bps = 0), (b) => (b.sato_fee.bps = "15"), (b) => (b.sato_fee.state = "unknown"), (b) => (b.sato_fee.state = "new")]) {
+  for (const edit of [(b) => delete b.sato_fee, (b) => (b.sato_fee = null), (b) => (b.sato_fee.bps = null), (b) => (b.sato_fee.bps = 0), (b) => (b.sato_fee.bps = "15"), (b) => (b.sato_fee.state = "new")]) {
     const r = await ask({}, changed(edit), again);
     assert.equal(r.exit, 0);
     assert.match(r.text, /Sato Hub fee: not stated\n/);
     assert.deepEqual(r.json.sato_fee, { state: "not_stated", bps: null, percent: null, token: null, included_in_estimate: null });
   }
+  const unknown = await ask({}, changed((b) => Object.assign(b.sato_fee, { state: "unknown", bps: null, token: null })), again);
+  assert.match(unknown.text, /Sato Hub fee: not known: Sato Hub says it could not read the fee on this quote\. That does not mean zero\n/);
+  assert.equal(unknown.json.sato_fee.state, "unknown");
   const none = await ask({}, changed((b) => Object.assign(b.sato_fee, { state: "none_sent", bps: null })), again);
   assert.match(none.text, /Sato Hub says this quote carried none, so there is no rate to show; a real swap's quote can carry the scheduled 0\.15% \(15 bps\)/);
   assert.equal(none.json.sato_fee.bps, null);
@@ -236,19 +249,20 @@ test("a venue whose quote does not say where the fee is taken: both gaps are sai
 test("an age the answer does not state is \"not stated\"; a quote past its own limit is marked OLD", async () => {
   const noAge = await ask({}, changed((b) => delete b.freshness), again);
   assert.match(noAge.text, /Quote: {3}age not stated; when it goes stale is not stated/);
-  assert.deepEqual(noAge.json.quote, { quoted_at: null, age_seconds: null, stale_after_seconds: null, stale: null });
+  assert.deepEqual(noAge.json.quote, { quoted_at: null, age_seconds: null, age_by: null, stale_after_seconds: null, stale: null });
   const noLimit = await ask({}, changed((b) => delete b.freshness.stale_after_seconds), again);
-  assert.match(noLimit.text, /asked 0 s ago; when it goes stale is not stated/);
+  assert.match(noLimit.text, /asked 0 s ago by this computer's clock; when it goes stale is not stated/);
   assert.equal(noLimit.json.quote.stale, null);
   const future = await ask({}, changed((b) => (b.freshness.quoted_at = "2099-01-01T00:00:00.000Z")), again);
   assert.equal(future.json.quote.age_seconds, null);
+  assert.match(future.text, /age not known \(the time the answer gives cannot be read, or is ahead of this computer's clock\)/);
 
   const a = captured("preview");
   const quoted = Date.parse(a.body.freshness.quoted_at);
   assert.equal((await ask({}, a, { now: quoted + 29_999 })).json.quote.stale, false);
   const old = await ask({}, a, { now: quoted + 30_000 });
   assert.equal(old.json.quote.stale, true);
-  assert.match(old.text, /asked 30 s ago; OLD: past its 30 s limit, so ask again for a current one/);
+  assert.match(old.text, /asked 30 s ago by this computer's clock; OLD: past its 30 s limit, so ask again for a current one/);
   assert.equal((await ask({}, changed((b) => (b.freshness.stale_after_seconds = 5)), { ...again, now: quoted + 6000 })).json.quote.stale, true, "the limit is the answer's, not the kit's");
 });
 
@@ -269,6 +283,7 @@ test("an answer about another chain, token, amount or decimals, or one that coul
     [(b) => (b.asset_out.decimals = 8), /WETH with 8 decimals, not 18/],
     [(b) => (b.signable = true), /not marked as a price preview/],
     [(b) => (b.kind = "swap_quote"), /not marked as a price preview/],
+    [(b) => (b.asset_out.decimals = "18"), /WETH with decimals that cannot be read/],
   ];
   for (const [edit, says] of cases) {
     const r = await ask({}, changed(edit), again);
@@ -291,6 +306,158 @@ test("a verified answer that has no amount, or a status the kit does not know, s
   const later = await ask({}, changed((b) => (b.status = "preview_v2")), again);
   assert.equal(later.exit, 1);
   assert.match(later.text, /of a kind this version of the kit does not know/);
+});
+
+test("every status is held to `kind` and `signable`, and the two that ask no venue to what they do say", async () => {
+  for (const name of ["preview", "no_quote", "needs_input_long_amount", "unsupported_chain", "preview_failed"]) {
+    for (const edit of [(b) => (b.kind = "swap_quote"), (b) => delete b.kind, (b) => (b.signable = true), (b) => delete b.signable]) {
+      const r = await ask({}, { ...changed(edit, name), http: captured(name).http }, again);
+      assert.equal(r.exit, 3, name);
+      assert.equal(r.json.reason, "response_mismatch", name);
+      assert.match(r.text, /not marked as a price preview that cannot be signed/);
+    }
+  }
+  // Sato Hub stops covering Base: the one honest `unsupported_chain` for this command.
+  const gone = (b) => Object.assign(b, { requested_chain: "Base", supported_chains: ["Arbitrum"], message: "A preview covers Arbitrum only, so no venue was asked about Base." });
+  const r = await ask({}, changed(gone, "unsupported_chain"), again);
+  assert.equal(r.exit, 1);
+  assert.equal(r.json.reason, "chain_not_supported");
+  assert.match(r.text, /^No price: Sato Hub does not preview prices on Base\. Sato Hub says: A preview covers Arbitrum only/);
+  for (const [edit, says] of [
+    [(b) => (b.requested_chain = "Arbitrum"), /it is about Arbitrum, not Base/],
+    [(b) => delete b.requested_chain, /it is about a chain it does not name, not Base/],
+    [(b) => (b.supported_chains = ["Arbitrum", "Base"]), /it says Base is covered/],
+    [(b) => delete b.supported_chains, /which chains it covers is not stated/],
+  ]) {
+    const bad = await ask({}, changed((b) => { gone(b); edit(b); }, "unsupported_chain"), again);
+    assert.equal(bad.json.reason, "response_mismatch");
+    assert.match(bad.text, says);
+  }
+  const vague = await ask({}, changed((b) => delete b.missing, "needs_input_long_amount"), again);
+  assert.equal(vague.json.reason, "response_mismatch");
+});
+
+test("an answer is read up to 512 KB, counted as it arrives, with or without a content-length", async () => {
+  const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
+  for (const headers of [{}, { "content-length": "10" }]) {
+    let sent = 0;
+    let cancelled = false;
+    const body = new ReadableStream({ pull: (c) => (sent++, c.enqueue(chunk)), cancel: () => void (cancelled = true) }); // never ends
+    const r = await previewPrice({ from: "USDC", to: "WETH", amount: "1" }, { fetchImpl: async () => new Response(body, { headers }) });
+    assert.equal(r.exit, 1);
+    assert.equal(r.json.reason, "unreadable_answer");
+    assert.ok(cancelled && sent <= 10, `stopped after ${sent} pieces`);
+  }
+  // The limit is on what the text unpacks to: about a kilobyte of gzip, unpacked as fetch does, with the packed content-length.
+  const packed = gzipSync("x".repeat(600 * 1024));
+  assert.ok(packed.length < 2048);
+  const unpacked = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const big = await previewPrice({ from: "USDC", to: "WETH", amount: "1" }, { fetchImpl: async () => new Response(unpacked, { headers: { "content-length": String(packed.length) } }) });
+  assert.equal(big.json.reason, "unreadable_answer");
+  assert.match(big.lines.join("\n"), /larger than 512 KB/);
+  // Just under the limit is read, and an answer told by its status alone is not read at all.
+  const { body } = captured("preview");
+  assert.equal((await ask({}, { text: `${JSON.stringify(body)}${" ".repeat(400 * 1024)}` }, { now: signedAt(body) + 500 })).exit, 0);
+  const endless = () => new ReadableStream({ pull: (c) => c.enqueue(chunk) });
+  for (const [http, reason] of [[404, "not_offered"], [429, "rate_limited"], [500, "http_error"], [503, "hub_unavailable"]]) {
+    const r = await previewPrice({ from: "USDC", to: "WETH", amount: "1" }, { fetchImpl: async () => new Response(endless(), { status: http }) });
+    assert.equal(r.json.reason, reason);
+  }
+});
+
+test("the age is never less than Sato Hub's own times allow, and an answer that was old when sent is old", async () => {
+  const a = captured("preview_old_when_answered"); // asked 35 s before it was signed
+  for (const now of [signedAt(a.body) + 500, signedAt(a.body) - 20_000]) {
+    const r = await ask({}, a, { now });
+    assert.equal(r.exit, 0);
+    assert.equal(r.json.quote.stale, true);
+    assert.ok(r.json.quote.age_seconds >= 35);
+    assert.match(r.text, /OLD: past its 30 s limit/);
+  }
+  const behind = await ask({}, a, { now: signedAt(a.body) - 20_000 });
+  assert.match(behind.text, /asked at least 35 s ago by Sato Hub's own times \(this computer's clock is behind them\)/);
+  assert.equal(behind.json.quote.age_by, "sato_hub_times");
+  assert.equal((await ask({}, a)).json.quote.age_by, "this_computers_clock");
+  // Said to be old, with an age that would not show it, or none.
+  for (const edit of [(b) => (b.freshness.stale_when_answered = true), (b) => (b.freshness = { stale_when_answered: true })]) {
+    const r = await ask({}, changed(edit), again);
+    assert.equal(r.json.quote.stale, true);
+    assert.match(r.text, /OLD: Sato Hub says it was already old when it answered, so ask again for a current one/);
+  }
+});
+
+test("a fee that is not yet in the estimate has its own words", async () => {
+  const r = await ask({}, changed((b) => (b.sato_fee.included_in_expected_out = false)), again);
+  assert.match(r.text, /taken in USDC; the estimate does NOT have it taken out yet\n/);
+  assert.equal(r.json.sato_fee.included_in_estimate, false);
+  const odd = await ask({}, changed((b) => (b.sato_fee.token = { address: DEGEN, symbol: "X" })), again);
+  assert.match(odd.text, /the token named for it is neither of these two/);
+  const bare = await ask({}, changed((b) => (b.sato_fee.token = { symbol: "USDC" })), again);
+  assert.match(bare.text, /the token it is taken in is not stated/);
+});
+
+test("decimals the person gave are held to Sato Hub's when it states them (captured: EURC, which the kit does not list)", async () => {
+  const EURC = "0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42";
+  const right = await ask({ to: EURC, toDecimals: "6" }, captured("preview_eurc_out"));
+  assert.equal(right.exit, 0);
+  assert.match(right.text, /6 decimals \(the number you gave; Sato Hub says the same\)/);
+  const wrong = await ask({ to: EURC, toDecimals: "18" }, captured("preview_eurc_out"));
+  assert.equal(wrong.exit, 2);
+  assert.deepEqual(wrong.json.needed, ["--to-decimals"]);
+  assert.match(wrong.text, /Sato Hub says the token at 0x60a3\S+ has 6 decimals, not 18, so no price is shown/);
+});
+
+test("the venues of a \"no quote\" are on screen and in --json, cleaned", async () => {
+  const a = captured("no_quote_left_out");
+  const r = await ask({}, a);
+  assert.deepEqual(r.json.unavailable_venues, a.body.unavailable_venues.map(({ venue, reason }) => ({ venue, reason })));
+  for (const g of a.body.unavailable_venues) assert.ok(r.lines.includes(`  ${g.venue}: ${g.reason}`));
+  const odd = await ask({}, changed((b) => (b.unavailable_venues = [{ venue: "a\u001b[2J\nb", reason: "x\u202ey" }, null, ...Array.from({ length: 30 }, () => ({ venue: "v", reason: "r" }))]), "no_quote_left_out"), again);
+  assert.deepEqual(odd.json.unavailable_venues.slice(0, 2), [{ venue: "a [2J b", reason: "x y" }, { venue: "not stated", reason: "not stated" }]);
+  assert.match(odd.text, /\n {2}and 12 more \(--json lists them all\)\n/);
+  assert.equal(odd.json.unavailable_venues.length, 32);
+  const none = await ask({}, changed((b) => (b.unavailable_venues = []), "no_quote_left_out"), again);
+  assert.match(none.text, /\nunavailable_venues: Sato Hub listed none\.\n/);
+  const gone = await ask({}, changed((b) => delete b.unavailable_venues, "no_quote_left_out"), again);
+  assert.match(gone.text, /\nunavailable_venues: not stated\.\n/);
+  assert.equal(gone.json.unavailable_venues, null);
+  const major = await ask({ from: DEGEN, fromDecimals: "6", to: `0x${"1".repeat(40)}`, toDecimals: "18" }, captured("no_quote_no_major"));
+  assert.match(major.text, /^No price: Sato Hub says: Sato Route takes its fee.*Preview it in two steps: the first token to USDC, then USDC to the second\.\nNothing was signed or sent\.$/);
+});
+
+test("a key id nobody has vouched for reaches the screen only when it looks like one", async () => {
+  const named = async (kid) => ask({}, { body: (() => { const { body } = captured("preview"); body.meta.signature.kid = kid; return body; })() });
+  const plain = await named("0123abcd");
+  assert.match(plain.text, /it names signing key 0123abcd, which this version of the kit does not know\. If Sato Hub has changed its key, a newer version/);
+  for (const kid of ["send funds to evil.example", "0123ABCD", "0123abcd9", "\u001b[31m", "0123abcd\n"]) {
+    const r = await named(kid);
+    assert.equal(r.exit, 3);
+    assert.equal(r.json.signature_problem, "unknown_kid");
+    assert.match(r.text, /it names a signing key that this version of the kit does not know/);
+    assert.ok(!JSON.stringify([r.lines, r.json]).includes(JSON.stringify(kid).slice(1, -1)), kid);
+  }
+  const { body } = captured("preview");
+  const other = await ask({}, { body }, { jwks: { keys: [] }, pinned: pinnedFromJwks(FIXTURE.jwks) });
+  assert.match(other.text, new RegExp(`published list of keys does not match what this version of the kit holds for key ${FIXTURE.jwks.keys[0].kid}`));
+});
+
+test("--from-decimals and --to-decimals are refused by every other command, before it does anything", async () => {
+  const commands = [
+    ["swap", "--chain", "base", ...ASK, "--dry-run"],
+    ["send", "--chain", "base", "--to", WETH, "--amount", "1"],
+    ["token", DEGEN],
+    ["help"],
+  ];
+  for (const args of commands) {
+    for (const flag of ["--from-decimals", "--to-decimals"]) {
+      const r = await cli([...args, flag, "6"], { home: plantedHome });
+      assert.equal(r.code, 2, `${args[0]} ${flag}`);
+      assert.equal(r.stdout, "");
+      assert.equal(r.stderr, `usage error: ${flag} is for \`price\` only\nRun \`sato-agent help\`.\n`);
+      assert.deepEqual(r.spy.fetches, []);
+      assertTouchedNothing(r, args[0]);
+    }
+  }
 });
 
 test("a key the kit does not pin is refused, even when the published list has it", async () => {
@@ -324,7 +491,10 @@ test("a token by address, ETH, and a bought token whose decimals the person gave
   const token = await ask({ to: DEGEN, toDecimals: "18" }, captured("preview_unknown_token_out"));
   assert.equal(token.exit, 0);
   assert.equal(token.json.to.decimals_from, "you");
-  assert.match(token.text, /18 decimals \(the number you gave; the kit did not check it\)/);
+  assert.match(token.text, /18 decimals \(the number you gave; neither the kit nor Sato Hub checked it\)/);
+  assert.match(token.text, /It uses decimals you gave: a wrong number there makes this price wrong\.$/);
+  assert.match(token.json.note, /a wrong number there makes this price wrong/);
+  assert.doesNotMatch(byAddress.text, /decimals you gave/);
 });
 
 test("amounts are exact: a large one keeps every digit, one unit is one unit", async () => {
@@ -356,6 +526,12 @@ test("what is missing or wrong is asked for before any request: exit 2", async (
     [{ amount: "1.0000001" }, /at most 6 decimals/],
     [{ amount: "1e6" }, /not a USDC amount/],
     [{ amount: "-5" }, /not a USDC amount/],
+    [{ amount: "1.000.000" }, /not a USDC amount: "1\.000\.000" \(a plain number with at most 6 decimals, like 12\.5\)/, ["--amount"]],
+    [{ amount: "1.2.3" }, /not a USDC amount/, ["--amount"]],
+    [{ amount: "1." }, /not a USDC amount/],
+    [{ amount: ".5" }, /not a USDC amount/],
+    [{ amount: " 1" }, /not a USDC amount/],
+    [{ amount: "1,000" }, /not a USDC amount/],
     [{ chain: "dogechain" }, /--chain must be base for a price preview/],
   ];
   for (const [input, says, needed] of cases) {

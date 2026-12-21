@@ -1,12 +1,12 @@
 {
-  "about": "Answers of Sato Hub's own GET /api/swap/preview handler (onchain-agent-app ec3ba8c9, lib/swap/previewHandler.ts), captured with stubbed venues and a throwaway signing key made for this file. No venue was asked and no price here is real. Only the public half of the key is kept.",
+  "about": "Answers of Sato Hub's own GET /api/swap/preview handler (onchain-agent-app ec3ba8c9, lib/swap/previewHandler.ts), captured with stubbed venues and a throwaway signing key made for this file. No venue was asked and no price here is real. For no_quote_left_out and no_quote_none_asked the router's list of venues was edited before the handler shaped it, and for preview_old_when_answered the handler's clock was. Only the public half of the key is kept.",
   "jwks": {
     "keys": [
       {
         "kty": "OKP",
         "crv": "Ed25519",
-        "x": "O8Mm7IcA43ON0hx5A2on218TjuEpPxmX2PpKzgPbV4w",
-        "kid": "bb511859",
+        "x": "QNcGoAy7vi4Tot4BsB2EglLELLAD3zFoTjvyNMWMCKw",
+        "kid": "1030df4c",
         "alg": "EdDSA",
         "use": "sig"
       }
@@ -56,9 +56,9 @@
           "explanation": "A swap built from a quote like this one would carry a Sato fee of 15 bps. It would be taken in USDC, the token sold. A preview charges nothing."
         },
         "freshness": {
-          "quoted_at": "2026-12-21T23:04:26.135Z",
+          "quoted_at": "2026-12-21T23:31:49.204Z",
           "stale_after_seconds": 30,
-          "stale_at": "2026-12-21T23:04:56.135Z",
+          "stale_at": "2026-12-21T23:32:19.204Z",
           "stale_when_answered": false,
           "note": "Prices move. quoted_at is when Sato Hub started asking the venues. After 30 seconds treat this as old and ask again. That cut-off is Sato Hub's own, not a venue's expiry."
         },
@@ -129,9 +129,9 @@
         "meta": {
           "signature": {
             "alg": "EdDSA",
-            "kid": "bb511859",
-            "sig": "vVyxgLIr6FJ6LCQlaPa92yaGNK7_t30uteUdKrVaVtBOn10fBq-9kyW7oX4kUVv68HyFREKSQKHc1omYP-CgAg",
-            "signed_at": "2026-12-21T23:04:26.159Z",
+            "kid": "1030df4c",
+            "sig": "fN9O4_RdW0AgondzUccuf5iTM77Crz8MwPL0S1YGPFEIDxfA4CzX1RWOUysp7L7IoFYDzcUQshYRRR6JJ6ehDw",
+            "signed_at": "2026-12-21T23:31:49.269Z",
             "jwks_url": "https://satohub.ai/.well-known/jwks.json",
             "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
           }
@@ -181,9 +181,9 @@
           "explanation": "A swap built from a quote like this one would carry a Sato fee of 15 bps. It would be taken in USDC, the token sold. A preview charges nothing."
         },
         "freshness": {
-          "quoted_at": "2026-12-21T23:04:26.163Z",
+          "quoted_at": "2026-12-21T23:31:49.278Z",
           "stale_after_seconds": 30,
-          "stale_at": "2026-12-21T23:04:56.163Z",
+          "stale_at": "2026-12-21T23:32:19.278Z",
           "stale_when_answered": false,
           "note": "Prices move. quoted_at is when Sato Hub started asking the venues. After 30 seconds treat this as old and ask again. That cut-off is Sato Hub's own, not a venue's expiry."
         },
@@ -254,9 +254,9 @@
         "meta": {
           "signature": {
             "alg": "EdDSA",
-            "kid": "bb511859",
-            "sig": "NOSt4Gl5eE6mNprOwQyiBxy1EpI_5tKABetBvvI4K2R4INK1sUdcDDbtE2yUy4klfhpDW8c3r5_Spv78srJPAg",
-            "signed_at": "2026-12-21T23:04:26.168Z",
+            "kid": "1030df4c",
+            "sig": "K5-2puI5rV0mpYKWkjxtLfIF-1Gf7kU-oI-KSZkgazQB_0e-WOqDgo5gUdi64KDF4biPNuTR7Epsc96L9xWWAw",
+            "signed_at": "2026-12-21T23:31:49.286Z",
             "jwks_url": "https://satohub.ai/.well-known/jwks.json",
             "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
           }
@@ -303,9 +303,9 @@
           "explanation": "A swap built from a quote like this one would carry a Sato fee of 15 bps. Sato Hub cannot tell from this quote which token it would be taken in. A preview charges nothing. On Relay an app fee does not move on-chain to the recipient: it accrues as an off-chain USDC balance that must be claimed (docs.relay.link/features/app-fees). Until it is claimed it is receivable, not received, and an empty paidAppFees on the executed trade means it was not collected at all."
         },
         "freshness": {
-          "quoted_at": "2026-12-21T23:04:26.169Z",
+          "quoted_at": "2026-12-21T23:31:49.287Z",
           "stale_after_seconds": 30,
-          "stale_at": "2026-12-21T23:04:56.169Z",
+          "stale_at": "2026-12-21T23:32:19.287Z",
           "stale_when_answered": false,
           "note": "Prices move. quoted_at is when Sato Hub started asking the venues. After 30 seconds treat this as old and ask again. That cut-off is Sato Hub's own, not a venue's expiry."
         },
@@ -376,9 +376,9 @@
         "meta": {
           "signature": {
             "alg": "EdDSA",
-            "kid": "bb511859",
-            "sig": "kk4wRDThgMvN_KE7DqZZxhyfUTlEplN1X56XxF14jcXe3WXBnnIh3IldMkzXVRDOjGNABWaL4SLXAXP2jp5zCw",
-            "signed_at": "2026-12-21T23:04:26.173Z",
+            "kid": "1030df4c",
+            "sig": "Af-B_Ld3UwH5juy662DdJi-MAHgMHiWSCXyxwGgtTbYhgRHcOIpY0H95kJPQt8CUgMsD3X38ID9XnDakCEsgAQ",
+            "signed_at": "2026-12-21T23:31:49.296Z",
             "jwks_url": "https://satohub.ai/.well-known/jwks.json",
             "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
           }
@@ -428,9 +428,9 @@
           "explanation": "A swap built from a quote like this one would carry a Sato fee of 75 bps. It would be taken in USDC, the token sold. A preview charges nothing."
         },
         "freshness": {
-          "quoted_at": "2026-12-21T23:04:26.173Z",
+          "quoted_at": "2026-12-21T23:31:49.297Z",
           "stale_after_seconds": 30,
-          "stale_at": "2026-12-21T23:04:56.173Z",
+          "stale_at": "2026-12-21T23:32:19.297Z",
           "stale_when_answered": false,
           "note": "Prices move. quoted_at is when Sato Hub started asking the venues. After 30 seconds treat this as old and ask again. That cut-off is Sato Hub's own, not a venue's expiry."
         },
@@ -501,9 +501,9 @@
         "meta": {
           "signature": {
             "alg": "EdDSA",
-            "kid": "bb511859",
-            "sig": "4k2CHS8CvXI5YUTLTCO8lfKxuTUZ2gTZlK6JgMqZWRTEBPKh32zc2WrY_hYxXy5-qPDxknt8mHl7pPXoZrPfAQ",
-            "signed_at": "2026-12-21T23:04:26.177Z",
+            "kid": "1030df4c",
+            "sig": "og4c9gknNY_lg84RjvTSzMU7xAFg6uatH3cUmDDfjbiJYK9Gd2e9DXixPyzIk8NitDt0I2Vs3qbYgAfZP5vdBw",
+            "signed_at": "2026-12-21T23:31:49.305Z",
             "jwks_url": "https://satohub.ai/.well-known/jwks.json",
             "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
           }
@@ -553,9 +553,9 @@
           "explanation": "A swap built from a quote like this one would carry a Sato fee of 15 bps. It would be taken in USDC, the token sold. A preview charges nothing."
         },
         "freshness": {
-          "quoted_at": "2026-12-21T23:04:26.178Z",
+          "quoted_at": "2026-12-21T23:31:49.307Z",
           "stale_after_seconds": 30,
-          "stale_at": "2026-12-21T23:04:56.178Z",
+          "stale_at": "2026-12-21T23:32:19.307Z",
           "stale_when_answered": false,
           "note": "Prices move. quoted_at is when Sato Hub started asking the venues. After 30 seconds treat this as old and ask again. That cut-off is Sato Hub's own, not a venue's expiry."
         },
@@ -626,9 +626,259 @@
         "meta": {
           "signature": {
             "alg": "EdDSA",
-            "kid": "bb511859",
-            "sig": "miUl4gfbHVoI1gsq2-PHmXGvh6hLk-7x7cuXIz_g5j_Ew-wQn3Yce7P7OdwLRMi6lCffwRQJOooLd6m-_zmxAw",
-            "signed_at": "2026-12-21T23:04:26.181Z",
+            "kid": "1030df4c",
+            "sig": "kNJdFSMS98gS7rOs7lQJqd8MDwRU52mKJeB3dJsP76ZeeUCZLgyjpa2lnBy4ufAVMBZWNrEZM9GQhIE9wd2EDQ",
+            "signed_at": "2026-12-21T23:31:49.361Z",
+            "jwks_url": "https://satohub.ai/.well-known/jwks.json",
+            "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
+          }
+        }
+      }
+    },
+    "preview_eurc_out": {
+      "url": "https://satohub.ai/api/swap/preview?chain=base&token_in=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913&token_out=0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42&amount=7654321",
+      "http": 200,
+      "retry_after": null,
+      "body": {
+        "status": "preview",
+        "chain": "Base",
+        "asset_in": {
+          "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "symbol": "USDC",
+          "decimals": 6,
+          "read_from": null,
+          "note": null
+        },
+        "asset_out": {
+          "address": "0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42",
+          "symbol": "EURC",
+          "decimals": 6,
+          "read_from": null,
+          "note": null
+        },
+        "amount_in": "7654321",
+        "expected_out": "2512345678901234",
+        "expected_out_note": "An estimate in base units of asset_out, from one venue's quote. It is not a promise and nothing was filled. When several venues quote, Sato Hub goes by their recent activity and its own records of them before price, so another venue may have quoted a larger amount.",
+        "venue": "kyberswap",
+        "sato_fee": {
+          "state": "sent",
+          "bps": 15,
+          "tier": "major",
+          "side": "in",
+          "token": {
+            "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "symbol": "USDC"
+          },
+          "included_in_expected_out": true,
+          "scheduled": {
+            "bps": 15,
+            "tier": "major"
+          },
+          "schedule": "Stable-to-stable pairs are 3 bps; a pair of majors (a chain's native coin such as ETH or SOL, its wrapped form, a stablecoin, or cbBTC on Ethereum, Base, Arbitrum and Solana, or BTCB on BNB Chain) is 15 bps; a pair with any other token is 75 bps; cross-chain is 25 bps, or 75 bps when either side is any other token.",
+          "explanation": "A swap built from a quote like this one would carry a Sato fee of 15 bps. It would be taken in USDC, the token sold. A preview charges nothing."
+        },
+        "freshness": {
+          "quoted_at": "2026-12-21T23:31:49.362Z",
+          "stale_after_seconds": 30,
+          "stale_at": "2026-12-21T23:32:19.362Z",
+          "stale_when_answered": false,
+          "note": "Prices move. quoted_at is when Sato Hub started asking the venues. After 30 seconds treat this as old and ask again. That cut-off is Sato Hub's own, not a venue's expiry."
+        },
+        "unavailable_venues": [
+          {
+            "venue": "0x-protocol",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          },
+          {
+            "venue": "1inch",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          },
+          {
+            "venue": "odos",
+            "kind": "refused_request",
+            "reason": "It refused this request (HTTP 404). The code alone does not say why."
+          },
+          {
+            "venue": "relay",
+            "kind": "refused_request",
+            "reason": "It refused this request (HTTP 404). The code alone does not say why."
+          },
+          {
+            "venue": "lifi",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          },
+          {
+            "venue": "cow",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          }
+        ],
+        "venue_outages": [],
+        "next_step": "Nothing here can be signed. To act on a price, when swaps are not paused, ask POST https://satohub.ai/api/swap/quote with mode \"build-tx\" and the wallet that will sign as taker. That call asks for a new price, checks the trade against the policy stored for the API key or Agent Passport making the call, or Sato Hub's default policy if none is stored, and tries to simulate the transaction before it hands one back. If it cannot read whether a policy is stored, it hands back no transaction. It can write a quote receipt.",
+        "kind": "research_preview",
+        "signable": false,
+        "recorded": false,
+        "ignored_inputs": [],
+        "ignored_other_inputs": 0,
+        "not_checked": [
+          {
+            "what": "balance",
+            "why": "No wallet is named, so nobody's balance was read."
+          },
+          {
+            "what": "allowance",
+            "why": "No token approval was read."
+          },
+          {
+            "what": "simulation",
+            "why": "No transaction was simulated. A real swap could still revert."
+          },
+          {
+            "what": "wallet_limits",
+            "why": "Limits set in a wallet were not read, and neither was any Sato Swap policy on an API key or an Agent Passport."
+          }
+        ],
+        "logging": [
+          "No quote receipt, route record or referral is written for a preview.",
+          "Ordinary access logging still happens: one row at the edge and one from this endpoint. Both hold the endpoint, the answer's format, the time, your user agent (shortened) and the kind of client it names, a keyed hash of your IP address, your country, the referring site, a utm_source tag if the URL has one, and a flag if the request marks itself as a browser prefetch or a run of a GitHub Action. This endpoint's row also holds the HTTP status, how long it took, whether a quote came back or the request was turned away, and whether an input was missing, could not be read, or was read from another spelling. Neither holds the tokens or the amount.",
+          "If you send a Sato API key, both rows also hold its display prefix, even when Sato Hub does not know the key or it was revoked. When Sato Hub confirms the key is valid, this endpoint's row also holds the key's id, its tier and whether the call counts for Sato Points, and the key's last-used time can be updated. The call is added to a daily total for swap quotes only when the key is on a paid plan.",
+          "The venues asked for a price receive the chain, the tokens, the amount, and Sato Hub's own slippage and fee settings, not your IP address and not a wallet of yours.",
+          "The tokens and the amount are in the request URL, so our hosting provider's own request log may hold them. Do not put a wallet address in the URL."
+        ],
+        "meta": {
+          "signature": {
+            "alg": "EdDSA",
+            "kid": "1030df4c",
+            "sig": "qrO3cEtZ7FA8jSfyBMjSb4M1Q8Qso3brtiUsyVhsfDqiYhofZ8ia1tY3tLuQ85PMMppjLW32H04ZPy8q_LglDA",
+            "signed_at": "2026-12-21T23:31:49.383Z",
+            "jwks_url": "https://satohub.ai/.well-known/jwks.json",
+            "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
+          }
+        }
+      }
+    },
+    "preview_old_when_answered": {
+      "url": "https://satohub.ai/api/swap/preview?chain=base&token_in=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913&token_out=0x4200000000000000000000000000000000000006&amount=7654321",
+      "http": 200,
+      "retry_after": null,
+      "body": {
+        "status": "preview",
+        "chain": "Base",
+        "asset_in": {
+          "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "symbol": "USDC",
+          "decimals": 6,
+          "read_from": null,
+          "note": null
+        },
+        "asset_out": {
+          "address": "0x4200000000000000000000000000000000000006",
+          "symbol": "WETH",
+          "decimals": 18,
+          "read_from": null,
+          "note": null
+        },
+        "amount_in": "7654321",
+        "expected_out": "2512345678901234",
+        "expected_out_note": "An estimate in base units of asset_out, from one venue's quote. It is not a promise and nothing was filled. When several venues quote, Sato Hub goes by their recent activity and its own records of them before price, so another venue may have quoted a larger amount.",
+        "venue": "kyberswap",
+        "sato_fee": {
+          "state": "sent",
+          "bps": 15,
+          "tier": "major",
+          "side": "in",
+          "token": {
+            "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "symbol": "USDC"
+          },
+          "included_in_expected_out": true,
+          "scheduled": {
+            "bps": 15,
+            "tier": "major"
+          },
+          "schedule": "Stable-to-stable pairs are 3 bps; a pair of majors (a chain's native coin such as ETH or SOL, its wrapped form, a stablecoin, or cbBTC on Ethereum, Base, Arbitrum and Solana, or BTCB on BNB Chain) is 15 bps; a pair with any other token is 75 bps; cross-chain is 25 bps, or 75 bps when either side is any other token.",
+          "explanation": "A swap built from a quote like this one would carry a Sato fee of 15 bps. It would be taken in USDC, the token sold. A preview charges nothing."
+        },
+        "freshness": {
+          "quoted_at": "2026-12-21T23:31:14.383Z",
+          "stale_after_seconds": 30,
+          "stale_at": "2026-12-21T23:31:44.383Z",
+          "stale_when_answered": true,
+          "note": "This quote was already old when it was sent; ask again for a current one. Prices move. quoted_at is when Sato Hub started asking the venues. After 30 seconds treat this as old and ask again. That cut-off is Sato Hub's own, not a venue's expiry."
+        },
+        "unavailable_venues": [
+          {
+            "venue": "0x-protocol",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          },
+          {
+            "venue": "1inch",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          },
+          {
+            "venue": "odos",
+            "kind": "refused_request",
+            "reason": "It refused this request (HTTP 404). The code alone does not say why."
+          },
+          {
+            "venue": "relay",
+            "kind": "refused_request",
+            "reason": "It refused this request (HTTP 404). The code alone does not say why."
+          },
+          {
+            "venue": "lifi",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          },
+          {
+            "venue": "cow",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          }
+        ],
+        "venue_outages": [],
+        "next_step": "Nothing here can be signed. To act on a price, when swaps are not paused, ask POST https://satohub.ai/api/swap/quote with mode \"build-tx\" and the wallet that will sign as taker. That call asks for a new price, checks the trade against the policy stored for the API key or Agent Passport making the call, or Sato Hub's default policy if none is stored, and tries to simulate the transaction before it hands one back. If it cannot read whether a policy is stored, it hands back no transaction. It can write a quote receipt.",
+        "kind": "research_preview",
+        "signable": false,
+        "recorded": false,
+        "ignored_inputs": [],
+        "ignored_other_inputs": 0,
+        "not_checked": [
+          {
+            "what": "balance",
+            "why": "No wallet is named, so nobody's balance was read."
+          },
+          {
+            "what": "allowance",
+            "why": "No token approval was read."
+          },
+          {
+            "what": "simulation",
+            "why": "No transaction was simulated. A real swap could still revert."
+          },
+          {
+            "what": "wallet_limits",
+            "why": "Limits set in a wallet were not read, and neither was any Sato Swap policy on an API key or an Agent Passport."
+          }
+        ],
+        "logging": [
+          "No quote receipt, route record or referral is written for a preview.",
+          "Ordinary access logging still happens: one row at the edge and one from this endpoint. Both hold the endpoint, the answer's format, the time, your user agent (shortened) and the kind of client it names, a keyed hash of your IP address, your country, the referring site, a utm_source tag if the URL has one, and a flag if the request marks itself as a browser prefetch or a run of a GitHub Action. This endpoint's row also holds the HTTP status, how long it took, whether a quote came back or the request was turned away, and whether an input was missing, could not be read, or was read from another spelling. Neither holds the tokens or the amount.",
+          "If you send a Sato API key, both rows also hold its display prefix, even when Sato Hub does not know the key or it was revoked. When Sato Hub confirms the key is valid, this endpoint's row also holds the key's id, its tier and whether the call counts for Sato Points, and the key's last-used time can be updated. The call is added to a daily total for swap quotes only when the key is on a paid plan.",
+          "The venues asked for a price receive the chain, the tokens, the amount, and Sato Hub's own slippage and fee settings, not your IP address and not a wallet of yours.",
+          "The tokens and the amount are in the request URL, so our hosting provider's own request log may hold them. Do not put a wallet address in the URL."
+        ],
+        "meta": {
+          "signature": {
+            "alg": "EdDSA",
+            "kid": "1030df4c",
+            "sig": "SEgqUG7wIvnMvrwum_GhlvFJna94lYJf5Ki47_JnnjIx0gWfwONsebpeY2kyGxkWjnuUlQRU7kRJB3wZfn77Aw",
+            "signed_at": "2026-12-21T23:31:49.402Z",
             "jwks_url": "https://satohub.ai/.well-known/jwks.json",
             "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
           }
@@ -662,7 +912,7 @@
         "expected_out": null,
         "venue": null,
         "sato_fee": null,
-        "checked_at": "2026-12-21T23:04:26.181Z",
+        "checked_at": "2026-12-21T23:31:49.403Z",
         "unavailable_venues": [
           {
             "venue": "0x-protocol",
@@ -735,9 +985,9 @@
         "meta": {
           "signature": {
             "alg": "EdDSA",
-            "kid": "bb511859",
-            "sig": "EyUbJGeyzLANJ6-at0uzodZ7U_GG4grbDbFIxw-rXsJ0sIOnhg1s3PzNp0EjrrRKk3RXe26VER6SQ1Esh5YqAA",
-            "signed_at": "2026-12-21T23:04:26.185Z",
+            "kid": "1030df4c",
+            "sig": "kRCkqJBku_XehZSJzoi6sjFNoGJVpMiM7byn2sQi-dodWP0y1h64D2I__Z3jRJTmIZ9CqTdd9P1aPVjrFqq4Cg",
+            "signed_at": "2026-12-21T23:31:49.409Z",
             "jwks_url": "https://satohub.ai/.well-known/jwks.json",
             "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
           }
@@ -771,7 +1021,7 @@
         "expected_out": null,
         "venue": null,
         "sato_fee": null,
-        "checked_at": "2026-12-21T23:04:26.185Z",
+        "checked_at": "2026-12-21T23:31:49.410Z",
         "unavailable_venues": [
           {
             "venue": "0x-protocol",
@@ -848,9 +1098,9 @@
         "meta": {
           "signature": {
             "alg": "EdDSA",
-            "kid": "bb511859",
-            "sig": "jyQsjxpeuoDbpL7siOy-ErpbFA-X04oWmN2Bb8Uxq3nTlcQeB83wb3IdbKUycBs9q3e3Ny5uZgtieoscrvwPDQ",
-            "signed_at": "2026-12-21T23:04:26.189Z",
+            "kid": "1030df4c",
+            "sig": "dJcD15uPPRtI2j-t06PweGZZWIGGDUitarBx7lDJNlgKLuFpUNcHSjYPqcKblEwP9tt9OsdwouVHYVU1OjubAg",
+            "signed_at": "2026-12-21T23:31:49.416Z",
             "jwks_url": "https://satohub.ai/.well-known/jwks.json",
             "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
           }
@@ -884,7 +1134,7 @@
         "expected_out": null,
         "venue": null,
         "sato_fee": null,
-        "checked_at": "2026-12-21T23:04:26.189Z",
+        "checked_at": "2026-12-21T23:31:49.426Z",
         "unavailable_venues": [],
         "venue_outages": [],
         "next_step": "Preview it in two steps: the first token to USDC, then USDC to the second.",
@@ -921,9 +1171,212 @@
         "meta": {
           "signature": {
             "alg": "EdDSA",
-            "kid": "bb511859",
-            "sig": "BEbsMu0JkW1cGTL5dUhALj99mbBLhfBYH8dbI_y3KtTsDgBWbK4IVHVSxg0sD_Yd1FLBhJJcgzCglNAUPv9RAA",
-            "signed_at": "2026-12-21T23:04:26.192Z",
+            "kid": "1030df4c",
+            "sig": "2llA95U9vPh6ketD9a3mX0Q9y_YH0ncH5ZAFHeidp_YtckMSj8IX-CY9ttth6H6aPlVWfvSq6eB_OPRct0tSDw",
+            "signed_at": "2026-12-21T23:31:49.442Z",
+            "jwks_url": "https://satohub.ai/.well-known/jwks.json",
+            "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
+          }
+        }
+      }
+    },
+    "no_quote_left_out": {
+      "url": "https://satohub.ai/api/swap/preview?chain=base&token_in=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913&token_out=0x4200000000000000000000000000000000000006&amount=7654321",
+      "http": 200,
+      "retry_after": null,
+      "body": {
+        "status": "no_quote",
+        "code": "left_out_by_sato",
+        "reason": "The only prices came from venues that Sato Hub's records mark retired or dormant, so they are not shown. unavailable_venues names them.",
+        "chain": "Base",
+        "asset_in": {
+          "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "symbol": "USDC",
+          "decimals": 6,
+          "read_from": null,
+          "note": null
+        },
+        "asset_out": {
+          "address": "0x4200000000000000000000000000000000000006",
+          "symbol": "WETH",
+          "decimals": 18,
+          "read_from": null,
+          "note": null
+        },
+        "amount_in": "7654321",
+        "expected_out": null,
+        "venue": null,
+        "sato_fee": null,
+        "checked_at": "2026-12-21T23:31:49.467Z",
+        "unavailable_venues": [
+          {
+            "venue": "0x-protocol",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          },
+          {
+            "venue": "1inch",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          },
+          {
+            "venue": "odos",
+            "kind": "refused_request",
+            "reason": "It refused this request (HTTP 404). The code alone does not say why."
+          },
+          {
+            "venue": "kyberswap",
+            "kind": "left_out_by_sato",
+            "reason": "It quoted, but Sato Hub's records mark it retired or dormant, so its price was not used."
+          },
+          {
+            "venue": "relay",
+            "kind": "refused_request",
+            "reason": "It refused this request (HTTP 404). The code alone does not say why."
+          },
+          {
+            "venue": "lifi",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          },
+          {
+            "venue": "cow",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          }
+        ],
+        "venue_outages": [],
+        "next_step": "Another venue may price it later: ask again in a minute, or try another amount.",
+        "kind": "research_preview",
+        "signable": false,
+        "recorded": false,
+        "ignored_inputs": [],
+        "ignored_other_inputs": 0,
+        "not_checked": [
+          {
+            "what": "balance",
+            "why": "No wallet is named, so nobody's balance was read."
+          },
+          {
+            "what": "allowance",
+            "why": "No token approval was read."
+          },
+          {
+            "what": "simulation",
+            "why": "No transaction was simulated. A real swap could still revert."
+          },
+          {
+            "what": "wallet_limits",
+            "why": "Limits set in a wallet were not read, and neither was any Sato Swap policy on an API key or an Agent Passport."
+          }
+        ],
+        "logging": [
+          "No quote receipt, route record or referral is written for a preview.",
+          "Ordinary access logging still happens: one row at the edge and one from this endpoint. Both hold the endpoint, the answer's format, the time, your user agent (shortened) and the kind of client it names, a keyed hash of your IP address, your country, the referring site, a utm_source tag if the URL has one, and a flag if the request marks itself as a browser prefetch or a run of a GitHub Action. This endpoint's row also holds the HTTP status, how long it took, whether a quote came back or the request was turned away, and whether an input was missing, could not be read, or was read from another spelling. Neither holds the tokens or the amount.",
+          "If you send a Sato API key, both rows also hold its display prefix, even when Sato Hub does not know the key or it was revoked. When Sato Hub confirms the key is valid, this endpoint's row also holds the key's id, its tier and whether the call counts for Sato Points, and the key's last-used time can be updated. The call is added to a daily total for swap quotes only when the key is on a paid plan.",
+          "The venues asked for a price receive the chain, the tokens, the amount, and Sato Hub's own slippage and fee settings, not your IP address and not a wallet of yours.",
+          "The tokens and the amount are in the request URL, so our hosting provider's own request log may hold them. Do not put a wallet address in the URL."
+        ],
+        "meta": {
+          "signature": {
+            "alg": "EdDSA",
+            "kid": "1030df4c",
+            "sig": "W4ASSFMVtNEW8hFd6B-DDd-GmaWm19VjHAJt40c4235XcI8pKGHfIf5sq3FoJ5KkmFsLMPp8sjPfz_1g-YxIAA",
+            "signed_at": "2026-12-21T23:31:49.501Z",
+            "jwks_url": "https://satohub.ai/.well-known/jwks.json",
+            "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
+          }
+        }
+      }
+    },
+    "no_quote_none_asked": {
+      "url": "https://satohub.ai/api/swap/preview?chain=base&token_in=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913&token_out=0x4200000000000000000000000000000000000006&amount=7654321",
+      "http": 200,
+      "retry_after": null,
+      "body": {
+        "status": "no_quote",
+        "code": "no_venue_asked",
+        "reason": "Sato Hub had no venue it could ask about this pair, so there is no price to show. That says nothing about whether the pair can be traded.",
+        "chain": "Base",
+        "asset_in": {
+          "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "symbol": "USDC",
+          "decimals": 6,
+          "read_from": null,
+          "note": null
+        },
+        "asset_out": {
+          "address": "0x4200000000000000000000000000000000000006",
+          "symbol": "WETH",
+          "decimals": 18,
+          "read_from": null,
+          "note": null
+        },
+        "amount_in": "7654321",
+        "expected_out": null,
+        "venue": null,
+        "sato_fee": null,
+        "checked_at": "2026-12-21T23:31:49.501Z",
+        "unavailable_venues": [
+          {
+            "venue": "0x-protocol",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          },
+          {
+            "venue": "1inch",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          },
+          {
+            "venue": "lifi",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          },
+          {
+            "venue": "cow",
+            "kind": "not_configured",
+            "reason": "Sato Hub has no working setup for this venue on this deployment, so it was not asked."
+          }
+        ],
+        "venue_outages": [],
+        "next_step": "unavailable_venues says why each venue was not asked. Those reasons come from the pair or from Sato Hub's setup, so asking again now is unlikely to change them.",
+        "kind": "research_preview",
+        "signable": false,
+        "recorded": false,
+        "ignored_inputs": [],
+        "ignored_other_inputs": 0,
+        "not_checked": [
+          {
+            "what": "balance",
+            "why": "No wallet is named, so nobody's balance was read."
+          },
+          {
+            "what": "allowance",
+            "why": "No token approval was read."
+          },
+          {
+            "what": "simulation",
+            "why": "No transaction was simulated. A real swap could still revert."
+          },
+          {
+            "what": "wallet_limits",
+            "why": "Limits set in a wallet were not read, and neither was any Sato Swap policy on an API key or an Agent Passport."
+          }
+        ],
+        "logging": [
+          "No quote receipt, route record or referral is written for a preview.",
+          "Ordinary access logging still happens: one row at the edge and one from this endpoint. Both hold the endpoint, the answer's format, the time, your user agent (shortened) and the kind of client it names, a keyed hash of your IP address, your country, the referring site, a utm_source tag if the URL has one, and a flag if the request marks itself as a browser prefetch or a run of a GitHub Action. This endpoint's row also holds the HTTP status, how long it took, whether a quote came back or the request was turned away, and whether an input was missing, could not be read, or was read from another spelling. Neither holds the tokens or the amount.",
+          "If you send a Sato API key, both rows also hold its display prefix, even when Sato Hub does not know the key or it was revoked. When Sato Hub confirms the key is valid, this endpoint's row also holds the key's id, its tier and whether the call counts for Sato Points, and the key's last-used time can be updated. The call is added to a daily total for swap quotes only when the key is on a paid plan.",
+          "The venues asked for a price receive the chain, the tokens, the amount, and Sato Hub's own slippage and fee settings, not your IP address and not a wallet of yours.",
+          "The tokens and the amount are in the request URL, so our hosting provider's own request log may hold them. Do not put a wallet address in the URL."
+        ],
+        "meta": {
+          "signature": {
+            "alg": "EdDSA",
+            "kid": "1030df4c",
+            "sig": "x61fYhSRZ_kxZmpBFcKsT74p9l9cEm-yVLIZ8Fv9KkM3eOxGAKjfTlugxkaTRKHAYHai8weOxzlxjmhU7qNrAw",
+            "signed_at": "2026-12-21T23:31:49.507Z",
             "jwks_url": "https://satohub.ai/.well-known/jwks.json",
             "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
           }
@@ -996,9 +1449,84 @@
         "meta": {
           "signature": {
             "alg": "EdDSA",
-            "kid": "bb511859",
-            "sig": "Eb2MS4tN3k_1v6xdS900yXHLdSvJ81fLWQkCNB-YyUleEtGGaiT_OfQxxmvC4BfVaaES395rRoGwHqFs4SpmDA",
-            "signed_at": "2026-12-21T23:04:26.192Z",
+            "kid": "1030df4c",
+            "sig": "XZzjXeWB0_zWePoM-e3A7sb41-3wQN5f9wUedtpmV-fha2VdGQnJOz3q85vtcTkBhz7JGD5nhWCJ9pVqfqhdBA",
+            "signed_at": "2026-12-21T23:31:49.508Z",
+            "jwks_url": "https://satohub.ai/.well-known/jwks.json",
+            "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
+          }
+        }
+      }
+    },
+    "needs_input_long_amount": {
+      "url": "https://satohub.ai/api/swap/preview?chain=base&token_in=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913&token_out=0x4200000000000000000000000000000000000006&amount=10000000000000000000000000000000000000000",
+      "http": 200,
+      "retry_after": null,
+      "body": {
+        "status": "needs_input",
+        "needs_input": true,
+        "interpretation": {
+          "interpreted_as": "needs_input",
+          "requested": "inputs sent: chain, token_in, token_out, amount",
+          "rule": "needs-input",
+          "note": "amount has more digits than Sato Hub's venue adapters accept, so no venue would be asked. Send a smaller amount, in the base units of token_in. Nothing was checked, so this answer carries no verdict and no result; make one of the example calls below."
+        },
+        "interpreted_as": "needs_input",
+        "requested": "inputs sent: chain, token_in, token_out, amount",
+        "rule": "needs-input",
+        "note": "amount has more digits than Sato Hub's venue adapters accept, so no venue would be asked. Send a smaller amount, in the base units of token_in. Nothing was checked, so this answer carries no verdict and no result; make one of the example calls below.",
+        "endpoint": "/api/swap/preview",
+        "accepted": {
+          "chain": "The chain. Base is the one a preview covers; its chain id also works. Never assumed.",
+          "token_in": "The token sold: its contract address on Base, or a symbol Sato Hub's table lists for Base, such as USDC.",
+          "token_out": "The token bought, written the same way.",
+          "amount": "How much of token_in, in its base units: digits only, above zero, no decimal point. USDC has 6 decimals, so 1000000 is one USDC. Never filled in for you."
+        },
+        "examples": [
+          "https://satohub.ai/api/swap/preview?chain=base&token_in=USDC&token_out=WETH&amount=1000000"
+        ],
+        "message": "amount has more digits than Sato Hub's venue adapters accept, so no venue would be asked. Send a smaller amount, in the base units of token_in.",
+        "missing": [],
+        "unreadable": [
+          "amount"
+        ],
+        "docs": "https://satohub.ai/api/openapi.json",
+        "kind": "research_preview",
+        "signable": false,
+        "recorded": false,
+        "ignored_inputs": [],
+        "ignored_other_inputs": 0,
+        "not_checked": [
+          {
+            "what": "balance",
+            "why": "No wallet is named, so nobody's balance was read."
+          },
+          {
+            "what": "allowance",
+            "why": "No token approval was read."
+          },
+          {
+            "what": "simulation",
+            "why": "No transaction was simulated. A real swap could still revert."
+          },
+          {
+            "what": "wallet_limits",
+            "why": "Limits set in a wallet were not read, and neither was any Sato Swap policy on an API key or an Agent Passport."
+          }
+        ],
+        "logging": [
+          "No quote receipt, route record or referral is written for a preview.",
+          "Ordinary access logging still happens: one row at the edge and one from this endpoint. Both hold the endpoint, the answer's format, the time, your user agent (shortened) and the kind of client it names, a keyed hash of your IP address, your country, the referring site, a utm_source tag if the URL has one, and a flag if the request marks itself as a browser prefetch or a run of a GitHub Action. This endpoint's row also holds the HTTP status, how long it took, whether a quote came back or the request was turned away, and whether an input was missing, could not be read, or was read from another spelling. Neither holds the tokens or the amount.",
+          "If you send a Sato API key, both rows also hold its display prefix, even when Sato Hub does not know the key or it was revoked. When Sato Hub confirms the key is valid, this endpoint's row also holds the key's id, its tier and whether the call counts for Sato Points, and the key's last-used time can be updated. The call is added to a daily total for swap quotes only when the key is on a paid plan.",
+          "The venues asked for a price receive the chain, the tokens, the amount, and Sato Hub's own slippage and fee settings, not your IP address and not a wallet of yours.",
+          "The tokens and the amount are in the request URL, so our hosting provider's own request log may hold them. Do not put a wallet address in the URL."
+        ],
+        "meta": {
+          "signature": {
+            "alg": "EdDSA",
+            "kid": "1030df4c",
+            "sig": "tH1Vuuirjxtg3xbJie_NnPYt1wCo5nSjFihcBk6ill7TeKtH_XivZ5YQV4yJoANyDXaQLiJ003xIfOYevuRODA",
+            "signed_at": "2026-12-21T23:31:49.508Z",
             "jwks_url": "https://satohub.ai/.well-known/jwks.json",
             "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
           }
@@ -1055,9 +1583,9 @@
         "meta": {
           "signature": {
             "alg": "EdDSA",
-            "kid": "bb511859",
-            "sig": "Kh9EKUm9LBvAQ40-r8eNpgBDj3xqtMzMndUixM7p092qvsnk59T6rvDbKQkB5GU47CPJGOtAdmFSxgi2woGjDw",
-            "signed_at": "2026-12-21T23:04:26.193Z",
+            "kid": "1030df4c",
+            "sig": "k6gyVEZrOOTIxCYKBCfHBGb0wpc9LqF1OahN2u1rUv1L0pnEHuiW7nPxQOs4Cjtdvb-znudpFl7Yljaf0aJeDw",
+            "signed_at": "2026-12-21T23:31:49.509Z",
             "jwks_url": "https://satohub.ai/.well-known/jwks.json",
             "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
           }
@@ -1077,9 +1605,9 @@
         "meta": {
           "signature": {
             "alg": "EdDSA",
-            "kid": "bb511859",
-            "sig": "JRgKeES1DrInndrG_7u0arluaNx6JAH99t97Mp4-YsNVgSDuiLdjFrvQaFbowI5GJdny2hdF2jgVk37BWOILCA",
-            "signed_at": "2026-12-21T23:04:26.193Z",
+            "kid": "1030df4c",
+            "sig": "SZ20vlC8kMmCSkUA3UK8x6MVL_lIVHRFF97U9G5mdiMJ06V0UW0CsbfmCX_98pbRXwfNXlgiuvFclKtu_XxhDg",
+            "signed_at": "2026-12-21T23:31:49.517Z",
             "jwks_url": "https://satohub.ai/.well-known/jwks.json",
             "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
           }
@@ -1113,7 +1641,7 @@
         "expected_out": null,
         "venue": null,
         "sato_fee": null,
-        "checked_at": "2026-12-21T23:04:26.197Z",
+        "checked_at": "2026-12-21T23:31:49.522Z",
         "unavailable_venues": [],
         "venue_outages": [],
         "next_step": "Ask again in a minute.",
@@ -1150,9 +1678,9 @@
         "meta": {
           "signature": {
             "alg": "EdDSA",
-            "kid": "bb511859",
-            "sig": "Ikwj779hopz6eK9KvGquTtGEm3Sjterf7YRCTYaZmDZgSG76YEd6Ux1VnaCQ8ZELETO2xTF8-wOuOYSg1fKsAQ",
-            "signed_at": "2026-12-21T23:04:26.198Z",
+            "kid": "1030df4c",
+            "sig": "ef0UkACNX5wdxhoYycVtNQ8S2uTsMquflppaSmOB58WN-BVIXCyesvs9T6zqtS0H3KPWshu_rfk9Uvghk7yLCw",
+            "signed_at": "2026-12-21T23:31:49.530Z",
             "jwks_url": "https://satohub.ai/.well-known/jwks.json",
             "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
           }

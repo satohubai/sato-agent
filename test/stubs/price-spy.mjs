@@ -2,7 +2,7 @@
 // SATO_TEST_PRICE and writes down, in the file named by SATO_TEST_SPY_LOG, everything the command did that a price preview
 // must not do. Nothing in src/ knows about this.
 //
-//   SATO_TEST_PRICE  JSON: { now, throw: "timeout" | "down", http, headers, text }: Sato Hub's one answer, and the clock
+//   SATO_TEST_PRICE  JSON: { now, throw: "timeout" | "down", http, headers, text, repeat }: Sato Hub's one answer (`text`, `repeat` times), and the clock
 //   SATO_TEST_HUB    JSON: { jwks }: the test key, pinned for this process (pin-test-key-hooks.mjs) and served as the JWKS
 //
 // The log: { fetches: [{ url, method, headers, body }], calls: ["wallet.js:loadWallet", ...], home: ["readFileSync <path>", ...],
@@ -63,5 +63,5 @@ globalThis.fetch = async (input, init = {}) => {
   if (new URL(url).pathname !== "/api/swap/preview") throw new TypeError("offline test: no network");
   if (plan.throw === "timeout") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
   if (plan.throw) throw new TypeError("fetch failed");
-  return new Response(plan.text ?? "", { status: plan.http ?? 200, headers: plan.headers ?? {} });
+  return new Response((plan.text ?? "").repeat(plan.repeat ?? 1), { status: plan.http ?? 200, headers: plan.headers ?? {} });
 };

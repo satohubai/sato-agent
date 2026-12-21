@@ -174,11 +174,11 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          over the token needs the owner's approval (exit 5) even when the agent acts on its own.
   ${PRICE_USAGE}
                                          an estimate of what a swap on Base would give, from Sato Hub, before there is a wallet:
-                                         it reads no wallet or settings, writes nothing, and sends only the tokens and the amount.
+                                         it reads no wallet or settings, writes nothing, and sends the chain, the tokens and the amount.
                                          Shows the source, the Sato Hub fee and how old the quote is. Nothing is signed or sent; a
                                          real swap gets a new quote. A token the kit does not know needs --from-decimals or
                                          --to-decimals (the token's page on a block explorer shows the number). No price: exit 1;
-                                         an answer that is not signed by Sato Hub, or is about something else: exit 3
+                                         an answer that is not signed by Sato Hub, is too old, or is about something else: exit 3
   bridge --chain ${CHAIN_BRIDGE_FROM} --to-chain ${CHAIN_ALL} --asset <USDC|USDT|ETH|address> --amount <n|all> [--receive <asset>] [--approve <code>] [--dry-run]
   bridge status [--id <ledger id|order id>]
                                          move this bot's OWN funds from one of its chains to another through deBridge (always to its
@@ -376,6 +376,14 @@ try {
 class UsageError extends Error {}
 
 const [cmd = "help"] = positionals;
+// parseArgs knows one list of flags for every command. These two are `price`'s alone, and any other command must refuse them, as it
+// refuses a flag that does not exist: `swap` reads a token's decimals from the chain, so a number given to it would be ignored.
+for (const flag of ["from-decimals", "to-decimals"]) {
+  if (cmd !== "price" && flags[flag] !== undefined) {
+    console.error(`usage error: --${flag} is for \`price\` only\nRun \`sato-agent help\`.`);
+    process.exit(2);
+  }
+}
 let viaBuy = false; // set by `buy` before it hands a link to `pay`
 
 /** How a ledger row is named on screen: a checkout with its subtype (eip681, solana_pay, deposit), a gift card payment as such. */

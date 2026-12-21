@@ -80,7 +80,8 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
   init                                   create this agent's own wallet (never replaces one)
   backup [--reveal]                      the wallet's two private keys and addresses, for the owner to keep OUTSIDE this
                                          computer. Without --reveal it only explains; with it, the keys are printed once
-                                         (they then sit in the chat history too) and the showing is recorded in the ledger
+                                         (they then sit in the chat history too) and the showing is recorded in the ledger.
+                                         Never in --json output: --reveal --json is refused (exit 3) with the text command
   restore  (backup on standard input)    put a wallet back from the owner's backup: the same wallet into its own folder,
   init --import                          or into a new folder (then spending is paused for 24 hours, because the kit
                                          cannot see what it spent before). A folder that holds or held another wallet
@@ -381,6 +382,11 @@ const limitText = (v) => (v === null ? "no limit" : `$${v}`);
 const say = (text) => {
   if (!flags.json) console.log(text);
 };
+/** The terminal command that prints this folder's backup as text: `sato-agent backup --reveal`, with this folder's SATO_AGENT_HOME when one is set. */
+const backupRevealCommand = () => {
+  const quoted = `'${home().replace(/'/g, `'\\''`)}'`;
+  return `${process.env.SATO_AGENT_HOME ? `SATO_AGENT_HOME=${quoted} ` : ""}sato-agent backup --reveal`;
+};
 
 /**
  * v0.6.0's seal on the wallet, for the commands that sign with this folder's keys (join, passport issue-claim, passport prove,
@@ -618,8 +624,26 @@ async function main(command = cmd, args = positionals.slice(1)) {
       // The seal covers addresses, not keys, so the keys are also checked against it (walletRefusals; this only ever refuses a tampered folder).
       const wrong = walletRefusals({ solana: true });
       if (wrong.length) throw new Refused(wrong);
-      const k = backupKeys();
       const name = process.env.SATO_AGENT_HOME ? basename(home()) : null;
+      // Machine-readable output is what an AI host captures, stores and replays, so the keys never go in it: --json gets the
+      // addresses and the command that prints the keys as text, for the owner to read (backupKeys() is never called for --json).
+      if (flags.json) {
+        const a = addresses();
+        const command = backupRevealCommand();
+        if (flags.reveal) {
+          throw new Refused([
+            {
+              rule: "backup_keys_not_in_json",
+              limit: null,
+              observed: "--json",
+              message: `The private keys are never in --json output (a host that reads JSON may keep it). Nothing was shown or recorded. They are printed only as text, for the owner to read: run \`${command}\` (without --json), only when the owner asks for the backup.`,
+              command,
+            },
+          ]);
+        }
+        return out("", { reveal: false, keys_in_json: false, evm_address: a.base, solana_address: a.solana, command });
+      }
+      const k = backupKeys();
       if (!flags.reveal) {
         return out(
           [

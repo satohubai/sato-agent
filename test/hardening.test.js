@@ -14,7 +14,7 @@ const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const PRELOAD = fileURLToPath(new URL("./approval-preload.js", import.meta.url));
 freshHome();
 const { setPolicy, loadPolicy, cancelPending, evaluate, RAISE_DELAY_MS, PARTS } = await import("../src/policy.js");
-const { initWallet, restoreWallet, backupKeys, parseBackup, addresses } = await import("../src/wallet.js");
+const { initWallet, restoreWallet, backupKeys, parseBackup, addresses, evmAccount } = await import("../src/wallet.js");
 const { record, reserve, spentLast24h, entries } = await import("../src/ledger.js");
 const I = await import("../src/integrity.js");
 const { Refused } = await import("../src/errors.js");
@@ -462,6 +462,54 @@ test("CLI backup: without --reveal no key is printed and nothing is logged; with
   assert.doesNotMatch(read("ledger.jsonl"), new RegExp(w.evm.private_key.slice(2)), "the ledger never holds a key");
   assert.doesNotMatch(read("ledger.jsonl"), new RegExp(k.solana_private_key));
   assert.match(cli(["status"]).stdout, /backup: +shown 1 time, last /);
+});
+
+/** Every form this folder's two private keys can take in output (a throwaway wallet made in this test's temp home). */
+function keyForms() {
+  const w = JSON.parse(read("wallet.json"));
+  const k = backupKeys();
+  const sol = Buffer.from(w.solana.secret_key_b64, "base64");
+  return [w.evm.private_key.slice(2).toLowerCase(), BigInt(w.evm.private_key).toString(), k.solana_private_key, w.solana.secret_key_b64, sol.toString("hex"), sol.subarray(0, 32).toString("hex")];
+}
+const holdsKey = (text, forms) => forms.some((f) => text.toLowerCase().includes(f.toLowerCase()));
+
+test("CLI backup --json never carries a key: --reveal --json is refused (exit 3) with the command to run in a terminal, and nothing is logged", () => {
+  agent();
+  const forms = keyForms();
+  const r = cli(["backup", "--reveal", "--json"]);
+  assert.equal(holdsKey(r.stdout + r.stderr, forms), false, "no form of either private key in machine-readable output");
+  assert.equal(r.status, 3, "a handled refusal, not a crash");
+  const body = JSON.parse(r.stdout);
+  assert.equal(body.refused.length, 1);
+  const [refusal] = body.refused;
+  assert.equal(refusal.rule, "backup_keys_not_in_json");
+  assert.match(refusal.message, /never in --json output/);
+  assert.match(refusal.command, /sato-agent backup --reveal$/);
+  assert.doesNotMatch(refusal.command, /--json/);
+  assert.equal(entries().filter((e) => e.status === "backup_shown").length, 0, "nothing was shown, so no showing is recorded");
+  // Without --reveal: the addresses and the same command, still no key.
+  const plain = cli(["backup", "--json"]);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal(holdsKey(plain.stdout + plain.stderr, forms), false);
+  const p = JSON.parse(plain.stdout);
+  assert.equal(p.reveal, false);
+  assert.equal(p.keys_in_json, false);
+  assert.deepEqual([p.evm_address, p.solana_address], [addresses().base, addresses().solana]);
+  assert.equal(p.command, refusal.command);
+  // The text path for the owner is unchanged: --reveal without --json still prints both keys.
+  const shown = cli(["backup", "--reveal"]);
+  assert.equal(shown.status, 0);
+  assert.ok(shown.stdout.includes(forms[0]) && shown.stdout.includes(forms[2]));
+});
+
+test("an EVM key in wallet.json that viem cannot use is never echoed in an error message", () => {
+  agent();
+  // A value at or above the curve order: viem's own error prints it in decimal. Synthetic, written into this test's temp home.
+  const bad = `0x${"f".repeat(64)}`;
+  const w = JSON.parse(read("wallet.json"));
+  w.evm.private_key = bad;
+  write("wallet.json", JSON.stringify(w, null, 2) + "\n");
+  assert.throws(() => evmAccount(), (e) => !e.message.includes(BigInt(bad).toString()) && !e.message.toLowerCase().includes(bad.slice(2)) && /cannot be read/.test(e.message));
 });
 
 test("restore into a new folder: the same addresses come back, spending is paused 24 hours (the past is unknown), and it is logged", async () => {

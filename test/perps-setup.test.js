@@ -286,6 +286,23 @@ test("approveAgent is bound to the sealed key: the signer refuses any other addr
   assert.equal(await rule(async () => tradingAccount({ network: "testnet" })), "perps_tampered");
 });
 
+test("a sealed trading key viem cannot use is refused (perps_tampered) and never echoed in the message", async () => {
+  newHome();
+  const w = fakeHl();
+  await enableAll(w);
+  const { commitPerps } = await import("../src/integrity.js");
+  // A value at or above the curve order (viem's own error prints it in decimal), sealed so the seal check lets it through. Synthetic.
+  const bad = `0x${"f".repeat(64)}`;
+  const s = perpsJson();
+  s.networks.testnet.agent.private_key = bad;
+  commitPerps(JSON.stringify(s, null, 2) + "\n", { kind: "test", status: "perps_written_by_hand" });
+  const e = await Promise.resolve().then(() => tradingAccount({ network: "testnet" })).catch((x) => x);
+  assert.ok(e instanceof Refused, String(e?.constructor?.name));
+  assert.equal(e.refusals[0].rule, "perps_tampered");
+  const text = `${e.message} ${JSON.stringify(e.refusals)}`;
+  assert.equal(text.includes(BigInt(bad).toString()) || text.toLowerCase().includes(bad.slice(2)), false, "the key value is not in the refusal");
+});
+
 test("revoke: perps off at once, the fee set to 0% (read back), every key retired and erased, the venue key replaced", async () => {
   newHome();
   const w = fakeHl();

@@ -88,7 +88,13 @@ export function addresses(w = loadWallet()) {
 export const addressFor = (chain, a = addresses()) => (isEvm(chain) ? a.base : a[chain]);
 
 export function evmAccount(w = loadWallet()) {
-  return privateKeyToAccount(w.evm.private_key);
+  try {
+    return privateKeyToAccount(w.evm.private_key);
+  } catch {
+    // viem's own message can quote the value it was given (a value at or above the curve order is printed in decimal), and an
+    // error line goes to the same output an AI host captures: say what is wrong, never the value.
+    throw new PlainError("The EVM key in the wallet file cannot be read (it is not a valid private key). Nothing was signed. Tell the owner.");
+  }
 }
 
 export function solanaSecret(w = loadWallet()) {

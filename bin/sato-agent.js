@@ -44,6 +44,7 @@ import { clean, cleanBody, cleanStrings, kitUpdateLine } from "../src/text.js";
 import { recordSwapOutcome } from "../src/last-outcome.js";
 import { kitUpdateShown, lastKitUpdate, markKitUpdateShown } from "../src/kit-update.js";
 import { doctorReport, doctorLines } from "../src/doctor.js";
+import { PRICE_USAGE, previewPrice } from "../src/price-preview.js";
 
 // The chains a command takes, as `a|b` in its usage line: from the registry's feature flags (src/chains.js).
 const CHAIN_ALL = pipeList(chainKeys());
@@ -171,6 +172,13 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          per trade (50 bps between majors, 150 with a token; --slippage-bps overrides, at most 500).
                                          A trade with high slippage, a large price impact, a poor sell-back test or an issuer power
                                          over the token needs the owner's approval (exit 5) even when the agent acts on its own.
+  ${PRICE_USAGE}
+                                         an estimate of what a swap on Base would give, from Sato Hub, before there is a wallet:
+                                         it reads no wallet or settings, writes nothing, and sends only the tokens and the amount.
+                                         Shows the source, the Sato Hub fee and how old the quote is. Nothing is signed or sent; a
+                                         real swap gets a new quote. A token the kit does not know needs --from-decimals or
+                                         --to-decimals (the token's page on a block explorer shows the number). No price: exit 1;
+                                         an answer that is not signed by Sato Hub, or is about something else: exit 3
   bridge --chain ${CHAIN_BRIDGE_FROM} --to-chain ${CHAIN_ALL} --asset <USDC|USDT|ETH|address> --amount <n|all> [--receive <asset>] [--approve <code>] [--dry-run]
   bridge status [--id <ledger id|order id>]
                                          move this bot's OWN funds from one of its chains to another through deBridge (always to its
@@ -320,6 +328,8 @@ try {
       swaps: { type: "string" },
       "max-trades-per-day": { type: "string" },
       from: { type: "string" },
+      "from-decimals": { type: "string" },
+      "to-decimals": { type: "string" },
       "slippage-bps": { type: "string" },
       since: { type: "string" },
       purchases: { type: "string" },
@@ -1018,6 +1028,15 @@ async function main(command = cmd, args = positionals.slice(1)) {
         `Sent to deBridge. ${r.explorer}${r.order_id ? `\nOrder: ${r.order_id}${r.order_id_source === "sato_hub" ? " (from Sato Hub; not confirmed by the chain)" : ""}` : ""}\nArrives on ${labelOf(r.chain_out)} as ${r.arrives.amount} ${r.arrives.asset} when a solver fills it (usually under a minute). Check with: sato-agent bridge status${warn}`,
         { ...r, plan: d },
       );
+    }
+    case "price": {
+      // Needs no wallet and reads none of this agent's files, so it prints every ending itself: the handler at the bottom of this
+      // file reads the settings and the wallet's addresses.
+      const r = await previewPrice({ from: flags.from, to: flags.to, amount: flags.amount, chain: flags.chain, fromDecimals: flags["from-decimals"], toDecimals: flags["to-decimals"], words: rest });
+      if (flags.json || r.exit === 0) out(r.lines.join("\n"), r.json);
+      else console.error(r.lines.join("\n"));
+      process.exitCode = r.exit;
+      return;
     }
     case "token": {
       const input = rest[0];

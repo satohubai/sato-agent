@@ -58,5 +58,10 @@
   },
   "devDependencies": {
     "@x402/core": "2.28.0"
+  },
+  "overrides": {
+    "@solana/errors": {
+      "commander": "14.0.2"
+    }
   }
 }

@@ -90,6 +90,6 @@ function unpriced(g, terms, jobs, now, out, exception) {
   for (const c of caps) {
     if (c.per_tx_units !== null && amount > BigInt(c.per_tx_units)) out.push(no("unit_cap_per_tx", c.per_tx_units, terms.amount_units, `over the per-transaction cap of ${c.per_tx_units} units`));
     const used = unitsUsed(jobs, c, now);
-    if (used + amount > BigInt(c.total_units)) out.push(no("unit_cap_total", c.total_units, (used + amount).toString(), `would bring this asset to ${used + amount} units, over the cumulative cap of ${c.total_units}`));
+    if (used + amount > BigInt(c.per_24h_units)) out.push(no("unit_cap_per_day", c.per_24h_units, (used + amount).toString(), `would bring the last 24 hours of this asset to ${used + amount} units, over the cap of ${c.per_24h_units}`));
   }
 }

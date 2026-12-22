@@ -287,10 +287,22 @@ test("an asset with no price is reserved only under a unit cap", () => {
   const meme = (amount_units) => ({ operation: "send", chain: "base", asset: "0xmeme", amount_units, payee: "0xabc" });
   const plain = setup();
   assert.deepEqual(reserve(plain.authority, "j", meme("5")).refusals.map((r) => r.rule), ["no_price"]);
-  const capped = setup({ ...GRANT, unit_caps: [{ chain: "base", asset: "0xmeme", total_units: "8" }] });
+  const capped = setup({ ...GRANT, unit_caps: [{ chain: "base", asset: "0xmeme", per_24h_units: "8" }] });
   assert.equal(reserve(capped.authority, "j", meme("5")).decision, "allow");
-  assert.deepEqual(reserve(capped.authority, "k", meme("5")).refusals.map((r) => r.rule), ["unit_cap_total"]);
+  assert.deepEqual(reserve(capped.authority, "k", meme("5")).refusals.map((r) => r.rule), ["unit_cap_per_day"]);
   assert.equal(capped.authority.spent().usd, 0);
+  // Sent and settled, it counts for 24 hours; after them the cap is free again.
+  capped.authority.dispatch("j");
+  capped.authority.settle("j", { proof: "confirmed" });
+  capped.clock.t += 23 * HOUR;
+  assert.deepEqual(reserve(capped.authority, "l", meme("5")).refusals.map((r) => r.rule), ["unit_cap_per_day"]);
+  capped.clock.t += 2 * HOUR;
+  assert.equal(reserve(capped.authority, "m", meme("5")).decision, "allow");
+  // With no known outcome it is held, and keeps counting however old.
+  capped.authority.dispatch("m");
+  capped.authority.unknown("m", { reason: "no answer" });
+  capped.clock.t += 900 * HOUR;
+  assert.deepEqual(reserve(capped.authority, "n", meme("5")).refusals.map((r) => r.rule), ["unit_cap_per_day"]);
 });
 
 test("the owner's ask mode is repeated to the client, per kind of spend; only the owner sets a grant", () => {

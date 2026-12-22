@@ -11,8 +11,8 @@ has a job id, with the switch on or off. `--job-id <id>` gives your own (1 to 10
 made. It is in `--json` as `job_id`, or printed as `Job: <id>` (stdout when the command exits 0, stderr otherwise), once something is on record under it (or when you named it): a command
 that reserved nothing has no job to look up.
 
-- The id and a digest of the command line are written on the ledger row. `--json`, `--approve`, `--dry-run`, `--skip-check`,
-  `--wait` and the id itself are not part of the digest; everything else is.
+- The id and a digest of the command line are written on the ledger row. `--json`, `--approve`, `--dry-run`, `--wait` and the id
+  itself are not part of the digest; everything else is. `--skip-check` is part of it: it changes what protects the spend.
 - The same id with the same request does not act again: the answer has `existing: true` and the job. Exit 0 when settled, 1 when it
   moved nothing, 4 while its outcome is not known.
 - The same id with another request is refused: `job_conflict`, exit 3.
@@ -20,7 +20,9 @@ that reserved nothing has no job to look up.
 - Another run with the same id at the same moment is stopped at the reservation (`job_exists`).
 - A job that failed is not tried again under its id.
 
-`job <id>`, `jobs [--open] [--limit n]` and `holds` read them. `--collect` and `--give-up` take no job id.
+`job <id>`, `jobs [--open] [--limit n]` and `holds` read them and write nothing: they show the authority's record as it stands
+against the ledger. The same three are read-only tools of `sato-agent mcp` (`job`, `jobs`, `holds`); `holds clear` is not offered
+there. A paid link is shown without its query. `--collect` and `--give-up` take no job id.
 
 ## In charge of `send`
 
@@ -32,8 +34,8 @@ With `SATO_AGENT_AUTHORITY=on`, inside the ledger's own lock:
 3. The job is reserved; `dispatch()` happens on the ledger's `signed` line, before the transaction is broadcast; `confirmed`
    settles it and `failed` releases it. The ledger's lines are written as before, so `status`, `history`, `reconcile` and
    `overview` read as before.
-4. A command that ends, or is killed, without a final line leaves the job held (or, never sent, released). The next `send`, `job`,
-   `jobs` or `holds` brings it up to the ledger.
+4. A command that ends, or is killed, without a final line leaves the job held (or, never sent, released). The next `send` or
+   `holds clear` writes what the ledger shows into the record; until then `job`, `jobs` and `holds` show it without writing.
 
 The first run imports the history. It says once, on stderr, how many earlier spends have no recorded outcome and are now held.
 
@@ -41,8 +43,8 @@ The first run imports the history. It says once, on stderr, how many earlier spe
 
 - the owner's yes for that send (the approval code `send --asset` already asks for) is recorded on the job as a one-time exception
   for exactly that chain, asset, recipient and number of units (`grant_exception`); or
-- a standing cap, `policy set --unit-cap <chain>:<token>:<per send|none>:<total>` (smallest units), needs no approval while its
-  total has room. Adding or widening one waits 24 hours, like any raise.
+- a standing cap, `policy set --unit-cap <chain>:<token>:<per_tx_units|none>:<per_24h_units>` (smallest units), needs no approval
+  while its 24 hours have room. Adding or widening one waits 24 hours, like any raise.
 
 Without either it is refused. The standing cap only matters with the switch on.
 
@@ -118,7 +120,7 @@ makes room that was not there. `settled_at` is kept between the time the job was
   "max_turnover_usd_per_day": null,
   "max_fee_usd": null,
   "max_slippage_bps": 100,
-  "unit_caps": [{ "chain": "base", "asset": "0x…", "payee": null, "per_tx_units": null, "total_units": "1000000", "since": null }],
+  "unit_caps": [{ "chain": "base", "asset": "0x…", "payee": null, "per_tx_units": null, "per_24h_units": "1000000" }],
   "approval": "auto",
   "purchase_approval": "ask",
   "expires_at": null,
@@ -129,7 +131,8 @@ makes room that was not there. `settled_at` is kept between the time the job was
 - A dollar amount is charged at the larger of `usd` and `max_cost_usd` (fees included).
 - `max_turnover_usd_per_day` counts swaps and bridges.
 - `unit_caps` is the only way to allow an asset with no price (`usd: null`). The cap is for one chain and asset, and one recipient
-  when `payee` is set. It is **cumulative**: it does not refill after a day.
+  when `payee` is set. `per_24h_units` is counted over the same rolling 24 hours as the dollar limit: a settled spend counts for
+  24 hours, and a held one until it is resolved.
 - `payees` does not apply to swaps and bridges (they come back to the agent), as today.
 - `scheduled` carries raises that wait for their time.
 
@@ -236,12 +239,7 @@ Where the two are expected to differ:
 | Case | Ledger | Authority |
 |---|---|---|
 | A spend sent more than 24 hours ago, never confirmed or ruled out | counts nothing | still counts it |
-| A token with no price | $0 against the limits; the owner's yes is asked by the command | refused without a unit cap or that approval (in `shadow` the approval is not passed on) |
-
-Run over the kit's tests as they stood before this folder was added (`SATO_AGENT_AUTHORITY=shadow`), 600 spends were compared:
-585 agreed and 15 did not. All 15 were sends of a token with no price, which the ledger let through (the command asks the owner's
-yes for each one) and the authority refused for want of a unit cap. The first row of the table is in this folder's own tests, not
-among those 600.
+| A token with no price | $0 against the limits; the owner's yes is asked by the command | refused without a unit cap or that approval. An approval of this send is passed on, in `shadow` as in `on`; a caller that reaches the ledger without the command (the library tests do) has none |
 
 ## Not covered
 
@@ -251,6 +249,9 @@ among those 600.
   files starts an empty record.
 - A client that signs without `dispatch()`.
 - `pay`, `swap`, `bridge`, purchases and perps: the authority does not decide them. They have job ids from the ledger.
+- A unit cap counts what the authority's record holds: the history it imported and the sends it decided. A send made with the
+  switch off after the import is not in it. An unpriced send recorded by an earlier version has no units on its ledger line, so
+  it is not counted toward a unit cap.
 - Perps limits, leverage and the prediction of what a swap will actually receive. A swap is signed only when the minimum in the
   transaction is the one on its reservation (`min_received_mismatch`); that check is in the swap path, not in the authority.
 - The last check of the real transaction bytes against the job: that stays with each signer path.

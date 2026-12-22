@@ -37,7 +37,8 @@ export function ledgerSpend(plan) {
     asset_address: plan.asset.address ?? plan.asset.mint ?? null,
     amount: plan.amountText,
     usd: plan.unpriced ? null : plan.usd,
-    ...(plan.unpriced ? { unpriced: true } : {}),
+    // With no price, the exact units are what a standing unit cap counts over its 24 hours (src/authority/grants.js).
+    ...(plan.unpriced ? { unpriced: true, amount_units: plan.units.toString() } : {}),
     to: plan.to,
   };
 }

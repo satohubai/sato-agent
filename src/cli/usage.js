@@ -77,7 +77,7 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
              [--allow <addr,addr> | --allow any] [--check-gate off|no|caution]
              [--on-check-unavailable allow|refuse] [--approval auto|ask]
              [--swaps on|off] [--swap-slippage-bps <1-500>|none] [--max-trades-per-day <n|none>]
-             [--unit-cap <chain>:<token>:<per send|none>:<total>|none]  repeatable: a standing cap, in the token's smallest units,
+             [--unit-cap <chain>:<token>:<per send|none>:<per 24h>|none]  repeatable: a standing cap, in the token's smallest units,
                                          for sends of a token with no price (read when SATO_AGENT_AUTHORITY=on)
              [--bridges on|off]
              [--purchases ask|auto]

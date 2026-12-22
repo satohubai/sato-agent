@@ -340,6 +340,7 @@ It has been run with the client of the official MCP SDK, not with any particular
 | `search`, `resource`, `skills`, `preflight`, `install_steps`, `plan`, `agents`, `find_service` | The commands under "Sato Hub data" (`install-steps`, `find-service`) |
 | `changes` | `changes --no-save`: it writes no file. The caller keeps its own place and gives it as `since` |
 | `overview` | `overview`. The wallet's addresses, balances, limits, unfinished spends, open commitments and, when enabled, perps |
+| `jobs`, `job`, `holds` | `jobs` (`--open`, `--limit`), `job <job-id>`, `holds`: the spends on record, each with its job id and state, and the ones held because their outcome is not known. `holds clear` is not offered |
 | `kit_status` | None. The kit's version, the modules in force, the commands that are not offered here, and the owner's command that changes the modules |
 
 - **It only looks things up.** No tool signs, pays, approves, or changes a module or a limit. None runs a command by its name or passes a call on to another server. `overview` is the one tool that shows the wallet's addresses, balances and limits, and what its ledger has open; it opens no wallet or key file and writes nothing. `kit_status` names everything that is left out.

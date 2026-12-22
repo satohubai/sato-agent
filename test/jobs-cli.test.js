@@ -203,7 +203,7 @@ test("on: a token with no price takes the owner's approval once for that send; t
   assert.equal(job.grant_exception.by, "owner_approval");
 });
 
-test("on: a standing unit cap needs no approval, up to its total", async () => {
+test("on: a standing unit cap needs no approval, up to its 24 hours", async () => {
   const unit = 10n ** 18n;
   const home = await agent(["--unit-cap", `base:${PEPE}:${1000n * unit}:${1500n * unit}`]);
   const before = sent.length;
@@ -213,6 +213,31 @@ test("on: a standing unit cap needs no approval, up to its total", async () => {
   // 1,000 of 1,500 are used: the cap no longer covers another 1,000, so it is the owner's per-send approval again.
   const over = await run(home, send("1000", "--asset", PEPE));
   assert.equal(over.status, 5, over.stderr);
+  assert.equal(sent.length, before + 1);
+});
+
+test("shadow: an approved send of a token with no price reaches the authority with the same one-time exception", async () => {
+  const home = await agent([], { authority: "shadow" });
+  const before = sent.length;
+  const args = send("1000", "--asset", PEPE);
+  const asked = await run(home, args, { authority: "shadow" });
+  assert.equal(asked.status, 5, asked.stderr);
+  const code = /--approve ([0-9a-f]{8})/.exec(asked.stderr)[1];
+  const done = await run(home, [...args, "--approve", code], { authority: "shadow" });
+  assert.equal(done.status, 0, done.stderr);
+  assert.equal(sent.length, before + 1);
+  const report = json(await run(home, ["authority", "shadow-report", "--json"], { authority: "shadow" })).shadow_report;
+  assert.deepEqual([report.by_command.send.agree, report.disagree], [1, 0], JSON.stringify(report));
+});
+
+test("--skip-check is part of the request: the same job id without it is another request", async () => {
+  const home = await agent([], { authority: "" });
+  const before = sent.length;
+  const first = await run(home, send("1", "--job-id", "s-1", "--json"), { authority: "" });
+  assert.equal(first.status, 0, first.stderr + first.stdout);
+  const without = await run(home, send("1", "--job-id", "s-1", "--json").filter((a) => a !== "--skip-check"), { authority: "" });
+  assert.equal(without.status, 3, without.stdout + without.stderr);
+  assert.equal(json(without).refused[0].rule, "job_conflict");
   assert.equal(sent.length, before + 1);
 });
 

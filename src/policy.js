@@ -174,21 +174,21 @@ const stringList = (v) => Array.isArray(v) && v.every((x) => typeof x === "strin
 // A standing unit cap: how much of one token the agent may send where the kit has no price for it, in the token's smallest units.
 // The spending authority reads it (SATO_AGENT_AUTHORITY=on); it is nothing to today's USD limits.
 const UNITS = /^[1-9][0-9]{0,76}$/;
-const validUnitCap = (c) => Boolean(c) && typeof c.chain === "string" && typeof c.asset === "string" && UNITS.test(c.total_units ?? "") && (c.per_tx_units === null || UNITS.test(c.per_tx_units ?? ""));
+const validUnitCap = (c) => Boolean(c) && typeof c.chain === "string" && typeof c.asset === "string" && UNITS.test(c.per_24h_units ?? "") && (c.per_tx_units === null || UNITS.test(c.per_tx_units ?? ""));
 const sameToken = (a, b) => a.chain === b.chain && String(a.asset).toLowerCase() === String(b.asset).toLowerCase() && (!String(a.asset).startsWith("0x") ? a.asset === b.asset : true);
 const atMost = (a, b) => b === null || (a !== null && BigInt(a) <= BigInt(b));
-const withinCap = (cap, caps) => (caps ?? []).some((p) => sameToken(cap, p) && atMost(cap.total_units, p.total_units) && atMost(cap.per_tx_units, p.per_tx_units));
+const withinCap = (cap, caps) => (caps ?? []).some((p) => sameToken(cap, p) && atMost(cap.per_24h_units, p.per_24h_units) && atMost(cap.per_tx_units, p.per_tx_units));
 const smaller = (a, b) => (a === null ? b : b === null ? a : BigInt(a) <= BigInt(b) ? a : b);
 
-/** `--unit-cap chain:asset:per_tx_units:total_units` (repeatable; "none" for no per-send part, or alone to remove every cap). */
+/** `--unit-cap chain:asset:per_tx_units:per_24h_units` (repeatable; "none" for no per-send part, or alone to remove every cap). */
 export function parseUnitCaps(list) {
   if (list === undefined) return undefined;
   if (list.length === 1 && list[0] === "none") return [];
   const caps = list.map((raw) => {
-    const [chain, asset, perTx, total, extra] = String(raw).split(":");
+    const [chain, asset, perTx, perDay, extra] = String(raw).split(":");
     const address = chain && isEvm(chain) ? isEvmAddress(asset ?? "", { strict: false }) : chain === "solana" && isSolanaAddress(asset ?? "");
-    const cap = { chain, asset, per_tx_units: perTx === "none" ? null : perTx, total_units: total };
-    if (extra !== undefined || !chainKeys().includes(chain) || !address || !validUnitCap(cap)) throw new Error("--unit-cap is <chain>:<token address>:<per send, smallest units|none>:<total, smallest units>, or `none` to remove every cap");
+    const cap = { chain, asset, per_tx_units: perTx === "none" ? null : perTx, per_24h_units: perDay };
+    if (extra !== undefined || !chainKeys().includes(chain) || !address || !validUnitCap(cap)) throw new Error("--unit-cap is <chain>:<token address>:<per send, smallest units|none>:<per 24 hours, smallest units>, or `none` to remove every cap");
     return cap;
   });
   if (caps.some((c, i) => caps.findIndex((d) => sameToken(c, d)) !== i)) throw new Error("--unit-cap names one token twice");
@@ -398,7 +398,7 @@ function parseTrades(raw) {
 const limitText = (v) => (v === null || v === undefined ? "no limit" : `$${v}`);
 const gateText = (p) => (p.check_gate === "no" || p.check_gate === "caution" ? `stop on "${p.check_gate === "caution" ? "caution or no" : "no"}"${p.on_check_unavailable ? ` (if a check can't run: ${p.on_check_unavailable})` : ""}` : "inform only");
 const listText = (l) => (Array.isArray(l) ? (l.length ? l.join(", ") : "none") : "any");
-export const unitCapsText = (l) => (l?.length ? l.map((c) => `${c.chain}:${c.asset}:${c.per_tx_units ?? "none"}:${c.total_units}`).join(", ") : "none");
+export const unitCapsText = (l) => (l?.length ? l.map((c) => `${c.chain}:${c.asset}:${c.per_tx_units ?? "none"}:${c.per_24h_units}`).join(", ") : "none");
 // Perps parts: an unset part is "not set", never "any" or "no limit".
 const marketsText = (l) => (Array.isArray(l) ? (l.length ? l.join(", ") : "none") : "not set");
 const perpUsdText = (v) => (v === undefined ? "not set" : v === null ? "no limit" : `$${v}`);
@@ -433,7 +433,7 @@ export const PARTS = [
     meet: (n, c) => ({
       unit_caps: (c.unit_caps ?? []).flatMap((old) => {
         const now = (n.unit_caps ?? []).find((x) => sameToken(x, old));
-        return now ? [{ ...old, per_tx_units: smaller(old.per_tx_units, now.per_tx_units), total_units: smaller(old.total_units, now.total_units) }] : [];
+        return now ? [{ ...old, per_tx_units: smaller(old.per_tx_units, now.per_tx_units), per_24h_units: smaller(old.per_24h_units, now.per_24h_units) }] : [];
       }),
     }),
     text: (c, n) => `unit caps: ${unitCapsText(c.unit_caps)} → ${unitCapsText(n.unit_caps)}`,

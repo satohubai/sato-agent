@@ -23,7 +23,9 @@ const { commandLine, createInvoker, inputProblem } = await import("../src/mcp/in
 const { TEXT_MAX_CHARS, textOf } = await import("../src/mcp/server.js");
 const { VERSION } = await import("../src/version.js");
 const { initWallet } = await import("../src/wallet.js");
-const { setPolicy } = await import("../src/policy.js");
+const { loadPolicy, setPolicy } = await import("../src/policy.js");
+const { reserve } = await import("../src/ledger.js");
+const { createAuthority } = await import("../src/authority/index.js");
 
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const BIN = at("../bin/sato-agent.js");
@@ -115,7 +117,12 @@ const GOOD = {
   changes: [{ since: "2026-12-15" }, ["changes", "--json", "--no-save", "--since=2026-12-15"], ["onchain_agent_get_changes"]],
   find_service: [{ query: "price data" }, ["find-service", "--json", "--", "price data"], ["onchain_agent_find_x402_service"]],
   overview: [{ chain: "base" }, ["overview", "--json", "--chain=base"], []],
+  job: [{ job_id: "job_one" }, ["job", "--json", "--", "job_one"], []],
+  jobs: [{ open: true, count: 5 }, ["jobs", "--json", "--open", "--limit=5"], []],
+  holds: [{}, ["holds", "--json"], []],
 };
+/** The tools that read only this kit's own records: no network, so they answer with every server down. */
+const LOCAL = ["job", "jobs", "holds"];
 /** The fields the inputs above leave out. */
 const MORE = {
   price: [{ from: TOKEN, to: "0x00000000000000000000000000000000000000bb", amount: "1", chain: "base", from_decimals: 18, to_decimals: 0 }],
@@ -161,6 +168,9 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     ["changes", "changes", LOOKS],
     ["find_service", "find-service", LOOKS],
     ["overview", "overview", LOOKS],
+    ["job", "job", LOOKS],
+    ["jobs", "jobs", LOOKS],
+    ["holds", "holds", LOOKS],
   ]);
   for (const t of BOUND) {
     const row = COMMANDS.find((c) => c.name === t.command.join(" "));
@@ -190,7 +200,7 @@ test("every field has a type and a bound, is one option its command has or its o
     for (const [field, schema] of Object.entries(properties)) {
       assert.ok(schema.description, `${t.name}.${field}`);
       if (schema.type === "integer") assert.ok(Number.isInteger(schema.minimum) && Number.isInteger(schema.maximum), `${t.name}.${field}`);
-      else assert.ok(schema.type === "string" && (schema.enum?.length > 0 || (schema.minLength === 1 && schema.maxLength <= 2000)), `${t.name}.${field}`);
+      else if (schema.type !== "boolean") assert.ok(schema.type === "string" && (schema.enum?.length > 0 || (schema.minLength === 1 && schema.maxLength <= 2000)), `${t.name}.${field}`);
       assert.ok(t.name in GOOD && [GOOD, MORE].some((set) => Object.hasOwn(set[t.name]?.[0] ?? {}, field)), `${t.name}.${field} is used in a run below`);
     }
     assert.doesNotMatch(`${t.name} ${Object.keys(properties)}`, /exec|run|url|argv|args|flag|approv|policy|module|limit/i, t.name);
@@ -223,7 +233,11 @@ test("the input check agrees with the SDK's own JSON Schema validator", async ()
 test("initialize, list and every tool, in a folder with a wallet: exact commands, exact questions, nothing written, no wallet file opened", async (t) => {
   const home = freshHome();
   initWallet();
-  setPolicy({ chains: "base", perTx: "5", perDay: "20", modules: "research" });
+  setPolicy({ chains: "base", perTx: "5", perDay: "20" });
+  // One spend on record, in the ledger and in the spending authority, so the job tools have something to read.
+  await reserve(loadPolicy(), { kind: "send", chain: "base", asset: "USDC", usd: 1, to: "0x00000000000000000000000000000000000000bb", job_id: "job_one" });
+  assert.equal(createAuthority().importFromLedger().ok, true);
+  setPolicy({ modules: "research" });
   const before = snapshot(home);
   const s = await connect(t, { home });
 
@@ -263,7 +277,9 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   // The policy and its seal say which modules are chosen, as for `help`. A failed lookup asks for a shipping address to keep out of its error.
   // kit_status looks in the two places a stop is kept (src/stop.js).
   // `overview` reads the limits, so it also asks whether policy.json is there, and keystore.json (no secret) to say where the key is kept.
-  assert.deepEqual(s.touched(), ["existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json"]);
+  // `job`, `jobs` and `holds` also read the spending authority's record (the openSync is inside each read): no lock, no write.
+  const record = ["existsSync journal.jsonl", "openSync base.json", "openSync journal.jsonl", "openSync snapshot.json", "readFileSync base.json", "readFileSync journal.jsonl", "readFileSync snapshot.json"];
+  assert.deepEqual(s.touched(), [...record, "existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json"].sort());
   assert.deepEqual(snapshot(home), before, "the folder is as it was");
   assert.deepEqual(s.lines("net").filter((l) => !/^fetch https:\/\/(satohub\.ai|registry\.npmjs\.org|api\.mainnet-beta\.solana\.com|[\w.-]*base[\w.-]*)\//.test(`${l}/`)), []);
 });
@@ -500,6 +516,10 @@ test("a failure keeps the kit's code and next step, and shows no private RPC add
       // It prints what it could read: a chain that does not answer is `unread`, not a failed run.
       assert.deepEqual([d.sato_agent.ok, d.chains.map((c) => c.status)], [true, ["unread"]], name);
       assert.ok(!JSON.stringify(d).includes(part), name);
+      continue;
+    }
+    if (LOCAL.includes(name) && name !== "job") {
+      assert.equal(d.sato_agent.ok, true, name);
       continue;
     }
     assert.equal(d.sato_agent.ok, false, name);

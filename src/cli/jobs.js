@@ -1,8 +1,9 @@
 // `job`, `jobs`, `holds`, `holds clear` and `authority shadow-report`. The first three read the ledger and, where it exists, the
-// spending authority's record (brought up to the ledger first); nothing here signs or sends.
+// spending authority's record, shown as it stands against the ledger; they write nothing (they are also tools of the MCP server).
+// Nothing here signs or sends.
 
 import fs from "node:fs";
-import { authorityMode, syncJobs } from "../authority/send.js";
+import { authorityMode, peekJobs, syncJobs } from "../authority/send.js";
 import { createAuthority } from "../authority/index.js";
 import { baseFile, journalFile } from "../authority/journal.js";
 import { jobsFromRows } from "../authority/import.js";
@@ -17,13 +18,8 @@ import { authorizeOwner } from "./sign.js";
 const ENDED = ["settled", "failed", "refused"];
 const NOT_PROOF = "Clearing a hold does not prove the spend failed: it only stops the spending authority from counting it. Check the transaction yourself.";
 
-/** The authority, when it has a record: reading a job never creates one. */
-function authorityIfAny(rows) {
-  if (!fs.existsSync(journalFile()) && !fs.existsSync(baseFile())) return null;
-  const authority = createAuthority();
-  syncJobs(authority, rows);
-  return authority;
-}
+/** The authority's jobs, when it has a record: reading a job never creates or changes one. */
+const authorityJobs = (rows) => (fs.existsSync(journalFile()) || fs.existsSync(baseFile()) ? peekJobs(rows) : []);
 
 /** What one ledger row says of its spend. */
 function rowState(row, ledgerState) {
@@ -35,7 +31,6 @@ function rowState(row, ledgerState) {
 /** Every job the ledger or the authority knows, oldest first. A reservation from before job ids is named `ledger:<id>`. */
 export function allJobs() {
   const ledger = read();
-  const authority = authorityIfAny(ledger.rows);
   const ledgerState = new Map(jobsFromRows(ledger.rows).jobs.map((j) => [j.job_id, j.state]));
   const jobs = new Map();
   const rows = [...actions(ledger).filter((a) => ["send", "x402", "swap", "bridge", "order", "checkout"].includes(a.kind)), ...perpOrders(ledger)];
@@ -44,7 +39,7 @@ export function allJobs() {
     if (!jobs.has(id)) jobs.set(id, { job_id: id, ledger: [], authority: null });
     jobs.get(id).ledger.push({ ...row, state: rowState(row, ledgerState) });
   }
-  for (const job of authority?.jobs() ?? []) {
+  for (const job of authorityJobs(ledger.rows)) {
     if (!jobs.has(job.job_id)) jobs.set(job.job_id, { job_id: job.job_id, ledger: [], authority: null });
     jobs.get(job.job_id).authority = job;
   }
@@ -69,9 +64,20 @@ function describe({ job_id, ledger, authority }) {
     ...(authority?.exception ? { grant_exception: authority.exception } : {}),
     in_authority: Boolean(authority),
     references,
-    actions: ledger,
+    actions: ledger.map(withoutQuery),
     open,
   };
+}
+
+/** A paid link can carry a key in its query, and a tool of the MCP server shows this: the link is cut to its address, as `overview` cuts it. */
+function withoutQuery(row) {
+  if (typeof row.url !== "string") return row;
+  try {
+    const u = new URL(row.url);
+    return { ...row, url: `${u.origin}${u.pathname}` };
+  } catch {
+    return { ...row, url: null };
+  }
 }
 
 const amountOf = (j) => {
@@ -104,7 +110,9 @@ async function clearHeld(id) {
   if (!hold) throw new PlainError(`no held spend has the job id ${clean(id, 110)}. See \`sato-agent holds\`.`);
   const amount = hold.usd === null ? `${hold.amount_units ?? "an unknown number of"} units (no price)` : `$${hold.usd}`;
   await authorizeOwner({ cmd: "holds clear", job: id, chain: hold.chain, usd: hold.usd, amount_units: hold.amount_units, to: hold.to }, [`Stop counting held job ${id}: ${hold.kind} of ${amount} on ${hold.chain}, ${hold.age_hours}h old.`, ...(hold.references.length ? [`Reference: ${hold.references.join(", ")}`] : []), NOT_PROOF]);
-  const r = createAuthority().clearHold(id, { by: "owner", note: "cleared by the owner with `sato-agent holds clear`" });
+  const authority = createAuthority();
+  syncJobs(authority, read().rows);
+  const r = authority.clearHold(id, { by: "owner", note: "cleared by the owner with `sato-agent holds clear`" });
   if (!r.ok) throw new PlainError(`the hold was not cleared: ${r.reason}`);
   return out(`Cleared the hold on ${id}. ${NOT_PROOF}\nThe ledger is unchanged: an unfinished spend of the last 24 hours still counts there.`, { cleared: id, note: NOT_PROOF });
 }

@@ -15,8 +15,8 @@ import { normalizeGrant, unitsUsed } from "./grants.js";
 import { createAuthority } from "./index.js";
 import { grantFromPolicy, jobsFromRows, termsFromSpend } from "./import.js";
 import { appendShadow } from "./shadow-log.js";
-import { OPEN } from "./state.js";
-import { baseFile, journalFile } from "./journal.js";
+import { apply, jobKey, OPEN } from "./state.js";
+import { baseFile, journalFile, load } from "./journal.js";
 
 export const authorityMode = () => (["on", "shadow"].includes(process.env.SATO_AGENT_AUTHORITY) ? process.env.SATO_AGENT_AUTHORITY : "off");
 
@@ -26,10 +26,22 @@ const refusal = (rule, message, observed = null) => ({ rule, limit: null, observ
 let noted = {};
 export const noteSendTerms = (facts) => void (noted = { ...noted, ...facts });
 
+/**
+ * The terms of the send this run is making, with what `send` noted, and the one-time exception when the owner approved this very
+ * send of a token with no price. The same for the authority when it decides (on) and when it only answers beside the ledger (shadow).
+ */
+export function sendTerms(spend) {
+  const terms = termsFromSpend(spend);
+  if (noted.amount_units !== undefined) terms.amount_units = String(noted.amount_units);
+  if (noted.decimals !== undefined) terms.decimals = noted.decimals;
+  const exception = noted.approved && terms.usd === null && terms.amount_units !== null ? { by: "owner_approval", chain: terms.chain, asset: terms.asset, payee: terms.payee, units: terms.amount_units } : undefined;
+  return { terms, exception };
+}
+
 const tracked = new Map(); // ledger row id -> job id
 let atExit = false;
 
-/** Does a standing unit cap in the policy cover this send, with room left in its total? Then the owner is not asked for it. */
+/** Does a standing unit cap in the policy cover this send, with room left in its 24 hours? Then the owner is not asked for it. */
 export function standingCapCovers(policy, plan, rows) {
   const asset = String(plan.asset.address ?? plan.asset.mint ?? plan.asset.symbol);
   const same = (a, b) => (a?.startsWith("0x") ? a.toLowerCase() === String(b).toLowerCase() : a === b);
@@ -37,7 +49,7 @@ export function standingCapCovers(policy, plan, rows) {
   if (!cap) return false;
   const jobs = fs.existsSync(journalFile()) || fs.existsSync(baseFile()) ? createAuthority().jobs() : jobsFromRows(rows).jobs;
   const [wanted] = normalizeGrant({ ...grantFromPolicy(policy), unit_caps: [cap] }).unit_caps;
-  return unitsUsed(jobs, wanted, Date.now()) + plan.units <= BigInt(cap.total_units);
+  return unitsUsed(jobs, wanted, Date.now()) + plan.units <= BigInt(cap.per_24h_units);
 }
 
 const alive = (pid) => {
@@ -77,6 +89,39 @@ export function syncJobs(authority, rows) {
       authority.unknown(job.job_id, { reason: "the command that sent it ended before it recorded the outcome" });
     }
   }
+}
+
+/** The record without the lock. A writer in the middle of a change can make one reading disagree with itself, so it is read again. */
+function recordNow() {
+  for (let tries = 1; ; tries++) {
+    try {
+      return load().state;
+    } catch (err) {
+      if (err?.name !== "AuthorityDamaged" || tries === 3) throw err;
+    }
+  }
+}
+
+/**
+ * The authority's jobs as syncJobs() would leave them, worked out in memory: nothing is locked or written, so the read-only
+ * commands and the MCP server's tools can use it. The next send, or `holds clear`, writes the same down.
+ */
+export function peekJobs(rows) {
+  let state = recordNow();
+  const at = new Date().toISOString();
+  const change = (job_id, event) => {
+    state = apply(state, { ...event, at, key: jobKey("local", job_id) });
+  };
+  syncJobs(
+    {
+      jobs: () => Object.values(state.jobs),
+      unknown: (id, { reason }) => change(id, { type: "unknown", reason }),
+      settle: (id, { proof, provider_ref }) => change(id, { type: "settled", proof, provider_ref, counted_at: state.jobs[jobKey("local", id)].dispatched_at ?? at }),
+      fail: (id, { proof, reason }) => change(id, { type: "failed", proof, reason }),
+    },
+    rows,
+  );
+  return Object.values(state.jobs);
 }
 
 /** Take over the kit folder's history, once. Says once how many earlier spends are held. */
@@ -119,10 +164,7 @@ export function authorizeSend({ spend, policyText, ledgerRefusals, rows, now = D
     syncJobs(authority, rows);
     if (!refreshGrant(authority, policyText, now)) return { refusals: [refusal("limits_not_set", "the spending authority has no grant: the owner sets limits with `sato-agent policy set`")], job_id };
 
-    const terms = termsFromSpend(spend);
-    if (noted.amount_units !== undefined) terms.amount_units = String(noted.amount_units);
-    if (noted.decimals !== undefined) terms.decimals = noted.decimals;
-    const exception = noted.approved && terms.usd === null && terms.amount_units !== null ? { by: "owner_approval", chain: terms.chain, asset: terms.asset, payee: terms.payee, units: terms.amount_units } : undefined;
+    const { terms, exception } = sendTerms(spend);
 
     if (ledgerRefusals.length) {
       // The ledger refuses already: nothing is reserved. Ask the authority the same, to write down a difference.

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import { paths } from "../store.js";
 import { checkAgainstGrant } from "./check.js";
 import { grantFromPolicy, jobsFromRows, termsFromSpend } from "./import.js";
+import { sendTerms } from "./send.js";
 import { appendShadow } from "./shadow-log.js";
 
 export { shadowFile } from "./shadow-log.js";
@@ -28,13 +29,14 @@ export function shadowDecision({ spend, policy = null, policyText = null, rows =
     frozen.push({ rule: "policy_unreadable", message: "the limits file cannot be read" });
   }
   if (policy) policies.push(policy);
-  const terms = termsFromSpend(spend);
+  // A send carries the owner's approval of it, as the authority gets it when it decides (src/authority/send.js).
+  const { terms, exception } = spend.kind === "send" ? sendTerms(spend) : { terms: termsFromSpend(spend), exception: undefined };
   const { jobs } = jobsFromRows(rows);
   const out = [];
   for (const p of policies.length ? policies : [null]) {
     const grant = grantFromPolicy(p, now);
     const unusable = p && !grant ? [{ rule: "policy_invalid", message: "the limits file has fields the kit never writes" }] : [];
-    for (const r of checkAgainstGrant(grant, terms, { now, jobs, stopped, paused_until, frozen: [...frozen, ...unusable] })) if (!out.some((x) => x.rule === r.rule)) out.push(r);
+    for (const r of checkAgainstGrant(grant, terms, { now, jobs, stopped, paused_until, frozen: [...frozen, ...unusable], exception })) if (!out.some((x) => x.rule === r.rule)) out.push(r);
   }
   return out;
 }

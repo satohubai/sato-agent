@@ -16,11 +16,12 @@
     "BOT.md",
     "README.md",
     "LICENSE",
+    "CHANGELOG.md",
     "TRADEMARKS.md",
     "npm-shrinkwrap.json"
   ],
   "engines": {
-    "node": ">=20.18"
+    "node": ">=22.12"
   },
   "scripts": {
     "test": "NODE_OPTIONS=--import=./test/approval-preload.js node --test test/*.test.js",

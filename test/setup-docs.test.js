@@ -244,7 +244,17 @@ test("README states the same Node floor as package.json", () => {
   assert.match(read("README.md"), new RegExp(`with Node ${floor.replaceAll(".", "\\.")}\\+`));
 });
 
-test("commander is pinned to a line that supports the floor (the override that keeps the shrinkwrap at Node 20.18)", () => {
+// README and BOT.md also say what happens on Node 20: a plain install goes through, with commander the reason for the floor.
+// Grok Bot computers run Node 20, so nothing else the kit pins may stop supporting it without this failing.
+test("apart from the commander helper, every pinned package still supports Node 20.18", () => {
+  const above = Object.entries(lock.packages)
+    .filter(([path, e]) => path && e.engines?.node && !path.endsWith("node_modules/commander") && !satisfies("20.18.0", e.engines.node))
+    .map(([path, e]) => `${path}@${e.version} needs node ${e.engines.node}`);
+  assert.deepEqual(above, []);
+  for (const doc of ["README.md", "BOT.md"]) assert.match(read(doc), /EBADENGINE/);
+});
+
+test("commander is pinned in the shrinkwrap (the override that keeps a repo install quiet on Node 20)", () => {
   // @solana/errors pins commander 15.0.0 (Node >=22.12) for its own command-line tool; the override puts 14.0.2 (Node >=20) there.
   assert.deepEqual(pkg.overrides, { "@solana/errors": { commander: "14.0.2" } });
   const copies = Object.entries(lock.packages).filter(([p]) => p.endsWith("node_modules/commander"));

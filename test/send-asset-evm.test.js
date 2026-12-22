@@ -38,7 +38,7 @@ const oracle = (usd = 3000) => async (asset, { chain }) => ({ asset, usd, age_s:
  * recipient has contract code. The gas fee the node quotes is `fee`.
  */
 function world({ chainKey = "base", native = 10n ** 18n, tokens = {}, code = "0x", fee = 2_000_000_000n, receipts } = {}) {
-  const { c, state } = fakeChain({ address: me, chainKey, receipts });
+  const { c, state } = fakeChain({ address: me, chainKey, receipts, real: true });
   const info = Object.fromEntries(Object.entries(tokens).map(([a, t]) => [a.toLowerCase(), t]));
   c.pub.getBalance = async () => native;
   c.pub.getCode = async ({ address }) => (info[address.toLowerCase()] ? "0x6080" : code);

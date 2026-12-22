@@ -169,7 +169,7 @@ export function refusesWhileStopped(command, flags = {}) {
 }
 
 /** The commands named as a look that need this agent's ledger, and so show nothing when it cannot be read (test/dry-run.test.js runs each). */
-export const READS_LEDGER = Object.freeze(["history", "sign pending", "status", "bridge status", "orders", "perps orders", "passport pending"]);
+export const READS_LEDGER = Object.freeze(["history", "status", "bridge status", "orders", "perps orders", "passport pending"]);
 /** Said in place of a look when none works without the ledger. */
 export const LEDGER_GONE = "This agent's ledger cannot be read, so no command here can show what happened. Stop and tell the owner.";
 

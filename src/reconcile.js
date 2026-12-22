@@ -36,6 +36,7 @@ import { PERP_KIND, PERP_OUTCOMES, PERP_UNRESOLVED, VALUE_KINDS, perpOrders, rea
 import { hlClient } from "./perps/hl.js";
 import { hyperliquidTime, readOrderStatus } from "./perps/run.js";
 import { chainTransport } from "./rpc.js";
+import { lookupSigner } from "./signers/sign.js";
 import { MAX_BLOCKHASH_LIFETIME_BLOCKS, PUBLIC_SOLANA_RPC, heightOf, rpc as solanaRpc } from "./solana.js";
 import { LockTimeout, paths, withLock } from "./store.js";
 import { clean, openApprovalNote, settledAllowance } from "./text.js";
@@ -570,7 +571,7 @@ async function signerOf(o, deps) {
   const chain = o.chain ?? DEFAULT_EVM_CHAIN;
   const family = isEvm(chain) ? "evm" : "svm";
   try {
-    const adapter = deps.signer ? await deps.signer(family, chain) : await (await import("./signers/sign.js")).signerFor({ family, chain, need: [] });
+    const adapter = deps.signer ? await deps.signer(family, chain) : await lookupSigner({ family, chain });
     return adapter?.id === o.row.signer ? adapter : null;
   } catch {
     return null;

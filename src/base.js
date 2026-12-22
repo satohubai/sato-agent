@@ -26,6 +26,7 @@ import { chainTransport } from "./rpc.js";
 import { CHAINS_USAGE, allowedChains, evmChainFor, loadPolicy } from "./policy.js";
 import { entries, record, release, reserve } from "./ledger.js";
 import { Pending, PlainError, Refused, afterSigning, unknownOutcome } from "./errors.js";
+import { holdOpen, signEvmTx } from "./signers/sign.js";
 import { requireModules } from "./grants.js";
 import { passportNotes, passportUrl, resolveForRegister, savePassport, savedPassport, undecidedPassport, withPassportService } from "./passport.js";
 import { AGENT_WALLET_DEADLINE_S, PASSPORT_METADATA_KEY, agentWalletTypedData, builderCodeFromEnv, passportMetadata, registryPassportAbi, setAgentWalletData, withBuilderSuffix } from "./passport-onchain.js";
@@ -115,6 +116,7 @@ async function assertFeeCovered(c, { gas, maxFeePerGas, gasPrice, value = 0n }, 
  * as with any other. So: throws, or returns the receipt of a transaction that succeeded.
  */
 export async function sendFailed(entry, err, c) {
+  if (holdOpen(entry, err)) throw err; // still open at an outside signer: it stays counted
   if (!(err instanceof Pending)) {
     release(entry, "failed before broadcast", { error: String(err.shortMessage || err.message) });
     throw err;
@@ -170,7 +172,7 @@ export function assertClientChain(c, chain, doing = "use") {
  * caller's `sendFailed` looks for proof. Any other error means they never left this process.
  * `needs`: the modules this signature needs (src/modules.js), asked for again right before it, for a caller that reserves nothing.
  */
-export async function signAndSend(c, { to, data, value = 0n, gas, nonce }, onSigned, { counted = true, chain: chainOpt, needs = [] } = {}) {
+export async function signAndSend(c, { to, data, value = 0n, gas, nonce }, onSigned, { counted = true, chain: chainOpt, needs = [], purpose, expect, requestId, signer } = {}) {
   const chain = chainOpt ?? c.chainKey ?? DEFAULT_EVM_CHAIN;
   assertClientChain(c, chain, "sign");
   const viem = evmChain(chain).viem;
@@ -189,8 +191,14 @@ export async function signAndSend(c, { to, data, value = 0n, gas, nonce }, onSig
       });
       await assertFeeCovered(c, prepared, chain);
       await requireModules(needs);
-      assertNotStopped();
-      const signedTx = await c.wallet.signTransaction(prepared);
+      // `purpose` and `expect` say what this transaction is for; the signer refuses one that does anything else, and looks at the
+      // owner's stop itself just before it signs. A step not yet moved to the signer signs here.
+      let signedTx;
+      if (purpose) signedTx = await signEvmTx(c, prepared, { signer, chainId: viem.id, purpose, expect: { chain, ...expect }, requestId, counted });
+      else {
+        assertNotStopped();
+        signedTx = await c.wallet.signTransaction(prepared);
+      }
       const h = keccak256(signedTx);
       // The nonce goes on the ledger line next to the hash: `reconcile` needs it to prove that another transaction took its place.
       onSigned?.(h, { tx_nonce: prepared.nonce });
@@ -260,7 +268,7 @@ function stableFor(chain, symbol) {
  * Send a stablecoin (the chain's default stable unless `symbol` names another) on an EVM chain.
  * Throws Refused when the limits say no; nothing is signed then.
  */
-export async function sendStable({ to, amount, checkout, chain = DEFAULT_EVM_CHAIN, symbol }, c = clients(undefined, chain)) {
+export async function sendStable({ to, amount, checkout, chain = DEFAULT_EVM_CHAIN, symbol, signer }, c = clients(undefined, chain)) {
   const label = evmChain(chain).label;
   const stable = stableFor(chain, symbol);
   if (!isAddress(to)) throw new Error(`not a ${label} address: ${to}`);
@@ -279,7 +287,7 @@ export async function sendStable({ to, amount, checkout, chain = DEFAULT_EVM_CHA
   }
   let receipt;
   try {
-    receipt = await signAndSend(c, { to: stable.address, data }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain });
+    receipt = await signAndSend(c, { to: stable.address, data }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain, signer, requestId: entry.id, purpose: "evm_transfer", expect: { asset: stable.address, amountUnits: units, recipient: to } });
   } catch (err) {
     receipt = await sendFailed(entry, err, c);
   }

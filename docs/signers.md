@@ -2,8 +2,11 @@
 
 `src/signers/` is one interface over "who signs": the kit's own wallet, or an account you already have.
 
-State of this version: no command uses it yet (the commands still sign with the kit's own wallet, as before), there is no
-CLI flag for it, and the package exports no module, so an adapter can only be built by code inside the package.
+State of this version: every Solana signature the kit makes goes through an adapter, and so does an EVM send (`send` of the
+native coin or a token, and a stablecoin checkout). The other EVM signatures (approve, swap, bridge, purchases, registration,
+x402, Passport, referral names, Bitrefill login) and Hyperliquid still sign with the kit's own wallet as before. There is no
+CLI flag to choose a signer, and the package exports no module, so an outside adapter can only be built by code inside the
+package.
 
 ## The interface
 

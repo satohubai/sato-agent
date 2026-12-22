@@ -319,7 +319,8 @@ export async function executeEvmSend(plan, deps = {}) {
   const entry = await reserve(deps.policy ?? loadPolicy(), ledgerSpend(plan));
   let receipt;
   try {
-    receipt = await signAndSend(c, { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value, gas: plan.gas.limit }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain });
+    const what = { asset: plan.asset.kind === "native" ? "native" : plan.asset.address, amountUnits: plan.units, recipient: plan.to };
+    receipt = await signAndSend(c, { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value, gas: plan.gas.limit }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain, signer: deps.signer, requestId: entry.id, purpose: "evm_transfer", expect: what });
   } catch (err) {
     receipt = await sendFailed(entry, err, c);
   }

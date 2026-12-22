@@ -7,7 +7,8 @@
 
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { keccak256 } from "viem";
+import { keccak256, parseTransaction } from "viem";
+import { filled, realSign } from "./evm-fake-sign.js";
 
 export const FIXTURES = fileURLToPath(new URL("./fixtures/swap-evm/", import.meta.url));
 export const SENDER = "0x20FE51A9229EEf2cF8Ad9E89d91CAb9312cF3b7A"; // public, funded; the taker in the recorded fixtures
@@ -129,21 +130,24 @@ export const transferLog = (token, from, to, value) => ({
  * this wallet from before, { [hash]: nonce }, all in block 100 too. `landed`: a refused transaction is in a block all the same.
  * A broadcast at a nonce one of these has is refused ("nonce too low") and takes no step of the script.
  */
-export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n, balanceAfter = 0n, stale = false, chainKey, estimate = 150_000n, finalized = 1000n, others = {}, landed = false } = {}) {
+export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n, balanceAfter = 0n, stale = false, chainKey, estimate = 150_000n, finalized = 1000n, others = {}, landed = false, real = false } = {}) {
   const state = { allowance, sent: [], hashes: [], staleAllowance: allowance, estimated: [] };
   let n = 0;
   const inBlock = (step) => step !== "nonce" && step !== "used" && (step !== "reject" || landed);
   const chainNo = ++chains;
   const account = { address };
+  // `real`: the address is the test folder's own wallet, which really signs. Otherwise stand-in bytes.
+  const own = () => real;
   const wallet = {
     async prepareTransactionRequest(req) {
       if (stale && !req.data?.startsWith(APPROVE) && req.gas === undefined) {
         throw Object.assign(new Error("Execution reverted with reason: TransferHelper: TRANSFER_FROM_FAILED."), { shortMessage: "Execution reverted with reason: TransferHelper: TRANSFER_FROM_FAILED." });
       }
       state.sent.push({ to: req.to, data: req.data, value: req.value, nonce: req.nonce, gas: req.gas });
-      return { ...req, nonce: req.nonce ?? state.sent.length };
+      return { ...req, ...(own() ? filled(req, chainNo) : {}), nonce: req.nonce ?? state.sent.length };
     },
     async signTransaction(prepared) {
+      if (own()) return realSign(prepared);
       // client + nonce + calldata: two different transactions never share a hash, even on the same nonce
       return `0x${String(chainNo).padStart(8, "0")}${String(prepared.nonce).padStart(8, "0")}${keccak256(prepared.data ?? "0x").slice(2)}`;
     },
@@ -151,7 +155,7 @@ export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n
   const pub = {
     async sendRawTransaction({ serializedTransaction }) {
       // As a real node: a nonce that a transaction in a block has is used up, whatever the script says about the next broadcast.
-      const nonce = Number(serializedTransaction.slice(10, 18));
+      const nonce = own() ? parseTransaction(serializedTransaction).nonce : Number(serializedTransaction.slice(10, 18));
       const used = Object.values(others).includes(nonce) || state.hashes.some((h) => h.nonce === nonce && inBlock(h.step));
       const step = used ? "used" : (receipts[n++] ?? "success");
       state.hashes.push({ hash: keccak256(serializedTransaction), nonce, step, tx: state.sent[state.hashes.length] });

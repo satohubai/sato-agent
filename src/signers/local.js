@@ -74,6 +74,29 @@ const evmOps = (account) => ({
   },
 });
 
+/**
+ * Over a viem client the caller prepared the transaction with (`{ account, wallet }`, src/base.js clients): a transaction is signed
+ * through that wallet client, so viem's own chain check and the chain's serializer apply as they always have.
+ */
+export function createLocalEvmClientAdapter(c) {
+  return createAdapter({
+    ...shared,
+    ...held,
+    id: "local",
+    family: "evm",
+    address: () => c.account.address,
+    chains: evmChains(),
+    ops: {
+      ...evmOps(() => c.account),
+      tx: async (tx, { exempt }) => {
+        const chain = evmChainById(tx.chainId).viem;
+        if (!exempt) assertNotStopped();
+        return c.wallet.signTransaction({ ...tx, account: c.account, chain });
+      },
+    },
+  });
+}
+
 /** `deps.account`: what gives the viem account that signs. `deps.address`: its address, when it is not the wallet file's. */
 export function createLocalEvmAdapter({ deps = {}, id = "local" } = {}) {
   const account = deps.account ?? (() => evmAccount());

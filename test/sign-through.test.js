@@ -40,3 +40,19 @@ test("Solana: what x402 is handed signs as the key pair signer did", async () =>
   assert.deepEqual(Buffer.from(now[own.address]), Buffer.from(was[own.address]));
   assert.deepEqual(Object.keys(now), [own.address]);
 });
+
+// The golden's own inputs (read back from its bytes), signed the way src/base.js signs: through a viem wallet client with a local account.
+test("EVM: a prepared transaction signed through the adapter is the bytes signed before", async () => {
+  const { createWalletClient, custom, parseTransaction } = await import("viem");
+  const { privateKeyToAccount } = await import("viem/accounts");
+  const { base } = await import("viem/chains");
+  const { signEvmTx } = await import("../src/signers/sign.js");
+  const account = privateKeyToAccount(`0x${"11".repeat(32)}`);
+  assert.equal(account.address, GOLDEN.address.evm);
+  const wallet = createWalletClient({ account, chain: base, transport: custom({ request: async () => "0x2105" }) });
+  const { r: _r, s: _s, v: _v, yParity: _y, ...prepared } = parseTransaction(GOLDEN.evmSigned);
+  const signed = await signEvmTx({ account, wallet }, { ...prepared, value: prepared.value ?? 0n }, { chainId: 8453, purpose: "evm_swap", expect: { chain: "base", asset: "0x3333333333333333333333333333333333333333", amountUnits: 1n, recipient: prepared.to } });
+  assert.equal(signed, GOLDEN.evmSigned);
+  // The same bytes are refused when the caller declares another recipient than the one they call.
+  await assert.rejects(signEvmTx({ account, wallet }, prepared, { chainId: 8453, purpose: "evm_swap", expect: { chain: "base", asset: "0x3333333333333333333333333333333333333333", amountUnits: 1n, recipient: "0x4444444444444444444444444444444444444444" } }), /did not sign/);
+});

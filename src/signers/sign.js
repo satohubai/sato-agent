@@ -14,7 +14,7 @@ import { createKeyPairSignerFromBytes, getTransactionDecoder, getTransactionEnco
 import { NeedsApproval, Pending, Refused } from "../errors.js";
 import { record } from "../ledger.js";
 import { evmAccount, solanaSecret } from "../wallet.js";
-import { createLocalSvmAdapter } from "./local.js";
+import { createLocalEvmClientAdapter, createLocalSvmAdapter } from "./local.js";
 import { isRefusal, resolveSigner } from "./select.js";
 
 const METHODS = { tx: "signTx", typed: "signTypedData", message: "signMessage" };
@@ -53,6 +53,12 @@ export async function signerFor({ family, chain, need }, given) {
   // The kit's own wallet that cannot be used says why in the words it always has.
   if (!given) (family === "svm" ? solanaSecret : evmAccount)();
   throw signerRefused(got.reason);
+}
+
+/** For asking what became of a waiting request (src/reconcile.js): the adapter's name and its `lookup`, and nothing that signs. */
+export async function lookupSigner({ family, chain }, given) {
+  const a = await signerFor({ family, chain, need: [] }, given);
+  return { id: a.id, canLookup: a.canLookup, lookup: (ref) => a.lookup(ref) };
 }
 
 /**
@@ -106,6 +112,16 @@ export async function sign(adapter, kind, payload, { requestId, counted = true, 
   }
   // A signing request answered as sent: the kit did not send it and cannot say what went out.
   throw new SignerUnknown(adapter.id, out.ref, { counted });
+}
+
+/**
+ * The signed bytes of a transaction viem's client prepared (`c`: src/base.js clients). The adapter gets the plain fields only;
+ * `chainId` is the chain the command is for where the prepared object names none. `signer`: an adapter handed in by code.
+ */
+export async function signEvmTx(c, prepared, { signer, chainId, ...ctx }) {
+  const request = { chainId: prepared.chainId ?? chainId };
+  for (const k of ["type", "to", "data", "value", "nonce", "gas", "gasPrice", "maxFeePerGas", "maxPriorityFeePerGas", "accessList"]) if (prepared[k] !== undefined && prepared[k] !== null) request[k] = prepared[k];
+  return sign(signer ?? createLocalEvmClientAdapter(c), "tx", request, ctx);
 }
 
 /** An adapter's signed Solana transaction from unsigned wire bytes: { bytes, decoded }. */

@@ -159,3 +159,47 @@ test("no answer of the signer and no reference: the owner resolves it", async ()
   assert.match(only(res, row.id).reason, /gave no reference/);
   assert.equal(only(res, row.id).status, null);
 });
+
+test("the same three answers behind a real EVM send: given back when refused, held and listed otherwise; nothing is broadcast", async () => {
+  const { encodeFunctionData, erc20Abi } = await import("viem");
+  const { executeEvmSend } = await import("../src/send/evm.js");
+  const { createExternalEvmAdapter } = await import("../src/signers/external-evm.js");
+  const { filled } = await import("./evm-fake-sign.js");
+  const address = addresses().base;
+  const token = "0x5555555555555555555555555555555555555555";
+  const to = "0x4444444444444444444444444444444444444444";
+  const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, 3_000_000n] });
+  const plan = { chain: "base", to, asset: { symbol: "USDC", decimals: 6, address: token, native: false }, units: 3_000_000n, amountText: "3", usd: 3, unpriced: false, tx: { to: token, data, value: 0n }, gas: { limit: 100_000n } };
+  const c = {
+    account: { address },
+    chainKey: "base",
+    wallet: { prepareTransactionRequest: async (req) => ({ ...req, ...filled(req), nonce: 1 }), signTransaction: async () => assert.fail("the kit's own key was asked") },
+    pub: { getBalance: async () => 10n ** 18n, sendRawTransaction: async () => assert.fail("something was broadcast") },
+  };
+  const run = async (answer) => {
+    const signer = createExternalEvmAdapter({ address, signTransaction: async () => answer }, { id: "vault", approval: "per-tx" });
+    const before = new Set(actions().map((a) => a.id));
+    const spentBefore = spent();
+    let error;
+    await executeEvmSend(plan, { c, signer }).catch((e) => (error = e));
+    const row = actions().find((a) => !before.has(a.id));
+    return { error, row, counted: spent() - spentBefore };
+  };
+
+  const refused = await run({ status: "refused", by: "person", reason: "declined" });
+  assert.ok(refused.error instanceof Refused, String(refused.error));
+  assert.equal(refused.row.status, "failed");
+  assert.equal(refused.counted, 0);
+
+  const waiting = await run({ status: "awaiting_approval", ref: "req-7" });
+  assert.ok(waiting.error instanceof SignerAwaiting, String(waiting.error));
+  assert.equal(waiting.counted, 3);
+  const unknown = await run({ status: "dispatch_unknown" });
+  assert.ok(unknown.error instanceof SignerUnknown, String(unknown.error));
+  assert.equal(unknown.counted, 3);
+  const listed = signerPending();
+  for (const [r, state] of [[waiting, "awaiting_approval"], [unknown, "dispatch_unknown"]]) {
+    const p = listed.find((x) => x.id === r.row.id);
+    assert.deepEqual([p?.signer, p?.state], ["vault", state]);
+  }
+});

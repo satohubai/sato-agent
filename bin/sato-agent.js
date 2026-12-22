@@ -279,11 +279,11 @@ async function existingJob() {
   return true;
 }
 
-/** Name the job once something is on record under it (or the caller named it): with --json as `job_id`, else on stderr. */
-function announceJob() {
+/** Name the job once something is on record under it (or the caller named it): with --json as `job_id`, else with the output of the run it belongs to. */
+function announceJob(line = errLine) {
   if (!job || !(job.supplied || wroteRow())) return;
   if (machine) machine.set({ job_id: job.id });
-  else errLine(`Job: ${job.id}`);
+  else line(`Job: ${job.id}`);
 }
 
 /** A refusal made before the reservation, for the shadow log (the ledger's own refusals are logged where it decides). */
@@ -343,7 +343,7 @@ function failJson(err, { kitUpdate = null, text, code } = {}) {
 }
 
 main().then(() => {
-  announceJob();
+  announceJob(process.exitCode ? errLine : (text) => console.log(text));
   machine?.finish(process.exitCode ?? 0);
 }).catch(async (err) => {
   announceJob();

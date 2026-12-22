@@ -8,7 +8,7 @@ would have answered and changes nothing.
 
 Every spending command (`send`, `pay`, `swap`, `bridge`, `buy`, `checkout`, `giftcard buy`, `order`, `perps open|close|close-all`)
 has a job id, with the switch on or off. `--job-id <id>` gives your own (1 to 100 letters, digits, `. _ : -`); without it one is
-made. It is in `--json` as `job_id`, or printed on stderr, once something is on record under it (or when you named it): a command
+made. It is in `--json` as `job_id`, or printed as `Job: <id>` (stdout when the command exits 0, stderr otherwise), once something is on record under it (or when you named it): a command
 that reserved nothing has no job to look up.
 
 - The id and a digest of the command line are written on the ledger row. `--json`, `--approve`, `--dry-run`, `--skip-check`,

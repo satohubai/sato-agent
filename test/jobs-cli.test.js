@@ -113,7 +113,7 @@ test("off (the default): a send has a job id, the same id is never sent twice, a
   assert.equal(sent.length, before + 1);
   const made = await run(home, send("1"), { authority: "" });
   assert.equal(made.status, 0, made.stderr);
-  assert.match(made.stderr, /Job: job_[0-9a-f]{16}/);
+  assert.match(made.stdout, /Job: job_[0-9a-f]{16}/);
   const list = await run(home, ["jobs", "--json"], { authority: "" });
   assert.equal(json(list).jobs.length, 2);
   assert.match((await run(home, ["job", "off-1"], { authority: "" })).stdout, /off-1 {2}settled {2}send {2}base/);

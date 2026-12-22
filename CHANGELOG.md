@@ -99,6 +99,8 @@ Changed with it, for the command line too:
 - Another URL on the same host is shown whole, so an owner who approves a paid URL there sees what is paid for. It is reduced to the host when it holds a login or a possible key of your RPC address, so a paid page whose path repeats a word of it is not shown whole. Of a query such as `?api-key=...` the value is hidden (`api-key=[hidden]`), not the parameter's name.
 - Which calls are tried again on another RPC is unchanged.
 
+**`pay` no longer writes the request's data and headers into the ledger when the Sato Hub check was skipped or could not run.** It keeps the command, the link, the method and the price. Before, the `--data` body was kept as it was typed, and `status --json` printed it. Lines already in the ledger stay as they are, because the ledger is sealed, but `status --json` leaves both out. If such a body held a password or a key, it is still in `ledger.jsonl`: replace that password or key.
+
 **With `--json`, every command answers with one document on standard output, errors too.** It has the command's own fields and `sato_agent`: `result`, `exit_code`, `error` and `next`, the one next step (README, "JSON mode"). Without `--json`, output is unchanged, apart from the damaged-file sentence above, the lines for a possible repeat, and the report lines below.
 
 - **Behaviour change for existing users: an error now prints a JSON document on standard output.** Before, a run that failed with exit 1 or 2 left standard output empty. A script that took any output for a success should read `sato_agent.ok`.

@@ -669,14 +669,12 @@ test("the commands: a lost answer, the refusal of a second payment, --collect, a
   const outputs = [lost, second, dry, ...(await Promise.all([["history"], ["history", "--json"], ["status"], ["status", "--json"], ["proof"], ["proof", "--json"]].map((a) => cli(...a))))];
   for (const [i, o] of outputs.entries()) {
     for (const [name, word] of [["payment", value], ["part of the payment", value.slice(20, 60)], ["body", "secret-body"], ["header", "secret-header"], ["digest", "_hmac"]]) {
-      // `--skip-check` writes the command it skipped the check for, data included, and `status --json` lists those (as before this).
-      if (name === "body" && i === 6) continue;
       assert.ok(!`${o.stdout}${o.stderr}`.includes(word), `output ${i} prints the ${name}`);
     }
   }
   const files = readdirSync(HOME, { recursive: true }).map((f) => join(HOME, f)).filter((f) => statSync(f).isFile());
   for (const f of files) {
-    const text = readFileSync(f, "utf8").split("\n").filter((l) => !l.includes('"kind":"check"')).join("\n");
+    const text = readFileSync(f, "utf8");
     for (const word of ["secret-body", "secret-header"]) assert.ok(!text.includes(word), f);
     if (!f.includes("x402-unfinished")) assert.ok(!text.includes(value.slice(20, 60)), f);
   }
@@ -711,6 +709,28 @@ test("the commands: a lost answer, the refusal of a second payment, --collect, a
   assert.deepEqual([p.pending.new_signature, p.pending.payment, p.pending.delivery], [false, "unknown", "awaiting"]);
 
   for (const args of [["pay", url, "--collect", "--give-up"], ["send", "--collect"], ["history", "--give-up"], ["buy", "a gift card", "--collect"]]) assert.equal((await cli(...args)).code, 2, args.join(" "));
+});
+
+test("a skipped check: the ledger says which command and link, never the data or the headers, and an older line that has them is not shown", async () => {
+  plays.set("/skipped", [play.ok]);
+  const url = `${origin}/skipped`;
+  assert.equal((await cli("pay", url, "--method", "POST", "--data", "new-secret-body", "--header", "x-api-key: new-secret-header", "--skip-check")).code, 0);
+  const row = read().rows.findLast((r) => r.kind === "check");
+  assert.deepEqual([row.status, row.intent.cmd, row.intent.url, row.intent.method, row.intent.skip_check], ["skipped", "pay", url, "POST", true]);
+  assert.ok(!("data" in row.intent) && !("headers" in row.intent), JSON.stringify(row.intent));
+  assert.ok(!readFileSync(join(HOME, "ledger.jsonl"), "utf8").includes("new-secret-body"));
+
+  // A line of an older kit stays as it is in the sealed ledger; no command prints what it should not have kept.
+  record({ kind: "check", status: "skipped", intent: { cmd: "pay", chain: "base", url, method: "POST", headers: { "x-api-key": "sha256:0123456789abcdef" }, data: "old-secret-body", skip_check: true } });
+  const line = readFileSync(join(HOME, "ledger.jsonl"), "utf8");
+  assert.ok(line.includes("old-secret-body"));
+  const shown = JSON.parse((await cli("status", "--json")).stdout).checks.at(-1);
+  assert.deepEqual([shown.status, shown.intent], ["skipped", { cmd: "pay", chain: "base", url, method: "POST", skip_check: true }]);
+  for (const args of [["status"], ["status", "--json"], ["history"], ["history", "--json"], ["proof", "--json"]]) {
+    const o = await cli(...args);
+    for (const word of ["old-secret-body", "sha256:0123456789abcdef"]) assert.ok(!`${o.stdout}${o.stderr}`.includes(word), `${args.join(" ")} prints ${word}`);
+  }
+  assert.equal(readFileSync(join(HOME, "ledger.jsonl"), "utf8"), line, "the ledger is not rewritten");
 });
 
 test("rows of a purchase keep their own delivery check: never kept, never collected here", async () => {

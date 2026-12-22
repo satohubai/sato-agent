@@ -167,7 +167,7 @@ Add `--json` to any command for machine-readable output, errors included. See "J
 
 **Upgrading from v0.1.1:** `pay` now works on Solana too, and follows the chain(s) the owner chose, like `send`. An agent set to one chain pays there. An agent set to both chains must add `--chain base` or `--chain solana`; without it, `pay` stops with a usage error (exit 2) and nothing is reserved. In approval mode the intent the owner says yes to includes the chain.
 
-**Secrets:** put API keys in `--header`, never in the URL or the `--data` body. Header values are hashed; the URL and body are shown to the owner and kept in the ledger, so they can be approved.
+**Secrets:** put API keys in `--header`, never in the URL or the `--data` body. Header values are hashed, and the URL is kept in the ledger. When the owner approves each spend, the body is shown to them and kept in the ledger with the request for approval, so that the approval covers it.
 
 ### The Sato Passport link in `register`
 

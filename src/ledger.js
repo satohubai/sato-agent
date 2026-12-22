@@ -31,9 +31,19 @@ export function record(entry) {
   return line;
 }
 
+/**
+ * A check row without the request's data and headers, which can carry secrets. The ledger keeps which command and link it was for.
+ * Older kits wrote them, and a sealed line is never rewritten, so `status` reads its rows through this too.
+ */
+export function withoutRequestData(row) {
+  if (!row.intent || typeof row.intent !== "object") return row;
+  const { data: _d, headers: _h, ...intent } = row.intent;
+  return { ...row, intent };
+}
+
 /** A Sato Hub check that was skipped or could not run before a spend: the owner sees it in `status`. */
 export function recordCheckEvent(entry) {
-  return record({ kind: "check", ...entry });
+  return record(withoutRequestData({ kind: "check", ...entry }));
 }
 
 const noPrev = (r) => (r && typeof r === "object" && Object.hasOwn(r, "prev") ? (({ prev: _p, ...rest }) => rest)(r) : r);

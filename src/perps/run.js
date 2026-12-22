@@ -14,7 +14,9 @@
 //   5. send     to Hyperliquid;
 //   6. record   the outcome by cloid. An answer that never came back is checked with orderStatus by cloid; if that cannot say,
 //               the order stays `pending`, counted, and is NEVER sent again: opening waits until its fate is known.
-// Then the result is reported to Sato Hub's receipt endpoint (kind "perp"); a report that fails is a note, never a block.
+// Then the result is reported to Sato Hub's receipt endpoint (kind "perp"). That endpoint answers 204 whatever it did with the
+// report, so an answer shows only that the report arrived. The order's outcome comes from Hyperliquid, never from the report,
+// and a report that fails, or that has no route id to go under, is a note: never a block, never sent again.
 //
 // Closing (`close`, `close-all`) is reduce-only, needs no Sato Hub and is never stopped by the opening limits, the pause or the
 // perps switch: the only checks are the signer's closed list and the price band. It also works after `perps revoke` (owner
@@ -48,6 +50,7 @@ import { clean } from "../text.js";
 
 export const PLAN_PATH = "/api/route/perp";
 export const RECEIPT_PATH = "/api/route/receipt";
+const ROUTE_ID = /^[A-Za-z0-9_-]{1,80}$/;
 export const PLAN_TIMEOUT_MS = 15_000;
 export const RECEIPT_TIMEOUT_MS = 8_000;
 /** A plan is for this order, now: signed at most two minutes ago (the swaps' window). */
@@ -339,7 +342,7 @@ export function planRefusals(plan, want) {
     if (ord.b !== (want.side === "buy") || ord.s !== want.size || ord.r !== false) mismatch("unsigned order", `${want.side} ${want.size}`, `${ord.b ? "buy" : "sell"} ${ord.s}${ord.r ? " reduce-only" : ""}`);
   }
   if (!isObj(levAct) || levAct.isCross !== false || levAct.leverage !== want.leverage || levAct.asset !== want.asset) mismatch("unsigned leverage update", `isolated ${want.leverage}x on asset ${want.asset}`, isObj(levAct) ? `${levAct.isCross ? "cross" : "isolated"} ${levAct.leverage}x on asset ${levAct.asset}` : "none");
-  if (!(plan.route_id === null || (typeof plan.route_id === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(plan.route_id)))) mismatch("route id", "an id or null", String(plan.route_id));
+  if (!(plan.route_id === null || (typeof plan.route_id === "string" && ROUTE_ID.test(plan.route_id)))) mismatch("route id", "an id or null", String(plan.route_id));
   return out;
 }
 
@@ -374,9 +377,16 @@ export function perpReceiptBody(routeId, o) {
   return body;
 }
 
-/** Report an outcome to Sato Hub. Never throws and never changes the result: { ok, code }. Nothing is sent without a route id. */
-export async function reportPerpReceipt(routeId, o, deps = {}) {
-  if (typeof routeId !== "string" || !routeId) return { ok: false, code: "no_route_id", sent: false };
+/**
+ * Report an outcome to Sato Hub, once. Never throws and never changes the order's result. Returns what became of the report:
+ *   { result: "sent", http_status }              it arrived. The endpoint never says what it did with it, so neither does the kit
+ *   { result: "failed", reason, http_status? }   http_<status>, timeout, no_answer or redirect (never followed). After a timeout
+ *                                                or no_answer it may or may not have arrived
+ *   { result: "not_attempted", reason }          no_route_id or bad_route_id: no request was made
+ */
+export async function reportPerpOutcome(routeId, o, deps = {}) {
+  if (routeId === undefined || routeId === null || routeId === "") return { result: "not_attempted", reason: "no_route_id" };
+  if (typeof routeId !== "string" || !ROUTE_ID.test(routeId)) return { result: "not_attempted", reason: "bad_route_id" };
   try {
     const res = await (deps.fetchImpl ?? fetch)(`${origin(deps)}${RECEIPT_PATH}`, {
       method: "POST",
@@ -385,20 +395,23 @@ export async function reportPerpReceipt(routeId, o, deps = {}) {
       redirect: "error",
       signal: AbortSignal.timeout(deps.receiptTimeoutMs ?? RECEIPT_TIMEOUT_MS),
     });
-    return res.status >= 200 && res.status < 300 ? { ok: true, sent: true, status: res.status } : { ok: false, sent: true, code: `http_${res.status}` };
+    return res.status >= 200 && res.status < 300 ? { result: "sent", http_status: res.status } : { result: "failed", reason: `http_${res.status}`, http_status: res.status };
   } catch (e) {
-    return { ok: false, sent: true, code: e?.name === "TimeoutError" || e?.name === "AbortError" ? "timeout" : "no_answer" };
+    return { result: "failed", reason: e?.name === "TimeoutError" || e?.name === "AbortError" ? "timeout" : /redirect/i.test(e?.cause?.message ?? "") ? "redirect" : "no_answer" };
   }
 }
 
-/** Report, and on failure leave a note in the ledger and the result. The order is never affected. */
+const NO_REPORT = { no_route_id: "the plan had no route id", bad_route_id: "its route id is malformed" };
+
+/** Report, and say so in a note when the report failed or could not be made (a failure is in the ledger too). The order is never affected. */
 async function report(routeId, order, notes, deps) {
-  if (typeof routeId !== "string" || !routeId) return null;
-  const r = await reportPerpReceipt(routeId, order, deps);
-  if (!r.ok) {
-    notes.push(`Sato Hub's receipt for this order could not be recorded (${r.code}). The order itself is unaffected.`);
+  const r = await reportPerpOutcome(routeId, order, deps);
+  if (r.result === "not_attempted") notes.push(`No report of order ${order.cloid} was sent to Sato Hub: ${NO_REPORT[r.reason]}. The order's result comes from Hyperliquid.`);
+  if (r.result === "failed") {
+    const arrived = ["timeout", "no_answer"].includes(r.reason) ? ": no answer came, so it may or may not have arrived" : "";
+    notes.push(`The report of order ${order.cloid} to Sato Hub failed (${r.reason})${arrived}. This report is not sent again. The order's result comes from Hyperliquid and is not affected.`);
     try {
-      record({ kind: "perp_report", ref: order.id, route_id: routeId, ok: false, code: r.code });
+      record({ kind: "perp_report", ref: order.id, route_id: routeId, ok: false, code: r.reason });
     } catch {
       /* a note that cannot be written is still in the result */
     }
@@ -473,7 +486,7 @@ export async function resolvePending(hl, user, pending, { now = Date.now(), note
     recordPerp({ id: o.id, ...r, checked_by: "orderStatus" });
     const done = { ...o, ...r };
     resolved.push(done);
-    await report(o.route_id, done, notes, deps);
+    if (o.reduce_only !== true) await report(o.route_id, done, notes, deps); // a close has no Sato Hub route, so no report
   }
   return { resolved, still, other };
 }
@@ -693,7 +706,7 @@ async function openLocked(req, opts, deps) {
   });
 
   // 8. Report to Sato Hub (a failure is a note) and return.
-  const receipt = await report(verified.route_id, done, notes, deps);
+  const reported = await report(verified.route_id, done, notes, deps);
   const result = {
     network,
     market: coin,
@@ -713,7 +726,7 @@ async function openLocked(req, opts, deps) {
     venue_words: done.venue_words ?? null,
     route_id: verified.route_id,
     builder: verified.builder,
-    receipt: receipt ? { ok: receipt.ok, ...(receipt.code ? { code: receipt.code } : {}) } : null,
+    sato_hub_report: reported, // what became of the report, never of the order
     notes,
   };
   if (done.status === "pending") throw pendingError([done], result, perpsOpenLines(result));
@@ -728,6 +741,7 @@ export function perpsOpenLines(r) {
     r.venue_words ? `  Hyperliquid said: ${r.venue_words}` : null,
     `  client order id ${r.cloid}${r.oid !== null ? ` · Hyperliquid order id ${r.oid}` : ""}${r.route_id ? ` · Sato Hub route ${r.route_id}` : ""}`,
     `  Sato Hub's builder fee: ${r.builder.rate} of notional on each fill, to ${r.builder.address}.`,
+    r.sato_hub_report?.result === "sent" ? "  Report to Sato Hub: sent. This shows only that it arrived, not what Sato Hub did with it. The order's result comes from Hyperliquid." : null,
     ...r.notes.map((n) => `  Note: ${n}`),
     PERPS_RISK,
   ].filter(Boolean);

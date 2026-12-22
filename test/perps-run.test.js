@@ -7,6 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recoverTypedDataAddress } from "viem";
@@ -23,7 +24,7 @@ const { HL_BUILDER_ADDRESS, HL_MAINNET_ENABLED, actionHash, l1TypedData, userTyp
 const { perpsEnable, perpsRevoke, PERPS_HELP, PERPS_RISK, perpFeeSentence } = await import("../src/perps/setup.js");
 const run = await import("../src/perps/run.js");
 const { perpsOpen, perpsClose, perpsOrders, perpsPositions, perpsOpenLines, perpsCloseLines, perpsOrdersLines, perpsPositionsLines, resolvePending, perpReceiptBody } = run;
-const { perpTotals, spentLast24h } = await import("../src/ledger.js");
+const { perpTotals, record, spentLast24h } =await import("../src/ledger.js");
 const { verifyHubSignature, pinnedFromJwks } = await import("../src/hub-signature.js");
 const { repair } = await import("../src/integrity.js");
 
@@ -1112,15 +1113,115 @@ test("the perps lock times out: revoke says perps are off but keys and fee are n
   assert.equal(closed.all_closed, true);
 });
 
-test("a receipt that cannot be reported is a note, never a block", async () => {
+/** Words that would say more about a report than that it was sent. */
+const CLAIMS_RECORDED = /\brecorded\b|\bsaved\b|\baccepted\b|\breceived\b|\bconfirmed\b|receipt/i;
+
+/** A Sato Hub on this computer that does one thing with a report, so that the kit's real `fetch` is what is tested. */
+async function reportHub(mode) {
+  const hits = [];
+  const server = createServer((req, res) => {
+    hits.push(`${req.method} ${req.url}`);
+    req.resume();
+    if (mode === "hang") return;
+    if (mode === "drop") return void req.socket.destroy();
+    if (mode === "redirect") return void res.writeHead(307, { location: "/elsewhere" }).end();
+    res.writeHead(mode).end();
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  return { hits, close: () => (server.closeAllConnections(), new Promise((done) => server.close(done))), post: (url, init) => fetch(`${base}${new URL(url).pathname}`, init) };
+}
+
+test("the report to Sato Hub: 204, 4xx, 5xx, a timeout, a dropped connection and a redirect never change the order, the exit or the next step", async () => {
+  const CASES = [
+    [204, { result: "sent", http_status: 204 }],
+    [400, { result: "failed", reason: "http_400", http_status: 400 }],
+    [429, { result: "failed", reason: "http_429", http_status: 429 }],
+    [503, { result: "failed", reason: "http_503", http_status: 503 }],
+    ["hang", { result: "failed", reason: "timeout" }],
+    ["drop", { result: "failed", reason: "no_answer" }],
+    ["redirect", { result: "failed", reason: "redirect" }],
+  ];
+  for (const orderMode of ["fill", "error", "unknown"]) {
+    let first = null;
+    for (const [mode, report] of CASES) {
+      const label = `order ${orderMode}, report ${mode}`;
+      const { w } = await ready();
+      w.orderMode = orderMode;
+      const hub = await reportHub(mode);
+      const fetchImpl = (url, init) => (new URL(url).pathname === "/api/route/receipt" ? hub.post(url, init) : w.hubFetch(url, init));
+      const got = await perpsOpen(BUY, {}, { ...w.deps, fetchImpl, receiptTimeoutMs: 150 }).catch((e) => e);
+      await hub.close();
+      assert.equal(got instanceof Pending, orderMode === "unknown", `${label}: ${got}`);
+      const r = got instanceof Error ? got.result : got;
+      const lines = got instanceof Error ? got.lines : perpsOpenLines(got);
+      // What the report proves, in words that claim no more.
+      assert.deepEqual(r.sato_hub_report, report, label);
+      assert.ok(!Object.hasOwn(r, "receipt"), label);
+      const said = lines.filter((l) => /report/i.test(l));
+      assert.equal(said.length, 1, `${label}: ${said.join(" | ")}`);
+      assert.doesNotMatch(said[0], CLAIMS_RECORDED, label);
+      if (report.result === "sent") assert.match(said[0], /Report to Sato Hub: sent\. This shows only that it arrived, not what Sato Hub did with it\. The order's result comes from Hyperliquid\./);
+      else assert.ok(said[0].includes(`The report of order ${r.cloid} to Sato Hub failed (${report.reason})`) && said[0].includes("The order's result comes from Hyperliquid"), said[0]);
+      // One order, one report, and nothing at the address a redirect names.
+      assert.deepEqual(w.exchange.map((x) => x.action.type), ["updateLeverage", "order"], label);
+      assert.deepEqual(hub.hits, ["POST /api/route/receipt"], label);
+      // Everything about the order itself is what it is when the report arrives.
+      const { cloid: _c, oid: _o, notes: _n, sato_hub_report: _r, ...order } = r;
+      const doc = got instanceof Error ? jsonOf(["perps", "open"], got, { result: got.result }).sato_agent : null;
+      const same = { order, totals: { ...perpTotals(), pending: perpTotals().pending.length }, ledger: perpLines().map((l) => l.status), doc: doc && { result: doc.result, exit_code: doc.exit_code, next: doc.next } };
+      first ??= same;
+      assert.deepEqual(same, first, label);
+      if (doc) assert.deepEqual([doc.result, doc.exit_code, doc.next.args], ["unknown", 4, ["perps", "orders", "--json"]], label);
+    }
+  }
+});
+
+test("the report to Sato Hub: with no usable route id nothing is sent, and the output says so", async () => {
+  const { w } = await ready();
+  w.hub.mutate = (b) => ({ ...b, route_id: null });
+  const r = await perpsOpen(BUY, {}, w.deps);
+  assert.equal(r.outcome, "filled");
+  assert.deepEqual(r.sato_hub_report, { result: "not_attempted", reason: "no_route_id" });
+  assert.equal(w.receipts.length, 0);
+  assert.ok(perpsOpenLines(r).join("\n").includes(`No report of order ${r.cloid} was sent to Sato Hub: the plan had no route id. The order's result comes from Hyperliquid.`));
+  // An id the kit cannot use (from an edited or older ledger line): no request either.
+  let asked = 0;
+  for (const [id, reason] of [[undefined, "no_route_id"], [null, "no_route_id"], ["", "no_route_id"], [7, "bad_route_id"], [{}, "bad_route_id"], ["rt/../x", "bad_route_id"], ["rt a", "bad_route_id"], ["r".repeat(81), "bad_route_id"]]) {
+    assert.deepEqual(await run.reportPerpOutcome(id, { status: "filled" }, { origin: ORIGIN, fetchImpl: async () => (asked++, { status: 204 }) }), { result: "not_attempted", reason }, String(id));
+  }
+  assert.equal(asked, 0);
+  // An earlier order whose fate is learned now says it too; a close never has a route id and has nothing to say.
+  const row = { id: "x", network: "testnet", status: "pending", coin: "BTC", asset: 3, side: "buy", size: "0.002", limit_px: "48682", sz_decimals: 5, cloid: `0x${"ab".repeat(16)}`, route_id: "rt a" };
+  w.orderStatus[row.cloid] = { status: "order", order: { status: "filled", order: { origSz: "0.002", sz: "0.0", limitPx: "48682", oid: 9 } } };
+  const notes = [];
+  await resolvePending(w.hl, loadWallet().evm.address, [row, { ...row, reduce_only: true, route_id: undefined }], { notes, deps: w.deps });
+  assert.deepEqual(notes, [`No report of order ${row.cloid} was sent to Sato Hub: its route id is malformed. The order's result comes from Hyperliquid.`]);
+  assert.equal(w.receipts.length, 0);
+});
+
+test("perp_report lines of earlier versions still read, and are never rewritten", async () => {
+  const { w } = await ready();
+  await perpsOpen(BUY, {}, w.deps);
+  const before = JSON.stringify([perpTotals(), spentLast24h()]);
+  for (const code of ["no_answer", "http_503"]) record({ kind: "perp_report", ref: perpLines()[0].id, route_id: "rt_perp_test_1", ok: false, code });
+  const old = readFileSync(paths.ledger(), "utf8");
+  assert.equal(JSON.stringify([perpTotals(), spentLast24h()]), before, "they count nowhere");
+  assert.deepEqual(perpTotals().unreadable, []);
+  const o = await perpsOrders(w.deps);
+  assert.deepEqual(o.kit_orders.map((x) => x.status), ["filled"]);
+  assert.equal((await perpsOpen(BUY, {}, w.deps)).outcome, "filled", "the ledger's chain is whole, so a new order opens");
+  assert.ok(readFileSync(paths.ledger(), "utf8").startsWith(old));
+});
+
+test("the report's body: only the fields Sato Hub's perp report takes", async () => {
   const { w } = await ready();
   w.hub.receiptDown = true;
   const r = await perpsOpen(BUY, {}, w.deps);
   assert.equal(r.outcome, "filled");
-  assert.equal(r.receipt.ok, false);
-  assert.match(r.notes.join(" "), /could not be recorded \(no_answer\)\. The order itself is unaffected/);
-  assert.ok(readFileSync(paths.ledger(), "utf8").includes('"kind":"perp_report"'));
-  // The receipt body's shape: only the fields Sato Hub's perp report takes, from a word list, never free text.
+  const line = JSON.parse(readFileSync(paths.ledger(), "utf8").trim().split("\n").at(-1));
+  assert.deepEqual([line.kind, line.route_id, line.ok, line.code], ["perp_report", "rt_perp_test_1", false, "no_answer"], "a failed report leaves one line in the ledger");
+  // From a word list, never free text.
   assert.deepEqual(perpReceiptBody("rt_1", { status: "never_placed", cloid: "0x" + "00".repeat(16), filled_size: "0" }), { kind: "perp", route_id: "rt_1", status: "failed", cloid: "0x" + "00".repeat(16), filled_size: "0" });
   assert.deepEqual(perpReceiptBody("rt_1", { status: "pending", cloid: "0x" + "00".repeat(16) }), { kind: "perp", route_id: "rt_1", status: "submitted", cloid: "0x" + "00".repeat(16) });
 });

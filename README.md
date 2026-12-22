@@ -383,6 +383,11 @@ Dependencies are locked by `npm-shrinkwrap.json` (every transitive version), and
 
 Every limit change is written to the ledger and shown in `status`; a raise is shown as pending there until it takes effect. `pay` frames the response body as untrusted content.
 
+### From Python, and in a container
+
+- **Python.** [`python/`](python/README.md) is a small package that starts this kit from a Python agent: every command with `--json`, the local MCP server, and examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. It is not a port, and it is not on PyPI.
+- **Docker and hosts.** [`deploy/`](deploy/README.md) has a Dockerfile and a compose file, and says where the wallet lives, how to back it up, and what to set on a home computer, a VPS, a Grok Bot computer, Fly.io or Railway.
+
 ## What the limits protect against
 
 **They protect against:**

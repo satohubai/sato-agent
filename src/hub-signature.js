@@ -44,6 +44,7 @@ export const PINNED_HUB_KEYS = Object.freeze({
   b04bd38b: "O6p4TLC9-KCD0JOA8Uga4cpX5G56DhgOEE884qIk7Zg",
 });
 const FETCH_TIMEOUT_MS = 15_000;
+const MAX_JWKS_BYTES = 64 * 1024; // the real list is one key, a few hundred bytes
 // A signed_at slightly ahead of our clock is clock skew, not a forged future.
 const CLOCK_SKEW_MS = 30_000;
 // An unknown kid triggers ONE re-fetch (a key may have rotated), but never
@@ -94,19 +95,33 @@ export function resetJwksCache() {
   cache = null;
 }
 
+/** The key list as JSON. Its size is counted while it is read, so an endless answer cannot fill the memory; past the limit this throws. */
+async function readKeyList(res) {
+  if (!res.body) return res.json(); // no stream to count
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of res.body) {
+    bytes += chunk.byteLength;
+    if (bytes > MAX_JWKS_BYTES) throw new Error("too large"); // leaving the loop cancels the rest
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
 async function fetchJwks(fetchImpl, now) {
   let res;
   try {
-    res = await fetchImpl(JWKS_URL, { headers: { "user-agent": userAgent(), accept: "application/json" }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    // A redirect is not followed: the keys come from Sato Hub's own address or from the pinned set above.
+    res = await fetchImpl(JWKS_URL, { redirect: "error", headers: { "user-agent": userAgent(), accept: "application/json" }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   } catch (err) {
     throw new HubSignatureError("jwks_unavailable", `could not fetch Sato Hub's signing keys (${err.message}); nothing was signed`);
   }
   if (!res.ok) throw new HubSignatureError("jwks_unavailable", `Sato Hub's signing keys answered HTTP ${res.status}; nothing was signed`);
   let json;
   try {
-    json = await res.json();
+    json = await readKeyList(res);
   } catch {
-    throw new HubSignatureError("jwks_unavailable", "Sato Hub's signing keys were not valid JSON; nothing was signed");
+    throw new HubSignatureError("jwks_unavailable", `Sato Hub's signing keys were not valid JSON, broke off, or were larger than ${MAX_JWKS_BYTES / 1024} KB; nothing was signed`);
   }
   if (!json || !Array.isArray(json.keys)) throw new HubSignatureError("jwks_unavailable", "Sato Hub's signing keys had no `keys` list; nothing was signed");
   cache = { keys: json.keys, fetchedAt: now };

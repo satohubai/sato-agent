@@ -1,6 +1,6 @@
 // Test only (price-spy.mjs): every exported function of the modules below says that it was called, by a line added to its source
 // as the module is loaded. The functions themselves run unchanged.
-const WATCHED = /\/src\/(wallet|settings|policy|approvals|ledger|last-outcome|base|solana|integrity|referral-names|satohub|purchase|store|swap\/run|swap\/evm|swap\/solana|swap\/referral)\.js$/;
+const WATCHED = /\/src\/(wallet|settings|policy|approvals|ledger|reconcile|last-outcome|base|solana|integrity|referral-names|satohub|purchase|store|swap\/run|swap\/evm|swap\/solana|swap\/referral)\.js$/;
 
 export async function load(url, context, nextLoad) {
   const result = await nextLoad(url, context);

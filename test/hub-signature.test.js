@@ -156,6 +156,37 @@ test("JWKS unavailable (a network error, an HTTP error, a bad body): an answer u
   await assert.rejects(verifyHubSignature(real(), { fetchImpl: down[0], now: signedAtMs + 11 * 60 * 1000 }), fails("stale"));
 });
 
+test("the key list is fetched without following a redirect, and read as a stream", async () => {
+  let init;
+  const fetchImpl = async (_url, i) => {
+    init = i;
+    return new Response(JSON.stringify(jwks));
+  };
+  assert.equal((await verifyHubSignature(real(), { fetchImpl, now: signedAtMs })).ok, true);
+  assert.equal(init.redirect, "error");
+  // What came through the stream is the list that is used: another key under the pinned id is still refused.
+  resetJwksCache();
+  const other = { keys: [{ ...jwks.keys[0], x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" }] };
+  await assert.rejects(verifyHubSignature(real(), { fetchImpl: async () => new Response(JSON.stringify(other)), now: signedAtMs }), fails("unknown_kid"));
+});
+
+test("a key list that never ends is not read to its end: the pinned key is used", async () => {
+  let sent = 0;
+  let cancelled = false;
+  const endless = new ReadableStream({
+    pull(c) {
+      if (sent > 10 * 1024 * 1024) return c.error(new Error("read far past any limit"));
+      sent += 16 * 1024;
+      c.enqueue(new Uint8Array(16 * 1024).fill(0x20));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  assert.equal((await verifyHubSignature(real(), { fetchImpl: async () => new Response(endless), now: signedAtMs })).ok, true);
+  assert.ok(cancelled && sent <= 128 * 1024, `${sent} bytes read`);
+});
+
 test("JWKS unavailable: a kid that is NOT in the pin set still refuses (no fetch needed, no fallback key)", async () => {
   const r = rotated();
   resetJwksCache();

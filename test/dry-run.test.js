@@ -26,6 +26,7 @@ const { setPolicy } = await import("../src/policy.js");
 const { NeedsApproval } = await import("../src/errors.js");
 const { perpsEnable } = await import("../src/perps/setup.js");
 const { COMMANDS, commandForm, formOf } = await import("../src/commands.js");
+const { RESEARCH_TOPICS } = await import("../src/research/index.js");
 
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const STUB = new URL("./stubs/only-local.mjs", import.meta.url).href;
@@ -355,6 +356,14 @@ const READS = {
   token: ["PEPE", "--chain", "base"],
   check: ["npx left-pad"],
   recommend: ["a trading agent"],
+  "research market": [],
+  "research token": [`0x${"00".repeat(18)}dead`],
+  "research economy": ["--venue", "x402"],
+  "research trend": ["--venue", "erc8004", "--stage", "registered", "--chain", "Base"],
+  "research chain": ["base"],
+  "research contracts": ["base"],
+  "research number": ["a-slug"],
+  "research compare": ["--venue", "x402", "--stage", "answers_402", "--chains", "Base,Solana"],
   history: [],
   proof: [],
   status: [],
@@ -412,6 +421,7 @@ function commandsInSource() {
   for (const block of main.split(/^ {4}case "/m).slice(1)) {
     const cmd = block.slice(0, block.indexOf('"'));
     const subs = new Set([...block.matchAll(/\b(?:sub|rest\[0\]) [!=]== "([a-z-]+)"/g)].map((m) => m[1]));
+    if (cmd === "research") RESEARCH_TOPICS.forEach((t) => subs.add(t)); // its topics are in src/research/index.js, not in the branch
     if (!subs.size || ["policy", "settings", "bridge"].includes(cmd)) found.set(cmd, block);
     for (const s of subs) found.set(`${cmd} ${s}`, block);
   }

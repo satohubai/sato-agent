@@ -83,6 +83,9 @@ function extraWord(word, name) {
 export function commandLineRefusal(positionals, flags, tokens = []) {
   const [cmd = "help", sub] = positionals;
   const form = commandForm(positionals, flags);
+  // `research` with no topic, or one it does not know, asks nothing and signs nothing. It says what it takes without repeating what was
+  // typed, which could be a recovery phrase; the sentences below would repeat it.
+  if (cmd === "research" && !form) return null;
   const name = form?.name ?? (GROUPS.has(cmd) && sub !== undefined ? `${cmd} ${sub}` : cmd);
   const command = KEY_SHAPED.test(name) ? "This command (its name is not shown: it could be a key)" : `\`sato-agent ${clean(name, 40)}\``;
   const looks = form?.dry === "same";

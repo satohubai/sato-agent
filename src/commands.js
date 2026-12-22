@@ -15,7 +15,8 @@
 //                  flag by habit. `passport pending` is not one: it reads, but it signs its request with the wallet
 //        refused   there is no dry run. A row without a value refuses too, and a test fails until it has one
 // words  how many words the command reads after its name; one more stops it, because it may be a mistyped --dry-run ("—dry-run",
-//        "dry run"). null: any number, for a search or a read where a leftover word changes nothing
+//        "dry run"). null: any number, for a search or a read where a leftover word changes nothing, and for `research`, which stops
+//        at a leftover word itself, without repeating it: it could be a word of a recovery phrase (src/research/index.js)
 // forms  a flag that makes the command another one, with its own `dry` and `words`
 // exits  the exit codes the command can end with
 // verify the read-only command that shows what happened when the outcome is unknown (none: tell the owner)
@@ -60,6 +61,14 @@ export const COMMANDS = Object.freeze([
   { name: "passport set-wallet", kind: "spend", dry: "honoured", words: 0, exits: SPEND_EXITS, verify: HISTORY, summary: "point an ERC-8004 agent's payment wallet at this wallet (gas only)" },
   { name: "check", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "build receipts and Sato Check's evidence for an install command" },
   { name: "recommend", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "a stack for a build goal" },
+  { name: "research market", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "agent-token listings and the ERC-8004 count, each with its gaps; needs no wallet" },
+  { name: "research token", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one token's market listing, dated; needs no wallet" },
+  { name: "research economy", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "agent venues by chain and stage; needs no wallet" },
+  { name: "research trend", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one series over time: one venue, chain and stage; needs no wallet" },
+  { name: "research chain", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "dated facts about one chain; needs no wallet" },
+  { name: "research contracts", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "contract addresses on one chain, with their source; needs no wallet" },
+  { name: "research number", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one figure Sato Hub has published, and how it is measured; needs no wallet" },
+  { name: "research compare", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one stage on two chains, refused when they are not like for like; needs no wallet" },
   { name: "history", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "every action, with its explorer link" },
   { name: "proof", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "a shareable card of confirmed actions" },
   { name: "status", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "choices, spend in the last 24 hours, unfinished spends, pauses, recent spends" },

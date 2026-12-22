@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -503,12 +504,33 @@ test("settlement: the origin is the one SATO_AGENT_MCP_URL names (the same rule 
   assert.equal(run(undefined).stdout.trim(), "https://satohub.ai/api/route/settle");
 });
 
+test("settlement: a redirect is never followed, so the transaction goes to no other address; what became of it is not known", async () => {
+  const asked = [];
+  const server = createServer((req, res) => {
+    asked.push(req.url);
+    req.resume();
+    if (req.url === "/api/route/settle") return void res.writeHead(307, { location: "/elsewhere" }).end();
+    res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true,"recorded":true}');
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  try {
+    const out = await settleReferral({ routeId: "rt_1", chain: "base", tx: "0xabc" }, { origin: `http://127.0.0.1:${server.address().port}`, fetchImpl: fetch });
+    assert.deepEqual(asked, ["/api/route/settle"]);
+    assert.deepEqual([out.result, out.recorded, out.code], ["not_known", null, "no_answer"]);
+    assert.match(settlementLine(out), /it is not known whether Sato Hub has this swap's transaction/);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
 test("settlement: a failure of any kind is one attempt, one sentence, and never throws; refused, taken by another and not known are told apart", async () => {
   const refused = (code) => `Note: Sato Hub did not take this swap's transaction for the referral (${code}). The swap itself is unaffected.`;
   const notKnown = (code) => `Note: it is not known whether Sato Hub has this swap's transaction for the referral (${code}). The swap itself is unaffected.`;
   const mismatch = (code) => `Note: Sato Hub did not take this swap's transaction for the referral: it does not match the quote (${code}). The swap itself is unaffected.`;
   for (const [label, answer, code, result, line] of [
     ["HTTP 500, no body", { status: 500 }, "http_500", "not_known", notKnown],
+    ["HTTP 408: the request timed out on the way, so it does not say", { status: 408 }, "http_408", "not_known", notKnown],
     ["HTTP 404 (an older Sato Hub, or an unknown route)", { status: 404, json: { error: "route_not_found" } }, "route_not_found", "refused", refused],
     ["HTTP 404 with a page, not JSON", { status: 404, json: "<html>nope</html>" }, "http_404", "refused", refused],
     ["a network error", new TypeError("fetch failed"), "no_answer", "not_known", notKnown],

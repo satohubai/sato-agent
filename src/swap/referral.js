@@ -83,7 +83,7 @@ export function referralFeeSentence(view) {
  *                  be made yet, and Sato Hub checks again before anything is paid: never "matched", never "paid"
  *   conflict       another transaction is on file for this route, or this one is on file for another route
  *   refused        any other 4xx: not taken
- *   not_known      no answer, a 5xx, or an answer that does not say (`recorded` is null)
+ *   not_known      no answer, a redirect (never followed), a 408, a 5xx, or an answer that does not say (`recorded` is null)
  *   not_attempted  no route id: nothing was sent
  * Called only for a swap that carried a referrer (the caller checks); with none, nothing is sent at all.
  * deps: fetchImpl, origin.
@@ -94,6 +94,7 @@ export async function settleReferral({ routeId, chain, tx }, deps = {}) {
     const origin = deps.origin ?? new URL(MCP_URL).origin;
     const res = await (deps.fetchImpl ?? fetch)(`${origin}${SETTLE_PATH}`, {
       method: "POST",
+      redirect: "error", // never on to another address. fetch gives a redirect no name or code of its own, so it reads as no answer
       headers: { "content-type": "application/json", accept: "application/json", "user-agent": userAgent() },
       body: JSON.stringify({ route_id: String(routeId), chain, tx: String(tx) }),
       signal: AbortSignal.timeout(deps.timeoutMs ?? SETTLE_TIMEOUT_MS),
@@ -117,7 +118,7 @@ const CONFLICTS = {
   tx_already_used: "Sato Hub already has this transaction for another swap's referral and did not take it for this one",
 };
 const failed = (status, code) => {
-  const result = !(status >= 400 && status < 500) ? "not_known" : Object.hasOwn(CONFLICTS, code) ? "conflict" : "refused";
+  const result = !(status >= 400 && status < 500) || status === 408 ? "not_known" : Object.hasOwn(CONFLICTS, code) ? "conflict" : "refused";
   return { attempted: true, ok: false, recorded: result === "not_known" ? null : false, result, ...(status ? { status } : {}), code, error: code };
 };
 /** Sato Hub's short error code from a refusal body ({ error } or { code }), or null. Only a plain token is shown to the owner. */

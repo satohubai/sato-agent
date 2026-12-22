@@ -20,7 +20,8 @@ export const SCHEMA = 1;
 
 /** All that `backup` and `restore` may say in JSON. Their errors are told on stderr, for the owner. */
 const RECOVERY_FIELDS = Object.freeze({
-  backup: ["reveal", "keys_in_json", "evm_address", "solana_address", "refused"],
+  backup: ["reveal", "keys_in_json", "written", "file", "evm_address", "solana_address", "refused"],
+  "keys migrate": ["moved", "already", "key_store", "old_copy_removed", "evm_address", "solana_address", "refused"],
   restore: ["restored", "already", "base", "solana", "paused_until", "refused"],
 });
 

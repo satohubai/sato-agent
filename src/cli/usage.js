@@ -34,14 +34,21 @@ export function nativeSymbols() {
 export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, with the owner's limits
 
   init                                   create this agent's own wallet (never replaces one)
-  backup [--reveal]                      the wallet's two private keys and addresses, for the owner to keep OUTSIDE this
-                                         computer. Without --reveal it only explains; with it, the keys are printed once
-                                         (they then sit in the chat history too) and the showing is recorded in the ledger.
-                                         Never in --json output: --reveal --json is refused (exit 3) with the text command
-  restore  (backup on standard input)    put a wallet back from the owner's backup: the same wallet into its own folder,
+  backup [--to <file>]                   the wallet's two private keys and addresses, for the owner to keep OUTSIDE this
+                                         computer. The wallet needs the keys to sign; the risk is sending them to someone
+                                         else. --to writes them to a new file only its owner can read, outside any git
+                                         repository, and prints the path and the addresses, no key. --reveal prints them on
+                                         screen, only to a person at a terminal (refused for a pipe, --json or under \`mcp\`).
+                                         Without a flag it explains both and prints no key. Each backup is recorded in the ledger
+  restore [--from <file>]                put a wallet back from the owner's backup: the same wallet into its own folder,
   init --import                          or into a new folder (then spending is paused for 24 hours, because the kit
                                          cannot see what it spent before). A folder that holds or held another wallet
-                                         never takes this one. The key is read from standard input, never the command line
+                                         never takes this one. The key is read from the file or from standard input, never
+                                         from the command line
+  keys migrate --to keychain|file        move the wallet's private keys into the operating system's keychain (macOS, or Linux
+                                         with secret-tool), or back into wallet.json (mode 600). The addresses stay; no key is
+                                         printed; running it again finishes a move that was cut off. SATO_AGENT_KEYSTORE
+                                         (file, keychain or auto, the default) chooses where init and restore put them
   repair                                 after a freeze (ledger_tampered, policy_tampered): only when the owner asks. Puts
                                          back the last recorded limits, keeps every file it finds, and pauses spending for
                                          24 hours when the spend record could be missing lines (it never resets the total)
@@ -269,5 +276,5 @@ ${PERPS_HELP}
 
 Add --json for machine-readable output. Files: ${home()} (SATO_AGENT_HOME to move).
 Exit codes: 3 refused (nothing signed) · 4 signed but not confirmed (do NOT retry) · 5 needs the owner's approval (nothing spent).
-The key never leaves this machine; only \`backup --reveal\` prints it. The limits stop mistakes, bad quotes and oversized
+The kit does not send the key anywhere; only \`backup --reveal\` prints it and \`backup --to\` writes it to a file. The limits stop mistakes, bad quotes and oversized
 trades; they do not stop someone who takes full control of this computer. Fund the wallet like a spending account.`;

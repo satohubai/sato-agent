@@ -15,6 +15,8 @@ import { ownReferral } from "../referral-names.js";
 import { isReferralName, referrer as savedReferrer, shipToStatus } from "../settings.js";
 import * as solana from "../solana.js";
 import { stopLine, stopShown } from "../stop.js";
+import { describeStore } from "../keystore/index.js";
+import { paths, readJson } from "../store.js";
 import { clean } from "../text.js";
 import { VERSION } from "../version.js";
 import { addresses, addressFor, walletExists } from "../wallet.js";
@@ -111,13 +113,18 @@ export async function main(command, args) {
       const spent = spentLast24h(Date.now(), ledger);
       const unfinished = unfinishedSummary(ledger);
       let wallet = null;
+      let keyStore = null;
       try {
         wallet = walletExists() ? addresses() : null;
+        if (wallet) keyStore = describeStore(readJson(paths.wallet()), { check: false }).key_store;
       } catch {
         wallet = null; // an unreadable wallet file shows as a problem below
       }
       const walletRows = ledger.rows.filter((e) => e.kind === "wallet");
       const backups = walletRows.filter((e) => e.status === "backup_shown");
+      const written = walletRows.filter((e) => e.status === "backup_written");
+      const times = (rows, how) => (rows.length ? `${how} ${rows.length} time${rows.length === 1 ? "" : "s"}, last ${clean(rows.at(-1).ts, 40)}` : null);
+      const backupLine = [times(backups, "shown"), times(written, "written to a file")].filter(Boolean).join("; ");
       const restoredRow = [...walletRows].reverse().find((e) => e.status === "restored");
       const approvalsUsed = ledger.rows.filter((e) => e.kind === "approval" && e.status === "used").slice(-5);
       const pauseEnded = trustedPauseEnds(ledger.rows).at(-1) ?? null;
@@ -137,6 +144,7 @@ export async function main(command, args) {
       return out(
         [
           wallet ? `wallet:          ${wallet.base} (Base, BNB Chain, Arbitrum, Polygon) · Solana ${wallet.solana}${restoredRow ? ` (restored from a backup ${c(restoredRow.ts, 40)})` : ""}` : "wallet:          none here",
+          keyStore ? `private keys:    ${keyStore === "keychain" ? "in the operating system's keychain" : "in wallet.json in the agent folder"} (key_store: ${keyStore})` : null,
           stopped ? `⛔ STOPPED: ${stopLine(stopped)}` : null,
           ...seal.problems.map((x) => `⛔ FROZEN (${x.rule}): ${x.message}`),
           seal.paused ? `⏸ spending paused until ${seal.paused_until} (${untilText(seal.paused_until)}), after ${pauseCauseText(seal.pause_cause)}. ${UNPAUSE_HINT}` : null,
@@ -152,7 +160,7 @@ export async function main(command, args) {
           unfinishedLine(unfinished),
           spent.unreadable.length ? `⚠ ledger lines ${spent.unreadable.join(", ")} are unreadable; spending is stopped until the owner looks` : null,
           `changes (latest 5):\n${changes.map((e) => `  ${c(e.ts, 40)} ${c(e.status, 40)}${e.raises?.length ? ` (${c(e.raises.join("; "), 300)})` : ""}${Array.isArray(e.queued) && e.queued.length ? ` · queued, in effect from ${c(e.queued.map((q) => q.effective_at).join(", "), 200)}` : ""}${Array.isArray(e.cancelled) ? ` (${c(e.cancelled.map((q) => q.change).join("; "), 300)})` : ""}${Array.isArray(e.applied) ? ` (in force at once when the pause ended: ${c(e.applied.map((q) => q.change).join("; "), 300)})` : ""}`).join("\n") || "  (none)"}`,
-          `backup:          ${backups.length ? `shown ${backups.length} time${backups.length === 1 ? "" : "s"}, last ${c(backups.at(-1).ts, 40)}` : "never shown (`backup` explains it; offer it to the owner once)"}`,
+          `backup:          ${backupLine || "never shown (`backup` explains it; offer it to the owner once)"}`,
           approvalsUsed.length ? `approvals used (latest 5):\n${approvalsUsed.map((e) => `  ${c(e.ts, 40)} code ${c(e.code, 20)}${Number.isFinite(e.after_s) ? `, ${e.after_s} s after it was asked` : ""}`).join("\n")}` : null,
           checks.length ? `checks skipped or unavailable (latest 5):\n${checks.map((e) => `  ${c(e.ts, 40)} ${c(e.status, 40)} ${c(e.intent?.cmd, 20)}`).join("\n")}` : null,
           `recent spends:\n${recent.map(fmt).join("\n") || "  (none)"}`,
@@ -166,13 +174,16 @@ export async function main(command, args) {
           unfinished,
           unreadable_lines: spent.unreadable,
           wallet,
+          evm_address: wallet?.base ?? null,
+          solana_address: wallet?.solana ?? null,
+          key_store: keyStore,
           stopped,
           frozen: seal.problems,
           paused_until: seal.paused ? seal.paused_until : null,
           pause_cause: seal.paused ? seal.pause_cause : null,
           pause_ended: pauseEnded,
           pending: pendingRaises(p),
-          backups: { count: backups.length, last: backups.at(-1)?.ts ?? null },
+          backups: { count: backups.length, last: backups.at(-1)?.ts ?? null, files: { count: written.length, last: written.at(-1)?.ts ?? null } },
           approvals_used: approvalsUsed,
           changes,
           checks,

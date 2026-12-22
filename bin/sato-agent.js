@@ -44,7 +44,7 @@ import { clean, cleanBody, cleanStrings, kitUpdateLine } from "../src/text.js";
 import { recordSwapOutcome } from "../src/last-outcome.js";
 import { kitUpdateShown, lastKitUpdate, markKitUpdateShown } from "../src/kit-update.js";
 import { doctorReport, doctorLines } from "../src/doctor.js";
-import { dryRunRefusal } from "../src/dry-run.js";
+import { commandLineRefusal } from "../src/dry-run.js";
 
 // The chains a command takes, as `a|b` in its usage line: from the registry's feature flags (src/chains.js).
 const CHAIN_ALL = pipeList(chainKeys());
@@ -152,7 +152,7 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          says which when the owner chose more than one; not on the other chains). The price
                                          card comes first; the code is shown once delivered, and kept in a private file.
                                          Paid but not delivered within --wait (default 240 s) exits 4: do not buy again.
-                                         search and buy (a dry run too) sign in to Bitrefill: a sign-in message, not a payment
+                                         all four (a dry run too) sign in to Bitrefill when needed: a sign-in message, not a payment
   order --available                      whether Sato Hub has switched Amazon orders on ("on" or "off")
   order <amazon.com link|ASIN> [--chain ${CHAIN_ORDER}] [--approve <code>] [--dry-run]
   orders [order id]
@@ -196,7 +196,7 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          against the USD limits (the output says so); the simulation shows what the recipient
                                          would receive, and a transfer that would revert is refused. On Solana the recipient's
                                          token account is created only if missing (its rent is shown)
-  pay <url> [--chain ${CHAIN_PAY}] [--method POST --data <body> --header 'k: v' ...] [--approve <code>]
+  pay <url> [--chain ${CHAIN_PAY}] [--method POST --data <body> --header 'k: v' ...] [--approve <code>] [--dry-run]
                                          pay for an x402 resource in USDC on this agent's chain (--chain is
                                          needed when the owner chose more than one chain; x402 runs on ${labelList(chainsWith("x402"))}). It asks the server's price
                                          first (one unpaid request); the owner approves that price and payee,
@@ -268,7 +268,7 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
   proof                                  a shareable card: this agent's wallet, onchain id and every action with its tx link
 ${PERPS_HELP}
 
---dry-run works only on send, pay, swap, bridge, buy, checkout, order, giftcard buy and passport set-wallet: it runs every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. Perps have no dry run: perps open, close, close-all, enable and revoke refuse the flag (exit 2), as does every other command that signs, spends, saves or registers something. Read-only commands ignore it. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.
+--dry-run works only on send, pay, swap, bridge, buy, checkout, order, giftcard buy and passport set-wallet: it runs every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. Perps have no dry run: perps open, close, close-all, enable and revoke refuse the flag (exit 2), as does every other command that signs, spends, saves or registers something. Read-only commands ignore it, and so do two that can write a little with or without it: giftcard search, detail and status (sign in to Bitrefill when needed) and bridge status (updates its own ledger row). A command that acts also refuses a word it does not know (exit 2): it may be a mistyped --dry-run. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.
 
 Add --json for machine-readable output. Files: ${home()} (SATO_AGENT_HOME to move).
 Exit codes: 3 refused (nothing signed) · 4 signed but not confirmed (do NOT retry) · 5 needs the owner's approval (nothing spent).
@@ -277,10 +277,12 @@ trades; they do not stop someone who takes full control of this computer. Fund t
 
 let flags;
 let positionals;
+let tokens;
 try {
-  ({ values: flags, positionals } = parseArgs({
+  ({ values: flags, positionals, tokens } = parseArgs({
     allowPositionals: true,
     strict: true,
+    tokens: true,
     options: {
       json: { type: "boolean" },
       chain: { type: "string" },
@@ -364,10 +366,10 @@ try {
   process.exit(2);
 }
 
-// A command with no dry run refuses --dry-run here, before a file is read or a request made (src/dry-run.js, an allow list).
-const noDryRun = dryRunRefusal(positionals, flags);
-if (noDryRun) {
-  console.error(`usage: ${clean(noDryRun, 500)}`);
+// Refused here, before a file is read or a request made (src/dry-run.js): --dry-run on a command with no dry run, and a word nobody reads.
+const refusal = commandLineRefusal(positionals, flags, tokens);
+if (refusal) {
+  console.error(`usage: ${clean(refusal, 500)}`);
   process.exit(2);
 }
 
@@ -872,7 +874,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
     }
     case "pay": {
       const url = rest[0];
-      if (!url) throw new UsageError(`pay <url> [--chain ${CHAIN_PAY}] [--method POST --data <body> --header 'k: v']`);
+      if (!url) throw new UsageError(`pay <url> [--chain ${CHAIN_PAY}] [--method POST --data <body> --header 'k: v'] [--dry-run]`);
       const headers = parseHeaders();
       const method = (flags.method || "GET").toUpperCase();
       // The chain comes from the owner's policy, exactly like `send`: --chain must be

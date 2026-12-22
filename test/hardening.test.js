@@ -539,7 +539,10 @@ test("parseBackup: the four lines, the bare keys, a 64-number array or a wallet.
 test("restore never reads a key from the command line", () => {
   agent();
   const k = backupKeys();
-  assert.equal(cli(["restore", k.evm_private_key]).status, 1, "a positional is ignored; standard input is empty");
+  const r = cli(["restore", k.evm_private_key]);
+  assert.equal(r.status, 2, "an extra word is refused");
+  assert.ok(!`${r.stdout}${r.stderr}`.includes(k.evm_private_key.slice(2, 12)), "and not repeated");
+  assert.equal(cli(["restore"]).status, 1, "standard input is empty");
 });
 
 // ------------------------------------------------------------------ approvals

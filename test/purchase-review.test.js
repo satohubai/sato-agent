@@ -253,5 +253,5 @@ test("HELP: dry runs and gift cards are described honestly (sign-in, unpaid invo
   assert.doesNotMatch(help, /giftcard buy, order or checkout to run every check/);
   assert.match(help, /giftcard buy --dry-run signs in to Bitrefill \(a sign-in message, not a payment\) and creates an unpaid invoice/);
   assert.match(help, /an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote/);
-  assert.match(help, /search and buy \(a dry run too\) sign in to Bitrefill/);
+  assert.match(help, /all four \(a dry run too\) sign in to Bitrefill when needed/);
 });

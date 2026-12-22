@@ -172,6 +172,112 @@ test("no spelling of the flag gets past the refusal", async () => {
   }
 });
 
+// The commands that act, each as a line that runs for real when nothing stops it (the limits are set, approval is "auto").
+const ACTS = {
+  send: ["send", "--chain", "base", "--to", TO, "--amount", "1"],
+  swap: ["swap", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "1"],
+  pay: ["pay", "https://shop.example/dry-run", "--chain", "base"], // the words in a link are the link's own
+  register: ["register", "--chain", "base", "--name", "x", "--description", "y"],
+  "perps open": OPEN,
+  "perps close": CLOSE,
+  "perps close-all": ["perps", "close-all"],
+};
+/** Run each line: what did anything but refuse (exit 2, no request, no file changed, no output). All are tried before the test fails. */
+async function notRefused(home, lines, say) {
+  const wrong = [];
+  for (const args of lines) {
+    writeFileSync(LOG, "");
+    const was = files(home);
+    const r = await run(home, ...args);
+    const wrote = JSON.stringify(files(home)) !== JSON.stringify(was);
+    if (r.status !== 2 || r.stdout || requests().length || wrote || !say.test(r.stderr)) wrong.push({ what: args.join(" "), exit: r.status, wrote, requests: requests().map((l) => l.split("?")[0]), said: r.stderr.slice(0, 160) });
+  }
+  return wrong;
+}
+
+test("a mangled --dry-run stops every command that acts: as words of its own, or swallowed as an option's value", async () => {
+  const home = await tradingHome("auto");
+  const forms = [["dry", "run"], ["—dry", "run"], ["[--dry-run]"], ["—dry-run."], ["“--dry-run”"], ["--approve", "—dry-run"], ["--approve", "[--dry-run]"], ["--approve", "1a2b3c4d —dry-run"], ["--approve=—dry-run", "--approve", "1a2b3c4d"]];
+  const lines = Object.values(ACTS).flatMap((a) => forms.map((f) => [...a, ...f]));
+  assert.deepEqual(await notRefused(home, lines, /Nothing was done[\s\S]*dry-run unless the owner says yes to the real action\.\n$/), []);
+  // An option the command does not read swallows it just as well, and it can come before the link or inside its quotes.
+  const more = [["perps", "close-all", "--chain", "—dry-run"], ["perps", "close-all", "--market", "—dry-run"], ["pay", "—dry-run", "https://shop.example/x", "--chain", "base"], ["pay", "https://shop.example/x —dry-run", "--chain", "base"], [...ACTS.register.slice(0, -1), "—dry-run"]];
+  assert.deepEqual(await notRefused(home, more, /Nothing was done/), []);
+});
+
+test("a leftover word stops the command and is named; an option typed with a long dash is one", async () => {
+  const home = await tradingHome("auto");
+  const please = Object.values(ACTS).map((a) => [...a, "please"]);
+  assert.deepEqual(await notRefused(home, please, /^usage: "please" was not understood\. Nothing was done/), []);
+  const dash = [CLOSE, ["perps", "close-all"], OPEN].map((a) => [...a, "—slippage-bps", "10"]);
+  assert.deepEqual(await notRefused(home, dash, /^usage: "—slippage-bps" was not understood\. Nothing was done/), []);
+  const looks = ["status", "orders", "positions"].map((sub) => ["perps", sub, "BTC"]);
+  assert.deepEqual(await notRefused(home, looks, /^usage: "BTC" was not understood/), []);
+  // With the flag itself given too: a word nobody read never rides along.
+  assert.deepEqual(await notRefused(home, [[...ACTS.send, "--dry-run", "please"]], /^usage: "please" was not understood/), []);
+});
+
+test("every command that acts refuses an extra word: with the limits set, and in an empty folder", async () => {
+  const home = await tradingHome("auto");
+  const args = {
+    send: ACTS.send.slice(1),
+    swap: ACTS.swap.slice(1),
+    pay: ["https://shop.example/x"],
+    buy: ["https://shop.example/x"],
+    bridge: ["--chain", "base", "--to-chain", "arbitrum", "--asset", "USDC", "--amount", "5"],
+    checkout: ["--to", TO, "--amount", "1", "--chain", "base"],
+    order: ["B0EXAMPLE1"],
+    "giftcard buy": ["amazon_com-usa", "--value", "5"],
+    "passport set-wallet": ["--agent-id", "1"],
+    ...REFUSES,
+  };
+  for (const name of HONOURS) assert.ok(args[name], `${name}: give it a line here`);
+  const lines = Object.entries(args).map(([name, a]) => [...name.split(" "), ...a, "please"]);
+  assert.deepEqual(await notRefused(home, lines, /^usage/), []);
+  assert.deepEqual(await notRefused(join(dir, "never-made"), lines, /^usage/), []);
+});
+
+test("an extra word that could be part of an address or a key is not repeated", async () => {
+  const key = `0x${"ab".repeat(32)}`;
+  for (const args of [["settings", "set", "--ship-line1", "12", "Elm", "Street"], ["restore", "Elm"], ["init", "--import", "Elm"], ["restore", key], ["pay", "https://shop.example/x", key], ["send", key]]) {
+    const r = await run(join(dir, "never-made"), ...args);
+    assert.equal(r.status, 2, args[0]);
+    assert.match(r.stderr, /^usage: An extra word \(not shown/, args[0]);
+    assert.doesNotMatch(r.stderr, /Elm|abab/);
+  }
+});
+
+test("every refusal fits the length it is cut to, and ends with not running the command for real", async () => {
+  const { commandLineRefusal } = await import("../src/dry-run.js");
+  for (const name of [...HONOURS, ...Object.keys(REFUSES)]) {
+    const words = name.split(" ").filter((w) => !w.startsWith("--"));
+    const flags = { reveal: name.includes("--reveal") };
+    const said = [["x.".repeat(150)], ["—dry-run"], [`${"[".repeat(30)}dry-run`], ["x", "dry", "run"]].map((w) => commandLineRefusal([...words, ...w], flags));
+    if (!HONOURS.includes(name)) said.push(commandLineRefusal(words, { ...flags, "dry-run": true }));
+    for (const text of said.filter(Boolean)) {
+      assert.ok(text.length <= 500, `${name}: ${text.length} characters`);
+      assert.match(text, /unless the owner says yes to (?:the real action|that)\.$/, name);
+    }
+  }
+  assert.match(commandLineRefusal(["perps", "revoke"], { "dry-run": true }), /it revokes for real, at once, and asks for no code\./);
+  assert.match(commandLineRefusal(["perps", "enable"], { "dry-run": true }), /it acts for real/);
+});
+
+test("a link, a description or a header that only mentions a dry run is left alone", async () => {
+  const { commandLineRefusal } = await import("../src/dry-run.js");
+  const opt = (name, value) => [{ kind: "option", name, value }];
+  assert.equal(commandLineRefusal(["pay", "https://shop.example/dry-run?dry_run=1"], {}), null);
+  assert.equal(commandLineRefusal(["register"], {}, opt("description", "Dry run helper: shows a trade first")), null);
+  assert.equal(commandLineRefusal(["pay", "https://shop.example/x"], {}, opt("header", "dry-run: 1")), null);
+  assert.equal(commandLineRefusal(["settings", "set"], {}, opt("ship-city", "Dry Run")), null, "a town in Pennsylvania");
+  assert.equal(commandLineRefusal(["swap"], {}, opt("to", "https://shop.example/dry-run")), null);
+  assert.equal(commandLineRefusal(["send"], { "dry-run": true }, opt("approve", "1a2b3c4d")), null);
+  // A very long value is not worked on for minutes.
+  const at = Date.now();
+  for (const name of ["to", "data"]) assert.equal(commandLineRefusal(["send"], {}, opt(name, `x${" -".repeat(100_000)}`)), null);
+  assert.ok(Date.now() - at < 2000);
+});
+
 // Which group every command is in. A command missing here, or one the CLI accepts the flag on against this table, fails below.
 // That a dry run signs and pays nothing is held, command by command, by: send-asset-cli (send), x402-terms and owner-controls (pay),
 // token-cli and swap-run (swap), bridge-run (bridge), checkout and the last tests here (checkout, buy), order-cli (order),
@@ -275,12 +381,12 @@ test("every command that signs, spends, saves or registers and has no dry run re
 });
 
 test("a command or subcommand nobody listed refuses the flag by default", async () => {
-  const { dryRunRefusal } = await import("../src/dry-run.js");
+  const { commandLineRefusal } = await import("../src/dry-run.js");
   for (const words of [["stake"], ["perps", "add-margin"], ["passport", "burn"], ["giftcard", "refund"], ["policy", "reset"], ["constructor"], ["__proto__"]]) {
-    assert.match(dryRunRefusal(words, { "dry-run": true }), WORD, words.join(" "));
-    assert.equal(dryRunRefusal(words, {}), null, "without the flag the command runs as before");
+    assert.match(commandLineRefusal(words, { "dry-run": true }), WORD, words.join(" "));
+    assert.equal(commandLineRefusal(words, {}), null, "without the flag the command runs as before");
   }
-  for (const name of HONOURS) assert.equal(dryRunRefusal(name.split(" "), { "dry-run": true }), null, name);
+  for (const name of HONOURS) assert.equal(commandLineRefusal(name.split(" "), { "dry-run": true }), null, name);
 });
 
 test("a read-only command answers with the flag exactly as without it", async () => {

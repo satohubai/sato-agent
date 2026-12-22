@@ -105,7 +105,7 @@ const GOOD = {
   token: [{ token: TOKEN, chain: "base" }, ["token", "--json", "--chain=base", "--", TOKEN], ["onchain_agent_resolve_token", "onchain_agent_preflight"]],
   check: [{ install_command: "npx -y mock-none@1.0.0" }, ["check", "--json", "--", "npx -y mock-none@1.0.0"], ["onchain_agent_check_install"]],
   recommend: [{ goal: "a bot that reads prices", chain: "base" }, ["recommend", "--json", "--chain=base", "--", "a bot that reads prices"], ["onchain_agent_recommend_stack"]],
-  search: [{ query: "wallet" }, ["search", "--json", "--", "wallet"], ["onchain_agent_search_resources"]],
+  search: [{ query: "wallet" },["search", "--json", "--", "wallet"], ["onchain_agent_search_resources"]],
   resource: [{ slug: "alpha-wallet" }, ["resource", "--json", "--", "alpha-wallet"], ["onchain_agent_get_resource"]],
   skills: [{ query: "balances" }, ["skills", "--json", "--", "balances"], ["onchain_agent_search_skills"]],
   preflight: [{ target: "https://github.com/a/b" }, ["preflight", "--json", "--", "https://github.com/a/b"], ["onchain_agent_preflight"]],
@@ -114,6 +114,7 @@ const GOOD = {
   agents: [{ query: "trading" }, ["agents", "--json", "--", "trading"], ["onchain_agent_search_agents"]],
   changes: [{ since: "2026-12-15" }, ["changes", "--json", "--no-save", "--since=2026-12-15"], ["onchain_agent_get_changes"]],
   find_service: [{ query: "price data" }, ["find-service", "--json", "--", "price data"], ["onchain_agent_find_x402_service"]],
+  overview: [{ chain: "base" }, ["overview", "--json", "--chain=base"], []],
 };
 /** The fields the inputs above leave out. */
 const MORE = {
@@ -159,6 +160,7 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     ["agents", "agents", LOOKS],
     ["changes", "changes", LOOKS],
     ["find_service", "find-service", LOOKS],
+    ["overview", "overview", LOOKS],
   ]);
   for (const t of BOUND) {
     const row = COMMANDS.find((c) => c.name === t.command.join(" "));
@@ -260,7 +262,8 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
 
   // The policy and its seal say which modules are chosen, as for `help`. A failed lookup asks for a shipping address to keep out of its error.
   // kit_status looks in the two places a stop is kept (src/stop.js).
-  assert.deepEqual(s.touched(), ["existsSync settings.json", "lstatSync stop.json", "readFileSync integrity.json", "readFileSync ledger.jsonl", "readFileSync policy.json"]);
+  // `overview` reads the limits, so it also asks whether policy.json is there.
+  assert.deepEqual(s.touched(), ["existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync integrity.json", "readFileSync ledger.jsonl", "readFileSync policy.json"]);
   assert.deepEqual(snapshot(home), before, "the folder is as it was");
   assert.deepEqual(s.lines("net").filter((l) => !/^fetch https:\/\/(satohub\.ai|registry\.npmjs\.org|api\.mainnet-beta\.solana\.com|[\w.-]*base[\w.-]*)\//.test(`${l}/`)), []);
 });
@@ -493,6 +496,12 @@ test("a failure keeps the kit's code and next step, and shows no private RPC add
   const s = await connect(t, { home, world: { down: true }, env: { SATO_AGENT_BASE_RPC: `https://user:${part}@rpc.example.com/v2/${part}` } });
   for (const [name, [input]] of Object.entries(GOOD)) {
     const d = await s.call(name, input);
+    if (name === "overview") {
+      // It prints what it could read: a chain that does not answer is `unread`, not a failed run.
+      assert.deepEqual([d.sato_agent.ok, d.chains.map((c) => c.status)], [true, ["unread"]], name);
+      assert.ok(!JSON.stringify(d).includes(part), name);
+      continue;
+    }
     assert.equal(d.sato_agent.ok, false, name);
     assert.match(d.sato_agent.error.code, /^[a-z0-9_.-]+$/, name);
     assert.ok(d.sato_agent.next.action, name);

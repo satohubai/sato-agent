@@ -34,6 +34,7 @@ const LOADERS = [
   [["mcp"], () => import("../src/cli/mcp.js")],
   [["doctor"], () => import("../src/cli/doctor.js")],
   [["address", "balance", "history", "proof", "status", "reconcile"], () => import("../src/cli/look.js")],
+  [["overview"], () => import("../src/overview/cli.js")],
   [["init", "backup", "restore", "repair", "unpause", "policy"], () => import("../src/cli/owner.js")],
   [["settings", "referral"], () => import("../src/cli/settings.js")],
   [["swap", "bridge"], () => import("../src/cli/trading.js")],

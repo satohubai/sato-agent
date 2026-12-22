@@ -77,7 +77,7 @@ test("every command, form, kind of spend and approval has exactly one place in t
   for (const c of COMMANDS) for (const form of Object.keys(c.forms ?? {})) assert.ok(M.FORMS.some((f) => f.command === c.name && f.on({ [form]: true })), `${c.name} --${form} is a form of its own and is not in FORMS`);
   // Every command that signs or spends is under a module, except those that only take something away or close something.
   const free = COMMANDS.filter((c) => c.kind === "spend" && M.ALWAYS.includes(M.COMMAND_MODULES[c.name])).map((c) => c.name).sort();
-  assert.deepEqual(free, ["passport cancel-claim", "perps close", "perps close-all", "perps revoke"]);
+  assert.deepEqual(free, ["exchange cancel", "passport cancel-claim", "perps close", "perps close-all", "perps revoke"]);
   // What reaches the ledger or an approval, read from the code that writes it.
   const sources = [];
   const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) e.isDirectory() ? walk(join(d, e.name)) : e.name.endsWith(".js") && sources.push(fs.readFileSync(join(d, e.name), "utf8")); };
@@ -138,7 +138,7 @@ test("no choice: nothing about modules is written, shown or refused, and a new f
 
 const TYPED = {
   payments: [["send", "--chain", "base", "--to", OTHER, "--amount", "1"], ["sell", "serve"],["pay", "https://example.com/x"], ["buy", "https://example.com/x"], ["checkout", "https://example.com/x"], ["order", "B000000000"], ["order", "--available"], ["giftcard", "search", "x"], ["giftcard", "detail", "x"], ["giftcard", "buy", "x"], ["backup", "--reveal"], ["settings", "set", "--ship-name", "A"], ["settings", "set", "--stdin"]],
-  trading: [["swap", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "1"], ["bridge", "--chain", "base", "--to-chain", "solana", "--asset", "USDC", "--amount", "1"], ["perps", "enable"], ["perps", "open", "--market", "BTC"], ["settings", "set", "--referrer", OTHER]],
+  trading: [["swap", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "1"], ["bridge", "--chain", "base", "--to-chain", "solana", "--asset", "USDC", "--amount", "1"], ["perps", "enable"], ["perps", "open", "--market", "BTC"], ["settings", "set", "--referrer", OTHER], ["exchange", "order", "BTC-USD", "buy", "--limit", "1", "--size", "1"], ["exchange", "enable", "--per-order", "1", "--per-day", "1"], ["exchange", "limits"]],
   identity: [["register", "--name", "x"], ["join"], ["passport", "keep"], ["passport", "issue-claim"], ["passport", "prove"], ["passport", "set-wallet"], ["referral", "create"], ["referral", "set-payout", OTHER], ["referral", "offer"]],
 };
 
@@ -226,7 +226,7 @@ test("help shows what is there, and says what was left out and why; the --json l
   assert.doesNotMatch(shown, /^ {2}(swap|register|join|perps open|perps enable|referral create)\b/m);
   assert.match(shown, /^ {2}perps revoke/m);
   assert.match(rest, /^The owner chose these modules for this agent: research, payments\./);
-  assert.match(rest, /\n {2}trading: swap, bridge, settings set --referrer, perps enable, perps open\n/);
+  assert.match(rest, /\n {2}trading: swap, bridge, settings set --referrer, perps enable, perps open, exchange order, exchange enable, exchange limits\n/);
   const d = JSON.parse(kit(["help", "--json"], { home }).stdout);
   const listed = d.commands.map((c) => c.command);
   assert.deepEqual(listed, COMMANDS.map((c) => c.name).filter((n) => ![..."trading identity automation".split(" ")].includes(M.COMMAND_MODULES[n])));

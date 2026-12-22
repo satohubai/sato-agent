@@ -285,7 +285,9 @@ test("arguments that look like a key or a recovery phrase are refused and not re
   const p = place();
   await addLocal(p);
   const key = `0x${"ab".repeat(32)}`;
-  for (const args of [{ q: key }, { q: PHRASE }, { q: SECRET }, { q: p.kit }, { list: Array(32).fill(7) }, { a: PHRASE.split(" ").slice(0, 6).join(" "), b: PHRASE.split(" ").slice(6).join(" ") }]) {
+  // The shape an exchange key is written in; not a key.
+  const pem = "-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----";
+  for (const args of [{ q: key }, { q: pem }, { q: PHRASE }, { q: SECRET }, { q: p.kit }, { list: Array(32).fill(7) }, { a: PHRASE.split(" ").slice(0, 6).join(" "), b: PHRASE.split(" ").slice(6).join(" ") }]) {
     const r = await call(p, "fake", "lookup", args);
     assert.equal(r.status, 3, r.stdout);
     assert.equal(r.doc.refused[0].rule, "EXT_ARGUMENT");

@@ -7,6 +7,7 @@ import { keyMaterial } from "../research/typed.js";
 
 const PHRASE_WORDS = 12;
 const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/;
+const PEM_KEY = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY/;
 const LINK_SECRET = /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@|[?&](?:api[-_]?key|access[-_]?token|token|secret|key|password)=[^&\s]{8,}/i;
 const SECRET_NAME = /KEY|SECRET|TOKEN|PASSWORD|PASSPHRASE|MNEMONIC|SEED|PRIVATE|CREDENTIAL|COOKIE|SESSION|AUTH/i;
 const WALLET_KEY = /(?<![0-9a-z])0x[0-9a-f]{64}(?![0-9a-z])|(?<![0-9A-Za-z])[1-9A-HJ-NP-Za-km-z]{80,90}(?![0-9A-Za-z])/i;
@@ -56,6 +57,7 @@ export async function argumentProblem(value) {
     const material = keyMaterial(s);
     if (material === "key") return "has something with the shape of a private key or a transaction hash";
     if (material === "long") return "holds a text too long to check for keys";
+    if (PEM_KEY.test(s)) return "has a private key in it";
     if (JWT.test(s)) return "has something with the shape of a sign-in token";
     if (LINK_SECRET.test(s)) return "has a link with a password or an API key in it";
     if (namesKitFolder(s)) return "names this kit's own folder";

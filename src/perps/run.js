@@ -537,8 +537,11 @@ const pendingError = (orders, result, lines) => {
   return Object.assign(err, { result, lines });
 };
 
-/** For an error thrown after `perps open` signed its leverage update: --json never says that nothing was signed. */
-const leverageSigned = (err) => afterSigning(err, { step: "the leverage update", rest: "No order was signed.", verify: ["perps", "positions"] });
+/**
+ * For an error thrown after `perps open` signed its leverage update: --json never says that nothing was signed. `verify` is the
+ * command that looks: the positions, or, once the order itself may have been sent, `perps orders` (it asks by client order id).
+ */
+const leverageSigned = (err, verify = ["perps", "positions"]) => afterSigning(err, { step: "the leverage update", rest: "No order was signed.", verify });
 
 // ---------------------------------------------------------------- perps open
 
@@ -686,7 +689,7 @@ async function openLocked(req, opts, deps) {
     throw leverageSigned(refuse("hl_refused", `Hyperliquid refused isolated ${req.leverage}x on ${coin}: ${clean(typeof levAnswer?.response === "string" ? levAnswer.response : JSON.stringify(levAnswer ?? null), 300)}. No order was sent.`));
   }
   const done = await placeOrder({ hl, signer: { account: trading, role: "trading" }, user, reserved, network }).catch((e) => {
-    throw leverageSigned(e);
+    throw leverageSigned(e, ["perps", "orders"]);
   });
 
   // 8. Report to Sato Hub (a failure is a note) and return.

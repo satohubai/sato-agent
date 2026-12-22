@@ -6,7 +6,7 @@
 // shape, mainnet following HL_MAINNET_ENABLED (on since v0.6.5; never the real network), and the revoke ordering fix.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recoverTypedDataAddress } from "viem";
@@ -773,7 +773,7 @@ test("close-all with three markets: one pending, one refused, one filled: every 
   assert.match(bin, /instanceof Pending\) \{[\s\S]{0,300}err\.lines\.join/);
 });
 
-test("--json after a signed leverage update or signed cancels: never 'nothing was signed', and the next step reads the positions", async () => {
+test("--json after a signed leverage update or signed cancels: never 'nothing was signed', and the next step reads the positions (the orders, once an order may have been sent)", async () => {
   const looks = (doc) => assert.deepEqual([doc.sato_agent.next.action, doc.sato_agent.next.args], ["check_outcome", ["perps", "positions", "--json"]]);
   const { w } = await ready();
   w.leverageMode = "err";
@@ -797,6 +797,24 @@ test("--json after a signed leverage update or signed cancels: never 'nothing wa
   const order = await perpsOpen(BUY, {}, { ...w.deps, hl: { ...w.hl, send: (a) => (a.action.type === "order" ? no() : send(a)) } }).catch((e) => e);
   assert.ok(order instanceof Refused, order.message);
   assert.match(jsonOf(["perps", "open"], order).sato_agent.error.message, /already signed the leverage update/);
+  // The order was sent, then the ledger could not be written: `perps orders` is the command that asks by client order id.
+  const sent = w.exchange.length;
+  const broken = async (a) => {
+    const answer = await send(a);
+    if (a.action.type === "order") {
+      renameSync(paths.ledger(), `${paths.ledger()}.aside`);
+      mkdirSync(paths.ledger());
+    }
+    return answer;
+  };
+  const after = await perpsOpen(BUY, {}, { ...w.deps, hl: { ...w.hl, send: broken } }).catch((e) => e);
+  rmdirSync(paths.ledger());
+  renameSync(`${paths.ledger()}.aside`, paths.ledger());
+  assert.ok(after instanceof Error && !(after instanceof Refused) && !(after instanceof Pending), String(after));
+  assert.deepEqual(w.exchange.slice(sent).map((x) => x.action.type), ["updateLeverage", "order"], "one order, sent once");
+  const cut = jsonOf(["perps", "open"], after);
+  assert.deepEqual([cut.sato_agent.next.action, cut.sato_agent.next.args], ["check_outcome", ["perps", "orders", "--json"]]);
+  assert.doesNotMatch(JSON.stringify(cut), NOTHING_HAPPENED);
   // close-all: the first 50 cancels were signed, the next batch is refused.
   const many = await ready();
   many.w.openOrders = Array.from({ length: 51 }, (_, i) => ({ coin: "BTC", oid: i + 1, side: "B", limitPx: "1", sz: "1" }));

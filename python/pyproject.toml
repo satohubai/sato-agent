@@ -18,7 +18,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-mcp = ["mcp>=1.2,<3"]
+mcp = ["mcp>=1.10,<3"]  # 1.10 is the first with structured tool results
 test = ["pytest>=8"]
 
 [project.urls]

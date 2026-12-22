@@ -173,6 +173,12 @@ export function x402Awaiting(ledger) {
   return { total: list.length, shown: list.slice(-SHOWN) };
 }
 
+/** The Sato Passport as this folder last recorded it (join, claim, proof). Sato Hub is not asked: that takes a signed sign-in. */
+export function passportState(rows) {
+  const last = rows.findLast((e) => e?.kind === "passport" && typeof e.passport === "string");
+  return last ? { passport: clean(last.passport, 40), last_recorded: clean(last.status, 40), at: cleanOrNull(last.ts, 40) } : null;
+}
+
 /** A paid address without its query or anything before the host: those can carry a key. */
 function resourceOf(url) {
   try {

@@ -61,6 +61,7 @@ export function overviewLines(v) {
     for (const x of c.x402_awaiting.shown) lines.push(`Paid request not collected: ${x.resource ?? x.to} $${x.usd ?? "?"}: payment ${x.payment}, delivery ${x.delivery}`);
     for (const [name, l] of [["purchases", c.purchases], ["paid requests", c.x402_awaiting]]) if (l.total > l.shown.length) lines.push(`(${l.total - l.shown.length} older ${name} not shown; see \`history\`)`);
     if (!c.allowances.length && !c.bridges.length && !c.purchases.total && !c.x402_awaiting.total) lines.push("Open commitments: none in the ledger");
+    if (c.passport) lines.push(`Sato Passport ${c.passport.passport}: last recorded ${c.passport.last_recorded} at ${c.passport.at} (from ledger; Sato Hub was not asked)`);
   }
 
   const p = v.perps;

@@ -16,7 +16,7 @@ import { allowedChains, loadPolicy, pendingRaises, perpsEnabled } from "../polic
 import { stopShown } from "../stop.js";
 import { clean } from "../text.js";
 import { feedFor, figure, priceBook, readBalances, reasonOf } from "./chain.js";
-import { actionsOf, boughtTokens, heldUnits, openAllowances, openSpends, pendingBridges, purchases, x402Awaiting } from "./ledger.js";
+import { actionsOf, boughtTokens, heldUnits, openAllowances, openSpends, passportState, pendingBridges, purchases, x402Awaiting } from "./ledger.js";
 
 const LEDGER = "from this folder's ledger";
 /** Sums of stablecoins are kept in 18 decimals, the most any pinned one has. */
@@ -67,6 +67,7 @@ export async function readOverview({ chain = null, now = Date.now() } = {}) {
           bridges: pendingBridges(actions),
           purchases: purchases(actions, rows),
           x402_awaiting: x402Awaiting(ledger),
+          passport: passportState(rows),
         }
       : null,
     perps: await perpsView({ policy, wallet, now, read_at, note }),

@@ -137,6 +137,7 @@ test("reservations and held spends are listed apart and taken off what is spenda
     record({ kind: "giftcard", status: "delivered", invoice_id: "inv1", product: "amazon-us", codes_saved: true });
     const paid = await spend({ kind: "x402", usd: 0.5, url: "https://api.example.test/data?key=hidden" });
     record({ id: paid.id, status: "signed_unsettled" });
+    record({ kind: "passport", status: "joined", passport: "sato:agt:abcdefghjkmn" });
   });
   const v = json(run(dir, ["overview", "--chain", "base", "--json"]));
   assert.deepEqual(v.spending.reservations.map((u) => u.usd), [2]);
@@ -151,6 +152,7 @@ test("reservations and held spends are listed apart and taken off what is spenda
   assert.deepEqual(c.bridges.map((b) => [b.status, b.destination]), [["sent", "unknown"]]);
   assert.deepEqual(c.purchases.shown.map((p) => [p.type, p.state]), [["giftcard", "delivered"]]);
   assert.deepEqual(c.x402_awaiting.shown.map((x) => [x.resource, x.usd]), [["https://api.example.test/data", 0.5]]);
+  assert.deepEqual([c.passport.passport, c.passport.last_recorded], ["sato:agt:abcdefghjkmn", "joined"]);
   assert.ok(!JSON.stringify(v).includes("hidden"));
 });
 

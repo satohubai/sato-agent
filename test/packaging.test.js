@@ -103,8 +103,11 @@ test("the package stays under its recorded size", () => {
 });
 
 // A user's install does not take the versions from this repo's lock: npm resolves the ranges again. So the tarball is installed as a
-// user would, from npm's cache alone (no network), by an npm that is told it runs on the oldest Node the package states.
-test("a strict install of the package on the stated Node floor: no package in the installed tree excludes it", (t) => {
+// user would, from npm's cache alone (no network), by an npm that is told it runs on the oldest Node the package states. One package
+// in that tree excludes it: commander 15, which @solana/errors depends on for its own command-line tool and the kit never loads
+// (test/setup-docs.test.js holds it to that). So a normal install warns once and a strict one fails, as the README says. A second such
+// package fails this test.
+test("an install of the packed kit on the stated Node floor: commander 15 is the one package that excludes it", (t) => {
   const floor = `${pkg.engines.node.match(/^>=(\d+\.\d+)$/)[1]}.0`;
   const cache = process.env.SATO_TEST_NPM_CACHE || process.env.npm_config_cache;
   const npmCli = process.env.npm_execpath || join(dirname(process.execPath), "..", "lib", "node_modules", "npm", "bin", "npm-cli.js");
@@ -112,9 +115,10 @@ test("a strict install of the package on the stated Node floor: no package in th
   if (!existsSync(npmCli)) return t.skip("npm's own program file was not found next to this Node");
 
   const preload = fileURLToPath(new URL("./stubs/fake-node-version.cjs", import.meta.url));
-  const install = (tarball) => {
+  const tarball = join(dir, npmPack("--pack-destination", dir).filename);
+  const install = (...options) => {
     const into = mkdtempSync(join(dir, "install-"));
-    return spawnSync(process.execPath, ["--require", preload, npmCli, "install", "--engine-strict", "--ignore-scripts", "--no-audit", "--no-fund", "--offline", tarball], {
+    return spawnSync(process.execPath, ["--require", preload, npmCli, "install", ...options, "--ignore-scripts", "--no-audit", "--no-fund", "--offline", tarball], {
       cwd: into,
       encoding: "utf8",
       timeout: 180_000,
@@ -122,19 +126,18 @@ test("a strict install of the package on the stated Node floor: no package in th
     });
   };
 
-  // First a package that asks for more than the floor, to see that npm does refuse here: without that, a pass would show nothing.
-  const newer = mkdtempSync(join(dir, "newer-"));
-  writeFileSync(join(newer, "package.json"), JSON.stringify({ name: "sato-test-needs-newer-node", version: "1.0.0", engines: { node: ">=999" } }));
-  const made = spawnSync("npm", ["pack", "--json", "--ignore-scripts"], { cwd: newer, encoding: "utf8", env: { PATH: process.env.PATH, HOME: dir, npm_config_cache: join(dir, "npm-cache"), npm_config_offline: "true" } });
-  assert.equal(made.status, 0, made.stderr);
-  const refused = install(join(newer, Object.values(JSON.parse(made.stdout))[0].filename));
-  assert.notEqual(refused.status, 0);
-  assert.match(refused.stderr, /EBADENGINE/);
+  // npm warns for every installed package whose `engines` leaves out the running Node, so the warnings are the whole list.
+  const normal = install();
+  if (/ENOTCACHED/.test(normal.stderr)) return t.skip("offline, and npm's cache does not hold every package of the tree");
+  assert.equal(normal.status, 0, `on node ${floor}:\n${normal.stderr}`);
+  const excluding = [...normal.stderr.matchAll(/EBADENGINE\s+package: '([^']+)'/g)].map((m) => m[1]);
+  assert.equal(excluding.length, 1, `packages that exclude node ${floor}: ${excluding.join(", ") || "none seen"}`);
+  assert.match(excluding[0], /^commander@15\./);
 
-  const r = install(join(dir, npmPack("--pack-destination", dir).filename));
-  if (/ENOTCACHED/.test(r.stderr)) return t.skip("offline, and npm's cache does not hold every package of the tree");
-  assert.equal(r.status, 0, `on node ${floor}:\n${r.stderr}`);
-  assert.doesNotMatch(r.stderr + r.stdout, /EBADENGINE/);
+  const strict = install("--engine-strict");
+  assert.notEqual(strict.status, 0, `a strict install passed on node ${floor}: the README and this test are out of date`);
+  assert.match(strict.stderr, /EBADENGINE/);
+  assert.match(strict.stderr, /commander@15\./);
 });
 
 /** The packed kit's CLI. `preload` is one test stub; NODE_OPTIONS is cleared so that nothing else is loaded into it. */

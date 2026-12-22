@@ -1,0 +1,51 @@
+# Sato Agent with Docker Compose. See README.md in this folder.
+#
+#   docker compose -f deploy/compose.yaml build
+#   docker compose -f deploy/compose.yaml run --rm kit init
+#   docker compose -f deploy/compose.yaml run --rm kit status
+#
+# Nothing here listens on a network port, and no key is set here: the wallet is in the volume.
+name: sato-agent
+
+x-kit: &kit
+  image: sato-agent:local
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+    args:
+      NODE_VERSION: ${NODE_VERSION:-20.18}
+  volumes:
+    - sato-data:/data
+  init: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  # Passed through from your shell only when you set them there. Never write a value in this file.
+  environment:
+    - SATO_AGENT_BASE_RPC
+    - SATO_AGENT_BNB_RPC
+    - SATO_AGENT_ARBITRUM_RPC
+    - SATO_AGENT_POLYGON_RPC
+    - SATO_AGENT_SOLANA_RPC
+    - SATO_AGENT_JUPITER_API_KEY
+
+services:
+  # One command, then the container goes away: `run --rm kit <command>`.
+  kit:
+    <<: *kit
+    command: ["doctor"]
+
+  # The kit's local read-only MCP server, over standard input and output. An MCP host starts it:
+  #   docker compose -f /path/to/deploy/compose.yaml run --rm -T mcp
+  # The profile keeps `docker compose up` from starting it with no host connected.
+  mcp:
+    <<: *kit
+    command: ["mcp"]
+    profiles: ["mcp"]
+    stdin_open: true
+
+volumes:
+  sato-data:
+    # One volume is one wallet. A second agent on this machine takes another name.
+    name: ${SATO_AGENT_VOLUME:-sato-agent-data}

@@ -246,12 +246,33 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          from the chain, no call to Sato Hub), then what the install does with
                                          keys and money (Sato Check). It describes; it never blocks.
   recommend "<goal>" [--chain <chain>]   a stack for a build goal, from Sato Hub
+  search <query> [--category <c>] [--chain <c>] [--limit 1-50] [--offset <n>]
+                                         Sato Hub data: search the listings. This and the eight commands below only read,
+                                         need no wallet, and take --json
+  resource <slug>                        one listing's record
+  skills <query> [--limit 1-50]          agent skills, with what each one discloses
+  preflight <target> [--kind skill|repo|package|mcp|address|token|x402|erc8004] [--chain <c>]
+                                         Sato Hub's dated evidence on one target, and what it did not read. The target is
+                                         sent as typed. address and token need --chain; erc8004 is <chain>:<id>
+  install-steps <slug>                   a listing's recorded install steps; none of them is run
+  plan "<goal>" [--chain <c>]            a build plan for a goal; nothing is saved
+  agents <query> [--chain <c>]           registered agents
+  changes [--since <YYYY-MM-DD>] [--no-save]
+                                         what changed in the listings since the last run. Keeps its place in
+                                         ~/.sato-agent-hub/changes.json (SATO_AGENT_HUB_STATE to move)
+  find-service <query> [--chain <c>] [--max-price <usd>] [--limit 1-10]
+                                         x402 services with their listed catalog price and date, and the pay command a
+                                         later step would use. No service is called and nothing is paid
   ${RESEARCH_HELP}
   mcp                                    a local MCP server over standard input and output, for an MCP host to start: price,
-                                         research, token, check and recommend as tools, and kit_status. It only looks things
-                                         up: no tool signs, pays, approves or changes a module or a limit. It needs no wallet
+                                         research, token, check, recommend and the Sato Hub data commands as tools, and
+                                         kit_status. It only looks things up: no tool signs, pays, approves or changes a module or a limit. It needs no wallet
                                          and creates no file. It takes no options and runs until the host leaves
   status                                 choices, spend in the last 24 h, unfinished spends, changes, recent spends
+  overview [--chain <chain>]             one view: balances on your chains, limits used and left, unfinished spends,
+                                         open approvals, bridges, purchases and uncollected paid requests from the ledger, and
+                                         perps when enabled. It only looks: it opens no wallet file, signs and writes nothing,
+                                         and asks no seller. A USD value only where the kit has a price feed, else unknown
   reconcile                              looks up what became of each unfinished spend (a run that was cut off, a dropped
                                          connection) and records what the chain proves. It reads only: it signs, sends,
                                          retries and cancels nothing. What it cannot prove it leaves as it was, which

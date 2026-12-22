@@ -32,7 +32,20 @@ const CASES = [
   ["--dry-run where there is none", ["perps", "open", "--market", "BTC", "--dry-run"], "unsupported_flag", /has no dry run/],
   ["--market on close-all", ["perps", "close-all", "--market", "BTC"], "unsupported_flag", /does not read --market/],
   ["a flag of another command", ["balance", "--collect"], "unsupported_flag", /is for `pay` only/],
+  ["a Sato Hub data flag on another command", ["balance", "--limit", "5"], "unsupported_flag", /--limit is for/],
 ];
+
+test("a Sato Hub data command typed wrong keeps its own `error`, in the same shape", () => {
+  const r = cli(["search", "--json"]);
+  assert.equal(r.status, 2, r.stderr);
+  const doc = JSON.parse(r.stdout);
+  assert.equal(doc.ok, false);
+  assert.deepEqual(Object.keys(doc.error).sort(), ["code", "message"]);
+  assert.equal(doc.error.code, "usage");
+  assert.match(doc.error.message, /give something to search for/);
+  assert.equal(doc.sato_agent.result, "usage_error");
+  assert.equal(doc.sato_agent.exit_code, 2);
+});
 
 for (const [what, args, code, says] of CASES) {
   test(`${what}: exit 2 and a sentence without --json`, () => {

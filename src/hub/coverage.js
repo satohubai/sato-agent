@@ -1,0 +1,62 @@
+// What this kit does with each tool of Sato Hub's public MCP server: `kit_command: <name>` (a command of this kit asks it),
+// `excluded: <reason>` (it will not be offered here) or `deferred: <reason>` (not offered yet). test/hub-coverage.test.js holds this
+// against the recorded tool list, so a new Hub tool fails the test until it has a line. A line here offers nothing by itself.
+
+const WRITE = "excluded: write";
+const cmd = (name) => `kit_command: ${name}`;
+const later = (why) => `deferred: ${why}`;
+
+export const COVERAGE = Object.freeze({
+  onchain_agent_search_resources: cmd("search"),
+  onchain_agent_get_resource: cmd("resource"),
+  onchain_agent_search_skills: cmd("skills"),
+  onchain_agent_preflight: cmd("preflight"),
+  onchain_agent_get_deploy_spec: cmd("install-steps"),
+  onchain_agent_build_plan: cmd("plan"),
+  onchain_agent_search_agents: cmd("agents"),
+  onchain_agent_get_changes: cmd("changes"),
+  onchain_agent_find_x402_service: cmd("find-service"),
+  onchain_agent_recommend_stack: cmd("recommend"),
+  onchain_agent_check_install: cmd("check"),
+  onchain_agent_resolve_token: cmd("token"),
+  onchain_agent_get_metrics: cmd("research market"),
+  onchain_agent_get_agent_economy: cmd("research economy"),
+  onchain_agent_get_trend: cmd("research trend"),
+  onchain_agent_get_chain_card: cmd("research chain"),
+  onchain_agent_get_contract_facts: cmd("research contracts"),
+  onchain_agent_explain_number: cmd("research number"),
+
+  onchain_agent_route_swap: WRITE,
+  onchain_agent_swap: WRITE,
+  onchain_agent_route_perp: WRITE,
+  onchain_agent_route_lp: WRITE,
+  onchain_agent_route_launch: WRITE,
+  onchain_agent_create_agent: WRITE,
+  onchain_agent_register_agent: WRITE,
+  onchain_agent_join_passport: WRITE,
+  onchain_agent_passport_action: WRITE,
+  onchain_agent_submit_project: WRITE,
+  onchain_agent_watch: WRITE,
+
+  onchain_agent_scan_recipient: later("`preflight --kind address` checks an address; the recipient scan has no command yet"),
+  onchain_agent_compare_listings: later("`resource` reads one listing at a time"),
+  onchain_agent_get_listing_history: later("no command yet"),
+  onchain_agent_inspect_listing: later("`resource` reads the record"),
+  onchain_agent_search_listings: later("`search` covers finding a listing"),
+  onchain_agent_list_categories: later("no command yet; `search --category` takes a name"),
+  onchain_agent_list_chains: later("no command yet; `research chain` reads one chain"),
+  onchain_agent_recent_changes: later("`changes` is the feed the kit reads"),
+  onchain_agent_get_news: later("no command yet"),
+  onchain_agent_list_wiki_pages: later("no command yet"),
+  onchain_agent_get_wiki_page: later("no command yet"),
+  onchain_agent_get_score_methodology: later("no command yet"),
+  onchain_agent_get_data_freshness: later("each answer carries its own dates"),
+  onchain_agent_get_sdk_lineage: later("no command yet"),
+  onchain_agent_get_x402_facilitators: later("no command yet"),
+  onchain_agent_get_agent_passport: later("`passport status` shows this agent's saved id; reading any passport has no command yet"),
+  onchain_agent_get_points: later("no command yet"),
+  onchain_agent_route_agent: later("returns how to reach an agent; no command yet"),
+  onchain_agent_scaffold_plan: later("`plan` covers planning; no scaffold is made here"),
+  search: later("the deep-research form of search; `search` is the kit's"),
+  fetch: later("the deep-research form of a record; `resource` is the kit's"),
+});

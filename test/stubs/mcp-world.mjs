@@ -25,7 +25,10 @@ if (command[0] === "research") Date.now = () => Date.parse("2026-12-22T07:05:00Z
 
 const json = (x, status = 200) => new Response(JSON.stringify(x), { status, headers: { "content-type": "application/json" } });
 const said = (text) => ({ content: [{ type: "text", text }], structuredContent: { said: text } });
+// The "Sato Hub data" reads answer as their own test fixtures do; a line below replaces one.
+const library = JSON.parse(readFileSync(new URL("../fixtures/hub/library.json", import.meta.url), "utf8")).answers;
 const HUB = {
+  ...Object.fromEntries(Object.entries(library).map(([name, answer]) => [name, () => ({ content: [], structuredContent: answer })])),
   onchain_agent_get_metrics: () => facts.market,
   onchain_agent_resolve_token: () => facts.token,
   onchain_agent_get_agent_economy: (a) => (a.venue === "x402" ? facts.economy_x402 : a.venue === "erc8004" ? facts.economy_erc8004 : facts.economy_summary),

@@ -82,11 +82,21 @@ export function spentLast24h(now = Date.now(), ledger) {
   return totals(ledger ?? rowsOf(s), now, s);
 }
 
+/** The reservations still counted in the 24 hours before `now`. */
+function liveRows(rows, now) {
+  const failed = new Set(rows.filter((e) => e.status === "failed").map((e) => e.id));
+  return rows.filter((e) => e.status === "submitted" && now - Date.parse(e.ts) < DAY_MS && !failed.has(e.id));
+}
+
+// Summed in whole micro-dollars (USDC's 6 decimals), so ten $0.001 spends are exactly $0.01.
+const usdOfRows = (rows) => rows.reduce((sum, e) => sum + Math.round((Number(e.usd) || 0) * 1e6), 0) / 1e6;
+
+/** The dollars the 24-hour limit counts in `rows`, without reading anything else (spentLast24h also checks, and may seal, the folder). */
+export const spentUsdIn = (rows, now = Date.now()) => usdOfRows(liveRows(rows, now));
+
 function totals(ledger, now, s) {
-  const failed = new Set(ledger.rows.filter((e) => e.status === "failed").map((e) => e.id));
-  const live = ledger.rows.filter((e) => e.status === "submitted" && now - Date.parse(e.ts) < DAY_MS && !failed.has(e.id));
-  // Summed in whole micro-dollars (USDC's 6 decimals), so ten $0.001 spends are exactly $0.01.
-  const usd = live.reduce((sum, e) => sum + Math.round((Number(e.usd) || 0) * 1e6), 0) / 1e6;
+  const live = liveRows(ledger.rows, now);
+  const usd = usdOfRows(live);
   // Swaps reserved in the window (same rule: a swap that provably never went out drops out).
   const swaps = live.filter((e) => e.kind === "swap").length;
   const paused = s.paused_until !== null && now < Date.parse(s.paused_until);

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { COMMANDS } from "../commands.js";
 import { UsageError, refusalsOf } from "../errors.js";
 import { grantProblem, moduleState } from "../grants.js";
-import { machineMode } from "../machine.js";
+import { USAGE_HINT, machineMode } from "../machine.js";
 import { AUTOMATION_NOTE, COMMAND_MODULES, KIT_MODULES, modulesFor } from "../modules.js";
 import { keyMaterial } from "../research/typed.js";
 import { VERSION } from "../version.js";
@@ -101,17 +101,17 @@ export function commandLine(tool, input) {
     if (option === WORD) words.push(String(input[name]));
     else options.push(`--${option}=${input[name]}`);
   }
-  return [...tool.command, "--json", ...options, ...(words.length ? ["--", ...words] : [])];
+  return [...tool.command, "--json", ...(tool.fixed ?? []), ...options, ...(words.length ? ["--", ...words] : [])];
 }
 
 // ---------- the tools ----------
 
 /**
- * The top-level `ok` and `error` of a command typed wrong are for a caller of the command line, and their hint names an option. A tool
- * host types no options and reads `sato_agent`, so they are taken off.
+ * The top-level `ok` and `error` that src/machine.js adds to a command typed wrong are for a caller of the command line, and their hint
+ * names an option. A tool host types no options and reads `sato_agent`, so they are taken off. A command's own `ok` and `error` stay.
  */
 function withoutCommandLineFields(document) {
-  if (document.sato_agent.result === "usage_error") {
+  if (document.error?.hint === USAGE_HINT) {
     delete document.ok;
     delete document.error;
   }

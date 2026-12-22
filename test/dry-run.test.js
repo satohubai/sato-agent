@@ -396,6 +396,10 @@ const READS = {
   proof: [],
   status: [],
   overview: [],
+  report: [],
+  fund: [],
+  "notify status": [],
+  "notify log": [],
   settings: [],
   "settings show": [],
   doctor: [],
@@ -426,6 +430,11 @@ const REFUSES = {
   mcp: [], // it takes no option at all: an MCP host starts it
   reconcile: [], // signs nothing, but what it writes in the ledger can take a spend out of the 24-hour total
   unpause: [],
+  "notify set": ["telegram", "--chat-id", "1"],
+  "notify remove": ["webhook"],
+  "notify events": [],
+  "notify test": ["webhook"],
+  "notify flush": [],
   stop: [],
   resume: [],
   "policy set": ["--per-tx", "1"],

@@ -178,6 +178,15 @@ const CASES = {
   doctor: { run: ["doctor"], exit: 0, bad: ["doctor", "--nope"] },
   help: { run: ["help"], exit: 0, bad: ["help", "--nope"] },
   overview: { run: ["overview"], exit: 0, bad: ["overview", "--nope"] },
+  report: { run: ["report"], exit: 0, bad: ["report", "--nope"] },
+  fund: { run: ["fund"], exit: 0, bad: ["fund", "--nope"] },
+  "notify status": { run: ["notify", "status"], exit: 0, bad: ["notify", "nope"], badCommand: null },
+  "notify log": { run: ["notify", "log"], exit: 0, bad: ["notify", "log", "--nope"] },
+  "notify set": { run: ["notify", "set", "webhook", "--url", "https://hooks.example.com/x"], exit: 5, bad: ["notify", "set"] },
+  "notify remove": { run: ["notify", "remove", "webhook"], exit: 0, bad: ["notify", "remove"] },
+  "notify events": { run: ["notify", "events"], exit: 0, bad: ["notify", "events", "--set", "nope"] },
+  "notify test": { run: ["notify", "test", "webhook"], exit: 1, bad: ["notify", "test"] },
+  "notify flush": { run: ["notify", "flush"], exit: 0, bad: ["notify", "flush", "--nope"] },
 };
 
 /** The commands bin/sato-agent.js really has: each `case` of main(), and the subcommands its body names. */

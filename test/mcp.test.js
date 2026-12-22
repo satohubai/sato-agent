@@ -115,6 +115,7 @@ const GOOD = {
   changes: [{ since: "2026-12-15" }, ["changes", "--json", "--no-save", "--since=2026-12-15"], ["onchain_agent_get_changes"]],
   find_service: [{ query: "price data" }, ["find-service", "--json", "--", "price data"], ["onchain_agent_find_x402_service"]],
   overview: [{ chain: "base" }, ["overview", "--json", "--chain=base"], []],
+  fund: [{ chain: "base", asset: "usdc", amount: "25" }, ["fund", "--json", "--chain=base", "--asset=usdc", "--amount=25"], []],
 };
 /** The fields the inputs above leave out. */
 const MORE = {
@@ -161,6 +162,7 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     ["changes", "changes", LOOKS],
     ["find_service", "find-service", LOOKS],
     ["overview", "overview", LOOKS],
+    ["fund", "fund", LOOKS],
   ]);
   for (const t of BOUND) {
     const row = COMMANDS.find((c) => c.name === t.command.join(" "));
@@ -499,6 +501,12 @@ test("a failure keeps the kit's code and next step, and shows no private RPC add
     if (name === "overview") {
       // It prints what it could read: a chain that does not answer is `unread`, not a failed run.
       assert.deepEqual([d.sato_agent.ok, d.chains.map((c) => c.status)], [true, ["unread"]], name);
+      assert.ok(!JSON.stringify(d).includes(part), name);
+      continue;
+    }
+    if (name === "fund") {
+      // It asks no server, so there is nothing to fail: the answer is the agent's own address, which the owner is meant to see.
+      assert.deepEqual([d.sato_agent.ok, d.chain], [true, "base"], name);
       assert.ok(!JSON.stringify(d).includes(part), name);
       continue;
     }

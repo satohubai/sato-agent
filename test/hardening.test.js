@@ -345,7 +345,9 @@ test("repair with a broken ledger AND a changed policy: the limits are removed (
   assert.equal(loadPolicy(), null);
   assert.deepEqual(frozenRules(), []);
   // nothing recorded is trusted after the repair, and the folder has a history: setting them again waits like a raise
-  const again = setPolicy({ chains: "base", perTx: "5", perDay: "20" });
+  // (neither the limits nor the ledger can say any more whether modules were chosen, so the owner says which: test/modules.test.js)
+  assert.throws(() => setPolicy({ chains: "base", perTx: "5", perDay: "20" }), /also set --modules/);
+  const again = setPolicy({ chains: "base", perTx: "5", perDay: "20", modules: "trading,payments,identity" });
   assert.equal(again.first, false);
   assert.ok(again.queued.some((q) => q.part === "per_tx") && again.queued.some((q) => q.part === "chains"));
   assert.deepEqual(loadPolicy().chains, [], "nothing is allowed until the wait is over");

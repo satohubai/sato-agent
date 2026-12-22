@@ -7,7 +7,8 @@
 //                   many lines it has and the hash of the last one). The kit moves it forward with every write it makes.
 //                   policy.json carries the perps parts too (perps_off, perp_markets, the perps caps), so its digest covers
 //                   them. With perps set up, the seal also holds `perps_sha256`, the SHA-256 of perps.json (the trading key):
-//                   a hand edit there stops perps (perps_tampered), not other spending.
+//                   a hand edit there stops perps (perps_tampered), not other spending. Once the owner chose modules, it says so
+//                   for good (`modules_chosen`), so a lost choice is never taken for one that was never made (choiceOf below).
 //
 // If anything is missing, cut short, out of order or does not match, every spend is refused (ledger_tampered, policy_tampered,
 // wallet_tampered, wallet_missing) until the owner asks for `sato-agent repair`. Deleting a file never unlocks spending: a wallet
@@ -24,6 +25,7 @@
 import fs from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { parsePrivate, paths, withLockSync, writePrivate } from "./store.js";
+import { speaksOfModules } from "./modules.js";
 import { policyShapeProblems, queuedFromNothing, raisesBetween } from "./policy.js";
 import { PlainError } from "./errors.js";
 import { hideRpcInRow } from "./rpc-redact.js";
@@ -181,6 +183,42 @@ export function verifyLedger(L, head) {
 /** A pre-chain ledger (written before v0.6.0): rows, none chained, nothing cut off. It is sealed as it is on the next write. */
 const isLegacy = (L) => L.raw.length > 0 && !L.cut && !L.rows.some(isChained);
 
+/** What a seal over this policy text says of modules: the mark, when the policy speaks of them, and nothing at all otherwise. */
+function chose(text) {
+  try {
+    return speaksOfModules(JSON.parse(text)) ? { modules_chosen: true } : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Did the owner of this folder ever choose modules (src/modules.js)? true, false, or "unknown" when what would say so is gone or does not
+ * match its seal. `integ`: null when there is no seal, UNREADABLE when it is damaged. `wallet`: is there a wallet file. `neverSealed`: the
+ * folder is one that no version with a seal has written to; modules came long after the seal, so nobody chose any there.
+ */
+function choiceOf({ policyText, integ, L, wallet, neverSealed }) {
+  if (chose(policyText).modules_chosen || L.rows.some((r) => r?.kind === "policy" && (speaksOfModules(r.to) || speaksOfModules(r.from)))) return true;
+  if (integ && integ !== UNREADABLE && integ.modules_chosen) return integ.modules_chosen;
+  if (neverSealed) return false;
+  if (integ === UNREADABLE) return "unknown";
+  // A wallet that no seal names: the seal it had is gone, and with it the mark.
+  if (wallet && !integ?.wallet) return "unknown";
+  if (!integ || (policyText === null ? null : sha256(policyText)) === (integ.policy_sha256 ?? null)) return false;
+  // The policy is not the sealed one, so the ledger has to say it, and it can only while it is the one that was sealed.
+  return verifyLedger(L, integ.ledger) === null ? false : "unknown";
+}
+
+/**
+ * The same from the files as they are now, for the check before a command (src/grants.js). The wallet file is not opened, only looked for,
+ * so an old-looking ledger is taken for an older folder's here; `sealLost` tells the two apart.
+ */
+export function choiceMade() {
+  const integ = readJsonOr(paths.integrity());
+  const L = ledgerLines();
+  return choiceOf({ policyText: readText(paths.policy()), integ, L, wallet: fs.existsSync(paths.wallet()), neverSealed: integ === null && isLegacy(L) });
+}
+
 /** What the seal of a pre-chain folder should say about policy.json: its digest, or the recorded policy's when the file allows more. */
 function legacyPolicyDigest(L) {
   const text = readText(paths.policy());
@@ -318,6 +356,7 @@ export function snapshot() {
       pause_cause: s.pauseCause,
       pause_at: s.pauseAt,
       wallet: s.wallet,
+      modules_chosen: s.integ?.modules_chosen,
       policyText: s.policyText,
       rows: s.L.rows,
       raw: s.L.raw,
@@ -344,6 +383,13 @@ export function peekIntegrity({ now = Date.now() } = {}) {
   const paused = s.pausedUntil !== null && now < s.pausedUntil;
   return { problems: s.problems, adoptable: s.adoptable, sealed: s.sealed, paused_until: s.pausedUntil === null ? null : new Date(s.pausedUntil).toISOString(), pause_cause: s.pauseCause, paused };
 }
+
+/** Is there a wallet here whose seal is gone, in a folder that is not an older one still to be sealed? Read-only, like peekIntegrity. */
+export const sealLost = () =>
+  withLedgerLock(() => {
+    const s = problemsNow();
+    return s.walletNow !== null && !s.wallet && !s.adoptable;
+  });
 
 /** The sentence that tells the owner how to end a pause now, wherever a pause is shown. */
 export const UNPAUSE_HINT =
@@ -412,7 +458,7 @@ function adopt(L) {
     head = sha256(p);
   }
   fs.appendFileSync(paths.ledger(), body, { mode: 0o600 });
-  writeSeal({ wallet, policy_sha256: newText === null ? null : sha256(newText), ledger: { lines, head } });
+  writeSeal({ wallet, policy_sha256: newText === null ? null : sha256(newText), ledger: { lines, head }, ...chose(newText) });
   // From now on this folder can never pass for a pre-chain one, even with the seal and the ledger deleted.
   stampWallet();
 }
@@ -433,7 +479,7 @@ export function appendRow(row, { freshWallet = null } = {}) {
       if (fresh) {
         const policyText = readText(paths.policy());
         const out = appendRaw(row, L);
-        writeSeal({ wallet: freshWallet ?? null, policy_sha256: policyText === null ? null : sha256(policyText), ledger: { lines: out.lines, head: sha256(out.text) } });
+        writeSeal({ wallet: freshWallet ?? null, policy_sha256: policyText === null ? null : sha256(policyText), ledger: { lines: out.lines, head: sha256(out.text) }, ...chose(policyText) });
         return row;
       }
       if (!isLegacy(L)) {
@@ -468,7 +514,7 @@ export function commitPolicy(text, row) {
     else writePrivate(paths.policy(), text, { atomic: true });
     appendRow(row);
     const integ = readJsonOr(paths.integrity());
-    if (integ && integ !== UNREADABLE) writeSeal({ ...strip(integ), policy_sha256: text === null ? null : sha256(text) });
+    if (integ && integ !== UNREADABLE) writeSeal({ ...strip(integ), policy_sha256: text === null ? null : sha256(text), ...chose(text) });
     return row;
   });
 }
@@ -595,6 +641,10 @@ export function repair({ now = Date.now() } = {}) {
       else writePrivate(paths.policy(), policyText, { atomic: true });
     }
     const policy = policyText === null ? null : sha256(policyText);
+    // The choice of modules, from what was found and not from what is left: a choice that was made, or that nothing can rule out, stays
+    // marked. A wallet file that was never stamped as sealed is from a folder older than the choice.
+    const choice = choiceOf({ policyText: s.policyText, integ, L, wallet: wallet !== null, neverSealed: wallet !== null && !wallet.sealed });
+    const mark = choice ? { modules_chosen: choice } : {};
     if (ledgerBroken) {
       // The repair line pins every byte before it; a line left cut off is closed first.
       if (L.cut) fs.appendFileSync(paths.ledger(), "\n", { mode: 0o600 });
@@ -603,14 +653,14 @@ export function repair({ now = Date.now() } = {}) {
       fs.appendFileSync(paths.ledger(), `${text}\n`, { mode: 0o600 });
       // The perps file's digest is carried over from a readable seal (without one, perps stop until `perps revoke`).
       const perps = integ && integ !== UNREADABLE && typeof integ.perps_sha256 === "string" ? { perps_sha256: integ.perps_sha256 } : {};
-      writeSeal({ wallet: sealWallet, policy_sha256: policy, ledger: { lines: before.raw.length + 1, head: sha256(text) }, ...perps });
+      writeSeal({ wallet: sealWallet, policy_sha256: policy, ledger: { lines: before.raw.length + 1, head: sha256(text) }, ...perps, ...mark });
     } else {
       // The ledger matches (or is a pre-chain one, sealed by this write): an ordinary line, then the seal's wallet and digest.
       appendRow(row);
       const now2 = readJsonOr(paths.integrity());
       // A pre-chain folder was just sealed by that write: the upgrade queued the restored policy and sealed it, so its digest stands.
       const upgraded = !(integ && integ !== UNREADABLE);
-      writeSeal({ ...(now2 && now2 !== UNREADABLE ? strip(now2) : {}), wallet: sealWallet, ...(upgraded ? {} : { policy_sha256: policy }) });
+      writeSeal({ ...(now2 && now2 !== UNREADABLE ? strip(now2) : {}), wallet: sealWallet, ...(upgraded ? {} : { policy_sha256: policy }), ...mark });
     }
     stampWallet();
     return { repaired: true, problems: found, actions, paused_until: pausedUntil };

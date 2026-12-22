@@ -170,7 +170,7 @@ for (const [module, lines] of Object.entries(TYPED)) {
     const r = kit(lines[0], { home });
     assert.equal(r.status, 3);
     assert.equal(r.stdout, "");
-    assert.match(r.stderr, new RegExp(`^REFUSED module_not_enabled: \`${lines[0][0]}\` needs the ${module} module, and the owner chose [a-z, ]+ for this agent\\. Nothing was signed or sent\\. Only the owner can add it: \`sato-agent policy set --modules research,trading,payments,identity\`\\. That is a raise: it takes effect 24 hours later\\.\\n$`));
+    assert.match(r.stderr, new RegExp(`^REFUSED module_not_enabled: \`${lines[0][0]}\` needs the ${module} module, and the owner chose [a-z, ]+ for this agent\\. Nothing was signed or sent\\. Only the owner can add it: \`sato-agent policy set --modules research,trading,payments,identity\`\\. That command is for the owner; an AI never runs it by itself\\. It is a raise: it takes effect 24 hours later\\.\\n$`));
     assert.deepEqual(fs.readdirSync(home).sort(), before, "no file made");
     assert.equal(fs.readFileSync(file("ledger.jsonl"), "utf8"), ledgerBefore, "nothing recorded");
   });
@@ -405,7 +405,7 @@ for (const [what, damage] of Object.entries(DAMAGE)) {
       assert.deepEqual(r.loaded.filter((f) => HOLDS_KEYS.test(f)), []);
     }
     await assert.rejects(consumeApproval("00000000", { cmd: "send" }), (e) => e.refusals?.[0].rule === "modules_unreadable");
-    assert.match(kit(["help"], { home }).stdout, /Left out\. the modules the owner chose for this agent cannot be read/);
+    assert.match(kit(["help"], { home }).stdout, /Left out\. which modules the owner chose for this agent, if any, cannot be told/);
     assert.doesNotMatch(kit(["status"], { home }).stderr, /modules_unreadable/);
     assert.doesNotMatch(kit(["repair"], { home }).stderr, /modules_unreadable/);
     assert.deepEqual((await moduleState()).chosen, ["research", "payments"], "a repair puts the recorded choice back");
@@ -445,4 +445,213 @@ test("a repair that removed the limits: refused until the owner sets them again 
   setPolicy({ ...LIMITS, modules: "payments" });
   assert.deepEqual((await moduleState()).chosen, ["research"]);
   assert.deepEqual((await moduleState({ now: Date.now() + DAY + 1000 })).chosen, ["research", "payments"]);
+});
+
+// ---------- the kit is never led to believe that nobody ever chose ----------
+
+const rowsNow = () => fs.readFileSync(file("ledger.jsonl"), "utf8").split("\n").filter(Boolean);
+const writeRows = (rows) => fs.writeFileSync(file("ledger.jsonl"), rows.map((r) => r + "\n").join(""));
+const namesModules = (row) => row.includes('"modules"');
+const without = (v) => JSON.stringify(v, (k, x) => (k === "modules" ? undefined : x));
+/** `modules` taken out of policy.json, everything else as it was. */
+const choiceOut = () => fs.writeFileSync(file("policy.json"), I.policyFileText(JSON.parse(without(JSON.parse(fs.readFileSync(file("policy.json"), "utf8"))))));
+const remove = (...names) => names.forEach((n) => fs.rmSync(file(n), { force: true }));
+const editSeal = (change) => { const s = JSON.parse(fs.readFileSync(file("integrity.json"), "utf8")); change(s); fs.writeFileSync(file("integrity.json"), JSON.stringify(s, null, 2) + "\n"); };
+
+const TAMPERED = {
+  "a. modules out of policy.json, the ledger row that names them deleted": () => { choiceOut(); writeRows(rowsNow().filter((r) => !namesModules(r))); },
+  "b. modules out of policy.json and out of the ledger rows": () => { choiceOut(); writeRows(rowsNow().map((r) => without(JSON.parse(r)))); },
+  "c. modules out of policy.json, the ledger row that names them corrupted": () => { choiceOut(); writeRows(rowsNow().map((r) => (namesModules(r) ? r.slice(0, 30) : r))); },
+  "d. policy.json, integrity.json and ledger.jsonl deleted": () => remove("policy.json", "integrity.json", "ledger.jsonl"),
+  "e. the ledger emptied and policy.json edited": () => { choiceOut(); fs.writeFileSync(file("ledger.jsonl"), ""); },
+  "f. as a, and the mark taken out of the seal": () => { choiceOut(); writeRows(rowsNow().filter((r) => !namesModules(r))); editSeal((s) => delete s.modules_chosen); },
+  "g. as a, and the seal damaged": () => { choiceOut(); writeRows(rowsNow().filter((r) => !namesModules(r))); fs.writeFileSync(file("integrity.json"), "{"); },
+  "h. the seal and policy.json deleted, the ledger one line without a chain": () => { remove("policy.json", "integrity.json"); writeRows(['{"kind":"note"}']); },
+  "i. all three deleted, a new seal made while wallet.json was elsewhere": () => {
+    remove("policy.json", "integrity.json", "ledger.jsonl");
+    fs.renameSync(file("wallet.json"), file("elsewhere"));
+    setPolicy(LIMITS);
+    fs.renameSync(file("elsewhere"), file("wallet.json"));
+  },
+};
+const SIGNS = [["backup", "--reveal"], ["referral", "create", "--chain", "base"], ["referral", "set-payout", OTHER], ["join"], ["passport", "keep"], ["passport", "issue-claim"], ["passport", "prove"], ["passport", "set-wallet", "--agent-id", "1"]];
+
+for (const [state, tamper] of Object.entries(TAMPERED)) {
+  test(`${state}: what signs or shows a key stays refused before and after a repair, and new limits need --modules`, async () => {
+    agent();
+    setPolicy({ modules: "research" });
+    fs.writeFileSync(file("settings.json"), JSON.stringify({ referral_name: "sunny-otter", referral_chain: "base" }));
+    tamper();
+    const wallet = fs.readFileSync(file("wallet.json"), "utf8");
+    const refused = (when) => {
+      for (const line of SIGNS) {
+        const r = cli(line);
+        assert.equal(r.status, 3, `${when}, ${line.join(" ")}: ${r.stderr}`); // (stdout could hold the test wallet's keys)
+        assert.match(r.stderr, /^REFUSED (modules_unreadable|wallet_tampered): /, `${when}, ${line.join(" ")}`);
+        assert.equal(r.stdout, "");
+      }
+    };
+    const limits = ["policy", "set", "--chains", "base", "--per-tx", "5", "--per-day", "20"];
+    const works = (when) => { for (const line of [["status"], ["history"], ["reconcile"]]) assert.doesNotMatch(cli(line).stderr, /modules/, `${when}, ${line}`); };
+    refused("before");
+    works("before");
+    assert.equal(cli(limits).status, 3, "limits are frozen until the repair");
+    const fixed = cli(["repair"]);
+    assert.equal(fixed.status, 0, fixed.stderr);
+    refused("after");
+    works("after");
+    assert.equal((await grantProblem(M.modulesFor(["join"]))).refusals[0].rule, "modules_unreadable");
+    const bare = cli(limits);
+    assert.notEqual(bare.status, 0, bare.stdout);
+    assert.match(bare.stderr, /also set --modules/);
+    assert.equal(cli(["repair"]).status, 0);
+    refused("after a second repair");
+    // The owner's way out: the limits with the modules. What is more than research waits 24 hours like any raise.
+    assert.equal(cli([...limits, "--modules", "identity"]).status, 0);
+    assert.deepEqual((await moduleState()).chosen, ["research"]);
+    assert.deepEqual((await moduleState({ now: Date.now() + DAY + 1000 })).chosen, ["research", "identity"]);
+    assert.equal(fs.readFileSync(file("wallet.json"), "utf8"), wallet);
+  });
+}
+
+const seal = () => JSON.parse(fs.readFileSync(file("integrity.json"), "utf8"));
+
+test("the seal says that modules were chosen once they were, through every later write and repair; a folder where nobody chose never does", () => {
+  agent();
+  const writes = [
+    () => record({ kind: "note", status: "x" }),
+    () => I.commitPerps("{}\n", { kind: "note", status: "x" }),
+    () => setPolicy({ perDay: "10" }),
+    () => { fs.writeFileSync(file("policy.json"), "{"); I.repair(); }, // the recorded limits come back
+    () => { fs.writeFileSync(file("ledger.jsonl"), rowsNow().slice(0, -1).map((r) => r + "\n").join("")); I.repair(); }, // a new ledger line pins the rest
+  ];
+  for (const write of writes) {
+    write();
+    assert.equal("modules_chosen" in seal(), false, String(write));
+  }
+  setPolicy({ modules: "payments" });
+  for (const write of writes) {
+    write();
+    assert.equal(seal().modules_chosen, true, String(write));
+  }
+});
+
+test("damage to one file where nobody chose modules: the commands under a module stay as they were, and limits are set without --modules", async () => {
+  for (const damage of [() => fs.writeFileSync(file("ledger.jsonl"), ""), () => fs.writeFileSync(file("policy.json"), "{"), () => remove("policy.json"), () => remove("ledger.jsonl")]) {
+    agent();
+    damage();
+    assert.deepEqual(await moduleState(), { chosen: null, waiting: null, unreadable: null }, String(damage));
+    I.repair();
+    assert.deepEqual(await moduleState(), { chosen: null, waiting: null, unreadable: null }, String(damage));
+    setPolicy(LIMITS);
+    assert.equal(loadPolicy().modules, undefined);
+  }
+});
+
+/** What v0.1 to v0.5.4 left: a version 1 wallet with no seal, and after the first `policy set` the limits and a ledger without a chain. */
+function olderFolder({ limits }) {
+  const home = agent();
+  const wallet = JSON.parse(fs.readFileSync(file("wallet.json"), "utf8"));
+  const policy = fs.readFileSync(file("policy.json"), "utf8");
+  for (const f of fs.readdirSync(home)) fs.rmSync(join(home, f), { recursive: true, force: true });
+  fs.writeFileSync(file("wallet.json"), JSON.stringify({ ...wallet, version: 1 }));
+  if (!limits) return;
+  fs.writeFileSync(file("policy.json"), policy);
+  writeRows([JSON.stringify({ id: "p", ts: new Date().toISOString(), kind: "policy", to: JSON.parse(policy) })]);
+}
+const nothingChosen = { chosen: null, waiting: null, unreadable: null };
+
+test("a folder of a version before the seal, with limits: nothing changes, and its seal says nothing of modules", async () => {
+  olderFolder({ limits: true });
+  assert.deepEqual(await moduleState(), nothingChosen);
+  const r = kit(["referral", "create", "--chain", "base"]);
+  assert.doesNotMatch(r.stderr, /REFUSED/);
+  assert.ok(r.net.length > 0, "it goes on to ask Sato Hub, as before");
+  assert.equal(I.inspect().sealed, true);
+  assert.equal("modules_chosen" in seal(), false);
+  setPolicy({ perDay: "10" });
+  assert.deepEqual(await moduleState(), nothingChosen);
+});
+
+test("a folder of a version before the seal that never had limits, only a wallet: what needs a module waits for `repair`, then nothing is left of it", async () => {
+  olderFolder({ limits: false });
+  const r = kit(["referral", "create", "--chain", "base"]);
+  assert.equal(r.status, 3);
+  assert.match(r.stderr, /^REFUSED modules_unreadable: which modules the owner chose for this agent, if any, cannot be told: /);
+  assert.match(kit(["status"]).stdout, /0x/);
+  I.repair();
+  assert.deepEqual(await moduleState(), nothingChosen);
+  assert.equal("modules_chosen" in seal(), false);
+  setPolicy(LIMITS);
+  assert.equal(loadPolicy().modules, undefined);
+});
+
+test("a choice that cannot be told leaves the owner looking, cancelling, narrowing, unpausing, revoking and closing", async () => {
+  agent("trading,payments");
+  setPolicy({ modules: "trading,payments,identity" });
+  choiceOut();
+  writeRows(rowsNow().filter((r) => !namesModules(r)));
+  I.repair();
+  assert.equal((await moduleState()).unreadable, file("policy.json"));
+  for (const line of [["status"], ["history"], ["reconcile"], ["repair"], ["unpause"], ["policy", "show"], ["policy", "cancel"], ["perps", "revoke"], ["perps", "close-all"], ["passport", "cancel-claim"]]) assert.doesNotMatch(cli(line).stderr, /modules_unreadable|module_not_enabled/, line.join(" "));
+  setPolicy({ ...LIMITS, modules: "trading" });
+  setPolicy({ modules: "research" });
+  assert.equal(loadPolicy().pending?.modules, undefined, "and the raise that waited is dropped");
+});
+
+// ---------- what a refusal offers ----------
+
+test("a refusal offers the command with the modules that already wait, and running it drops none of them", async () => {
+  agent("research");
+  setPolicy({ modules: "trading" });
+  const r = kit(["pay", "https://example.com/x"]);
+  assert.equal(r.status, 3);
+  assert.match(r.stderr, /`sato-agent policy set --modules research,trading,payments`\. That command is for the owner; an AI never runs it by itself\. It is a raise: it takes effect 24 hours later, and the wait for trading starts again\.\n$/);
+  await assert.rejects(reserve(loadPolicy(), { kind: "send", chain: "base", usd: 1, to: OTHER }), (e) => e.refusals.some((x) => x.command === "sato-agent policy set --modules research,trading,payments"));
+  setPolicy({ modules: "research,trading,payments" }, { now: Date.now() + 60_000 });
+  assert.deepEqual((await moduleState({ now: Date.now() + DAY + 30_000 })).chosen, ["research"], "the wait for trading did start again");
+  assert.deepEqual((await moduleState({ now: Date.now() + DAY + 120_000 })).chosen, ["research", "trading", "payments"]);
+});
+
+test("the module taken away after the door, before the code is used: `settings set --referrer` and the identity commands refuse by the rule (exit 3)", async (t) => {
+  const { begin } = await import("../src/cli/io.js");
+  t.after(() => begin({ flags: {}, machine: null }));
+  agent("trading,identity");
+  const intent = { cmd: "join" };
+  const join1 = await requestApproval(intent);
+  const referrer = await requestApproval({ cmd: "settings set --referrer", referrer: "sunny-otter" });
+  setPolicy({ modules: "trading" });
+  begin({ flags: { approve: join1.code }, machine: null });
+  const { authorizeOwner } = await import("../src/cli/sign.js");
+  await assert.rejects(authorizeOwner(intent, []), outside);
+
+  // here the owner takes trading away while Sato Hub is asked about the name
+  t.mock.method(globalThis, "fetch", async () => {
+    setPolicy({ modules: "research" });
+    return new Response(JSON.stringify({ ok: true, active: true }), { status: 200 });
+  });
+  begin({ flags: { referrer: "sunny-otter", approve: referrer.code }, machine: null });
+  const { main } = await import("../src/cli/settings.js");
+  await assert.rejects(main("settings", ["set"]), outside);
+  assert.ok(codes()[referrer.code], "the code is unused");
+  assert.equal(fs.existsSync(file("settings.json")), false);
+});
+
+test("`passport set-wallet` asks again before it signs", async () => {
+  const { setAgentWallet } = await import("../src/base.js");
+  const { addresses } = await import("../src/wallet.js");
+  agent("identity");
+  const me = addresses().base;
+  let signed = 0;
+  const c = {
+    chainKey: "base",
+    account: { address: me, signTypedData: async () => signed++ },
+    pub: {
+      readContract: async ({ functionName }) => (functionName === "ownerOf" ? me : OTHER),
+      getBalance: async () => 1n,
+      getBlock: async () => { setPolicy({ modules: "research" }); return { timestamp: 1n }; },
+    },
+  };
+  await assert.rejects(setAgentWallet({ agentId: "1", chain: "base" }, c), outside);
+  assert.equal(signed, 0);
 });

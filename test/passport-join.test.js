@@ -1781,8 +1781,9 @@ test("v0.6 deleted seal: with integrity.json and ledger.jsonl deleted and wallet
     for (const args of [["join"], ["passport", "issue-claim", "--passport", ID], ["passport", "prove", "--passport", ID], ["backup"]]) {
       const r = await b.run(args);
       assert.equal(r.status, 3, args.join(" "));
-      assert.match(r.stderr, /wallet_tampered/, args.join(" "));
-      assert.match(r.stderr, /no seal naming its wallet|seal naming its wallet|belongs to/, args.join(" "));
+      // The commands under a module stop one step earlier: without the seal, the kit cannot tell which modules were chosen (test/modules.test.js).
+      if (args[0] === "backup") assert.match(r.stderr, /wallet_tampered.*(seal naming its wallet|belongs to)/, args.join(" "));
+      else assert.match(r.stderr, /^REFUSED modules_unreadable: /, args.join(" "));
     }
   }
   assert.equal(existsSync(b.file("approvals.json")), false);

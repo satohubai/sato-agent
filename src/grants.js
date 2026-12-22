@@ -1,8 +1,9 @@
 // Which modules this agent has right now, read before anything else is: before the wallet, the ledger, an approval or the network.
 //
-// It opens policy.json (where the choice is) and integrity.json (the seal that vouches for it), and nothing more. The ledger is read only
-// when there is no policy or it does not match its seal, to find out whether the owner had ever chosen modules: then a file that lost the
-// choice is refused, and a folder where nobody ever chose behaves as it did before modules existed.
+// It opens policy.json (where the choice is) and integrity.json (the seal that vouches for it), and nothing more. The seal also says, for
+// good, that a choice was made (`modules_chosen`). The ledger is read only when there is no policy or it does not match its seal, and is
+// believed only while it matches the seal too (choiceMade in src/integrity.js): a folder that lost the choice, or whose files can no longer
+// say that nobody made one, is refused, and a folder where nobody ever chose behaves as it did before modules existed.
 
 import fs from "node:fs";
 import { createHash } from "node:crypto";
@@ -30,21 +31,16 @@ function objectOf(text) {
   }
 }
 
-/** One read of the two files: the policy (undefined = damaged) and whether the seal vouches for what was read. */
+/**
+ * One read of the two files: the policy (undefined = damaged), whether the seal vouches for what was read, whether it says that modules
+ * were chosen (`marked`), and whether a wallet file is here that it does not name (`stray`; the file is only looked for, never opened).
+ */
 function readBoth() {
   const text = textOf(paths.policy());
   const sealText = textOf(paths.integrity());
   const seal = typeof sealText === "string" ? objectOf(sealText) : sealText;
   const digest = typeof text === "string" ? createHash("sha256").update(text).digest("hex") : null;
-  return { text, sealed: sealText !== null, policy: typeof text === "string" ? objectOf(text) : text, vouched: text !== undefined && Boolean(seal) && digest === (seal.policy_sha256 ?? null) };
-}
-
-/** What the ledger says of the owner's choices: `policies` = it recorded any, `modules` = one of them had modules. A bad line is skipped. */
-function recorded() {
-  const text = textOf(paths.ledger());
-  if (text === undefined) return { policies: false, modules: true }; // there and cannot be opened: nothing can say that nobody chose
-  const rows = (text ?? "").split("\n").filter(Boolean).map(objectOf).filter((r) => r?.kind === "policy");
-  return { policies: rows.length > 0, modules: rows.some((r) => speaksOfModules(r.to) || speaksOfModules(r.from)) };
+  return { text, sealed: sealText !== null, marked: Boolean(seal?.modules_chosen), stray: !seal?.wallet && fs.existsSync(paths.wallet()), policy: typeof text === "string" ? objectOf(text) : text, vouched: text !== undefined && Boolean(seal) && digest === (seal.policy_sha256 ?? null) };
 }
 
 /**
@@ -59,28 +55,28 @@ export async function moduleState({ now = Date.now(), look = false } = {}) {
   let r = readBoth();
   if (!r.vouched || !r.policy) {
     // A new folder: nothing here, so nobody chose anything (and nothing is created).
-    if (r.text === null && !r.sealed && textOf(paths.ledger()) === null) return NONE;
-    let past;
-    const again = () => {
-      r = readBoth();
-      if (!r.vouched || !r.policy) past = recorded();
-    };
+    if (r.text === null && !r.sealed && !r.stray && textOf(paths.ledger()) === null) return NONE;
+    // No limits yet, as the seal says: `help` does not load the ledger's code for that.
+    if (look && r.vouched && !r.marked && !r.stray) return NONE;
+    let choice;
     // A change being written right now looks the same for a moment, so read again under the lock that a writer holds.
-    if (look) again();
-    else {
-      try {
-        (await import("./integrity.js")).withLedgerLock(again);
-      } catch {
-        return unreadable;
-      }
+    try {
+      const { choiceMade, withLedgerLock } = await import("./integrity.js");
+      const again = () => {
+        r = readBoth();
+        choice = r.vouched && r.policy ? undefined : choiceMade();
+      };
+      if (look) {
+        again();
+        if (choice) await new Promise((done) => setTimeout(done, 50)).then(again);
+      } else withLedgerLock(again);
+    } catch {
+      return unreadable;
     }
-    if (past) {
-      const cannotTell = r.text === undefined || (!r.vouched && r.sealed && !past.policies);
-      // Nobody chose modules here: the spending rules already refuse a file that does not match its seal (src/policy.js).
-      return cannotTell || past.modules || speaksOfModules(r.policy) ? unreadable : NONE;
-    }
+    // Nobody chose modules here: the spending rules already refuse a file that does not match its seal (src/policy.js).
+    if (choice !== undefined) return choice ? unreadable : NONE;
   }
-  if (!speaksOfModules(r.policy)) return NONE;
+  if (!speaksOfModules(r.policy)) return r.marked || r.stray ? unreadable : NONE;
   const { modules, waiting } = modulesInForce(r.policy, now);
   if (modules === undefined) return NONE;
   return validModules(modules) ? { chosen: modulesOf({ modules }), waiting, unreadable: null } : unreadable;

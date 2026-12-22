@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { encodeAbiParameters, encodeEventTopics, keccak256 } from "viem";
-import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce } from "./helpers.js";
+import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce, raisesTakeEffect } from "./helpers.js";
 
 freshHome();
 const { initWallet, addresses } = await import("../src/wallet.js");
@@ -246,9 +246,10 @@ test("step one is confirmed but its Registered event cannot be read: the error s
  * for, the ledger breaks: no line can be added any more ("readonly"), or it cannot be read either ("gone"). `lose`: the node drops the
  * connection when that transaction is sent. `step2`: step two fails, because its check reverts ("check") or because it reverts onchain
  * ("onchain"). `home`: go on in the home there is, with its ledger and settings; `seed` fills a fresh one. `words`: the whole command, in
- * place of the usual one with `args`. Returns what the command printed, its hashes, every request the node got and the ledger's rows.
+ * place of the usual one with `args`. `during(method, sent)`: called for every request, with how many transactions were sent before it.
+ * Returns what the command printed, its hashes, every request the node got and the ledger's rows.
  */
-async function registerCli(args, { at = null, how, lose = null, step2 = null, home = false, seed = null, chains = "base", words = ["register", "--name", "Sato Base Agent", "--description", "test", ...args] } = {}) {
+async function registerCli(args, { at = null, how, lose = null, step2 = null, home = false, seed = null, during = null,chains = "base", words = ["register", "--name", "Sato Base Agent", "--description", "test", ...args] } = {}) {
   if (!home) {
     freshHome();
     initWallet();
@@ -293,6 +294,7 @@ async function registerCli(args, { at = null, how, lose = null, step2 = null, ho
     for await (const part of req) body += part;
     const one = ({ id, method, params }) => {
       asks.push(method);
+      during?.(method, hashes.length);
       if (step2 === "check" && method === "eth_call" && params[0].data.startsWith("0x0af28bd3")) return { jsonrpc: "2.0", id, error: { code: 3, message: "execution reverted", data: "0x" } }; // setAgentURI(uint256,string)
       return answer1(id, method, params);
     };
@@ -385,6 +387,56 @@ test("the CLI: step one is confirmed and step two fails: the output says that st
   assert.equal(done.status, 0, done.stderr);
   assert.equal(done.hashes.length, 1);
   assert.deepEqual(done.rows.map((e) => [e.kind, e.agent_id]), [["register_sent", undefined], ["register", "99046"], ["register_uri", "99046"]]);
+});
+
+/** Takes identity away once, while the run is going on: as soon as the node is asked anything after `sent` transactions. */
+const narrowAfter = (sent) => {
+  let done = false;
+  return (_method, n) => {
+    if (done || n < sent) return;
+    done = true;
+    setPolicy({ modules: "payments" });
+  };
+};
+
+test("the CLI: identity taken away while register runs: before step one nothing is signed", async () => {
+  const r = await registerCli([], { during: narrowAfter(0) });
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stderr, /^REFUSED module_not_enabled: `register` needs the identity module.* Nothing was signed or sent\./);
+  assert.doesNotMatch(r.stderr, /already signed|--resume/);
+  assert.deepEqual([r.hashes, r.rows], [[], []]);
+});
+
+test("the CLI: identity taken away after step one: step two is not signed, the output says what is onchain, and --resume finishes it once identity is back", async () => {
+  for (const mode of [["--json"], []]) {
+    const r = await registerCli([...mode, "--x402-support"], { during: narrowAfter(1) });
+    assert.equal(r.status, 3, r.stderr);
+    assert.equal(r.hashes.length, 1, "one transaction, and not tried again");
+    assert.deepEqual(r.rows.map((e) => [e.kind, e.agent_id]), [["register_sent", undefined], ["register", "99046"]]);
+    const doc = mode.length ? JSON.parse(r.stdout) : null;
+    if (doc) assert.deepEqual([doc.refused[0].rule, doc.sato_agent.result, doc.sato_agent.exit_code, doc.sato_agent.next.action], ["module_not_enabled", "refused", 3, "check_outcome"]);
+    const text = doc ? doc.sato_agent.error.message : r.stderr;
+    assert.match(doc ? doc.refused[0].message : text, /`register` needs the identity module.* Its registration file was not signed or sent\./);
+    assert.ok(text.includes(`Agent 99046 is registered and confirmed onchain (https://basescan.org/tx/${r.hashes[0]}); its registration file was not sent.`), text);
+    assert.match(text, /Once the owner has settled that, `sato-agent register --resume 99046 --name \.\.\. --description \.\.\. --x402-support` finishes it\./);
+    if (!doc) assert.match(text, /Do not run the same command again: it could register a second agent\./);
+    assert.doesNotMatch(text, NOTHING_HAPPENED);
+  }
+  // While it is away a --resume is refused as well; back again, the printed command writes the file and registers nothing new.
+  const refused = await registerCli(["--resume", "99046", "--x402-support"], { home: true });
+  assert.deepEqual([refused.status, refused.hashes, refused.asks], [3, [], []]);
+  setPolicy({ modules: "payments,identity" });
+  raisesTakeEffect();
+  const done = await registerCli(["--resume", "99046", "--x402-support"], { home: true });
+  assert.equal(done.status, 0, done.stderr);
+  assert.deepEqual(done.rows.map((e) => e.kind), ["register_sent", "register", "register_uri"]);
+});
+
+test("the CLI: identity taken away while a --resume runs: nothing is signed", async () => {
+  const r = await registerCli(["--resume", "99046"], { during: narrowAfter(0) });
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stderr, /module_not_enabled.* Nothing was signed or sent\./);
+  assert.deepEqual([r.hashes, r.rows], [[], []]);
 });
 
 test("the CLI: a --resume whose check fails claims nothing: no transaction was signed", async () => {

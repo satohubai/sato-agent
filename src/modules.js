@@ -106,7 +106,7 @@ export const FORMS = Object.freeze([
   { command: "init", name: "init --import", needs: UPKEEP, on: (f) => Boolean(f.import) },
   { command: "backup", name: "backup --reveal", needs: "payments", on: (f) => Boolean(f.reveal), usage: "backup --reveal", does: "print the wallet's private keys once, for the owner" },
   { command: "order", name: "order --available", needs: "payments", on: (f) => Boolean(f.available) },
-  // Sending or bridging to another address pays someone: trading alone does not cover it.
+  // Sending to another address pays someone. `bridge` reads no --to today, and with trading alone one is refused instead of ignored.
   { command: "bridge", name: "bridge --to", needs: "payments", on: (f) => f.to !== undefined },
   { command: "settings set", name: "settings set --referrer", needs: "trading", on: (f) => f.referrer !== undefined && !REMOVES.test(String(f.referrer).trim()), usage: "settings set --referrer <name|address>", does: "save who shared this kit: each swap then carries it" },
   { command: "settings set", name: "settings set --referrer none", needs: LOWERS, on: (f) => f.referrer !== undefined && REMOVES.test(String(f.referrer).trim()), usage: "settings set --referrer none", does: "remove the referral saved here" },
@@ -200,12 +200,14 @@ export function moduleRefusal(needs, enabled, waiting = null) {
   const lacking = needs.filter(({ module }) => !enabled.includes(module));
   if (!lacking.length) return null;
   const missing = lacking.map(({ module }) => module);
-  const command = addCommand(enabled, missing);
+  // What is already waiting stays in the command: a new list takes the place of the one that waits.
+  const kept = (waiting?.modules ?? []).filter((m) => !enabled.includes(m) && !missing.includes(m));
+  const command = addCommand([...enabled, ...kept], missing);
   const hours = RAISE_DELAY_MS / 3_600_000;
   const coming = waiting && missing.every((m) => waiting.modules.includes(m));
   const next = coming
     ? `Adding it was asked for and takes effect at ${waiting.effective_at}; until then this stays refused.`
-    : `Only the owner can add it: \`${command}\`. That is a raise: it takes effect ${hours} hours later.`;
+    : `Only the owner can add it: \`${command}\`. That command is for the owner; an AI never runs it by itself. It is a raise: it takes effect ${hours} hours later${kept.length ? `, and the wait for ${kept.join(", ")} starts again` : ""}.`;
   return {
     rule: "module_not_enabled",
     limit: enabled,
@@ -220,15 +222,15 @@ export function moduleRefusal(needs, enabled, waiting = null) {
 export function kindRefusal(policy, kind) {
   if (!policy || policy.modules === undefined) return null;
   const module = KIND_MODULES[kind];
-  return moduleRefusal([{ name: String(kind), module: module ?? "automation" }], module ? modulesOf(policy) : ["research"]);
+  return moduleRefusal([{ name: String(kind), module: module ?? "automation" }], module ? modulesOf(policy) : ["research"], modulesInForce(policy).waiting);
 }
 
-/** The refusal when the owner's choice cannot be read or does not match its seal. It names the file and nothing that is in it. */
+/** The refusal when the owner's choice cannot be read or does not match its seal, or nothing can say that none was made. It names the file and nothing that is in it. */
 export const unreadableRefusal = (file) => ({
   rule: "modules_unreadable",
   limit: null,
   observed: null,
-  message: `the modules the owner chose for this agent cannot be read: ${file} is missing, damaged or was changed outside the kit. Nothing that pays, trades or signs is done until that is settled. Change nothing and tell the owner; only the owner can ask for \`sato-agent repair\`. If a repair removed the limits, the owner sets them again with \`policy set\`, --modules included.`,
+  message: `which modules the owner chose for this agent, if any, cannot be told: ${file}, or the seal or ledger beside it, is missing, damaged or was changed outside the kit. Nothing that pays, trades or signs is done until that is settled. Change nothing and tell the owner; only the owner can ask for \`sato-agent repair\`. If a repair removed the limits, the owner sets them again with \`policy set\`, --modules included.`,
 });
 
 // ---------- what `help` shows when modules are chosen ----------

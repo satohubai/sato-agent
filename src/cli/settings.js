@@ -3,12 +3,15 @@
 import { readFileSync } from "node:fs";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { isKnownChain } from "../chains.js";
-import { DamagedFile, NeedsApproval, PlainError, UsageError } from "../errors.js";
+import { DamagedFile, NeedsApproval, PlainError, Refused, UsageError } from "../errors.js";
 import { REFERRAL_SHARE_PERCENT } from "../facts.js";
-import { grantProblem } from "../grants.js";
+import { requireModules } from "../grants.js";
+import { sealLost } from "../integrity.js";
+import { unreadableRefusal } from "../modules.js";
 import { savedPassport } from "../passport.js";
 import { createReferralName, declineOffer, lookupReferralName, ownReferral, referralShow, setReferralPayout, shareTextLines, shareTexts, takeOffer } from "../referral-names.js";
 import { clearShipTo, isReferralName, parseReferrerInput, referrer as savedReferrer, setReferrer, setShipTo, settingsFromJson, SHIP_FIELDS, shipTo, shipToLines, shortReferrer } from "../settings.js";
+import { paths } from "../store.js";
 import { flags, out } from "./io.js";
 import { CHAIN_ALL } from "./usage.js";
 
@@ -26,7 +29,6 @@ export async function main(command, args) {
         }
         let s = null;
         let ref;
-        let notGranted = null;
         try {
           const fromFlags = Object.fromEntries(SHIP_FIELDS.map(([key, flag]) => [key, flags[flag.slice(2)]]).filter(([, v]) => v !== undefined));
           if (flags.stdin && Object.keys(fromFlags).length) throw new Error("use either --stdin or the --ship-* flags, not both");
@@ -40,8 +42,7 @@ export async function main(command, args) {
           }
           const parsedRef = refRaw !== undefined ? parseReferrerInput(refRaw) : null; // refused before anything is written
           // A referrer that came on standard input: bin/sato-agent.js could not see it, so its module is asked for here.
-          if (parsedRef?.referrer) notGranted = await grantProblem([{ name: "settings set --referrer", module: "trading" }]);
-          if (notGranted) throw notGranted;
+          if (parsedRef?.referrer) await requireModules([{ name: "settings set --referrer", module: "trading" }]);
           // A referral name is checked with Sato Hub before anything is saved (not found or no answer: refused, nothing written).
           if (parsedRef?.referrer && isReferralName(parsedRef.referrer)) {
             // A bot cannot be referred by itself: its own name is never its referrer (nothing is looked up or saved).
@@ -54,12 +55,12 @@ export async function main(command, args) {
           if (parsedRef?.referrer && parsedRef.referrer !== savedReferrer()) {
             const intent = { cmd: "settings set --referrer", referrer: parsedRef.referrer };
             if (!flags.approve) throw new NeedsApproval(intent, await requestApproval(intent, { ledgerIntent: { cmd: intent.cmd, referrer: shortReferrer(parsedRef.referrer), from: savedReferrer() ? shortReferrer(savedReferrer()) : null } }));
-            await consumeApproval(flags.approve, intent).catch((e) => { throw new PlainError(e.message); });
+            await consumeApproval(flags.approve, intent).catch((e) => { throw e instanceof Refused ? e : new PlainError(e.message); });
           }
           if (Object.keys(ship).length) s = setShipTo(ship);
           if (refRaw !== undefined) ref = setReferrer(refRaw);
         } catch (err) {
-          if (err === notGranted || err instanceof PlainError || err instanceof NeedsApproval || err instanceof DamagedFile) throw err;
+          if (err instanceof Refused || err instanceof PlainError || err instanceof NeedsApproval || err instanceof DamagedFile) throw err;
           throw new UsageError(err.message); // names the flag, never echoes a value
         }
         const shipText = s ? `Shipping address saved on this computer only (mode 600). It is sent only inside an Amazon order request to Sato Hub, and never written to the spend log.\n${shipToLines(s).map((l) => `  ${l}`).join("\n")}\nRead it back to the owner to confirm it.` : null;
@@ -91,6 +92,8 @@ export async function main(command, args) {
         await consumeApproval(flags.approve, intent);
       };
       const usage = `referral create --chain ${CHAIN_ALL} [--payout <address>] | referral set-payout <address> | referral show | referral share-text | referral offer --when setup|swap | referral decline`;
+      // These two sign with the wallet's key. With no seal, bin/sato-agent.js cannot tell an older folder from one whose seal was deleted.
+      if ((sub === "create" || sub === "set-payout") && sealLost()) throw new Refused([unreadableRefusal(paths.policy())]);
       if (sub === "create") {
         if (rest.length > 1) throw new UsageError(usage);
         const chain = (flags.chain || "").toLowerCase();

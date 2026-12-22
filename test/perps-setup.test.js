@@ -288,6 +288,22 @@ test("a main-key action answered with an HTTP error was signed and sent: `unknow
   assert.deepEqual(doc.next.args, ["perps", "status", "--json"]);
 });
 
+test("trading taken away while an approved step of perps enable is running: refused by its rule (exit 3), nothing signed", async () => {
+  newHome();
+  const w = fakeHl();
+  const e1 = await perpsEnable({ network: "testnet", hl: w.hl }).catch((e) => e);
+  const e2 = await perpsEnable({ network: "testnet", hl: w.hl, approve: e1.approval.code }).catch((e) => e);
+  assert.equal(e2.intent.step, "builder_fee");
+  w.info.push = (...asked) => {
+    delete w.info.push;
+    setPolicy({ modules: "payments" });
+    return w.info.push(...asked);
+  };
+  const e = await perpsEnable({ network: "testnet", hl: w.hl, approve: e2.approval.code }).catch((x) => x);
+  assert.equal(e.refusals?.[0].rule, "module_not_enabled", String(e));
+  assert.equal(w.exchange.length, 0);
+});
+
 test("the trading key: --key-days is required, 1 to 180 days in ms; an expired key is retired (erased) and never reused", async () => {
   newHome();
   const w = fakeHl();

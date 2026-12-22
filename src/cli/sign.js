@@ -81,6 +81,7 @@ export const authorizeOwner = async (intent, card) => {
     throw err;
   }
   await consumeApproval(flags.approve, intent).catch((e) => {
+    if (e instanceof Refused) throw e; // the module was taken away since the command started
     throw new PlainError(e.message);
   });
 };

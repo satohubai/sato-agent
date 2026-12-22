@@ -670,6 +670,7 @@ async function openLocked(req, opts, deps) {
       throw err;
     }
     await consumeApproval(opts.approve, intent).catch((e) => {
+      if (e instanceof Refused) throw e; // the module was taken away since the command started
       throw new PlainError(e.message);
     });
   }

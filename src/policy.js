@@ -457,7 +457,7 @@ export function pendingRaises(p) {
 function verifiedStored() {
   const s = snapshot();
   if (s.problems.length) throw new Refused(s.problems);
-  return { stored: s.policyText === null ? null : parsePolicyText(s.policyText), rows: s.rows };
+  return { stored: s.policyText === null ? null : parsePolicyText(s.policyText), rows: s.rows, modulesChosen: Boolean(s.modules_chosen) };
 }
 
 /**
@@ -474,7 +474,7 @@ export function setPolicy(opts, o = {}) {
 
 function setPolicyLocked(opts, { now = Date.now() } = {}) {
   const { perTx, perDay, allowRecipients, chains, checkGate, approval, onCheckUnavailable, swapSlippageBps, maxTradesPerDay, swaps, purchases, bridges, perps, perpMarkets, perpMaxOrder, perpMaxDay, perpMaxLeverage, perpMaxOrdersPerDay, modules } = opts;
-  const { stored, rows } = verifiedStored();
+  const { stored, rows, modulesChosen } = verifiedStored();
   // If policy.json is gone (removed by a repair, or never written after a crash) but the
   // ledger recorded one, compare against that: starting over must still show up as a raise,
   // and wait like one. With none recorded, a folder with a history starts from "nothing allowed".
@@ -483,17 +483,18 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
   const prev = base ? fold(base, now) : null;
   // What the change is measured against: the policy in force, or "nothing allowed" in a folder with no limits but a history.
   const fromNothing = !prev && folderHasHistory(rows);
-  // A folder that lost its limits (a repair) also lost its choice of modules. If one was ever recorded here, it starts again from
-  // "research" alone, so every other module waits 24 hours too, and the owner says which.
-  const choseBefore = fromNothing && rows.some((r) => r?.kind === "policy" && (speaksOfModules(r.to) || speaksOfModules(r.from)));
-  const cmp = prev ?? (fromNothing ? (choseBefore ? { ...NOTHING_ALLOWED, modules: ["research"] } : NOTHING_ALLOWED) : null);
+  // A folder that lost its limits (a repair) also lost its choice of modules. If one was ever made here, or nothing can rule it out (the
+  // seal says so, src/integrity.js), it starts again from "research" alone: every other module waits 24 hours too, and the owner says which.
+  const choseBefore = !speaksOfModules(base) && (modulesChosen || (fromNothing && rows.some((r) => r?.kind === "policy" && (speaksOfModules(r.to) || speaksOfModules(r.from)))));
+  const start = prev ?? (fromNothing || choseBefore ? NOTHING_ALLOWED : null);
+  const cmp = choseBefore ? { ...start, modules: ["research"] } : start;
   if (!prev && (perTx === undefined || perDay === undefined)) {
     throw new Error("first time: set both --per-tx and --per-day (a USD amount, or \"none\")");
   }
   const nextChains = parseChains(chains);
   if (!prev && nextChains === undefined) throw new Error(`first time: set --chains (${CHAINS.join(", ")}): which chain(s) this agent may spend on`);
   const nextModules = parseModules(modules);
-  if (choseBefore && nextModules === undefined) throw new Error(`this folder had a choice of modules and lost it with its limits: also set --modules (${KIT_MODULES.join(", ")})`);
+  if (choseBefore && nextModules === undefined) throw new Error(`which modules the owner chose for this agent, if any, was lost: also set --modules to what the owner wants now (${KIT_MODULES.join(", ")}; each one but research starts 24 hours later)`);
   const pick = (v, key, fallback = null) => (v === undefined ? (prev?.[key] ?? fallback) : v);
   const next = {
     schema: POLICY_SCHEMA,

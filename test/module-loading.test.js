@@ -64,8 +64,9 @@ for (const [args, code] of LIGHT) {
       const r = recorded(args, { env: { SATO_TEST_FETCH_ANSWER: answer } });
       if (code !== null) assert.equal(r.status, code, r.stderr);
       assert.deepEqual(r.loaded.filter((f) => GUARDED.test(f)), []);
-      // `help` looks up which modules the owner chose (src/grants.js) to list what this agent may run: three reads, nothing else.
-      const looksUp = ["policy.json", "integrity.json", "ledger.jsonl"].map((f) => `readFileSync ${join(r.home, f)}`);
+      // `help` looks up which modules the owner chose (src/grants.js) to list what this agent may run: three reads, and a look whether there is
+      // a wallet file, which it does not open. Nothing else.
+      const looksUp = ["readFileSync policy.json", "readFileSync integrity.json", "existsSync wallet.json", "readFileSync ledger.jsonl"].map((l) => l.replace(" ", ` ${r.home}/`));
       assert.deepEqual(r.files, args.length === 0 || args[0] === "help" ? looksUp : []);
       assert.equal(existsSync(r.home), false, "no folder made");
       if (!["price", "research"].includes(args[0])) assert.deepEqual(r.net, []);

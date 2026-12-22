@@ -363,7 +363,7 @@ test("review: after a repair that removed the limits, limits set again keep thei
   write("policy.json", read("policy.json").replace('"max_usd_per_day": 20', '"max_usd_per_day": 9999'));
   I.repair();
   assert.equal(loadPolicy(), null);
-  setPolicy({ chains: "base", perTx: "none", perDay: "none", approval: "auto" });
+  setPolicy({ chains: "base", perTx: "none", perDay: "none", approval: "auto", modules: "trading,payments,identity" });
   const plan = unpausePlan();
   assert.equal(plan.cause, "repair");
   assert.deepEqual(plan.applied, []);

@@ -256,6 +256,7 @@ async function ownerYes(intent, card, ctx) {
   const code = ctx.code;
   ctx.code = null; // one code, one step: the next step stops for its own yes
   await consumeApproval(code, intent).catch((e) => {
+    if (e instanceof Refused) throw e; // the module was taken away since the command started
     throw new PlainError(e.message);
   });
 }

@@ -1411,6 +1411,21 @@ test("approval mode ask: opening waits for the owner's yes on this exact order",
   assert.equal(r.outcome, "filled");
 });
 
+test("trading taken away while an approved opening is running: refused by its rule (exit 3), nothing sent, the code unused", async () => {
+  const { w } = await ready();
+  setPolicy({ approval: "ask" });
+  const { approval } = await perpsOpen(BUY, {}, w.deps).catch((x) => x);
+  w.info.push = (...asked) => {
+    delete w.info.push;
+    setPolicy({ modules: "payments" });
+    return w.info.push(...asked);
+  };
+  const e = await perpsOpen(BUY, { approve: approval.code }, w.deps).catch((x) => x);
+  assert.equal(e.refusals?.[0].rule, "module_not_enabled", String(e));
+  assert.equal(w.exchange.length, 0);
+  assert.ok(JSON.parse(readFileSync(paths.ledger().replace("ledger.jsonl", "approvals.json"), "utf8"))[approval.code]);
+});
+
 test("orders and positions are read-only and never print a key", async () => {
   const { w } = await ready();
   await perpsOpen(BUY, {}, w.deps);

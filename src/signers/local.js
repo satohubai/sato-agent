@@ -43,7 +43,7 @@ function approvalMode() {
   }
 }
 
-const shared = { id: "local", custody: "local", approval: approvalMode, limits: kitLimits, status: () => (walletExists() ? "ready" : "unavailable"), timeoutMs: null };
+const shared = { id: "local", custody: "local", approval: approvalMode, limits: kitLimits, status: () => (walletExists() && addresses() ? "ready" : "unavailable"), timeoutMs: null }; // a wallet that cannot be read throws: unavailable
 
 /** `deps.account` (tests): what gives the viem account that signs. */
 export function createLocalEvmAdapter({ deps = {} } = {}) {

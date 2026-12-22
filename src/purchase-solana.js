@@ -293,10 +293,10 @@ export async function blockhashValid(blockhash, rpc) {
  * the FEE PAYER's signature. When that is not the agent, the fee payer can sign the same message again and land it under another id, so
  * the agent's own signature and who pays the fee are returned too, for the ledger.
  */
-export async function signWithAgent(tx, signer, { requestId, adapter: given } = {}) {
+export async function signWithAgent(tx, signer, { requestId, adapter: given, expect } = {}) {
   const adapter = await solanaAdapter({ given, signer });
   const agent = await adapter.address();
-  const signed = await signSolanaTx(adapter, tx, { purpose: "purchase_payment", requestId });
+  const signed = await signSolanaTx(adapter, tx, { purpose: "purchase_payment", requestId, expect });
   const signature = getSignatureFromTransaction(signed);
   const payer_signature = getBase58Decoder().decode(signed.signatures[agent]);
   return { wire: getBase64EncodedWireTransaction(signed), signature, payer_signature, agent_pays_fee: payer_signature === signature };

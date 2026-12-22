@@ -21,7 +21,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { getBase58Encoder, getBase64Encoder, getTransactionDecoder } from "@solana/kit";
 import { parseTransaction, recoverMessageAddress, recoverTransactionAddress, recoverTypedDataAddress } from "viem";
-import { unsignedUsdcTransferWire } from "../src/solana.js";
+import { USDC_MINT, unsignedUsdcTransferWire } from "../src/solana.js";
 import { setStop } from "../src/stop.js";
 
 export const CTX = Object.freeze({ requestId: "job-1", intentDigest: "sha256:abc" });
@@ -40,8 +40,13 @@ export const typedData = () => ({
   message: { source: "a", connectionId: `0x${"07".repeat(32)}` },
 });
 export const note = (address, text) => ["Sato Hub referral name", "action: create", `name: ${text}`, `signer: ${address}`, "payout: -", "issued: -"].join("\n");
-/** CTX with the purpose that goes with the operation. */
-export const ctxFor = (op, family = "evm") => ({ ...CTX, purpose: op === "signTypedData" ? "hyperliquid_action" : op === "signMessage" ? "referral_name" : family === "svm" ? "solana_transfer" : "evm_transfer" });
+/** CTX with the purpose that goes with the operation, and what that payload is declared to be. `name`: the referral note's. */
+export const ctxFor = (op, family = "evm", name = "hello from the kit") => {
+  if (op === "signTypedData") return { ...CTX, purpose: "hyperliquid_action", expect: { network: "Mainnet", connectionId: typedData().message.connectionId } };
+  if (op === "signMessage") return { ...CTX, purpose: "referral_name", expect: { action: "create", name, payout: "-" } };
+  if (family === "svm") return { ...CTX, purpose: "solana_transfer", expect: { chain: "solana", asset: USDC_MINT, amountUnits: 1_000_000n, recipient: SVM_TO } };
+  return { ...CTX, purpose: "evm_transfer", expect: { chain: "base", asset: "native", amountUnits: 5n, recipient: TO } };
+};
 export const svmTransfer = async (owner, units = 1_000_000n) => new Uint8Array(getBase64Encoder().encode(await unsignedUsdcTransferWire({ owner, to: SVM_TO, units, blockhash: BLOCKHASH })));
 
 export async function payloadFor(family, op, adapter) {

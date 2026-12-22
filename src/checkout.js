@@ -224,7 +224,8 @@ async function transferMessage(req, signer, blockhash) {
 
 async function buildTransfer(req, adapter, requestId, blockhash) {
   const message = await transferMessage(req, createNoopSigner(address(await adapter.address())), blockhash);
-  const tx = await signSolanaTx(adapter, compileTransaction(message), { purpose: "solana_pay", requestId });
+  const expect = { chain: "solana", asset: req.token === "USDC" ? USDC_MINT : "SOL", amountUnits: req.units, recipient: req.recipient };
+  const tx = await signSolanaTx(adapter, compileTransaction(message), { purpose: "solana_pay", requestId, expect });
   return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), expires_by_height: heightOf(blockhash.lastValidBlockHeight) };
 }
 
@@ -380,7 +381,9 @@ export async function prepareSolanaPayTransaction(link, deps = {}) {
           throw refuse("checkout_changed", "simulated again just before signing, the merchant's transaction costs more than what was approved, or pays someone else; nothing was signed. Ask for the payment again");
         }
         const expires_by_height = await expiryCeiling(r); // read after the check above, so it is never too low
-        built = { ...(await signWithAgent(tx, d.signer, { requestId: entry.id, adapter: d.adapter })), expires_by_height };
+        // What the signer is told: at most the cost the owner approved.
+        const expect = { chain: "solana", asset: USDC_MINT, maxUnits: sim.usdc_out, maxNativeUnits: sim.lamports_out, loaded: [...facts.lookup_loaded.writable, ...facts.lookup_loaded.readonly] };
+        built = { ...(await signWithAgent(tx, d.signer, { requestId: entry.id, adapter: d.adapter, expect })), expires_by_height };
       } catch (err) {
         if (holdOpen(entry, err)) throw err;
         release(entry, "failed before signing; nothing sent", { error: clean(err.message, 300) });

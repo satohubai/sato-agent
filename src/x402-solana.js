@@ -62,8 +62,8 @@ export function preSignRefusals(req, owner) {
 }
 
 /** The Solana side of `pay`: the agent's signer, and the x402 scheme that builds the transaction. */
-export async function solanaSigner(secret, { adapter } = {}) {
-  return solanaPartialSigner(await solanaAdapter({ given: adapter, secret }), { purpose: "x402_solana_payment" });
+export async function solanaSigner(secret, { adapter, expect = () => undefined } = {}) {
+  return solanaPartialSigner(await solanaAdapter({ given: adapter, secret }), () => ({ purpose: "x402_solana_payment", expect: expect() }));
 }
 
 /** How long one Solana RPC step may take before the payment is given up. */

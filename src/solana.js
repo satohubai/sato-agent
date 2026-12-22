@@ -144,7 +144,7 @@ export async function buildUsdcTransfer({ secret, adapter: given, requestId, to,
   const adapter = await solanaAdapter({ given, secret });
   const from = await adapter.address();
   const message = await usdcTransferMessage({ signer: createNoopSigner(address(from)), to, units, blockhash });
-  const tx = await signSolanaTx(adapter, compileTransaction(message), { purpose: "solana_transfer", requestId });
+  const tx = await signSolanaTx(adapter, compileTransaction(message), { purpose: "solana_transfer", requestId, expect: { chain: "solana", asset: USDC_MINT, amountUnits: units, recipient: to } });
   return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), from, expires_by_height: heightOf(blockhash.lastValidBlockHeight) };
 }
 

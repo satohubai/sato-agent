@@ -241,7 +241,8 @@ export async function buildSolanaSend({ secret, adapter: given, requestId, ...sp
   const adapter = await solanaAdapter({ given, secret });
   const from = await adapter.address();
   const message = await buildSolanaMessage({ ...spec, signer: createNoopSigner(address(from)) });
-  const tx = await signSolanaTx(adapter, compileTransaction(message), { purpose: "solana_transfer", requestId });
+  const expect = { chain: "solana", asset: spec.asset.kind === "native" ? "SOL" : spec.asset.mint, amountUnits: spec.units, recipient: spec.to };
+  const tx = await signSolanaTx(adapter, compileTransaction(message), { purpose: "solana_transfer", requestId, expect });
   return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), from, expires_by_height: heightOf(spec.blockhash?.lastValidBlockHeight) };
 }
 

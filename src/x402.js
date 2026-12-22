@@ -265,9 +265,9 @@ const evmX402Chain = (key, account, scheme, windowS = MAX_AUTH_WINDOW_S, held = 
 
 async function solanaChain({ signer, scheme, rpc, rpcTimeoutMs }) {
   const sol = await import("./x402-solana.js");
-  const s = signer ?? (await sol.solanaSigner());
-  const owner = s.address;
   const held = {};
+  const s = signer ?? (await sol.solanaSigner(undefined, { expect: () => held.expect }));
+  const owner = s.address;
   const stoppable = stopAware(s, "signTransactions", held);
   return {
     name: "solana",
@@ -545,6 +545,8 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
     try {
       entry = await reserve(loadPolicy(), { ...tagFields, kind: "x402", chain: chain.name, asset: chain.assetSymbol, usd: usdOf(req, chain.decimals), to: req.payTo, url, ...digests }, (ledger) => duplicateRefusals(ledger, request, Date.now(), knownThen));
       units = unitsOf(req);
+      // What the signer is told this payment is: from the reservation and the pinned asset, never from the signed payload.
+      chain.held.expect = { chain: chain.name, asset: chain.asset, amountUnits: units, recipient: req.payTo };
     } catch (err) {
       if (err instanceof Refused) {
         seen.push(...err.refusals);

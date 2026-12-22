@@ -36,7 +36,7 @@ import { loadSettings, scrubAddress } from "./settings.js";
 import { checkLimits, purchaseChain, purchaseGate, refuse } from "./purchase.js";
 import { SIM_GAS, decodeBaseTx, simulateBasePurchase } from "./purchase-evm.js";
 import { TOKEN_ACCOUNT_RENT, blockhashValid, decodeWire, inspectPurchaseTx, signWithAgent, simulatePurchaseTx } from "./purchase-solana.js";
-import { broadcastAndConfirm, expiryCeiling, rpc as solanaRpc } from "./solana.js";
+import { USDC_MINT, broadcastAndConfirm, expiryCeiling, rpc as solanaRpc } from "./solana.js";
 import { clients as baseClients, revertFailed, sendFailed, signAndSend } from "./base.js";
 
 export const ORDER_PATH = "/api/commerce/order";
@@ -327,7 +327,9 @@ export async function executeOrder(quote, check, { usd, payer, ...deps }) {
     // spend counted, because this wallet's signature would then be outside this machine.
     await simulateOrder(check.prepared.tx, check.prepared.facts, { payer, max: quote.price.total_base_units, rpc });
     const expires_by_height = await expiryCeiling(rpc); // read after the check above, so it is never too low
-    built = { ...(await signWithAgent(check.prepared.tx, deps.signer, { requestId: entry.id, adapter: deps.adapter })), expires_by_height };
+    const { writable, readonly } = check.prepared.facts.lookup_loaded;
+    const expect = { chain: "solana", asset: USDC_MINT, maxUnits: quote.price.total_base_units, loaded: [...writable, ...readonly] };
+    built = { ...(await signWithAgent(check.prepared.tx, deps.signer, { requestId: entry.id, adapter: deps.adapter, expect })), expires_by_height };
   } catch (err) {
     if (holdOpen(entry, err)) throw err;
     release(entry, "failed before signing; nothing sent", { error: clean(err.message, 300) });

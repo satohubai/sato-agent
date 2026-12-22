@@ -10,7 +10,7 @@ import { test } from "node:test";
 process.env.SATO_AGENT_HOME = mkdtempSync(join(tmpdir(), "sato-sign-through-"));
 
 const { createKeyPairSignerFromBytes, getBase64Encoder, getTransactionDecoder } = await import("@solana/kit");
-const { buildUsdcTransfer, unsignedUsdcTransferWire } = await import("../src/solana.js");
+const { USDC_MINT, buildUsdcTransfer, unsignedUsdcTransferWire } = await import("../src/solana.js");
 const { buildSolanaSend } = await import("../src/send/solana.js");
 const { signWithAgent } = await import("../src/purchase-solana.js");
 const { solanaSigner } = await import("../src/x402-solana.js");
@@ -27,12 +27,13 @@ test("Solana: a USDC transfer, a send and a purchase payment are the bytes signe
   assert.deepEqual(plain(await buildSolanaSend({ secret: SECRET, to: TO, asset: { kind: "native" }, units: 5_000n, blockhash: BLOCKHASH })), GOLDEN.sendSol);
   const unsigned = await unsignedUsdcTransferWire({ owner: GOLDEN.address.svm, to: TO, units: 1_500_000n, blockhash: BLOCKHASH });
   assert.equal(unsigned, GOLDEN.unsigned);
-  assert.deepEqual(plain(await signWithAgent(tx(unsigned), await createKeyPairSignerFromBytes(SECRET))), GOLDEN.withAgent);
+  const expect = { chain: "solana", asset: USDC_MINT, maxUnits: 1_500_000n };
+  assert.deepEqual(plain(await signWithAgent(tx(unsigned), await createKeyPairSignerFromBytes(SECRET), { expect })), GOLDEN.withAgent);
 });
 
 test("Solana: what x402 is handed signs as the key pair signer did", async () => {
   const own = await createKeyPairSignerFromBytes(SECRET);
-  const through = await solanaSigner(SECRET);
+  const through = await solanaSigner(SECRET, { expect: () => ({ chain: "solana", asset: USDC_MINT, amountUnits: 1_500_000n, recipient: TO }) });
   assert.equal(through.address, own.address);
   const [was] = await own.signTransactions([tx(GOLDEN.unsigned)]);
   const [now] = await through.signTransactions([tx(GOLDEN.unsigned)]);

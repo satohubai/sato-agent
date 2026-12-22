@@ -1899,7 +1899,9 @@ export async function executeSolanaSwap(plan, deps = {}) {
     const adapter = await solanaAdapter({ given: d.adapter, signer: d.signer });
     if ((await adapter.address()) !== plan.agent) throw new Error("the signing key is not the agent the plan was built for");
     const expires_by_height = await expiryCeiling(r); // our own bound, for `reconcile`; Jupiter's height is a claim
-    const tx = await signSolanaTx(adapter, decodeTxBase64(plan.swap_transaction), { purpose: "solana_swap", requestId: entry.id });
+    const side = (mint) => (mint === WSOL_MINT ? "SOL" : mint);
+    const expect = { chain: "solana", asset: side(plan.mint_in), amountUnits: plan.amount_in, outputAsset: side(plan.mint_out) }; // verified above against the intent
+    const tx = await signSolanaTx(adapter, decodeTxBase64(plan.swap_transaction), { purpose: "solana_swap", requestId: entry.id, expect });
     signed = { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), expires_by_height };
   } catch (err) {
     if (holdOpen(entry, err)) throw err;

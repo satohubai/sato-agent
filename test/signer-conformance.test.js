@@ -235,7 +235,7 @@ test("an account that changed after set-up is refused before the signer is asked
   const wallet = fakeAccount(undefined, { count: () => (asked += 1) });
   const adapter = createExternalEvmAdapter(wallet);
   wallet.address = privateKeyToAccount(generatePrivateKey()).address;
-  const result = await adapter.signMessage(note(TO, "hi"), ctxFor("signMessage"));
+  const result = await adapter.signMessage(note(TO, "hi"), ctxFor("signMessage", "evm", "hi"));
   assert.equal(result.status, "refused");
   assert.match(result.reason, /different account/);
   assert.equal(asked, 0);
@@ -266,7 +266,7 @@ test("sendTx: no answer in time, a lost connection and an answer that is not a h
 
 test("signing that gets no answer in time is refused: a signature alone sends nothing", async () => {
   const adapter = createExternalEvmAdapter({ address: TO, signMessage: () => new Promise(() => {}) }, { timeoutMs: 20 });
-  const result = await adapter.signMessage(note(TO, "hi"), ctxFor("signMessage"));
+  const result = await adapter.signMessage(note(TO, "hi"), ctxFor("signMessage", "evm", "hi"));
   assert.equal(result.status, "refused");
   assert.match(result.reason, /did not answer/);
 });
@@ -300,11 +300,11 @@ test("a viem wallet client: it signs on its chain, another chain sends nothing, 
 test("a signer's own refusal and reference are passed on without anything key-like", async () => {
   const answers = [{ status: "refused", by: "policy", reason: `over the cap ${SECRET_LIKE.join(" ")}\u001b[31m` }, { status: "refused", by: "somebody" }, { status: "awaiting_approval", ref: "line one\nline two" }];
   const adapter = createExternalEvmAdapter({ address: TO, signMessage: async () => answers.shift() });
-  const first = await adapter.signMessage(note(TO, "a"), ctxFor("signMessage"));
+  const first = await adapter.signMessage(note(TO, "a"), ctxFor("signMessage", "evm", "a"));
   assert.equal(first.by, "policy");
   assert.equal(first.reason, "over the cap [removed] [removed] [31m");
-  assert.deepEqual(await adapter.signMessage(note(TO, "b"), ctxFor("signMessage")), { status: "refused", by: "adapter", reason: "the wallet refused" });
-  assert.match((await adapter.signMessage(note(TO, "c"), ctxFor("signMessage"))).reason, /no reference/);
+  assert.deepEqual(await adapter.signMessage(note(TO, "b"), ctxFor("signMessage", "evm", "b")), { status: "refused", by: "adapter", reason: "the wallet refused" });
+  assert.match((await adapter.signMessage(note(TO, "c"), ctxFor("signMessage", "evm", "c"))).reason, /no reference/);
 });
 
 test("lookup: only where the signer has it, and a signature it returns is checked against what was asked", async () => {

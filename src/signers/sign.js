@@ -65,7 +65,10 @@ export async function solanaAdapter({ given, signer, secret } = {}) {
   return createLocalSvmAdapter({ deps: { signer: () => held, address: () => held.address } });
 }
 
-/** An adapter in the shape @solana/kit (and x402's scheme) takes as a signer: it adds its own signature, whoever else must sign. */
+/**
+ * An adapter in the shape @solana/kit (and x402's scheme) takes as a signer: it adds its own signature, whoever else must sign.
+ * `ctx`: an object, or a function read at each signature (for a caller that learns what it pays after the signer is made).
+ */
 export async function solanaPartialSigner(adapter, ctx) {
   const address = await adapter.address();
   return {
@@ -73,7 +76,7 @@ export async function solanaPartialSigner(adapter, ctx) {
     looksForStop: true,
     signTransactions: (transactions) =>
       Promise.all(
-        transactions.map(async (tx) => Object.freeze({ [address]: (await signSolanaTx(adapter, tx, ctx, { partial: true })).signatures[address] })),
+        transactions.map(async (tx) => Object.freeze({ [address]: (await signSolanaTx(adapter, tx, typeof ctx === "function" ? ctx() : ctx, { partial: true })).signatures[address] })),
       ),
   };
 }

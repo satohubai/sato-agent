@@ -183,7 +183,7 @@ export function createAdapter({ id, family, address, current, chains, custody, a
       return refused("the request could not be checked, so the wallet was not asked");
     }
     // The shape is checked on the adapter's own copy, the one that is signed.
-    const wrong = purposeRefusal({ family, kind, request: asked.request, address: asked.address, ctx });
+    const wrong = await purposeRefusal({ family, kind, request: asked.request, address: asked.address, ctx });
     if (wrong) return refused(wrong);
     const exempt = ctx.exempt;
     let answer;

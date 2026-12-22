@@ -112,6 +112,9 @@ const CASES = {
   bridge: { run: ["bridge", "--chain", "base", "--to-chain", "arbitrum", "--asset", "USDC", "--amount", "1"], exit: 3, bad: ["bridge"] },
   "bridge status": { run: ["bridge", "status"], exit: 0, bad: ["bridge", "status", "--nope"] },
   mcp: { run: ["mcp"], exit: 2, bad: ["mcp", "extra"] }, // it speaks MCP on standard output, so --json is refused like every other option
+  "sell serve": { run: ["sell", "serve", "--price", "0.01", "--chain", "base", "--file", "/nonexistent/sold.txt"], exit: 1, bad: ["sell", "serve"] },
+  "sell offer": { run: ["sell", "offer", "--price", "0.01", "--chain", "base"], exit: 0, bad: ["sell", "offer"] },
+  "sell status": { run: ["sell", "status"], exit: 0, bad: ["sell", "status", "--nope"] },
   price: { run: ["price", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "1"], exit: 1, bad: ["price"] },
   token: { run: ["token", DEAD, "--chain", "base"], exit: 3, bad: ["token"] },
   register: { run: ["register", "--name", "Test Bot", "--description", "test"], exit: 5, bad: ["register", "--nope"] },

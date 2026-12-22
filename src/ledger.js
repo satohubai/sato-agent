@@ -109,7 +109,8 @@ function totals(ledger, now, s) {
  * `also(ledger)` gives more refusals, from the very lines this decision rests on (src/x402.js: an earlier payment for the same request).
  */
 export async function reserve(policy, spend, also = null) {
-  return withLock(async () =>
+  let seen = null; // what the decision below read, kept for shadow mode only (src/authority/shadow.js)
+  const judged = withLock(async () =>
     withLedgerLock(() => {
       // Everything the decision rests on is read once, under the ledger lock, and checked against the seal: the 24-hour total and
       // the owner's policy.json as it is on disk. The spend must fit BOTH that policy and the one the caller planned with, so a file
@@ -129,11 +130,26 @@ export async function reserve(policy, spend, also = null) {
       // The module this kind of spend belongs to, in both policies again: a choice narrowed since the command started counts.
       const outside = kindRefusal(onDisk, spend.kind) ?? kindRefusal(policy, spend.kind);
       if (outside) refusals.push(outside);
-      if (also) refusals.push(...also(ledger));
+      const repeated = also ? also(ledger) : [];
+      if (process.env.SATO_AGENT_AUTHORITY === "shadow") seen = { spend, policy, policyText: s.policyText, rows: ledger.rows, bad: ledger.bad, problems: s.problems, paused_until: s.paused_until, refusals: [...refusals], repeated, now };
+      refusals.push(...repeated);
       if (refusals.length) throw new Refused(refusals);
       return record({ status: "submitted", ...spend });
     }),
   );
+  try {
+    return await judged;
+  } finally {
+    // Shadow mode: after the decision, outside its locks. Nothing here changes what was decided, and no fault here reaches it.
+    if (seen) {
+      try {
+        const { shadowReserve } = await import("./authority/shadow.js");
+        shadowReserve({ ...seen, stopped: seen.refusals.some((r) => r.rule === "kit_stopped") });
+      } catch {
+        /* the spend goes exactly as the ledger said */
+      }
+    }
+  }
 }
 
 /** Kinds that move value: shown in `status`, `history` and `proof`. "order" and "checkout" are purchases; "bridge" moves the agent's own funds to its other chain (it shares the 24-hour limit). */

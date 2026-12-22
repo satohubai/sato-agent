@@ -187,6 +187,19 @@ const CASES = {
   "notify events": { run: ["notify", "events"], exit: 0, bad: ["notify", "events", "--set", "nope"] },
   "notify test": { run: ["notify", "test", "webhook"], exit: 1, bad: ["notify", "test"] },
   "notify flush": { run: ["notify", "flush"], exit: 0, bad: ["notify", "flush", "--nope"] },
+  // No exchange key in this folder: the reads say so, and what would ask the exchange stops before any request.
+  "exchange status": { run: ["exchange", "status"], exit: 0, bad: ["exchange", "status", "--nope"] },
+  "exchange balances": { run: ["exchange", "balances"], exit: 0, bad: ["exchange", "balances", "--nope"] },
+  "exchange products": { run: ["exchange", "products"], exit: 0, bad: ["exchange", "products", "--nope"] },
+  "exchange quote": { run: ["exchange", "quote", "BTC-USD", "buy", "--quote-size", "10"], exit: 0, bad: ["exchange", "quote"] },
+  "exchange order": { run: ["exchange", "order", "BTC-USD", "buy", "--limit", "1", "--size", "1"], exit: 1, bad: ["exchange", "order"] },
+  "exchange orders": { run: ["exchange", "orders"], exit: 0, bad: ["exchange", "orders", "--nope"] },
+  "exchange order-status": { run: ["exchange", "order-status", "nope"], exit: 0, bad: ["exchange", "order-status"] },
+  "exchange cancel": { run: ["exchange", "cancel", "--all"], exit: 1, bad: ["exchange", "cancel"] },
+  "exchange reconcile": { run: ["exchange", "reconcile"], exit: 1, bad: ["exchange", "reconcile", "--nope"] },
+  "exchange enable": { run: ["exchange", "enable", "--per-order", "5", "--per-day", "10"], exit: 1, bad: ["exchange", "enable"] },
+  "exchange limits": { run: ["exchange", "limits"], exit: 0, bad: ["exchange", "limits", "--nope"] },
+  "exchange disable": { run: ["exchange", "disable"], exit: 0, bad: ["exchange", "disable", "--nope"] },
 };
 
 /** The commands bin/sato-agent.js really has: each `case` of main(), and the subcommands its body names. */

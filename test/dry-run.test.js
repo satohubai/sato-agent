@@ -260,6 +260,7 @@ test("every command that acts refuses an extra word: with the limits set, and in
     order: ["B0EXAMPLE1"],
     "giftcard buy": ["amazon_com-usa", "--value", "5"],
     "passport set-wallet": ["--agent-id", "1"],
+    "exchange order": ["BTC-USD", "buy", "--limit", "1", "--size", "1"],
     ...REFUSES,
   };
   for (const name of HONOURS) assert.ok(args[name], `${name}: give it a line here`);
@@ -362,8 +363,15 @@ test("a dashed flag at the end of a quoted text stops the command: it was meant 
 // That a dry run signs and pays nothing is held, command by command, by: send-asset-cli (send), x402-terms and owner-controls (pay),
 // token-cli and swap-run (swap), bridge-run (bridge), checkout and the last tests here (checkout, buy), order-cli (order),
 // rc2 (giftcard buy) and passport-onchain (passport set-wallet).
-const HONOURS = ["send", "pay", "swap", "bridge", "buy", "checkout", "order", "giftcard buy", "passport set-wallet"];
+// `exchange order` is held by test/exchange.test.js.
+const HONOURS = ["send", "pay", "swap", "bridge", "buy", "checkout", "order", "giftcard buy", "passport set-wallet", "exchange order"];
 const READS = {
+  "exchange status": [],
+  "exchange balances": [],
+  "exchange products": [],
+  "exchange quote": ["BTC-USD", "buy", "--quote-size", "10"],
+  "exchange orders": [],
+  "exchange order-status": ["nope"],
   "sell offer": ["--price", "0.01", "--chain", "base"],
   "sell status": [],
   help: [],
@@ -418,6 +426,11 @@ const READS = {
   backup: [],
 };
 const REFUSES = {
+  "exchange cancel": ["--all"],
+  "exchange reconcile": [],
+  "exchange enable": ["--per-order", "5", "--per-day", "10"],
+  "exchange limits": ["--per-order", "1"],
+  "exchange disable": [],
   "sell serve": ["--price", "0.01", "--chain", "base", "--file", "sold.txt"],
   "sell resolve": ["no-such-sale"], // it can write to the seller's ledger
   init: [],

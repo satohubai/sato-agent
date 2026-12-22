@@ -118,6 +118,18 @@ export const COMMAND_MODULES = Object.freeze({
   "perps close-all": LOWERS,
   "perps orders": LOOKS,
   "perps positions": LOOKS,
+  "exchange status": LOOKS,
+  "exchange balances": LOOKS,
+  "exchange products": LOOKS,
+  "exchange quote": LOOKS,
+  "exchange order": "trading",
+  "exchange orders": LOOKS,
+  "exchange order-status": LOOKS,
+  "exchange cancel": LOWERS,
+  "exchange reconcile": LOWERS,
+  "exchange enable": "trading",
+  "exchange limits": "trading", // a raise; showing and lowering go through the same command
+  "exchange disable": LOWERS,
   doctor: LOOKS,
   help: LOOKS,
 });

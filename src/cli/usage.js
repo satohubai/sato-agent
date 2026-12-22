@@ -317,6 +317,22 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          changes nothing in the 24-hour total. Spends still in that total first. At most 20 s
                                          for each spend and 2 minutes in all; it keeps what it found and says how many spends
                                          it did not look at, and whether running it again helps
+  exchange status                        a Coinbase Advanced Trade account, preview (docs/exchange.md): what the key may do, the
+                                         limits, and why an order would be refused. The key comes from the environment only
+  exchange balances                      balances on the exchange account
+  exchange products [--allowed]          its spot markets priced in USD or USDC
+  exchange quote <product> <buy|sell>    the exchange's preview, with its fee; places nothing
+      --size <n> | --quote-size <usd>    [--limit <price>] [--ioc]
+  exchange order <product> <buy|sell>    a spot limit order inside your exchange limits, with no prompt. No market order, margin,
+      --limit <price>                    futures, transfer or withdrawal. --size <n> | --quote-size <usd> [--ioc] [--job-id <id>]
+                                         [--dry-run]. The same job id never places a second order
+  exchange orders [--open]               the orders this kit placed
+  exchange order-status <id>             one of them, by order id or job id
+  exchange cancel <id> | --all           cancel; also while the kit is stopped
+  exchange reconcile                     looks up orders that are not over and records what became of them
+  exchange enable --per-order <usd>      the owner, once, with an approval code; starts after 24 hours. --products BTC-USD,ETH-USD
+      --per-day <usd>
+  exchange limits | disable              show or change the limits (a raise: approval and 24 hours), or end new orders at once
   doctor                                 health check: kit version, pause, chains, last swap note, perps. No network call;
                                          reads the wallet file only for its two addresses, as status does; never prints a
                                          key; holds the ledger lock briefly; changes no record
@@ -324,7 +340,7 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
   proof                                  a shareable card: this agent's wallet, onchain id and every action with its tx link
 ${PERPS_HELP}
 
---dry-run works only on send, pay, swap, bridge, buy, checkout, order, giftcard buy and passport set-wallet: it runs every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. Perps have no dry run: perps open, close, close-all, enable and revoke refuse the flag (exit 2), as does every other command that signs, spends, saves or registers something. Read-only commands ignore it, and so do two that can write a little with or without it: giftcard search, detail and status (sign in to Bitrefill when needed) and bridge status (updates its own ledger row). A command that acts also refuses a word it does not know (exit 2): it may be a mistyped --dry-run. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.
+--dry-run works only on send, pay, swap, bridge, buy, checkout, order, giftcard buy, passport set-wallet and exchange order: it runs every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. Perps have no dry run: perps open, close, close-all, enable and revoke refuse the flag (exit 2), as does every other command that signs, spends, saves or registers something. Read-only commands ignore it, and so do two that can write a little with or without it: giftcard search, detail and status (sign in to Bitrefill when needed) and bridge status (updates its own ledger row). A command that acts also refuses a word it does not know (exit 2): it may be a mistyped --dry-run. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.
 
 Add --json for machine-readable output. Files: ${home()} (SATO_AGENT_HOME to move).
 Exit codes: 3 refused (nothing signed) · 4 signed but not confirmed (do NOT retry) · 5 needs the owner's approval (nothing spent).

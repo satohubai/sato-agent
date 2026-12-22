@@ -141,7 +141,7 @@ export function limitReports(limits) {
  *   ops              { tx?, send?, typed?, message?, lookup? }: each is called with a copy of the request, at most once
  *   timeoutMs        for each operation and lookup; null: none
  */
-export function createAdapter({ id, family, address, current, chains, custody, approval, limits = () => [], status = () => "ready", ops, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export function createAdapter({ id, family, address, current, chains, custody, approval, limits = () => [], status = () => "ready", ops, timeoutMs = DEFAULT_TIMEOUT_MS, keyStore }) {
   /** Everything that must hold before a signer is asked: the account, the request, the chain. */
   async function prepare(kind, payload) {
     const mine = await address();
@@ -218,6 +218,8 @@ export function createAdapter({ id, family, address, current, chains, custody, a
       }
     },
     lookup,
+    // Where the kit keeps the key, for a signer whose key the kit keeps.
+    ...(keyStore ? { keyStore: async () => keyStore() } : {}),
   };
   for (const [kind, name] of Object.entries(METHODS)) adapter[name] = (payload, ctx) => run(kind, payload, ctx);
   return Object.freeze(adapter);

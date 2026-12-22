@@ -22,7 +22,7 @@ const KEY = "b7c1d9e3f5a2468b0c1d9e3f5a7b246813579bdface02468ace13579bdf0c2e4";
 
 const newDir = () => mkdtempSync(join(tmpdir(), "sato-agent-damaged-"));
 const cli = (dir, args, input = "") => {
-  const r = spawnSync(process.execPath, [`--import=${NO_NETWORK}`, BIN, ...args], { encoding: "utf8", input, env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_OPTIONS: process.env.NODE_OPTIONS, SATO_AGENT_HOME: dir } });
+  const r = spawnSync(process.execPath, [`--import=${NO_NETWORK}`, BIN, ...args], { encoding: "utf8", input, env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_OPTIONS: process.env.NODE_OPTIONS, SATO_AGENT_HOME: dir, ...(args.includes("--reveal") ? { SATO_TEST_TTY: "1" } : {}) } });
   return { status: r.status, all: r.stdout + r.stderr, stdout: r.stdout, stderr: r.stderr };
 };
 const ok = (r) => assert.equal(r.status, 0, r.stderr);

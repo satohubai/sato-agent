@@ -314,7 +314,7 @@ test("every refusal fits the length it is cut to, and ends with not running the 
   const { commandLineRefusal } = await import("../src/dry-run.js");
   for (const name of [...HONOURS, ...Object.keys(REFUSES)]) {
     const words = name.split(" ").filter((w) => !w.startsWith("--"));
-    const flags = { reveal: name.includes("--reveal") };
+    const flags = { reveal: name.includes("--reveal"), ...(name.includes("--to") ? { to: "backup-copy.txt" } : {}) };
     const said = [["x.".repeat(150)], ["—dry-run"], [`${"[".repeat(30)}dry-run`], ["x", "dry", "run"]].map((w) => commandLineRefusal([...words, ...w], flags));
     if (!HONOURS.includes(name)) said.push(commandLineRefusal(words, { ...flags, "dry-run": true }));
     for (const text of said.filter(Boolean)) {
@@ -420,6 +420,8 @@ const REFUSES = {
   "init --import": [],
   restore: ["--stdin"],
   "backup --reveal": [],
+  "backup --to": ["backup-copy.txt"],
+  "keys migrate": ["--to", "keychain"],
   repair: [],
   mcp: [], // it takes no option at all: an MCP host starts it
   reconcile: [], // signs nothing, but what it writes in the ledger can take a spend out of the 24-hour total
@@ -463,7 +465,7 @@ function commandsInSource() {
 }
 
 test("every command the kit has is in exactly one group, and only the allowed ones read the flag", () => {
-  const forms = ["order --available", "backup --reveal", "init --import"]; // forms of a command that behave differently by a flag
+  const forms = ["order --available", "backup --reveal", "backup --to", "init --import"]; // forms of a command that behave differently by a flag
   const listed = [...HONOURS, ...Object.keys(READS), ...Object.keys(REFUSES)];
   assert.equal(new Set(listed).size, listed.length, "no command in two groups");
   assert.deepEqual([...commandsInSource().keys(), ...forms].sort(), [...listed].sort(), "a new command: put it in a group here and give its row in src/commands.js a `dry` value");

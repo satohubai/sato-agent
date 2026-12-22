@@ -4,6 +4,8 @@
 import { clean } from "../text.js";
 import { METHODS, limitReports } from "./adapter.js";
 
+const KEY_STORES = ["file", "keychain"];
+
 const read = async (fn) => {
   try {
     return await fn();
@@ -16,12 +18,14 @@ const read = async (fn) => {
 export async function describeSigner(adapter) {
   const can = await read(() => adapter.capabilities());
   const address = await read(() => adapter.address());
+  const stored = await read(() => adapter.keyStore?.());
   return {
     id: clean(adapter.id, 40),
     family: adapter.family,
     address: typeof address === "string" ? clean(address, 60) : null,
     status: (await read(() => adapter.status())) ?? "unavailable",
     custody: can?.custody ?? null,
+    key_store: KEY_STORES.includes(stored) ? stored : null, // null: the kit does not keep this signer's key, or it could not be read
     approval: can?.approval ?? null,
     can: can ? Object.values(METHODS).filter((name) => can[name] === true) : null,
     chains: can ? [...can.chains] : null,

@@ -8,8 +8,9 @@ from typing import Any
 #: (command, kind, exit codes, summary), in the kit's order.
 COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('init', 'local', (0, 1, 2, 3,), "create this agent's wallet, or show the one that is here"),
-    ('backup', 'recovery', (0, 1, 2, 3,), 'in JSON mode only the addresses; the keys are printed only as text, for the owner'),
-    ('restore', 'recovery', (0, 1, 2, 3,), "put a wallet back from the owner's backup, read from standard input"),
+    ('backup', 'recovery', (0, 1, 2, 3,), "explains the backup; `--to <file>` writes it to a file and prints no key; `--reveal` prints the keys only at the owner's terminal"),
+    ('restore', 'recovery', (0, 1, 2, 3,), "put a wallet back from the owner's backup, read from a file (`--from`) or standard input"),
+    ('keys migrate', 'recovery', (0, 1, 2, 3,), "move this wallet's private keys to the operating system's keychain or back to the wallet file"),
     ('repair', 'owner', (0, 1, 2, 3,), "rebuild a frozen folder's seal; only when the owner asks"),
     ('unpause', 'owner', (0, 1, 2, 3, 5,), "end a 24-hour pause early, with the owner's approval"),
     ('stop', 'local', (0, 1, 2,), 'end every new spend from this folder at once; needs no approval and no network'),
@@ -104,8 +105,12 @@ class CommandMethods:
         return self.run('init', *args, timeout=timeout)
 
     def backup(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`backup` (recovery): in JSON mode only the addresses; the keys are printed only as text, for the owner"""
+        """`backup` (recovery): explains the backup; `--to <file>` writes it to a file and prints no key; `--reveal` prints the keys only at the owner's terminal"""
         return self.run('backup', *args, timeout=timeout)
+
+    def keys_migrate(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`keys migrate` (recovery): move this wallet's private keys to the operating system's keychain or back to the wallet file"""
+        return self.run('keys migrate', *args, timeout=timeout)
 
     def repair(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`repair` (owner): rebuild a frozen folder's seal; only when the owner asks"""

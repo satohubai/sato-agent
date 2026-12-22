@@ -150,7 +150,7 @@ test("the check gate needs its unavailable-check choice: the docs say so, and th
   assert.equal(runIn(home, "policy", "set", ...FIRST).status, 0);
   const alone = runIn(home, "policy", "set", "--approval", "ask", "--check-gate", "no");
   assert.equal(alone.status, 1);
-  assert.match(alone.stderr, /with --check-gate on, also choose --on-check-unavailable allow\|refuse/);
+  assert.match(alone.stderr, /with --check-gate on, also choose --on-check-unavailable allow\|refuse.*for example: sato-agent policy set --check-gate no --on-check-unavailable refuse/);
   for (const s of all.filter((x) => /--check-gate (no|caution)\b/.test(x.raw) && complete(x.args))) {
     assert.match(s.raw, /--on-check-unavailable (allow|refuse)/, `${s.doc}:${s.line} sets the gate without --on-check-unavailable`);
   }
@@ -244,7 +244,7 @@ test("README states the same Node floor as package.json", () => {
   assert.match(read("README.md"), new RegExp(`with Node ${floor.replaceAll(".", "\\.")}\\+`));
 });
 
-test("commander is pinned to a line that supports the floor (the override that keeps the shrinkwrap at Node 20.18)", () => {
+test("commander is pinned in the shrinkwrap (the override that keeps a repo install quiet on Node 20)", () => {
   // @solana/errors pins commander 15.0.0 (Node >=22.12) for its own command-line tool; the override puts 14.0.2 (Node >=20) there.
   assert.deepEqual(pkg.overrides, { "@solana/errors": { commander: "14.0.2" } });
   const copies = Object.entries(lock.packages).filter(([p]) => p.endsWith("node_modules/commander"));

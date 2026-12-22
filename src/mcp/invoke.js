@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { COMMANDS } from "../commands.js";
 import { UsageError, refusalsOf } from "../errors.js";
 import { grantProblem, moduleState } from "../grants.js";
-import { machineMode } from "../machine.js";
+import { USAGE_HINT, machineMode } from "../machine.js";
 import { AUTOMATION_NOTE, COMMAND_MODULES, KIT_MODULES, modulesFor } from "../modules.js";
 import { keyMaterial } from "../research/typed.js";
 import { VERSION } from "../version.js";
@@ -106,6 +106,18 @@ export function commandLine(tool, input) {
 
 // ---------- the tools ----------
 
+/**
+ * The top-level `ok` and `error` that src/machine.js adds to a command typed wrong are for a caller of the command line, and their hint
+ * names an option. A tool host types no options and reads `sato_agent`, so they are taken off. A command's own `ok` and `error` stay.
+ */
+function withoutCommandLineFields(document) {
+  if (document.error?.hint === USAGE_HINT) {
+    delete document.ok;
+    delete document.error;
+  }
+  return document;
+}
+
 /** A failure of this server's own, in the kit's own document. `next` takes the place of the step the command line would name. */
 function failure(words, err, { code, fields = {}, next } = {}) {
   let text = "";
@@ -113,7 +125,7 @@ function failure(words, err, { code, fields = {}, next } = {}) {
   m.fail(err, { text: err.message, code, extra: fields });
   const document = JSON.parse(text);
   if (next) document.sato_agent.next = next;
-  return document;
+  return withoutCommandLineFields(document);
 }
 
 const SELF = Object.freeze(["mcp"]);
@@ -141,7 +153,7 @@ export function createInvoker({ tools = TOOLS, entry = ENTRY, timeoutMs = null, 
       if (running.size >= maxRuns) return fail("busy", `${maxRuns} calls are running already.`, agent("run_again_later", "Nothing ran. Wait for a call to end, then ask again."));
       const limit = timeoutMs ?? tool.timeoutMs;
       let cancelled = false;
-      const child = execFile(process.execPath, [entry, ...commandLine(tool, input)], { timeout: limit, killSignal: "SIGKILL", maxBuffer: maxBytes, windowsHide: true }, (err, stdout) => {
+      const child = execFile(process.execPath, [entry, ...commandLine(tool, input)], { timeout: limit, killSignal: "SIGKILL", maxBuffer: maxBytes, windowsHide: true, env: { ...process.env, SATO_AGENT_MCP: "1" } }, (err, stdout) => {
         running.delete(run_);
         signal?.removeEventListener("abort", run_.kill);
         if (cancelled) return fail("cancelled", "The call was cancelled.");
@@ -226,7 +238,7 @@ function documentOf(stdout, tool) {
   try {
     const d = JSON.parse(stdout);
     if (typeof d?.sato_agent?.ok !== "boolean" || d.sato_agent.command !== tool.command.join(" ")) return null;
-    const document = withoutKeys(d);
+    const document = withoutCommandLineFields(withoutKeys(d));
     return d.sato_agent.result === "usage_error" ? forHost(document, tool) : document;
   } catch {
     return null;

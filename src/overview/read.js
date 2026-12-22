@@ -8,6 +8,7 @@ import { formatUnits, isAddress } from "viem";
 import { roundUsd } from "../amount.js";
 import { explorerAddress, getChain, isEvm, isKnownChain, labelOf } from "../chains.js";
 import { peekSeal } from "../integrity.js";
+import { notedStore } from "../keystore/index.js";
 import { read, spentUsdIn } from "../ledger.js";
 import { hlClient } from "../perps/hl.js";
 import { perpsOrders, perpsPositions } from "../perps/run.js";
@@ -55,7 +56,7 @@ export async function readOverview({ chain = null, now = Date.now() } = {}) {
 
   return {
     read_at,
-    wallet: wallet ? { evm: wallet.evm, solana: wallet.solana, source: "integrity.json (the seal of this folder)", read_at } : null,
+    wallet: wallet ? { evm: wallet.evm, solana: wallet.solana, key_store: notedStore(), source: "integrity.json (the seal of this folder); key_store from keystore.json, or `file` when there is none", read_at } : null,
     chains: views,
     stablecoins_total: total(views, chains, read_at),
     spending: spending({ policy, policyRead, seal, ledger, spends, now, read_at }),

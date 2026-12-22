@@ -35,7 +35,7 @@ import { loadSettings, scrubAddress } from "./settings.js";
 import { checkLimits, purchaseChain, purchaseGate, refuse } from "./purchase.js";
 import { SIM_GAS, decodeBaseTx, simulateBasePurchase } from "./purchase-evm.js";
 import { TOKEN_ACCOUNT_RENT, blockhashValid, decodeWire, inspectPurchaseTx, signWithAgent, simulatePurchaseTx } from "./purchase-solana.js";
-import { broadcastAndConfirm, rpc as solanaRpc } from "./solana.js";
+import { broadcastAndConfirm, expiryCeiling, rpc as solanaRpc } from "./solana.js";
 import { clients as baseClients, signAndSend } from "./base.js";
 
 export const ORDER_PATH = "/api/commerce/order";
@@ -303,7 +303,7 @@ export async function executeOrder(quote, check, { usd, payer, ...deps }) {
     try {
       // The gas limit is the kit's own simulation's, plus 30%, never more than the simulation's cap: no estimateGas call
       // on a contract someone else chose.
-      receipt = await (deps.signAndSend ?? signAndSend)(c, { to: check.prepared.to, data: check.prepared.data, gas: orderGasLimit(check.gas_used) }, (hash) => record({ id: entry.id, status: "signed", tx: hash }), { chain: quote.chain });
+      receipt = await (deps.signAndSend ?? signAndSend)(c, { to: check.prepared.to, data: check.prepared.data, gas: orderGasLimit(check.gas_used) }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain: quote.chain });
     } catch (err) {
       if (!(err instanceof Pending)) release(entry, err instanceof Rejected ? "rejected; never landed" : "failed before broadcast", { error: clean(err.shortMessage || err.message, 300) });
       throw err;
@@ -320,7 +320,8 @@ export async function executeOrder(quote, check, { usd, payer, ...deps }) {
   try {
     // Its blockhash cannot be replaced (Crossmint may already have signed it): an expired one is a new quote, not a re-sign.
     if (!(await blockhashValid(check.prepared.blockhash, rpc))) throw refuse("quote_expired", "the order's payment transaction expired before it could be signed; run the order again for a new quote (nothing was signed)");
-    built = await signWithAgent(check.prepared.tx, deps.signer);
+    const expires_by_height = await expiryCeiling(rpc); // read after the check above, so it is never too low
+    built = { ...(await signWithAgent(check.prepared.tx, deps.signer)), expires_by_height };
   } catch (err) {
     release(entry, "failed before signing; nothing sent", { error: clean(err.message, 300) });
     throw err;

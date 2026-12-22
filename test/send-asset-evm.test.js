@@ -318,6 +318,7 @@ test("a signed send whose outcome is unknown stays counted and is not retried; a
   assert.equal(w.state.sent.length, 1, "sent once");
   assert.equal(spentLast24h().usd - before, 1, "still counted");
   assert.equal(lastRow().status, "signed");
+  assert.ok(Number.isSafeInteger(lastRow().tx_nonce), "with its nonce, for `reconcile`");
   const w2 = world({ tokens: { [usdc]: { balance: 100n * 10n ** 6n } }, receipts: ["revert"] });
   const again = await run({ amount: "1", asset: "USDC" }, w2, { simulate: simulation({ units: 1_000_000n }) });
   const mid = spentLast24h().usd;

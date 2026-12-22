@@ -124,6 +124,7 @@ const CASES = {
   history: { run: ["history"], exit: 0, bad: ["history", "--since", "soon"] },
   proof: { run: ["proof"], exit: 0, bad: ["proof", "--nope"] },
   status: { run: ["status"], exit: 0, bad: ["status", "--nope"] },
+  reconcile: { run: ["reconcile"], exit: 0, bad: ["reconcile", "now"] },
   "settings show": { run: ["settings", "show"], exit: 0, bad: ["settings", "nope"], badCommand: null },
   "settings set": { run: ["settings", "set", "--ship-name", "Test Owner", "--ship-line1", "1 Test St", "--ship-city", "Austin", "--ship-state", "TX", "--ship-zip", "78701", "--ship-country", "US", "--ship-email", "owner@example.com"], exit: 0, bad: ["settings", "set"] },
   "referral create": { run: ["referral", "create", "--chain", "base"], exit: 1, bad: ["referral", "create"] },

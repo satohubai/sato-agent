@@ -50,7 +50,7 @@ import { Pending, Refused, Rejected } from "../errors.js";
 import { usdcUnits, unitsToUsd } from "../amount.js";
 import { loadWallet, solanaSecret } from "../wallet.js";
 import { userAgent } from "../version.js";
-import { TOKEN_2022_PROGRAM, USDC_MINT, explorer, rpc as defaultRpc } from "../solana.js";
+import { TOKEN_2022_PROGRAM, USDC_MINT, expiryCeiling, explorer, rpc as defaultRpc } from "../solana.js";
 import { isWrappedBtcId, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal } from "../chains.js";
 import { FEE_CEILING_BPS, feeTierRefusals, pairTier } from "./fee-tier.js";
 
@@ -1900,15 +1900,16 @@ export async function executeSolanaSwap(plan, deps = {}) {
     await assertPlanFresh(plan, r, d);
     const signer = d.signer ?? (await createKeyPairSignerFromBytes(solanaSecret()));
     if (signer.address !== plan.agent) throw new Error("the signing key is not the agent the plan was built for");
+    const expires_by_height = await expiryCeiling(r); // our own bound, for `reconcile`; Jupiter's height is a claim
     const tx = await signTransaction([signer.keyPair], decodeTxBase64(plan.swap_transaction));
-    signed = { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx) };
+    signed = { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), expires_by_height };
   } catch (err) {
     release(entry, "failed before signing; nothing sent", { error: String(err.message) });
     throw err;
   }
 
   const { wire, signature } = signed;
-  record({ id: entry.id, status: "signed", tx: signature });
+  record({ id: entry.id, status: "signed", tx: signature, ...(signed.expires_by_height ? { expires_by_height: signed.expires_by_height } : {}) });
   try {
     await withTimeout(r.sendTransaction(wire, { encoding: "base64", preflightCommitment: "confirmed" }).send());
   } catch (err) {

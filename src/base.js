@@ -120,7 +120,8 @@ export async function signAndSend(c, { to, data, value = 0n, gas, nonce }, onSig
       });
       const signedTx = await c.wallet.signTransaction(prepared);
       const h = keccak256(signedTx);
-      onSigned?.(h);
+      // The nonce goes on the ledger line next to the hash: `reconcile` needs it to prove that another transaction took its place.
+      onSigned?.(h, { tx_nonce: prepared.nonce });
       try {
         await c.pub.sendRawTransaction({ serializedTransaction: signedTx });
       } catch (err) {
@@ -193,7 +194,7 @@ export async function sendStable({ to, amount, checkout, chain = DEFAULT_EVM_CHA
   }
   let receipt;
   try {
-    receipt = await signAndSend(c, { to: stable.address, data }, (hash) => record({ id: entry.id, status: "signed", tx: hash }), { chain });
+    receipt = await signAndSend(c, { to: stable.address, data }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain });
   } catch (err) {
     // Pending = it may have gone out: stays counted. Anything else (an error before
     // signing, a definite rejection, a replaced nonce) never moved funds.

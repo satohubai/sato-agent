@@ -127,6 +127,7 @@ test("SOL --amount all keeps the rent-exempt minimum and twice the network fee, 
   assert.match(r.explorer, /^https:\/\/solscan\.io\/tx\//);
   const row = actions().filter((a) => a.kind === "send").at(-1);
   assert.deepEqual([row.chain, row.asset, row.amount, row.status, row.usd], ["solana", "SOL", p.amountText, "confirmed", p.usd]);
+  assert.equal(row.expires_by_height, 1, "the last valid block height of the blockhash it was built with, for `reconcile`");
 });
 
 test("SOL: a first transfer below the rent-exempt minimum, an amount that strands the wallet below it, and no SOL price are all refused", async () => {

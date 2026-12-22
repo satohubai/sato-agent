@@ -849,9 +849,9 @@ async function executeLocked(plan, deps) {
     try {
       const approveTx0 = { to: plan.tokenIn.address, data: approveData(plan.giveAmount) };
       const approveGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, approveTx0, SIM_GAS_APPROVE, { deps, what: "approval" }) } : {};
-      r = await signAndSend(c, { ...approveTx0, ...approveGas }, (hash) => {
+      r = await signAndSend(c, { ...approveTx0, ...approveGas }, (hash, at) => {
         approveTx = hash;
-        record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_tx: hash });
+        record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_tx: hash, ...at });
       }, { chain });
     } catch (err) {
       if (err instanceof Pending) pendingRow("approve", err);
@@ -878,7 +878,7 @@ async function executeLocked(plan, deps) {
   try {
     const orderTx = { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value };
     const orderGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, orderTx, swapGasLimit({ chain, simulation: { gas_used: plan.simulation.gas_used } }), { deps, what: "bridge order" }) } : {};
-    receipt = await signAndSend(c, { ...orderTx, ...afterApproval, ...orderGas }, (hash) => record({ id: entry.id, status: "signed", step: "order", tx: hash }), { chain });
+    receipt = await signAndSend(c, { ...orderTx, ...afterApproval, ...orderGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "order", tx: hash, ...at }), { chain });
   } catch (err) {
     if (err instanceof Pending) {
       pendingRow("order", err);
@@ -1063,6 +1063,21 @@ const STATUS_WORDS = Object.freeze({
   ClaimedOrderCancel: { state: "cancelled", ledger: "cancelled" },
 });
 
+/**
+ * A bridge is four separate facts, from the ledger's status and deBridge's own: `source` (did the money leave this wallet), `destination`
+ * (did it arrive), `cancellation` and `refund`. "unknown" is said as such, never as a no. None of them changes what the limits count:
+ * a refund does not take a bridge back out of the 24-hour total.
+ */
+export function bridgeFacts({ ledger_status: ledger = null, debridge_status: order = null } = {}) {
+  const known = STATUS_WORDS[order]?.ledger ? order : null; // an order deBridge lists exists: its source transaction landed
+  const state = known ? STATUS_WORDS[known].state : ["filled", "cancelled"].includes(ledger) ? ledger : null;
+  if (!known && ledger === "failed") return { source: "no_effect", destination: "will_not_arrive", cancellation: "none", refund: "none" };
+  if (!known && !["sent", "filled", "cancelled"].includes(ledger)) return { source: "unknown", destination: "unknown", cancellation: "unknown", refund: "unknown" };
+  if (state === "filled") return { source: "confirmed", destination: "arrived", cancellation: "none", refund: "none" };
+  if (state === "cancelled") return { source: "confirmed", destination: "will_not_arrive", cancellation: "cancelled", refund: known === "ClaimedOrderCancel" ? "refunded" : known ? "on_its_way" : "unknown" };
+  return known ? { source: "confirmed", destination: "waiting", cancellation: "none", refund: "none" } : { source: "confirmed", destination: "unknown", cancellation: "unknown", refund: "unknown" };
+}
+
 /** The plain sentence for a deBridge status on one row. Never guesses: a status this kit does not know is said as it came. */
 export function describeStatus(status, row) {
   const dst = labelOf(row.chain_out);
@@ -1177,6 +1192,7 @@ async function refreshRow(row, deps) {
       view.order_id_source = "debridge_api";
       if (given && lc(given) !== orderId) view.plain_note = `deBridge lists ${orderId} for this transaction, not the ${clean(given, 80)} Sato Hub named; the one deBridge lists is used`;
       if (row.id) record({ id: row.id, order_id: orderId, order_id_source: "debridge_api", ...(given && lc(given) !== orderId ? { order_id_hint: given, warnings: [view.plain_note] } : {}), ...(["signed", "pending"].includes(status) ? { status: "sent" } : {}) });
+      if (["signed", "pending"].includes(status)) view.ledger_status = "sent";
     } else {
       view.state = "unconfirmed";
       view.plain = ids.ids.length ? "deBridge lists more than one order for this transaction; open the explorer link" : "deBridge does not list an order for this transaction yet, so the order id cannot be confirmed; the transaction may not have landed. Do NOT retry; check the explorer link";
@@ -1240,6 +1256,7 @@ export async function bridgeStatus({ id } = {}, deps = {}) {
       const s = await fetchOrderStatus(q, deps);
       const view = { id: null, order_id: q, order_id_source: "given", foreign: true, state: s.unavailable ? "unavailable" : s.unknown ? "unknown" : (STATUS_WORDS[s.status]?.state ?? "unknown"), debridge_status: s.status ?? null, checked: !s.unavailable, error: s.error ?? null };
       view.plain = s.unavailable ? `deBridge's status service did not answer (${clean(s.error, 100)})` : s.unknown ? "deBridge has no record of this order id" : describeStatus(s.status, { chain: "base", chain_out: "base" }).replace(/arrived on Base/, "arrived on its destination").replace(/refund on Base/, "refund on its source chain").replace(/refunded on Base/, "refunded on its source chain");
+      view.legs = bridgeFacts(view);
       return { bridges: [view], note: "This order id is not in this wallet's ledger; nothing was written." };
     }
   } else {
@@ -1249,9 +1266,14 @@ export async function bridgeStatus({ id } = {}, deps = {}) {
     chosen.sort((a, b) => String(a.first_ts).localeCompare(String(b.first_ts)));
   }
   const bridges = [];
-  for (const row of chosen) bridges.push(await refreshRow(row, deps));
+  for (const row of chosen) {
+    const view = await refreshRow(row, deps);
+    bridges.push({ ...view, legs: bridgeFacts(view) });
+  }
   return { bridges, note: bridges.some((b) => b.state === "unavailable") ? "deBridge's status service did not answer for at least one order. The orders are not lost; ask again in a minute." : null };
 }
+
+const legWord = (v) => (v === "no_effect" ? "nothing left this wallet" : v.replaceAll("_", " "));
 
 /** The lines `bridge status` prints. Ledger text is cleaned, one line each. */
 export function bridgeStatusLines({ bridges, note }) {
@@ -1261,6 +1283,7 @@ export function bridgeStatusLines({ bridges, note }) {
     const route = b.chain && b.chain_out ? `${labelOf(b.chain)} -> ${labelOf(b.chain_out)}` : "an order";
     const what = b.asset_in ? `${clean(b.amount_in, 30)} ${clean(b.asset_in, 20)} -> ${clean(b.take_amount, 30)} ${clean(b.asset_out, 20)}` : "";
     lines.push(`${b.id ? `${clean(b.id, 8)}  ` : ""}${route}${what ? `  ${what}` : ""}: ${b.plain}`);
+    if (b.legs) lines.push(`    source: ${legWord(b.legs.source)} · destination: ${legWord(b.legs.destination)} · cancellation: ${legWord(b.legs.cancellation)} · refund: ${legWord(b.legs.refund)}`);
     if (b.plain_note) lines.push(`    note: ${clean(b.plain_note, 300)}`);
     if (b.explorer) lines.push(`    source transaction: ${clean(b.explorer, 200)}`);
     if (b.order_id) lines.push(`    order: ${clean(b.order_id, 80)}${b.order_id_source === "sato_hub" ? " (from Sato Hub; not confirmed by the chain)" : ""}`);

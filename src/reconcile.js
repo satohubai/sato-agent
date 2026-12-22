@@ -1,0 +1,546 @@
+// What became of the spends that never got an answer.
+//
+// A spend is reserved in the ledger before it is sent. When a run is cut off, or the network drops, its row stays unfinished: nobody
+// knows whether the money moved, and it stays counted in the 24-hour total. `reconcile` asks the chain (or the venue) what happened
+// and writes the answer down.
+//
+// It reads chains and venues, and writes ledger lines. It never signs, sends, approves, retries or cancels anything, and it needs no
+// key: it uses only the wallet ADDRESSES the folder was sealed with.
+//
+// THE ONE DANGEROUS WRITE. A `failed` line takes a spend back out of the 24-hour total (src/ledger.js totals()). It is written here
+// only when the chain itself shows the spend can never move money:
+//   EVM transaction        it was mined and reverted, in a finalized block; or another transaction of this wallet with the same nonce is
+//                          in a finalized block, and ours has no receipt;
+//   Solana transaction     it landed with an error, finalized; or two different RPCs, both with history that reaches back far enough,
+//                          are past the last height it could land at (finalized) and know no such signature;
+//   x402 on an EVM chain   the token contract says the authorization is unused, and a finalized block is already past its validBefore;
+//   perps                  Hyperliquid's own order status (perps are not in the total at all).
+// Everything else leaves the row as it is: no answer, an error, a missing hash, one provider's "not found", an RPC of another chain or
+// one without history, two answers that disagree. A row left as it is gets no line, so running this twice changes nothing.
+
+import { address, signature } from "@solana/kit";
+import { createPublicClient, getAddress, isAddress } from "viem";
+import { DEFAULT_EVM_CHAIN, evmChain, getChain, isEvm, isKnownChain, labelOf, stableByAddress } from "./chains.js";
+import { Refused } from "./errors.js";
+import { snapshot, withLedgerLock } from "./integrity.js";
+import { PERP_KIND, PERP_OUTCOMES, PERP_UNRESOLVED, VALUE_KINDS, perpOrders, read, record, recordPerp, release } from "./ledger.js";
+import { hlClient } from "./perps/hl.js";
+import { readOrderStatus } from "./perps/run.js";
+import { chainTransport } from "./rpc.js";
+import { MAX_BLOCKHASH_LIFETIME_BLOCKS, PUBLIC_SOLANA_RPC, heightOf, rpc as solanaRpc } from "./solana.js";
+import { LockTimeout, paths, withLock } from "./store.js";
+import { clean } from "./text.js";
+
+// ---------------------------------------------------------------- the one table of statuses
+
+const row = (finished, unfinished) => Object.freeze({ finished: Object.freeze(finished), unfinished: Object.freeze(unfinished) });
+
+/**
+ * For each kind of spend: the ledger statuses after which nothing is left to find out, and those that leave the outcome open.
+ * `failed` is the one status that takes a spend back out of the 24-hour total. A status in neither list is unfinished, and is never
+ * settled here. For a bridge this is its SOURCE leg only (the money leaving this wallet); bridgeFacts() in src/bridge/run.js has the
+ * other legs. A gift card's delivery rows and the gas-only register rows are not spends and are not here.
+ */
+export const SPEND_STATUS = Object.freeze({
+  send: row(["confirmed", "failed"], ["submitted", "signed"]),
+  checkout: row(["confirmed", "failed"], ["submitted", "signed"]),
+  order: row(["confirmed", "failed"], ["submitted", "signed"]),
+  swap: row(["confirmed", "failed"], ["submitted", "approval_signed", "approved", "signed"]),
+  bridge: row(["sent", "filled", "cancelled", "failed"], ["submitted", "approval_signed", "approved", "signed", "pending"]),
+  x402: row(["confirmed", "failed"], ["submitted", "signed", "signed_unsettled", "signed_unconfirmed", "signed_not_sent"]),
+  [PERP_KIND]: row([...PERP_OUTCOMES], [...PERP_UNRESOLVED]),
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const lc = (s) => String(s).toLowerCase();
+const isHash = (v) => typeof v === "string" && /^0x[0-9a-fA-F]{64}$/.test(v);
+const micro = (v) => Math.round((Number(v) || 0) * 1e6);
+
+/**
+ * Every spend whose outcome is open, oldest first: { id, kind, status, chain, usd, unpriced, first_ts, lines, row }. `lines` are its own
+ * ledger lines in order, `row` those lines merged.
+ */
+export function unfinishedSpends(ledger = read()) {
+  const byId = new Map();
+  for (const r of ledger.rows) {
+    if (typeof r?.id !== "string") continue;
+    if (byId.has(r.id)) byId.get(r.id).push(r);
+    else if (r.status === "submitted" && VALUE_KINDS.includes(r.kind)) byId.set(r.id, [r]);
+  }
+  const out = [];
+  for (const [id, lines] of byId) {
+    if (lines.some((l) => l.status === "failed")) continue; // already out of the total
+    const merged = Object.assign({}, ...lines.map((l) => Object.fromEntries(Object.entries(l).filter(([, v]) => v !== null && v !== undefined))));
+    const { kind } = lines[0];
+    if (SPEND_STATUS[kind].finished.includes(merged.status)) continue;
+    const unpriced = lines[0].unpriced === true;
+    out.push({ id, kind, status: merged.status, chain: merged.chain ?? null, usd: unpriced ? null : Number(lines[0].usd) || 0, unpriced, first_ts: lines[0].ts, lines, row: merged });
+  }
+  return out;
+}
+
+/** What `status` says about them. `counted_24h_usd` is the part that is still inside the rolling 24-hour total. */
+export function unfinishedSummary(ledger = read(), now = Date.now()) {
+  const open = unfinishedSpends(ledger);
+  const sum = (list) => list.reduce((s, o) => s + micro(o.usd), 0) / 1e6;
+  const perps = perpOrders(ledger).filter((o) => PERP_UNRESOLVED.includes(o.status)).length;
+  return {
+    count: open.length,
+    usd: sum(open),
+    counted_24h_usd: sum(open.filter((o) => now - Date.parse(o.first_ts) < DAY_MS)),
+    unpriced: open.filter((o) => o.unpriced).length,
+    perps,
+    run: open.length + perps ? ["reconcile"] : null,
+    spends: open.map(({ id, kind, status, chain, usd, first_ts }) => ({ id, kind, status, chain, usd, first_ts })),
+  };
+}
+
+const spends = (n) => `${n} unfinished spend${n === 1 ? "" : "s"}`;
+
+/** The line `status` prints, or null when nothing is open. */
+export function unfinishedLine(u) {
+  if (!u.count && !u.perps) return null;
+  const parts = [];
+  if (u.count) parts.push(`${spends(u.count)}, $${money(u.usd)} in all ($${money(u.counted_24h_usd)} of it in the 24-hour total)${u.unpriced ? `, ${u.unpriced} with no price` : ""}`);
+  if (u.perps) parts.push(`${u.perps} perp order${u.perps === 1 ? "" : "s"} with an unknown outcome`);
+  return `not finished: ${parts.join("; ")}. Nobody has checked what became of ${u.count + u.perps === 1 ? "it" : "them"}: run \`sato-agent reconcile\` (it only looks, and signs nothing)`;
+}
+
+const money = (n) => String(Math.round(n * 1e6) / 1e6);
+
+/** The next step in JSON mode when something is open. */
+export const RECONCILE_NEXT = Object.freeze({ by: "agent", action: "reconcile", args: ["reconcile", "--json"], message: "Some spends have no known outcome. `reconcile` looks up what happened and records it; it signs and sends nothing. Do not send any of them again." });
+
+// ---------------------------------------------------------------- x402: paid and delivered are two facts
+
+/**
+ * Whether the payment settled, and whether the service answered: two separate facts. A payment can settle for a request that failed,
+ * and a server can answer without settling. `null` means not known.
+ */
+export function x402Facts(r) {
+  const settled = r.status === "confirmed" ? true : r.status === "failed" ? false : null;
+  const http = Number.isInteger(r.http_status) ? r.http_status : null;
+  return {
+    payment_settled: settled,
+    payment_basis: settled === null ? null : r.reconciled === true ? "the chain" : settled ? "the server's receipt" : "nothing was signed",
+    service_delivered: http === null ? null : http >= 200 && http < 300,
+    service_basis: http === null ? null : `HTTP ${http}`,
+  };
+}
+
+const yesNo = (v) => (v === null ? "not known" : v ? "yes" : "no");
+export const x402FactsText = (f) => `payment settled: ${yesNo(f.payment_settled)}${f.payment_basis ? ` (${f.payment_basis})` : ""} · service delivered: ${yesNo(f.service_delivered)}${f.service_basis ? ` (${f.service_basis})` : ""}`;
+
+// ---------------------------------------------------------------- verdicts
+
+/** Leave the row as it is, and say why. */
+const hold = (reason) => ({ status: null, reason });
+/** The money moved (or, for a bridge, left this wallet). It keeps counting. */
+const landed = (o, reason, proof) => ({ status: o.kind === "bridge" ? "sent" : "confirmed", reason, proof });
+/** Proven never to move money. The ONLY verdict that takes a spend out of the total. */
+const noEffect = (reason, proof) => ({ status: "failed", reason, proof });
+
+const CALL_MS = 20_000;
+const bounded = (p, ms = CALL_MS) =>
+  new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`no answer in ${ms / 1000} s`)), ms);
+    Promise.resolve(p).then((v) => (clearTimeout(t), resolve(v)), (e) => (clearTimeout(t), reject(e)));
+  });
+const said = (err) => clean(err?.shortMessage || err?.message || "no answer", 160);
+
+// ---------------------------------------------------------------- EVM
+
+const defaultEvm = (chain) => createPublicClient({ chain: evmChain(chain).viem, transport: chainTransport(chain) });
+
+/** The receipt for a hash, or null ONLY when the node says it has none. Every other failure throws. */
+async function receiptOf(c, hash) {
+  try {
+    const r = await bounded(c.getTransactionReceipt({ hash }));
+    if (lc(r?.transactionHash) !== lc(hash)) throw new Error("the RPC answered with the receipt of another transaction");
+    return r;
+  } catch (err) {
+    if (err?.name === "TransactionReceiptNotFoundError") return null;
+    throw err;
+  }
+}
+
+/** Is this receipt's block final, and is it the block the chain has at that height? */
+async function isFinal(c, receipt, finalized) {
+  if (typeof receipt.blockNumber !== "bigint" || receipt.blockNumber > finalized.number) return false;
+  const block = await bounded(c.getBlock({ blockNumber: receipt.blockNumber }));
+  return isHash(block?.hash) && lc(block.hash) === lc(receipt.blockHash);
+}
+
+async function finalizedBlock(c) {
+  const b = await bounded(c.getBlock({ blockTag: "finalized" }));
+  if (typeof b?.number !== "bigint" || typeof b.timestamp !== "bigint") throw new Error("the RPC did not give a finalized block");
+  return b;
+}
+
+/** A client for the chain, once its chain id is the right one. */
+async function evmClient(chain, deps) {
+  const c = await (deps.evm ?? defaultEvm)(chain);
+  const id = await bounded(c.getChainId());
+  if (id !== evmChain(chain).chainId) throw new Error(`the RPC for ${labelOf(chain)} is on another network (chain id ${clean(id, 20)})`);
+  return c;
+}
+
+const isApproval = (l) => l.step === "approve" || (typeof l.approve_tx === "string" && typeof l.tx === "string" && lc(l.approve_tx) === lc(l.tx));
+
+/** At most this many of the ledger's other transactions are looked up to find the one that took a nonce. */
+const MAX_CANDIDATES = 25;
+
+/** Every other transaction hash the ledger has on `chain`, those recorded with `nonce` first, then the newest. */
+function otherHashes(ledger, chain, own, nonce) {
+  const chainOf = new Map();
+  const paid = new Set(); // x402: its transaction is the server's, never this wallet's
+  const found = new Map();
+  for (const r of ledger.rows) {
+    if (r?.kind === "x402") paid.add(r.id);
+    if (paid.has(r?.id)) continue;
+    if (r?.chain && !chainOf.has(r.id)) chainOf.set(r.id, r.chain);
+    if ((r?.chain ?? chainOf.get(r?.id) ?? DEFAULT_EVM_CHAIN) !== chain) continue;
+    for (const h of [r.tx, r.approve_tx, r.allowance_tx].flat()) {
+      if (!isHash(h) || lc(h) === lc(own)) continue;
+      const n = r.tx === h && Number.isSafeInteger(r.tx_nonce) ? r.tx_nonce : (found.get(lc(h)) ?? null);
+      found.set(lc(h), n);
+    }
+  }
+  const list = [...found].reverse().filter(([, n]) => n === null || n === nonce);
+  return [...list.filter(([, n]) => n === nonce), ...list.filter(([, n]) => n === null)].slice(0, MAX_CANDIDATES).map(([h]) => h);
+}
+
+/** A finalized transaction of this wallet, other than ours, that used `nonce`; null when the ledger knows none. */
+async function nonceTakenBy(c, { ledger, chain, own, nonce, wallet, finalized }) {
+  for (const hash of otherHashes(ledger, chain, own, nonce)) {
+    try {
+      const receipt = await receiptOf(c, hash);
+      if (!receipt || lc(receipt.from) !== lc(wallet)) continue;
+      const tx = await bounded(c.getTransaction({ hash }));
+      if (lc(tx?.hash) !== lc(hash) || lc(tx.from) !== lc(wallet) || tx.nonce !== nonce) continue;
+      if (await isFinal(c, receipt, finalized)) return { hash, block: receipt.blockNumber };
+    } catch {
+      // This one could not be read: it proves nothing either way. Look at the next.
+    }
+  }
+  return null;
+}
+
+async function judgeEvm(o, ledger, wallet, deps) {
+  const chain = o.chain ?? DEFAULT_EVM_CHAIN;
+  const withTx = o.lines.filter((l) => typeof l.tx === "string");
+  const main = withTx.filter((l) => !isApproval(l));
+  if (!main.length && o.status !== "approval_signed" && o.status !== "pending") {
+    return hold(o.status === "approved" ? "the token approval went through, and no transaction was recorded after it; that is not proof that none was sent" : "no transaction was recorded, so there is nothing to look up; that is not proof that nothing was sent");
+  }
+  const lines = main.length ? main : withTx;
+  const hashes = [...new Set(lines.map((l) => lc(l.tx)))];
+  if (hashes.length !== 1 || !isHash(hashes[0])) return hold(hashes.length ? "the ledger names more than one transaction for it (or one that is not a transaction hash)" : "no transaction was recorded, so there is nothing to look up");
+  const [hash] = hashes;
+  const nonces = [...new Set(lines.filter((l) => l.tx_nonce !== undefined && l.tx_nonce !== null).map((l) => l.tx_nonce))];
+  const what = main.length ? "the transaction" : "the token approval";
+
+  const c = await evmClient(chain, deps);
+  const receipt = await receiptOf(c, hash);
+  if (receipt) {
+    if (lc(receipt.from) !== lc(wallet)) return hold("the recorded transaction was sent by another wallet");
+    if (receipt.status === "success") {
+      if (!main.length) return hold("the token approval went through, and no transaction was recorded after it; that is not proof that none was sent");
+      return landed(o, `confirmed on ${labelOf(chain)}`, { proof: "receipt_success", tx: hash, block: Number(receipt.blockNumber) });
+    }
+    if (receipt.status !== "reverted") return hold("the RPC's receipt does not say whether the transaction went through");
+    if (!(await isFinal(c, receipt, await finalizedBlock(c)))) return hold(`${what} reverted, but its block is not final yet; run this again in a while`);
+    return noEffect(`${what} reverted on ${labelOf(chain)}; no money moved`, { proof: "receipt_reverted", tx: hash, block: Number(receipt.blockNumber) });
+  }
+  if (nonces.length !== 1 || !Number.isSafeInteger(nonces[0]) || nonces[0] < 0) return hold(`${labelOf(chain)}'s RPC has no receipt for ${what}, and that alone is not proof; its nonce was not recorded, so it cannot be ruled out`);
+  const [nonce] = nonces;
+  const finalized = await finalizedBlock(c);
+  const other = await nonceTakenBy(c, { ledger, chain, own: hash, nonce, wallet, finalized });
+  if (!other) return hold(`${labelOf(chain)}'s RPC has no receipt for ${what}, and no other finalized transaction in this ledger used its nonce (${nonce}); it may still land`);
+  if (await receiptOf(c, hash)) return hold(`${what} has a receipt now; run this again`);
+  return noEffect(`${what} can never land: ${other.hash} used its nonce (${nonce}) and is final`, { proof: "nonce_used_by_another", tx: hash, tx_nonce: nonce, replaced_by: other.hash, block: Number(other.block) });
+}
+
+// ---------------------------------------------------------------- x402 on an EVM chain
+
+const AUTHORIZATION_STATE = [{ type: "function", name: "authorizationState", stateMutability: "view", inputs: [{ name: "authorizer", type: "address" }, { name: "nonce", type: "bytes32" }], outputs: [{ name: "", type: "bool" }] }];
+
+async function judgeAuthorization(o, wallet, deps) {
+  const chain = o.chain ?? DEFAULT_EVM_CHAIN;
+  const signed = o.lines.filter((l) => l.auth_nonce);
+  if (!signed.length) return hold(o.status === "submitted" ? "no signed authorization was recorded, so there is nothing to look up; that is not proof that nothing was sent" : "the authorization's nonce was not recorded (an older version of this kit signed it), so the chain cannot be asked about it");
+  const { auth_from, auth_nonce, auth_valid_before: before, auth_asset } = signed[0];
+  if (signed.some((l) => lc(l.auth_nonce) !== lc(auth_nonce) || l.auth_valid_before !== before || lc(l.auth_asset) !== lc(auth_asset))) return hold("the ledger names more than one signed authorization for it");
+  if (!isHash(auth_nonce) || !Number.isSafeInteger(before) || !isAddress(auth_from ?? "") || !isAddress(auth_asset ?? "")) return hold("the recorded authorization is incomplete, so the chain cannot be asked about it");
+  if (lc(auth_from) !== lc(wallet)) return hold("the recorded authorization was signed by another wallet");
+  if (!stableByAddress(chain, auth_asset)) return hold("the recorded authorization is for a token this kit does not know");
+
+  const c = await evmClient(chain, deps);
+  // Finalized first, then a block at or after it: "unused" at the later block covers every block up to the finalized one, and no later
+  // block can use an authorization whose validBefore a finalized block has already passed.
+  const finalized = await finalizedBlock(c);
+  const latest = await bounded(c.getBlock({ blockTag: "latest" }));
+  if (typeof latest?.number !== "bigint" || latest.number < finalized.number) return hold("the RPC's latest block is older than its finalized one; run this again");
+  const used = await bounded(c.readContract({ address: getAddress(auth_asset), abi: AUTHORIZATION_STATE, functionName: "authorizationState", args: [getAddress(auth_from), auth_nonce], blockNumber: latest.number }));
+  if (used === true) return landed(o, `the payment was settled on ${labelOf(chain)}: the token contract shows the authorization was used`, { proof: "authorization_used", block: Number(latest.number) });
+  if (used !== false) return hold("the token contract did not say whether the authorization was used");
+  if (finalized.timestamp < BigInt(before)) return hold(`the authorization has not been used, but it can still be until ${new Date(before * 1000).toISOString()} by ${labelOf(chain)}'s finalized block time; run this again later`);
+  return noEffect(`the authorization was never used and expired at ${new Date(before * 1000).toISOString()} (${labelOf(chain)}'s finalized block time is past it); no money moved`, { proof: "authorization_expired_unused", valid_before: before, block: Number(finalized.number) });
+}
+
+// ---------------------------------------------------------------- Solana
+
+/** The genesis hash of Solana mainnet: how an RPC shows which network it is on. */
+export const SOLANA_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+/** Extra blocks on both ends of a transaction's life: the RPC a height was read from can lag behind the network. */
+const HEIGHT_MARGIN = 300;
+const HISTORY_PAGE = 1000;
+/** At most this many transactions of the wallet, in the blocks where the payment could have landed, are opened. */
+const MAX_OPENED = 100;
+
+/** The RPCs to ask, by host: the owner's own, and the public one. One host twice is one provider. */
+function defaultSolana() {
+  const urls = [process.env.SATO_AGENT_SOLANA_RPC, PUBLIC_SOLANA_RPC].filter(Boolean);
+  const byHost = new Map(urls.map((u) => [new URL(u).host, u]));
+  return [...byHost].map(([name, url]) => ({ name, r: solanaRpc(url) }));
+}
+
+const heightAt = async (r, slot) => {
+  const b = await bounded(r.getBlock(BigInt(slot), { commitment: "finalized", encoding: "json", transactionDetails: "none", rewards: false, maxSupportedTransactionVersion: 0 }).send());
+  const h = heightOf(b?.blockHeight);
+  if (h === null) throw new Error("the RPC did not give a block's height");
+  return h;
+};
+
+/** Does this RPC's history reach back to block height `from`? (A pruned RPC answers "not found" for what it threw away.) */
+async function reachesBack(r, from) {
+  const answer = await bounded(r.getFirstAvailableBlock().send());
+  // Number(null) is 0, which would read as "all of history": only a real number counts.
+  if (typeof answer !== "bigint" && typeof answer !== "number") return false;
+  const slot = Number(answer);
+  if (!Number.isSafeInteger(slot) || slot < 0) return false;
+  return slot <= from || (await heightAt(r, slot)) <= from; // a block's height is never above its slot
+}
+
+const jsonErr = (e) => clean(JSON.stringify(e, (_k, v) => (typeof v === "bigint" ? v.toString() : v)), 120);
+
+/** One transaction's status, by its signature. `seen`: the network knows it and it is not final (or not without doubt). */
+async function lookUpSignature(r, sig) {
+  const { value } = await bounded(r.getSignatureStatuses([signature(sig)], { searchTransactionHistory: true }).send());
+  if (!Array.isArray(value) || value.length !== 1) throw new Error("the RPC did not answer about the transaction");
+  const s = value[0];
+  if (s === null) return { state: "none" };
+  if (!s || typeof s !== "object") throw new Error("the RPC did not answer about the transaction");
+  const final = s.confirmationStatus === "finalized";
+  if (s.err) return final ? { state: "failed", why: jsonErr(s.err) } : { state: "seen" };
+  return final || s.confirmationStatus === "confirmed" ? { state: "landed" } : { state: "seen" };
+}
+
+/**
+ * The same for an x402 payment. The server pays the fee, so the transaction's id is the server's signature, which this kit never saw;
+ * ours is one of its other signatures. So the wallet's own transactions are read, in the blocks where this one could have landed.
+ */
+async function lookUpPayment(r, wallet, payerSignature, from, to) {
+  const list = await bounded(r.getSignaturesForAddress(address(wallet), { limit: HISTORY_PAGE, commitment: "finalized" }).send());
+  if (!Array.isArray(list)) throw new Error("the RPC did not list the wallet's transactions");
+  if (list.some((e, i) => i > 0 && BigInt(e.slot) > BigInt(list[i - 1].slot))) throw new Error("the RPC's list of the wallet's transactions is out of order");
+  /** How many entries, newest first, are above height `h`. */
+  const above = async (h) => {
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((await heightAt(r, list[mid].slot)) > h) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const end = await above(from - 1);
+  const windowed = list.slice(to === null ? 0 : await above(to), end);
+  if (windowed.length > MAX_OPENED) return { state: "weak", why: "the wallet has too many transactions in that time to open each one" };
+  for (const e of windowed) {
+    const tx = await bounded(r.getTransaction(e.signature, { commitment: "finalized", encoding: "json", maxSupportedTransactionVersion: 0 }).send());
+    if (!Array.isArray(tx?.transaction?.signatures)) throw new Error("the RPC did not give one of the wallet's transactions");
+    if (!tx.transaction.signatures.includes(payerSignature)) continue;
+    return tx.meta?.err ? { state: "failed", why: jsonErr(tx.meta.err), tx: e.signature } : tx.meta ? { state: "landed", tx: e.signature } : { state: "seen" };
+  }
+  // A full page that ends before the time asked about says nothing of the older ones.
+  if (end === list.length && list.length >= HISTORY_PAGE) return { state: "weak", why: "the wallet has too many transactions since then to read them all" };
+  return { state: "none" };
+}
+
+/** What one RPC says: landed | failed | seen | none (a "none" that can count as proof) | weak (one that cannot). */
+async function askSolana(r, look, expires) {
+  if ((await bounded(r.getGenesisHash().send())) !== SOLANA_GENESIS) return { state: "weak", why: "it is not on Solana mainnet" };
+  // The height first, the lookup after it: then "not found" covers everything up to that height.
+  const height = expires === null ? null : heightOf(await bounded(r.getBlockHeight({ commitment: "finalized" }).send()));
+  const seen = await look(r);
+  if (seen.state !== "none") return seen;
+  if (expires === null) return { state: "weak", why: "it has no such transaction, and the height at which it expires was not recorded" };
+  if (height === null || height <= expires + HEIGHT_MARGIN) return { state: "weak", why: "it has no such transaction, but the transaction may still land" };
+  if (!(await reachesBack(r, expires - MAX_BLOCKHASH_LIFETIME_BLOCKS - HEIGHT_MARGIN))) return { state: "weak", why: "it has no such transaction, but its history does not reach back that far" };
+  return { state: "none", height };
+}
+
+async function judgeSolana(o, wallet, deps) {
+  const x402 = o.kind === "x402";
+  const field = x402 ? "payer_signature" : "tx";
+  const lines = o.lines.filter((l) => typeof l[field] === "string");
+  const sigs = [...new Set(lines.map((l) => l[field]))];
+  if (!sigs.length) return hold("no signature was recorded, so there is nothing to look up; that is not proof that nothing was sent");
+  if (sigs.length > 1) return hold("the ledger names more than one transaction for it");
+  const [sig] = sigs;
+  const heights = [...new Set(lines.map((l) => heightOf(l.expires_by_height)).filter(Boolean))];
+  const expires = heights.length ? Math.max(...heights) : null;
+  if (x402 && expires === null) return hold("the height at which the payment expires was not recorded (an older version of this kit signed it), so the wallet's transactions cannot be searched for it");
+  const look = x402 ? (r) => lookUpPayment(r, wallet, sig, expires - MAX_BLOCKHASH_LIFETIME_BLOCKS - HEIGHT_MARGIN, expires + HEIGHT_MARGIN) : (r) => lookUpSignature(r, sig);
+
+  const answers = [];
+  for (const { name, r } of (deps.solana ?? defaultSolana)()) {
+    try {
+      answers.push({ name, ...(await askSolana(r, look, expires)) });
+    } catch (err) {
+      answers.push({ name, state: "weak", why: `it gave no usable answer (${said(err)})` });
+    }
+  }
+  const of = (state) => answers.filter((a) => a.state === state);
+  if (of("landed").length && of("failed").length) return hold("two Solana RPCs disagree about whether the transaction went through");
+  if (of("landed").length) return landed(o, "confirmed on Solana", { proof: "signature_confirmed", tx: of("landed")[0].tx ?? sig });
+  if (of("seen").length) return hold("Solana knows the transaction, but it is not final yet; run this again in a minute");
+  if (of("failed").length) return noEffect(`the transaction failed on Solana (${of("failed")[0].why}); no money moved`, { proof: "signature_failed", tx: of("failed")[0].tx ?? sig });
+  if (of("weak").length || !answers.length) return hold(of("weak").map((a) => `${a.name}: ${a.why}`).join("; ") || "no Solana RPC to ask");
+  if (new Set(answers.map((a) => a.name)).size < 2) return hold(`${answers[0].name} has no such transaction and it can no longer land, but one RPC's "not found" is not proof; set SATO_AGENT_SOLANA_RPC to a second provider's RPC and run this again`);
+  return noEffect(`the transaction never landed and no longer can (${answers.map((a) => a.name).join(" and ")} both have no record of it, past its last valid block)`, { proof: "expired_not_found", ...(x402 ? {} : { tx: sig }), expires_by_height: expires, block: Math.min(...answers.map((a) => a.height)) });
+}
+
+// ---------------------------------------------------------------- one spend
+
+async function judge(o, ledger, wallet, deps) {
+  if (!SPEND_STATUS[o.kind].unfinished.includes(o.status)) return hold(`its status "${clean(o.status, 40)}" is not one this version knows`);
+  if (o.lines.filter((l) => l.status === "submitted").length !== 1) return hold("the ledger reserves it more than once");
+  if (!wallet) return hold("this folder has no sealed wallet, so there is no address to compare with");
+  const chain = o.chain ?? DEFAULT_EVM_CHAIN;
+  if (!isKnownChain(chain)) return hold(`the ledger names a chain this version does not know (${clean(chain, 30)})`);
+  try {
+    if (!isEvm(chain)) return await judgeSolana(o, wallet.solana, deps);
+    return o.kind === "x402" ? await judgeAuthorization(o, wallet.evm, deps) : await judgeEvm(o, ledger, wallet.evm, deps);
+  } catch (err) {
+    return hold(`${getChain(chain).label} could not be asked (${said(err)})`);
+  }
+}
+
+/** The folder as it is, or Refused: on a ledger that does not match its seal, or has a line nobody can read, nothing is written. */
+function trusted() {
+  const s = snapshot();
+  if (s.problems.length) throw new Refused(s.problems);
+  const ledger = read();
+  if (ledger.bad.length) throw new Refused([{ rule: "ledger_unreadable", limit: null, observed: ledger.bad, message: `the spend ledger has unreadable line(s) ${ledger.bad.join(", ")}; nothing is reconciled until the owner looks at ${paths.ledger()}` }]);
+  return { ledger, wallet: s.wallet };
+}
+
+/** Write a verdict, under the ledger lock and only if the spend's lines are still the ones it was reached on. */
+function settle(o, v) {
+  return withLedgerLock(() => {
+    const now = trusted().ledger.rows.filter((r) => r?.id === o.id);
+    if (now.length !== o.lines.length) return hold("its ledger row changed while it was being looked up; run this again");
+    if (v.status === "failed") release({ id: o.id }, v.reason, { ...v.proof, reconciled: true });
+    else record({ id: o.id, status: v.status, ...v.proof, reconciled: true });
+    return v;
+  });
+}
+
+// ---------------------------------------------------------------- perps
+
+async function settlePerps(open, wallet, deps) {
+  const out = [];
+  const say = (o, v) => out.push({ id: o.id, kind: PERP_KIND, chain: null, network: o.network ?? null, usd: null, notional_usd: Number(o.notional_usd) || 0, was: o.status, status: v.status, reason: v.reason, proof: v.status ? "order_status" : null });
+  if (!open.length) return out;
+  try {
+    await withLock(
+      async () => {
+        // Read again under the perps lock: the command that placed one may have finished it meanwhile.
+        for (const o of perpOrders(trusted().ledger).filter((x) => PERP_UNRESOLVED.includes(x.status))) {
+          if (o.status === "reserved") say(o, hold("no signed order was recorded; the next perps command settles it"));
+          else if (o.network !== "mainnet" && o.network !== "testnet") say(o, hold("the ledger does not say which Hyperliquid network it was for"));
+          else if (!wallet?.evm) say(o, hold("this folder has no sealed wallet, so there is no account to ask about"));
+          else {
+            const hl = (deps.hl ?? ((network) => hlClient({ network })))(o.network);
+            // "Hyperliquid has no such order" is final only once ITS clock, not this computer's, is past the order's expiry.
+            let venueNow = -Infinity;
+            try {
+              const t = Number((await hl.clearinghouseState(wallet.evm))?.time);
+              if (Number.isSafeInteger(t) && t > 0) venueNow = t;
+            } catch {
+              // no venue time: an order it does not know stays open
+            }
+            const r = await readOrderStatus(hl, wallet.evm, o, venueNow);
+            if (!r) say(o, hold("Hyperliquid's order status does not say what became of it yet"));
+            else {
+              trusted(); // never a line on a folder that stopped matching its seal
+              recordPerp({ id: o.id, ...r, checked_by: "orderStatus", reconciled: true });
+              say(o, { status: r.status, reason: `Hyperliquid's order status: ${r.status.replaceAll("_", " ")}` });
+            }
+          }
+        }
+      },
+      { name: "perps", waitMs: deps.perpsWaitMs ?? 5_000 },
+    );
+  } catch (err) {
+    if (!(err instanceof LockTimeout)) throw err;
+    return open.map((o) => ({ id: o.id, kind: PERP_KIND, chain: null, network: o.network ?? null, usd: null, notional_usd: Number(o.notional_usd) || 0, was: o.status, status: null, reason: "another perps command is running; run this again when it has finished", proof: null }));
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- the command
+
+/**
+ * Look up every unfinished spend and record what is proven. Returns { checked, settled, unfinished, spends }: `spends` has one entry per
+ * spend with `status` (what was written, or null when it is still open) and a plain `reason`; `unfinished` is unfinishedSummary() after.
+ * deps (tests): evm(chain) a public client, solana() a list of { name, r }, hl(network), perpsWaitMs.
+ */
+export async function reconcile(deps = {}) {
+  const { ledger, wallet } = trusted();
+  const spendsOut = [];
+  for (const o of unfinishedSpends(ledger)) {
+    let v = await judge(o, ledger, wallet, deps);
+    if (v.status) v = settle(o, v);
+    const after = { ...o.row, ...(v.status ? { status: v.status, reconciled: true } : {}) };
+    spendsOut.push({
+      id: o.id,
+      kind: o.kind,
+      chain: o.chain,
+      usd: o.usd,
+      was: o.status,
+      status: v.status,
+      reason: v.reason,
+      proof: v.status ? v.proof.proof : null,
+      ...(o.kind === "x402" ? x402Facts(after) : {}),
+    });
+  }
+  const open = perpOrders(ledger).filter((x) => PERP_UNRESOLVED.includes(x.status));
+  spendsOut.push(...(await settlePerps(open, wallet, deps)));
+  return { checked: spendsOut.length, settled: spendsOut.filter((s) => s.status).length, unfinished: unfinishedSummary(), spends: spendsOut };
+}
+
+const OUTCOME = { failed: "did not go through", confirmed: "went through", sent: "left this wallet" };
+
+/** The lines `reconcile` prints. */
+export function reconcileLines(res) {
+  if (!res.checked) return ["Nothing is unfinished: every spend in the ledger has a known outcome. Nothing was signed or sent."];
+  const lines = [];
+  for (const s of res.spends) {
+    const amount = s.kind === PERP_KIND ? `$${money(s.notional_usd)} order` : s.usd === null ? "no price" : `$${money(s.usd)}`;
+    const where = s.kind === PERP_KIND ? `Hyperliquid${s.network ? ` ${clean(s.network, 10)}` : ""}` : isKnownChain(s.chain) ? labelOf(s.chain) : s.chain ? clean(s.chain, 20) : "";
+    const outcome = s.status ? `settled, ${s.kind === PERP_KIND ? s.status.replaceAll("_", " ") : OUTCOME[s.status]}` : "still unfinished";
+    lines.push(`${clean(s.id.slice(0, 8), 8)}  ${s.kind}  ${amount}${where ? `  ${where}` : ""}: ${outcome}. ${s.reason}`);
+    if (s.kind === "x402") lines.push(`    ${x402FactsText(s)}`);
+    if (s.kind === "bridge" && s.status === "sent") lines.push("    this is the source leg only; `sato-agent bridge status` shows whether it arrived");
+  }
+  const back = res.spends.filter((s) => s.status === "failed").length;
+  const u = res.unfinished;
+  const left = [u.count ? `${spends(u.count)} ($${money(u.usd)}${u.unpriced ? `, ${u.unpriced} with no price` : ""})` : null, u.perps ? `${u.perps} perp order${u.perps === 1 ? "" : "s"}` : null].filter(Boolean).join(" and ");
+  lines.push(`${res.settled} settled${back ? ` (${back} did not go through and no longer count${back === 1 ? "s" : ""} against the limits)` : ""}, ${left ? `${left} left` : "none left"}. Nothing was signed or sent.`);
+  if (left) lines.push("What is left keeps counting as before. Do not send any of it again.");
+  return lines;
+}

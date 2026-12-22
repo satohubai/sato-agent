@@ -428,6 +428,7 @@ test("a server that supplies the blockhash and a plausible last-valid height is 
   const ok = await pay(`${origin}/a`, { chain: "solana" });
   assert.equal(ok.status, 200);
   assert.equal(entries().filter((e) => e.status === "signed").at(-1).last_valid_block_height, 1000100);
+  assert.equal(entries().filter((e) => e.status === "signed").at(-1).expires_by_height, 1_000_151, "for `reconcile`: our RPC's height plus 151, never the server's claim");
 
   nextOffer = [requirement({ extra: { feePayer, recentBlockhash: BLOCKHASH, lastValidBlockHeight: "1999999999" } })];
   const n = payments.length;

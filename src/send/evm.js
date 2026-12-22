@@ -320,7 +320,7 @@ export async function executeEvmSend(plan, deps = {}) {
   const entry = await reserve(deps.policy ?? loadPolicy(), ledgerSpend(plan));
   let receipt;
   try {
-    receipt = await signAndSend(c, { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value, gas: plan.gas.limit }, (hash) => record({ id: entry.id, status: "signed", tx: hash }), { chain });
+    receipt = await signAndSend(c, { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value, gas: plan.gas.limit }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain });
   } catch (err) {
     // Pending = it may have gone out: stays counted. Anything else (an error before signing, a definite rejection) never moved funds.
     if (!(err instanceof Pending)) release(entry, err instanceof Rejected ? "rejected; never landed" : "failed before broadcast", { error: String(err.shortMessage || err.message) });

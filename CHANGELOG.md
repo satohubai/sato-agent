@@ -4,6 +4,12 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 ## Unreleased
 
+**`sato-agent reconcile`: what became of a spend that never got an answer.** When a run is cut off or the network drops, a spend stays unfinished in the ledger and keeps counting. `reconcile` looks each one up and records what the chain (or, for perps, Hyperliquid) proves. It only reads: it signs, sends, retries and cancels nothing, and uses no key. A spend stops counting only when the chain proves it can never move money; what cannot be proven is left as it was, with the reason (README, "Unfinished spends").
+
+- `status` shows how many spends are unfinished, their dollar total and the command to run; `--json` has them in `unfinished`.
+- `bridge status` shows the source, destination, cancellation and refund as separate facts (`legs` in `--json`). `history` and `reconcile` show "payment settled" and "service delivered" separately for paid requests.
+- New ledger fields on signed lines, so that a later lookup can prove something: `tx_nonce` (EVM), `expires_by_height` (Solana), `auth_from`, `auth_nonce`, `auth_valid_before` and `auth_asset` (paid requests on EVM chains). Older ledgers still read.
+
 **The wallet's private keys are never in `--json` output.** A host that reads machine-readable output may store and replay it, so `backup` prints the keys only as text, for the owner to read. `backup --reveal --json` is now refused (exit 3, rule `backup_keys_not_in_json`): nothing is shown, nothing is recorded in the ledger, and the refusal carries `command`, the text command to run instead: the absolute path of the kit that is running, then `backup --reveal`, with the folder's `SATO_AGENT_HOME` in front when one is set. `backup --json` gives the two addresses as before, plus `keys_in_json: false`.
 
 - **Behaviour change for existing users:** a script that read the keys from `backup --reveal --json` now gets the refusal (exit 3) instead. `backup --reveal` without `--json` is unchanged: it prints both keys and records the showing, as in v0.6.0.

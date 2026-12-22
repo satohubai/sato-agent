@@ -275,6 +275,7 @@ test("auto mode, low cost: the bridge runs: exact approval, the order, the id fr
   assert.equal(row.recipient, MAKER);
   assert.ok(row.tx && row.approve_tx && row.explorer.includes("basescan.org/tx/"));
   assert.deepEqual(rows.filter((e) => e.step).map((e) => e.status), ["approval_signed", "approved", "signed"]);
+  assert.deepEqual(rows.filter((e) => e.step && e.tx).map((e) => Number.isSafeInteger(e.tx_nonce)), [true, true], "both signed lines carry their nonce, for `reconcile`");
   assert.ok(spentLast24h().usd >= 1002.5);
 });
 

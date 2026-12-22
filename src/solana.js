@@ -46,8 +46,9 @@ export const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 const LAMPORTS = 1_000_000_000;
 export const explorer = (sig) => `https://solscan.io/tx/${sig}`;
 
-export function rpc() {
-  const url = process.env.SATO_AGENT_SOLANA_RPC || "https://api.mainnet-beta.solana.com";
+export const PUBLIC_SOLANA_RPC = "https://api.mainnet-beta.solana.com";
+
+export function rpc(url = process.env.SATO_AGENT_SOLANA_RPC || PUBLIC_SOLANA_RPC) {
   return createSolanaRpc(url, { headers: { "user-agent": userAgent() } });
 }
 
@@ -59,6 +60,26 @@ const withTimeout = (p, ms = 20_000) =>
       (e) => (clearTimeout(timer), reject(e)),
     );
   });
+
+// The network accepts a blockhash for 150 blocks; one more for the block it is read in.
+export const MAX_BLOCKHASH_LIFETIME_BLOCKS = 151;
+
+/** A block height as a plain number, or null when it is not one. */
+export const heightOf = (v) => (v !== null && v !== undefined && Number.isSafeInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
+
+/**
+ * The last block height at which a transaction this wallet did NOT build could still land: this RPC's own height plus the longest life
+ * a blockhash has. Never the height a server or a merchant names: a low one would make a live payment look dead to `reconcile`.
+ * Only for the record, so an RPC that does not answer costs the record (null), not the payment.
+ */
+export async function expiryCeiling(r, timeoutMs = 5_000) {
+  try {
+    const h = heightOf(await withTimeout(r.getBlockHeight({ commitment: "confirmed" }).send(), timeoutMs));
+    return h === null ? null : h + MAX_BLOCKHASH_LIFETIME_BLOCKS;
+  } catch {
+    return null;
+  }
+}
 
 export async function balances(owner = loadWallet().solana.address, r = rpc()) {
   const [lamports, accounts] = await Promise.all([
@@ -107,7 +128,7 @@ async function usdcTransferMessage({ signer, to, units, blockhash }) {
 export async function buildUsdcTransfer({ secret, to, units, blockhash }) {
   const signer = await createKeyPairSignerFromBytes(secret);
   const tx = await signTransactionMessageWithSigners(await usdcTransferMessage({ signer, to, units, blockhash }));
-  return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), from: signer.address };
+  return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), from: signer.address, expires_by_height: heightOf(blockhash.lastValidBlockHeight) };
 }
 
 /** The same transfer with NO signature at all (a noop signer for the wallet's address): all a dry run ever hands to an RPC. */
@@ -162,8 +183,8 @@ export async function sendUsdc({ to, amount, checkout }, r = rpc()) {
  * poll. A preflight refusal releases the reservation (it never went out); anything unclear stays counted (Pending,
  * exit 4: do NOT retry). Returns { tx, explorer } once confirmed.
  */
-export async function broadcastAndConfirm(entry, { wire, signature }, r = rpc(), { sleep = (ms) => new Promise((res) => setTimeout(res, ms)), pollMs = 1500, maxPolls = 40 } = {}) {
-  record({ id: entry.id, status: "signed", tx: signature });
+export async function broadcastAndConfirm(entry, { wire, signature, expires_by_height = null }, r = rpc(), { sleep = (ms) => new Promise((res) => setTimeout(res, ms)), pollMs = 1500, maxPolls = 40 } = {}) {
+  record({ id: entry.id, status: "signed", tx: signature, ...(expires_by_height ? { expires_by_height } : {}) });
   try {
     await withTimeout(r.sendTransaction(wire, { encoding: "base64", preflightCommitment: "confirmed" }).send());
   } catch (err) {

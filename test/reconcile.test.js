@@ -1,0 +1,591 @@
+// `reconcile`: what became of the spends that never got an answer. Every chain and venue here is a stub; a network request fails the test.
+//
+// The one write that can loosen a limit is `failed` (src/ledger.js totals()). So most of this file is answers that must NOT produce it:
+// each `holds` case asserts that the ledger file is byte for byte the same and the 24-hour total has not moved.
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { getBase58Decoder } from "@solana/kit";
+import { freshHome, ownFields } from "./helpers.js";
+
+freshHome();
+const { initWallet, addresses } = await import("../src/wallet.js");
+const { Refused } = await import("../src/errors.js");
+const { VALUE_KINDS, entries, perpOrders, read, record, recordPerp, release, spentLast24h } = await import("../src/ledger.js");
+const { inspect } = await import("../src/integrity.js");
+const { defaultStable, evmChain } = await import("../src/chains.js");
+const { expiryCeiling } = await import("../src/solana.js");
+const { paths, withLock } = await import("../src/store.js");
+const { bridgeFacts, bridgeStatus, bridgeStatusLines } = await import("../src/bridge/run.js");
+const { SOLANA_GENESIS, SPEND_STATUS, reconcile, reconcileLines, unfinishedLine, unfinishedSpends, unfinishedSummary, x402Facts } = await import("../src/reconcile.js");
+
+globalThis.fetch = async (url) => assert.fail(`a network request: ${url}`);
+initWallet();
+const ME = addresses().base;
+const MY_SOL = addresses().solana;
+const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
+const src = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
+
+let n = 0;
+const hash = () => `0x${(++n).toString(16).padStart(64, "0")}`;
+const sig = () => getBase58Decoder().decode(Uint8Array.from({ length: 64 }, (_, i) => (i === 0 ? 9 : (n * 31 + i * 7 + (i === 5 ? ++n : 0)) % 256)));
+const ledgerText = () => readFileSync(paths.ledger(), "utf8");
+const spent = () => spentLast24h().usd;
+
+/** A spend left unfinished: its reservation, then the given lines. Returns its id. */
+function open(kind, lines = [], first = {}) {
+  const { id } = record({ kind, status: "submitted", chain: "base", asset: "USDC", usd: 3, to: "0xabc", ...first });
+  for (const l of lines) record({ id, ...l });
+  return id;
+}
+/** Close whatever a test left open, so tests do not see each other's rows. */
+const closeAll = () => {
+  for (const o of unfinishedSpends()) record({ id: o.id, status: SPEND_STATUS[o.kind].finished[0], test: "closed" });
+};
+const only = (res, id) => res.spends.find((s) => s.id === id);
+
+/** reconcile() leaves the row alone: nothing written, the total the same, a reason given. */
+async function holds(id, deps, reason, label = "") {
+  const text = ledgerText();
+  const total = spent();
+  const r = only(await reconcile(deps), id);
+  assert.equal(r.status, null, `${label} must stay unfinished: ${r.reason}`);
+  assert.equal(r.proof, null);
+  assert.match(r.reason, reason, label);
+  assert.equal(ledgerText(), text, `${label}: nothing is written`);
+  assert.equal(spent(), total, `${label}: the 24-hour total is unchanged`);
+  return r;
+}
+/** reconcile() settles the row, moves the total by `delta`, and a second run changes nothing. */
+async function settles(id, deps, status, proof, delta) {
+  const total = spent();
+  const r = only(await reconcile(deps), id);
+  assert.equal(r.status, status, r.reason);
+  assert.equal(r.proof, proof);
+  assert.equal(Math.round((spent() - total) * 1e6) / 1e6, delta);
+  const line = entries().filter((e) => e.id === id).at(-1);
+  assert.equal(line.status, status);
+  assert.equal(line.reconciled, true);
+  assert.equal(line.proof, proof);
+  const text = ledgerText();
+  const again = await reconcile(deps);
+  assert.equal(only(again, id), undefined, "a settled spend is not looked at again");
+  assert.equal(ledgerText(), text, "a second run writes nothing");
+  assert.deepEqual(inspect().problems, []);
+  return r;
+}
+
+// ---------------------------------------------------------------- stubs
+
+const blockHash = (num) => `0x${BigInt(num).toString(16).padStart(63, "0")}b`;
+const FINALIZED = 1000n;
+const NOW_S = 2_000_000_000n;
+const notFound = () => Object.assign(new Error("could not be found"), { name: "TransactionReceiptNotFoundError" });
+
+/** A public client over `txs`: { [hash]: { status, block, nonce, from, blockHash } }. Any other method is a TypeError, so held. */
+function evm(txs = {}, over = {}) {
+  const chainOf = { base: 8453 };
+  return (chain) => ({
+    getChainId: async () => chainOf[chain] ?? evmChain(chain).chainId,
+    getTransactionReceipt: async ({ hash: h }) => {
+      const t = txs[h];
+      if (!t || t.status === undefined) throw notFound();
+      return { transactionHash: h, from: t.from ?? ME, status: t.status, blockNumber: t.block ?? 900n, blockHash: t.blockHash ?? blockHash(t.block ?? 900n) };
+    },
+    getTransaction: async ({ hash: h }) => {
+      if (!txs[h]) throw new Error("not found");
+      return { hash: h, from: txs[h].from ?? ME, nonce: txs[h].nonce };
+    },
+    getBlock: async ({ blockTag, blockNumber }) => {
+      const num = blockTag === "finalized" ? FINALIZED : blockTag === "latest" ? FINALIZED + 50n : blockNumber;
+      return { number: num, hash: blockHash(num), timestamp: blockTag === "latest" ? NOW_S + 100n : NOW_S };
+    },
+    ...over,
+  });
+}
+
+const EXPIRES = 5_000_000;
+const HISTORY_FROM = EXPIRES - 151 - 300;
+const send = (v) => ({ send: async () => (v instanceof Error ? Promise.reject(v) : typeof v === "function" ? v() : v) });
+
+/** A Solana RPC. In this chain a block's height is its slot. `history`: the wallet's own transactions, newest first. */
+function sol({ status = null, height = EXPIRES + 1000, first = 0, genesis = SOLANA_GENESIS, history = [], ...over } = {}) {
+  return {
+    getGenesisHash: () => send(genesis),
+    getBlockHeight: () => send(height instanceof Error ? height : BigInt(height)),
+    getFirstAvailableBlock: () => send(BigInt(first)),
+    getBlock: (slot) => send({ blockHeight: slot }),
+    getSignatureStatuses: () => send(status instanceof Error ? status : { value: [status] }),
+    getSignaturesForAddress: (who) => (assert.equal(who, MY_SOL), send(history.map((t) => ({ signature: t.signature, slot: BigInt(t.slot) })))),
+    getTransaction: (s) => {
+      const t = history.find((x) => x.signature === s);
+      return send(t.gone ? null : { transaction: { signatures: [s, ...t.others] }, meta: { err: t.err ?? null } });
+    },
+    ...over,
+  };
+}
+const two = (a, b = a) => ({ solana: () => [{ name: "one.example", r: sol(a) }, { name: "two.example", r: sol(b) }] });
+
+// ---------------------------------------------------------------- the table
+
+test("the status table covers every kind of spend, and every status the source writes for one", () => {
+  assert.deepEqual(Object.keys(SPEND_STATUS).sort(), [...VALUE_KINDS, "perp"].sort());
+  for (const [kind, t] of Object.entries(SPEND_STATUS)) {
+    assert.deepEqual(t.finished.filter((s) => t.unfinished.includes(s)), [], `${kind}: a status is in one list only`);
+    if (kind !== "perp") {
+      assert.ok(t.finished.includes("failed"), kind);
+      assert.ok(t.unfinished.includes("submitted"), kind);
+    }
+  }
+  // Every status literal in the files that spend. A new one has to be placed in the table (or named here as not a spend's).
+  const notSpends = { "base.js": ["registered", "register_sent"] };
+  const files = { send: ["base.js", "solana.js", "send/evm.js", "send/solana.js"], checkout: ["checkout.js"], order: ["commerce.js"], swap: ["swap/evm.js", "swap/solana.js"], bridge: ["bridge/run.js"], x402: ["x402.js", "x402-solana.js"] };
+  for (const [kind, list] of Object.entries(files)) {
+    const known = [...SPEND_STATUS[kind].finished, ...SPEND_STATUS[kind].unfinished];
+    for (const f of list) {
+      for (const [call] of src(f).matchAll(/\brecord\(\{[^\n]*/g)) {
+        if (/kind: "(register|register_uri|set_agent_wallet)"|step: "revoke"|allowance_/.test(call)) continue;
+        for (const [, s] of call.matchAll(/status: (?:[^,"{}]*\? )?"([a-z_]+)"/g)) assert.ok(known.includes(s) || notSpends[f]?.includes(s), `${f} writes "${s}", which the ${kind} row of the table does not have`);
+      }
+    }
+  }
+});
+
+test("an unknown status, two reservations or a chain this version does not know: held, never settled", async () => {
+  const tx = hash();
+  const reverted = { evm: evm({ [tx]: { status: "reverted", nonce: 1 } }) };
+  await holds(open("send", [{ status: "from_the_future", tx, tx_nonce: 1 }]), reverted, /not one this version knows/);
+  closeAll();
+  const id = open("send", [{ status: "signed", tx, tx_nonce: 1 }]);
+  record({ id, kind: "send", status: "submitted", chain: "base", usd: 3 });
+  record({ id, status: "signed", tx });
+  await holds(id, reverted, /more than once/);
+  closeAll();
+  await holds(open("send", [{ status: "signed", tx }], { chain: "moonchain" }), reverted, /does not know \(moonchain\)/);
+  closeAll();
+});
+
+// ---------------------------------------------------------------- EVM
+
+test("EVM: a successful receipt settles the spend as confirmed, and it keeps counting", async () => {
+  for (const kind of ["send", "checkout", "order", "swap"]) {
+    const tx = hash();
+    await settles(open(kind, [{ status: "signed", tx, tx_nonce: 1 }]), { evm: evm({ [tx]: { status: "success", nonce: 1 } }) }, "confirmed", "receipt_success", 0);
+  }
+  const tx = hash();
+  const r = await settles(open("bridge", [{ status: "pending", step: "order", tx, tx_nonce: 1 }], { chain_out: "arbitrum" }), { evm: evm({ [tx]: { status: "success", nonce: 1 } }) }, "sent", "receipt_success", 0);
+  assert.equal(r.usd, 3);
+});
+
+test("EVM: a finalized revert is proof of no effect; the same revert before finality, or in a block the chain no longer has, is not", async () => {
+  const tx = hash();
+  const id = open("send", [{ status: "signed", tx, tx_nonce: 4 }]);
+  await holds(id, { evm: evm({ [tx]: { status: "reverted", block: 1001n, nonce: 4 } }) }, /not final yet/, "above the finalized block");
+  await holds(id, { evm: evm({ [tx]: { status: "reverted", blockHash: blockHash(7), nonce: 4 } }) }, /not final yet/, "another block at that height");
+  await holds(id, { evm: evm({ [tx]: { status: "reverted", from: "0x000000000000000000000000000000000000dEaD", nonce: 4 } }) }, /another wallet/, "another wallet's");
+  await holds(id, { evm: evm({ [tx]: { status: "weird", nonce: 4 } }) }, /does not say/, "no clear status");
+  await holds(id, { evm: evm({ [tx]: { status: "reverted" } }, { getChainId: async () => 1 }) }, /another network \(chain id 1\)/, "wrong chain");
+  await holds(id, { evm: evm({ [tx]: { status: "reverted" } }, { getBlock: async () => ({}) }) }, /could not be asked/, "no finalized block");
+  await settles(id, { evm: evm({ [tx]: { status: "reverted", nonce: 4 } }) }, "failed", "receipt_reverted", -3);
+});
+
+test("EVM: 'not found', an error, no hash and a pruned RPC are not proof", async () => {
+  const tx = hash();
+  const id = open("swap", [{ status: "signed", step: "swap", tx, tx_nonce: 700 }]);
+  await holds(id, { evm: evm({}) }, /no other finalized transaction .* used its nonce \(700\); it may still land/, "not found");
+  await holds(id, { evm: evm({}, { getTransactionReceipt: async () => { throw new Error("fetch failed"); } }) }, /could not be asked \(fetch failed\)/, "an error");
+  await holds(id, { evm: evm({}, { getTransactionReceipt: async () => null }) }, /could not be asked/, "an empty answer");
+  await holds(id, { evm: evm({}, { getTransactionReceipt: async () => ({ transactionHash: hash(), from: ME, status: "reverted", blockNumber: 1n, blockHash: blockHash(1) }) }) }, /another transaction/, "the wrong receipt");
+  await holds(id, { evm: () => { throw new Error("no RPC"); } }, /could not be asked/, "no client");
+  closeAll();
+  await holds(open("send"), { evm: evm({}) }, /no transaction was recorded.*not proof/, "no hash");
+  closeAll();
+  await holds(open("send", [{ status: "signed", tx: hash() }]), { evm: evm({}) }, /its nonce was not recorded/, "an older version's row");
+  closeAll();
+  await holds(open("send", [{ status: "signed", tx: hash(), tx_nonce: 1 }, { status: "signed", tx: hash(), tx_nonce: 1 }]), { evm: evm({}) }, /more than one transaction/, "two hashes");
+  closeAll();
+});
+
+test("EVM: a nonce another finalized transaction of this wallet used is proof; anything less is not", async () => {
+  const ours = hash();
+  const other = hash();
+  const otherId = open("send", [{ status: "signed", tx: other, tx_nonce: 41 }]);
+  record({ id: otherId, status: "confirmed", tx: other });
+  const id = open("send", [{ status: "signed", tx: ours, tx_nonce: 41 }]);
+  const taken = { status: "success", nonce: 41 };
+  await holds(id, { evm: evm({ [other]: { ...taken, block: 1001n } }) }, /may still land/, "not final");
+  await holds(id, { evm: evm({ [other]: { ...taken, blockHash: blockHash(3) } }) }, /may still land/, "not in the chain's block");
+  await holds(id, { evm: evm({ [other]: { ...taken, nonce: 40 } }) }, /may still land/, "the ledger is wrong about its nonce");
+  await holds(id, { evm: evm({ [other]: { ...taken, from: "0x000000000000000000000000000000000000dEaD" } }) }, /may still land/, "another wallet");
+  await holds(id, { evm: evm({ [other]: { nonce: 41 } }) }, /may still land/, "in the mempool only");
+  // Our own receipt shows up between the first look and the last.
+  let looks = 0;
+  const base = evm({ [other]: taken })("base");
+  await holds(id, { evm: () => ({ ...base, getTransactionReceipt: async ({ hash: h }) => (h === ours && ++looks > 1 ? { transactionHash: h, from: ME, status: "success", blockNumber: 1n, blockHash: blockHash(1) } : base.getTransactionReceipt({ hash: h })) }) }, /has a receipt now/, "landed meanwhile");
+  const r = await settles(id, { evm: evm({ [other]: taken }) }, "failed", "nonce_used_by_another", -3);
+  assert.match(r.reason, new RegExp(other));
+  // Its own approval is a transaction of this wallet too, at another nonce: it says nothing about the swap's.
+  const [approve, swap] = [hash(), hash()];
+  const s = open("swap", [{ status: "approval_signed", step: "approve", tx: approve, approve_tx: approve, tx_nonce: 50 }, { status: "approved", step: "approve", approve_tx: approve }, { status: "signed", step: "swap", tx: swap, tx_nonce: 51 }]);
+  await holds(s, { evm: evm({ [approve]: { status: "success", nonce: 50 } }) }, /may still land/, "its own approval");
+  closeAll();
+});
+
+test("EVM: a swap or bridge that stopped at its token approval", async () => {
+  for (const kind of ["swap", "bridge"]) {
+    const tx = hash();
+    const line = { status: "approval_signed", step: "approve", tx, approve_tx: tx, tx_nonce: 3 };
+    const id = open(kind, [line], { chain_out: "arbitrum" });
+    await holds(id, { evm: evm({ [tx]: { status: "success", nonce: 3 } }) }, /approval went through.*not proof/, "an approval is not the spend");
+    await settles(id, { evm: evm({ [tx]: { status: "reverted", nonce: 3 } }) }, "failed", "receipt_reverted", -3);
+    await holds(open(kind, [line, { status: "approved", approve_tx: tx }], { chain_out: "arbitrum" }), { evm: evm({}) }, /approval went through.*not proof/, "approved, then cut off");
+    closeAll();
+  }
+});
+
+// ---------------------------------------------------------------- x402
+
+const auth = (over = {}) => ({ status: "signed", auth_from: ME, auth_nonce: hash(), auth_valid_before: Number(NOW_S) - 1, auth_asset: defaultStable("base").address, ...over });
+const authState = (v) => ({ evm: evm({}, { readContract: async (q) => (assert.equal(q.functionName, "authorizationState"), assert.equal(q.blockNumber, FINALIZED + 50n), v instanceof Error ? Promise.reject(v) : v) }) });
+
+test("x402 on an EVM chain: used is settled; unused is proof only once a finalized block is past validBefore", async () => {
+  for (const last of [[], [{ status: "signed_unconfirmed" }], [{ status: "signed_unsettled", http_status: 402 }], [{ status: "signed_not_sent" }]]) {
+    await settles(open("x402", [auth(), ...last]), authState(true), "confirmed", "authorization_used", 0);
+    await settles(open("x402", [auth(), ...last]), authState(false), "failed", "authorization_expired_unused", -3);
+  }
+  // The latest block (NOW_S + 100) is past it, the finalized one (NOW_S) is not.
+  const live = open("x402", [auth({ auth_valid_before: Number(NOW_S) + 1 })]);
+  await holds(live, authState(false), /can still be until/, "not expired by finalized block time");
+  await settles(live, authState(true), "confirmed", "authorization_used", 0);
+  await settles(open("x402", [auth({ auth_valid_before: Number(NOW_S) })]), authState(false), "failed", "authorization_expired_unused", -3); // the contract asks for block time < validBefore
+});
+
+test("x402 on an EVM chain: weak answers leave it", async () => {
+  const cases = [
+    [auth(), authState(undefined), /did not say/, "an empty answer"],
+    [auth(), authState("0x"), /did not say/, "not a boolean"],
+    [auth(), authState(new Error("missing trie node")), /could not be asked/, "an RPC without that state"],
+    [auth(), { evm: evm({}, { getChainId: async () => 1, readContract: async () => false }) }, /another network/, "wrong chain"],
+    [auth(), { evm: evm({}, { readContract: async () => false, getBlock: async ({ blockTag }) => ({ number: blockTag === "latest" ? 10n : 1000n, timestamp: NOW_S }) }) }, /older than its finalized/, "a lagging latest block"],
+    [auth({ auth_from: "0x000000000000000000000000000000000000dEaD" }), authState(false), /another wallet/, "another wallet's"],
+    [auth({ auth_asset: "0x000000000000000000000000000000000000dEaD" }), authState(false), /a token this kit does not know/, "a contract the server could name"],
+    [auth({ auth_valid_before: null }), authState(false), /incomplete/, "no validBefore"],
+    [{ status: "signed" }, authState(false), /older version/, "an older version's row"],
+  ];
+  for (const [line, deps, reason, label] of cases) {
+    await holds(open("x402", [line]), deps, reason, label);
+    closeAll();
+  }
+  await holds(open("x402"), authState(false), /no signed authorization was recorded.*not proof/, "reserved only");
+  closeAll();
+  await holds(open("x402", [auth(), auth()]), authState(false), /more than one signed/, "two authorizations");
+  closeAll();
+});
+
+test("x402: paid and delivered are separate facts", () => {
+  const f = (r) => (({ payment_settled: a, service_delivered: b }) => [a, b])(x402Facts(r));
+  assert.deepEqual(f({ status: "confirmed", http_status: 200 }), [true, true]);
+  assert.deepEqual(f({ status: "confirmed", http_status: 500 }), [true, false]);
+  assert.deepEqual(f({ status: "signed_unsettled", http_status: 200 }), [null, true]);
+  assert.deepEqual(f({ status: "signed_unconfirmed" }), [null, null]);
+  assert.deepEqual(f({ status: "failed" }), [false, null]);
+  assert.equal(x402Facts({ status: "confirmed" }).payment_basis, "the server's receipt");
+  assert.equal(x402Facts({ status: "confirmed", reconciled: true }).payment_basis, "the chain");
+});
+
+// ---------------------------------------------------------------- Solana
+
+const S = { chain: "solana" };
+const solRow = (kind = "send", over = {}) => open(kind, [{ status: "signed", tx: sig(), expires_by_height: EXPIRES, ...over }], S);
+
+test("Solana: a signature the network knows settles it", async () => {
+  for (const kind of ["send", "checkout", "order", "swap"]) await settles(solRow(kind), two({ status: { err: null, confirmationStatus: "finalized" } }), "confirmed", "signature_confirmed", 0);
+  await settles(solRow("send", { expires_by_height: undefined }), two({ status: { err: null, confirmationStatus: "confirmed" } }, { status: new Error("down") }), "confirmed", "signature_confirmed", 0);
+  await settles(solRow(), two({ status: { err: { InstructionError: [0n, "Custom"] }, confirmationStatus: "finalized" } }, {}), "failed", "signature_failed", -3);
+});
+
+test("Solana: not found, past its last valid block, on two RPCs with history", async () => {
+  await settles(solRow(), two({}), "failed", "expired_not_found", -3);
+  await settles(solRow("swap"), two({}, { first: HISTORY_FROM }), "failed", "expired_not_found", -3);
+});
+
+test("Solana: every weaker 'not found' leaves it", async () => {
+  const id = solRow();
+  const landed = { status: { err: null, confirmationStatus: "finalized" } };
+  const failed = { status: { err: "AccountInUse", confirmationStatus: "finalized" } };
+  const cases = [
+    [{ solana: () => [{ name: "one.example", r: sol() }] }, /one RPC's "not found" is not proof; set SATO_AGENT_SOLANA_RPC/, "one provider"],
+    [{ solana: () => [{ name: "one.example", r: sol() }, { name: "one.example", r: sol() }] }, /one RPC's/, "one provider twice"],
+    [{ solana: () => [] }, /no Solana RPC/, "no provider"],
+    [two({}, { status: new Error("429") }), /two\.example: it gave no usable answer \(429\)/, "the second errs"],
+    [two({}, { getSignatureStatuses: () => send({ value: [] }) }), /no usable answer/, "an empty answer"],
+    [two({}, { height: EXPIRES }), /may still land/, "not past it"],
+    [two({}, { height: EXPIRES + 300 }), /may still land/, "inside the margin"],
+    [two({}, { height: new Error("x") }), /no usable answer/, "no height"],
+    [two({}, { first: HISTORY_FROM + 1 }), /history does not reach back/, "a pruned RPC"],
+    [two({}, { getFirstAvailableBlock: () => send(null), getBlock: () => send(null) }), /history does not reach back/, "no word on its history"],
+    [two({}, { first: HISTORY_FROM + 5, getBlock: () => send(null) }), /no usable answer/, "no height for its oldest block"],
+    [two({}, { genesis: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG" }), /not on Solana mainnet/, "devnet"],
+    [two({}, { status: { err: null, confirmationStatus: "processed" } }), /not final yet/, "processed"],
+    [two({}, { status: { err: "x", confirmationStatus: "confirmed" } }), /not final yet/, "an error that is not final"],
+    [two(landed, failed), /disagree/, "two answers"],
+  ];
+  for (const [deps, reason, label] of cases) await holds(id, deps, reason, label);
+  closeAll();
+  await holds(solRow("send", { expires_by_height: undefined }), two({}), /was not recorded/, "an older version's row");
+  closeAll();
+  await holds(solRow("send", { expires_by_height: undefined, last_valid_block_height: 10 }), two({}), /was not recorded/, "a height that may be the server's word is not used");
+  closeAll();
+  await holds(open("send", [], S), two({}), /no signature was recorded.*not proof/, "no signature");
+  closeAll();
+});
+
+test("the height recorded for a transaction someone else built: our RPC's own height plus 151, or nothing (and never an error)", async () => {
+  const at = (v) => expiryCeiling({ getBlockHeight: () => send(v) }, 50);
+  assert.equal(await at(1000n), 1151);
+  for (const v of [null, undefined, 0n, "x", new Error("429")]) assert.equal(await at(v), null);
+  assert.equal(await expiryCeiling({ getBlockHeight: () => ({ send: () => new Promise(() => {}) }) }, 50), null, "an RPC that never answers");
+});
+
+const paid = (over = {}) => open("x402", [{ status: "signed", payer_signature: sig(), expires_by_height: EXPIRES, ...over }], S);
+const payerSig = (id) => entries().find((e) => e.id === id && e.payer_signature).payer_signature;
+
+test("x402 on Solana: found among the wallet's own transactions by our signature", async () => {
+  const near = (id, over = {}) => ({ history: [{ signature: sig(), slot: EXPIRES + 900, others: [sig()] }, { signature: sig(), slot: EXPIRES - 20, others: [payerSig(id)], ...over }, { signature: sig(), slot: 100, others: [sig()] }] });
+  let id = paid();
+  const r = await settles(id, two(near(id)), "confirmed", "signature_confirmed", 0);
+  assert.equal(r.payment_settled, true);
+  assert.equal(r.payment_basis, "the chain");
+  id = paid();
+  await settles(id, two(near(id, { err: "Custom" })), "failed", "signature_failed", -3);
+  id = paid();
+  await settles(id, two({ history: [{ signature: sig(), slot: EXPIRES - 20, others: [sig()] }] }), "failed", "expired_not_found", -3);
+});
+
+test("x402 on Solana: weak answers leave it", async () => {
+  const id = paid();
+  const many = (from, count, step = 1) => Array.from({ length: count }, (_, i) => ({ signature: sig(), slot: from - i * step, others: [sig()] }));
+  const cases = [
+    [two({}, { getSignaturesForAddress: () => send(null) }), /no usable answer/, "no list"],
+    [two({}, { history: [{ signature: sig(), slot: EXPIRES - 5, gone: true, others: [] }] }), /no usable answer/, "a transaction it does not give"],
+    [two({}, { history: [{ signature: sig(), slot: 5, others: [] }, { signature: sig(), slot: 9, others: [] }] }), /out of order/, "an unordered list"],
+    [two({}, { history: many(EXPIRES + 5000, 1000) }), /too many transactions since/, "a full page that ends too early"],
+    [two({}, { history: many(EXPIRES - 1, 150) }), /too many transactions in that time/, "too many to open"],
+    [two({}, { first: HISTORY_FROM + 1 }), /history does not reach back/, "a pruned RPC"],
+    [two({}, { height: EXPIRES + 10 }), /may still land/, "not expired"],
+    [{ solana: () => [{ name: "one.example", r: sol() }] }, /one RPC's/, "one provider"],
+  ];
+  for (const [deps, reason, label] of cases) await holds(id, deps, reason, label);
+  closeAll();
+  await holds(paid({ expires_by_height: undefined, last_valid_block_height: 10 }), two({}), /expires was not recorded/, "an older version's row");
+  closeAll();
+});
+
+// ---------------------------------------------------------------- perps
+
+const T0 = 1_900_000_000_000;
+const perp = (over = {}) => {
+  const { id } = recordPerp({ status: "reserved", network: "mainnet", market: "BTC", notional_usd: 20, cloid: hash().slice(0, 34), ...over });
+  return id;
+};
+const hl = (order, time = T0) => ({ hl: () => ({ clearinghouseState: async () => (time instanceof Error ? Promise.reject(time) : { time }), orderStatus: async () => (order instanceof Error ? Promise.reject(order) : order) }) });
+
+test("perps: Hyperliquid's own order status, by its own clock", async () => {
+  const before = spent();
+  const id = perp();
+  recordPerp({ id, status: "signed", expires_after: T0 - 600_000 });
+  const unknown = { status: "unknownOid" };
+  const cases = [
+    [hl(new Error("down")), "an error"],
+    [hl({}), "an empty answer"],
+    [hl(unknown, new Error("no clock")), "no venue time: this computer's clock, years past the expiry or not, does not decide"],
+    [hl(unknown, T0 - 700_000), "not expired by the venue's clock"],
+  ];
+  for (const [deps, label] of cases) {
+    const text = ledgerText();
+    assert.equal(only(await reconcile(deps), id).status, null, label);
+    assert.equal(ledgerText(), text, label);
+  }
+  const r = only(await reconcile(hl(unknown)), id);
+  assert.equal(r.status, "never_placed");
+  assert.equal(perpOrders().find((o) => o.id === id).status, "never_placed");
+  const filled = perp();
+  recordPerp({ id: filled, status: "pending", expires_after: T0 });
+  assert.equal(only(await reconcile(hl({ status: "order", order: { status: "filled", order: { origSz: "1", sz: "0", limitPx: "20", oid: 7 } } })), filled).status, "filled");
+  const text = ledgerText();
+  assert.equal((await reconcile(hl(unknown))).checked, 0);
+  assert.equal(ledgerText(), text);
+  assert.equal(spent(), before, "a perp order is not in the dollar total");
+});
+
+test("perps: a reservation with no order, no network, or a running perps command: left alone", async () => {
+  const id = perp();
+  assert.match(only(await reconcile(hl({ status: "unknownOid" })), id).reason, /no signed order/);
+  recordPerp({ id, status: "signed", network: "elsewhere", expires_after: 1 });
+  assert.match(only(await reconcile(hl({ status: "unknownOid" })), id).reason, /which Hyperliquid network/);
+  recordPerp({ id, network: "mainnet", status: "signed" });
+  await withLock(async () => assert.match(only(await reconcile({ ...hl({ status: "unknownOid" }), perpsWaitMs: 50 }), id).reason, /another perps command is running/), { name: "perps" });
+  recordPerp({ id, status: "never_placed" });
+});
+
+// ---------------------------------------------------------------- the write
+
+test("a row that changed while it was looked up is left alone", async () => {
+  const tx = hash();
+  const id = open("send", [{ status: "signed", tx, tx_nonce: 2 }]);
+  const total = spent();
+  const c = evm({ [tx]: { status: "reverted", nonce: 2 } })("base");
+  const r = only(await reconcile({ evm: () => ({ ...c, getTransactionReceipt: async (q) => (record({ id, status: "signed", tx, note: "the running command" }), c.getTransactionReceipt(q)) }) }), id);
+  assert.equal(r.status, null);
+  assert.match(r.reason, /changed while it was being looked up/);
+  assert.equal(spent(), total);
+  closeAll();
+});
+
+test("ledgers from older versions still read, and a confirmed or failed row is never touched", async () => {
+  const text = () => ledgerText();
+  record({ kind: "send", status: "submitted", usd: 1, to: "0xabc" }).id; // v0.1: no chain, no hash
+  const done = record({ kind: "send", status: "submitted", usd: 1 }).id;
+  record({ id: done, status: "confirmed", tx: "0x1" });
+  release(record({ kind: "x402", status: "submitted", usd: 1 }), "nothing signed");
+  record({ status: "confirmed", kind: "giftcard", invoice_id: "x" });
+  const before = text();
+  const res = await reconcile({ evm: evm({}) });
+  assert.equal(res.checked, 1);
+  assert.equal(res.spends[0].chain, null);
+  assert.equal(text(), before);
+  closeAll();
+});
+
+test("the summary: count, dollars, the part in the 24-hour total, no-price rows and perps apart", () => {
+  closeAll();
+  assert.equal(unfinishedSummary().count, 0);
+  assert.equal(unfinishedLine(unfinishedSummary()), null);
+  assert.deepEqual(reconcileLines({ checked: 0 }), ["Nothing is unfinished: every spend in the ledger has a known outcome. Nothing was signed or sent."]);
+  const ts = (h) => new Date(Date.now() - h * 3_600_000).toISOString();
+  const row = (id, more) => ({ id, kind: "send", status: "submitted", chain: "base", ...more });
+  const ledger = { bad: [], rows: [row("a", { usd: 0.1, ts: ts(1) }), row("b", { usd: 0.2, ts: ts(30) }), row("c", { usd: 0, unpriced: true, ts: ts(1) }), row("d", { usd: 9, ts: ts(1) }), { id: "d", status: "confirmed", ts: ts(1) }] };
+  const u = unfinishedSummary(ledger);
+  assert.deepEqual([u.count, u.usd, u.counted_24h_usd, u.unpriced, u.perps, u.run], [3, 0.3, 0.1, 1, 0, ["reconcile"]]);
+  assert.equal(unfinishedLine(u), "not finished: 3 unfinished spends, $0.3 in all ($0.1 of it in the 24-hour total), 1 with no price. Nobody has checked what became of them: run `sato-agent reconcile` (it only looks, and signs nothing)");
+});
+
+test("it needs no key, and has nothing to sign or send with", async () => {
+  const code = src("reconcile.js");
+  assert.doesNotMatch(code, /wallet\.js|loadWallet|privateKey|sendRawTransaction|sendTransaction|writeContract|signTransaction|createWalletClient|approvals\.js/);
+  const file = paths.wallet();
+  const whole = readFileSync(file, "utf8");
+  const w = JSON.parse(whole);
+  writeFileSync(file, JSON.stringify({ ...w, evm: { address: w.evm.address }, solana: { address: w.solana.address } }));
+  try {
+    const tx = hash();
+    const id = open("send", [{ status: "signed", tx, tx_nonce: 9 }]);
+    assert.equal(only(await reconcile({ evm: evm({ [tx]: { status: "success" } }) }), id).status, "confirmed");
+  } finally {
+    writeFileSync(file, whole);
+  }
+});
+
+test("200 interleaved lines from a spending process and a reconciling one: nothing lost, the seal holds", async () => {
+  closeAll();
+  const worker = fileURLToPath(new URL("./reconcile-worker.js", import.meta.url));
+  const before = entries().length;
+  const total = spent();
+  const run = (what) => new Promise((done) => spawn(process.execPath, [worker, what], { env: process.env, stdio: ["ignore", "ignore", "inherit"] }).on("exit", done));
+  assert.deepEqual(await Promise.all([run("spend"), run("reconcile")]), [0, 0]);
+  assert.equal(entries().length - before, 300, "two lines a spend, and one outcome each");
+  assert.equal(spent(), total);
+  assert.deepEqual(inspect().problems, []);
+  assert.deepEqual(read().bad, []);
+});
+
+// ---------------------------------------------------------------- the bridge's four facts
+
+test("a bridge's source, destination, cancellation and refund are separate facts", async () => {
+  const f = (ledger_status, debridge_status) => Object.values(bridgeFacts({ ledger_status, debridge_status }));
+  assert.deepEqual(f("signed"), ["unknown", "unknown", "unknown", "unknown"]);
+  assert.deepEqual(f("failed"), ["no_effect", "will_not_arrive", "none", "none"]);
+  assert.deepEqual(f("sent"), ["confirmed", "unknown", "unknown", "unknown"]);
+  assert.deepEqual(f("sent", "None"), ["confirmed", "unknown", "unknown", "unknown"]);
+  assert.deepEqual(f("sent", "SomethingNew"), ["confirmed", "unknown", "unknown", "unknown"]);
+  assert.deepEqual(f("sent", "Created"), ["confirmed", "waiting", "none", "none"]);
+  assert.deepEqual(f("filled", "Fulfilled"), ["confirmed", "arrived", "none", "none"]);
+  assert.deepEqual(f("cancelled", "SentOrderCancel"), ["confirmed", "will_not_arrive", "cancelled", "on_its_way"]);
+  assert.deepEqual(f("cancelled", "ClaimedOrderCancel"), ["confirmed", "will_not_arrive", "cancelled", "refunded"]);
+  const order = hash();
+  open("bridge", [{ status: "sent", tx: hash(), order_id: order, order_id_source: "log" }], { chain_out: "arbitrum" });
+  const total = spent();
+  const res = await bridgeStatus({ id: order }, { fetch: async () => ({ status: 200, json: async () => ({ status: "ClaimedOrderCancel" }) }) });
+  assert.deepEqual(Object.values(res.bridges[0].legs), ["confirmed", "will_not_arrive", "cancelled", "refunded"]);
+  assert.ok(bridgeStatusLines(res).includes("    source: confirmed · destination: will not arrive · cancellation: cancelled · refund: refunded"));
+  assert.equal(spent(), total, "a refund takes nothing out of the total");
+});
+
+// ---------------------------------------------------------------- the command line
+
+const run = async (...args) => promisify(execFile)(process.execPath, [BIN, ...args], { env: process.env }).then((r) => ({ code: 0, ...r }), (e) => e);
+
+test("status and reconcile, as text and as --json", async () => {
+  closeAll();
+  const none = ownFields((await run("status", "--json")).stdout);
+  assert.deepEqual(none.unfinished, { count: 0, usd: 0, counted_24h_usd: 0, unpriced: 0, perps: 0, run: null, spends: [] });
+  assert.doesNotMatch((await run("status")).stdout, /not finished/);
+  assert.match((await run("reconcile")).stdout, /^Nothing is unfinished/);
+
+  const id = open("send", [], { usd: 2.5 }); // no hash recorded: held without any network call
+  const paidId = open("x402", [{ status: "signed_unsettled", http_status: 200 }], { usd: 0.5 });
+  const status = await run("status");
+  assert.match(status.stdout, /^not finished: 2 unfinished spends, \$3 in all \(\$3 of it in the 24-hour total\)\. Nobody has checked what became of them: run `sato-agent reconcile` \(it only looks, and signs nothing\)$/m);
+  const doc = JSON.parse((await run("status", "--json")).stdout);
+  assert.equal(doc.unfinished.count, 2);
+  assert.deepEqual(doc.sato_agent.next.args, ["reconcile", "--json"]);
+
+  const text = ledgerText();
+  const r = await run("reconcile");
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(
+    r.stdout,
+    `${id.slice(0, 8)}  send  $2.5  Base: still unfinished. no transaction was recorded, so there is nothing to look up; that is not proof that nothing was sent\n` +
+      `${paidId.slice(0, 8)}  x402  $0.5  Base: still unfinished. the authorization's nonce was not recorded (an older version of this kit signed it), so the chain cannot be asked about it\n` +
+      `    payment settled: not known · service delivered: yes (HTTP 200)\n` +
+      `0 settled, 2 unfinished spends ($3) left. Nothing was signed or sent.\nWhat is left keeps counting as before. Do not send any of it again.\n`,
+  );
+  const j = JSON.parse((await run("reconcile", "--json")).stdout);
+  assert.equal(j.sato_agent.ok, true);
+  assert.deepEqual(j.sato_agent.next.args, ["status", "--json"]);
+  assert.deepEqual([j.checked, j.settled, j.unfinished.count, j.spends.length], [2, 0, 2, 2]);
+  assert.deepEqual([j.spends[1].payment_settled, j.spends[1].service_delivered], [null, true]);
+  assert.equal(ledgerText(), text);
+  assert.match((await run("history")).stdout, /payment settled: not known · service delivered: yes \(HTTP 200\)/);
+  assert.equal((await run("reconcile", "now")).code, 2);
+  closeAll();
+});
+
+test("the lines for settled spends", async () => {
+  const [a, b] = [hash(), hash()];
+  const ok = open("bridge", [{ status: "signed", step: "order", tx: a, tx_nonce: 1 }], { chain_out: "arbitrum" });
+  const bad = open("send", [{ status: "signed", tx: b, tx_nonce: 2 }]);
+  const res = await reconcile({ evm: evm({ [a]: { status: "success" }, [b]: { status: "reverted" } }) });
+  assert.deepEqual(reconcileLines(res), [
+    `${ok.slice(0, 8)}  bridge  $3  Base: settled, left this wallet. confirmed on Base`,
+    "    this is the source leg only; `sato-agent bridge status` shows whether it arrived",
+    `${bad.slice(0, 8)}  send  $3  Base: settled, did not go through. the transaction reverted on Base; no money moved`,
+    "2 settled (1 did not go through and no longer counts against the limits), none left. Nothing was signed or sent.",
+  ]);
+});
+
+// Last: it damages this folder's ledger.
+test("a ledger that does not match its seal, or has an unreadable line: refused, nothing written", async () => {
+  const tx = hash();
+  open("send", [{ status: "signed", tx, tx_nonce: 2 }]);
+  appendFileSync(paths.ledger(), "not json\n");
+  const text = ledgerText();
+  let asked = 0;
+  await assert.rejects(reconcile({ evm: () => (asked++, evm({ [tx]: { status: "reverted" } })("base")) }), Refused);
+  assert.equal(asked, 0);
+  assert.equal(ledgerText(), text);
+  assert.equal((await run("reconcile")).code, 3);
+});

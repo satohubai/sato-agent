@@ -42,7 +42,7 @@ import { roundUsd, usdcUnits, unitsToText, unitsToUsd } from "./amount.js";
 import { chainsWith, evmChain, isEvm, orList } from "./chains.js";
 import { clean } from "./text.js";
 import { userAgent } from "./version.js";
-import { USDC_MINT, assertWalletRecipient, broadcastAndConfirm, rpc as solanaRpc } from "./solana.js";
+import { USDC_MINT, assertWalletRecipient, broadcastAndConfirm, expiryCeiling, heightOf, rpc as solanaRpc } from "./solana.js";
 import { oraclePrice, PriceUnavailable } from "./price.js";
 import { looksLikeAmazon } from "./commerce.js";
 import { checkLimits, refuse } from "./purchase.js";
@@ -225,7 +225,7 @@ async function transferMessage(req, signer, blockhash) {
 
 async function buildTransfer(req, signer, blockhash) {
   const tx = await signTransactionMessageWithSigners(await transferMessage(req, signer, blockhash));
-  return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx) };
+  return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), expires_by_height: heightOf(blockhash.lastValidBlockHeight) };
 }
 
 /** The same transfer with no signature at all: the only form a dry run hands to an RPC. */
@@ -372,7 +372,8 @@ export async function prepareSolanaPayTransaction(link, deps = {}) {
       let built;
       try {
         if (!(await blockhashValid(facts.blockhash, r))) throw refuse("checkout_expired", "the merchant's transaction expired before it was signed; ask for the payment again (nothing was signed)");
-        built = await signWithAgent(tx, d.signer);
+        const expires_by_height = await expiryCeiling(r); // read after the check above, so it is never too low
+        built = { ...(await signWithAgent(tx, d.signer)), expires_by_height };
       } catch (err) {
         release(entry, "failed before signing; nothing sent", { error: clean(err.message, 300) });
         throw err;

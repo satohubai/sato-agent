@@ -32,7 +32,7 @@ import {
 import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda } from "@solana-program/token";
 import { ExactSvmScheme, SOLANA_MAINNET_CAIP2 } from "@x402/svm";
 import { ExactSvmSchemeV1 } from "@x402/svm/v1";
-import { rpc as defaultRpc, USDC_MINT } from "./solana.js";
+import { MAX_BLOCKHASH_LIFETIME_BLOCKS, rpc as defaultRpc, USDC_MINT } from "./solana.js";
 import { solanaSecret } from "./wallet.js";
 import { clean } from "./text.js";
 
@@ -42,8 +42,7 @@ export { USDC_MINT };
 const COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111";
 const MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
 const MAX_MEMO_BYTES = 256;
-// The network accepts a blockhash for 150 blocks; one more for the block it is read in.
-export const MAX_BLOCKHASH_LIFETIME_BLOCKS = 151;
+export { MAX_BLOCKHASH_LIFETIME_BLOCKS };
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
 export const isSolanaUsdc = (req) => req.network === SOLANA_NETWORK && req.asset === USDC_MINT;
@@ -203,6 +202,9 @@ export async function checkLifetime(info, req, r = defaultRpc(), { timeoutMs = R
   const now = Number(height);
   const ceiling = now + MAX_BLOCKHASH_LIFETIME_BLOCKS;
   if (!valid.value) problems.push("the transaction's blockhash is not valid on the network (it could not land)");
+  // Our own bound, never the server's claim below: a server that names a low height could otherwise make a payment it can still settle
+  // look expired to `reconcile`. Only for a blockhash the network knows: one it does not know has no life this kit can bound.
+  if (valid.value === true && Number.isSafeInteger(ceiling)) info.expires_by_height = ceiling;
   const claimed = req.extra?.lastValidBlockHeight;
   if (claimed !== undefined && claimed !== null) {
     const n = Number(claimed);

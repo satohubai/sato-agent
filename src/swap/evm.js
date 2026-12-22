@@ -1693,9 +1693,9 @@ async function executeLocked(plan, deps) {
     try {
       const approveTx0 = { to: plan.token_in.address, data: approveData(plan.amount_in, chain) };
       const approveGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, approveTx0, SIM_GAS_APPROVE, { deps, what: "approval" }) } : {};
-      r = await signAndSend(c, { ...approveTx0, ...approveGas }, (hash) => {
+      r = await signAndSend(c, { ...approveTx0, ...approveGas }, (hash, at) => {
         approveTx = hash;
-        record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_tx: hash });
+        record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_tx: hash, ...at });
       }, { chain });
     } catch (err) {
       if (!(err instanceof Pending)) release(entry, err instanceof Rejected ? "approval rejected; never landed" : "failed before broadcast", { error: errText(err) });
@@ -1725,7 +1725,7 @@ async function executeLocked(plan, deps) {
   try {
     const swapTx = { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value };
     const swapGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, swapTx, swapGasLimit(plan), { deps, what: "swap" }) } : {};
-    receipt = await signAndSend(c, { ...swapTx, ...afterApproval, ...swapGas }, (hash) => record({ id: entry.id, status: "signed", step: "swap", tx: hash }), { chain });
+    receipt = await signAndSend(c, { ...swapTx, ...afterApproval, ...swapGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "swap", tx: hash, ...at }), { chain });
   } catch (err) {
     // may still land: stays counted, allowance untouched
     if (err instanceof Pending) throw approvedHere ? signedApproval(err, { rest: "The swap's outcome is not known.", note: "The approval was left as it is, because the swap may still use it." }) : err;

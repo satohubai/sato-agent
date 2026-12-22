@@ -43,6 +43,7 @@ import { checkBuilds, renderReceipts } from "../src/build-check.js";
 import { normalizeCluster } from "../src/receipts.js";
 import { clean, cleanBody, cleanStrings, kitUpdateLine } from "../src/text.js";
 import { recordSwapOutcome } from "../src/last-outcome.js";
+import { RECONCILE_NEXT, reconcile, reconcileLines, unfinishedLine, unfinishedSummary, x402Facts, x402FactsText } from "../src/reconcile.js";
 import { kitUpdateShown, lastKitUpdate, markKitUpdateShown } from "../src/kit-update.js";
 import { doctorReport, doctorLines } from "../src/doctor.js";
 import { PRICE_USAGE, previewPrice } from "../src/price-preview.js";
@@ -270,7 +271,10 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          from the chain, no call to Sato Hub), then what the install does with
                                          keys and money (Sato Check). It describes; it never blocks.
   recommend "<goal>" [--chain <chain>]   a stack for a build goal, from Sato Hub
-  status                                 choices, spend in the last 24 h, changes, recent spends
+  status                                 choices, spend in the last 24 h, unfinished spends, changes, recent spends
+  reconcile                              looks up what became of each unfinished spend (a run that was cut off, a dropped
+                                         connection) and records what the chain proves. It reads only: it signs, sends,
+                                         retries and cancels nothing. What it cannot prove keeps counting as before
   doctor                                 health check: kit version, pause, chains, last swap note, perps. No network call;
                                          reads the wallet file only for its two addresses, as status does; never prints a
                                          key; holds the ledger lock briefly; changes no record
@@ -1346,9 +1350,9 @@ async function main(command = cmd, args = positionals.slice(1)) {
       if (!(since in windows)) throw new UsageError("--since must be one of: 24h, 7d, 30d, all");
       const cutoff = Date.now() - windows[since];
       const ledger = read();
-      const list = actions(ledger).filter((a) => Date.parse(a.first_ts) >= cutoff);
+      const list = actions(ledger).filter((a) => Date.parse(a.first_ts) >= cutoff).map((a) => (a.kind === "x402" ? { ...a, ...x402Facts(a) } : a));
       const line = (a) =>
-        `${a.first_ts}  ${kindLabel(a).padEnd(8)} ${String(a.status).padEnd(16)} ${(a.chain ?? "").padEnd(6)} ${a.kind === "register" || a.kind === "register_uri" || a.kind === "set_agent_wallet" ? `agent ${a.agent_id}` : usdText(a)} ${a.kind === "bridge" ? bridgeRowText(a) : a.to ?? a.url ?? ""}${a.explorer ? `\n    ${a.explorer}` : ""}`;
+        `${a.first_ts}  ${kindLabel(a).padEnd(8)} ${String(a.status).padEnd(16)} ${(a.chain ?? "").padEnd(6)} ${a.kind === "register" || a.kind === "register_uri" || a.kind === "set_agent_wallet" ? `agent ${a.agent_id}` : usdText(a)} ${a.kind === "bridge" ? bridgeRowText(a) : a.to ?? a.url ?? ""}${a.explorer ? `\n    ${a.explorer}` : ""}${a.kind === "x402" ? `\n    ${x402FactsText(a)}` : ""}`;
       // Pauses and their early ends are not spends, but they decide when spending could happen: listed in time order with the actions.
       const ends = new Set(trustedPauseEnds(ledger.rows));
       const pauses = ledger.rows.filter((e) => ((e.kind === "integrity" || e.kind === "wallet") && typeof e.paused_until === "string") || ends.has(e)).filter((e) => Date.parse(e.ts) >= cutoff);
@@ -1389,6 +1393,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
       const p = loadPolicy({ unverified: true }); // shown even when frozen (the FROZEN line says why)
       const ledger = read();
       const spent = spentLast24h(Date.now(), ledger);
+      const unfinished = unfinishedSummary(ledger);
       let wallet = null;
       try {
         wallet = walletExists() ? addresses() : null;
@@ -1427,6 +1432,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
           savedReferrer() ? `referral ${isReferralName(savedReferrer()) ? "name" : "address"}: ${savedReferrer()} (${REFERRAL_SHARE_PERCENT}% of Sato Hub's swap fee goes to it; it does not change what you pay)` : null,
           ownReferral().name ? `own referral name: ${ownReferral().name} (\`referral show\`)` : null,
           `spent in the last 24 hours: $${roundUsd(spent.usd)}`,
+          unfinishedLine(unfinished),
           spent.unreadable.length ? `⚠ ledger lines ${spent.unreadable.join(", ")} are unreadable; spending is stopped until the owner looks` : null,
           `changes (latest 5):\n${changes.map((e) => `  ${c(e.ts, 40)} ${c(e.status, 40)}${e.raises?.length ? ` (${c(e.raises.join("; "), 300)})` : ""}${Array.isArray(e.queued) && e.queued.length ? ` · queued, in effect from ${c(e.queued.map((q) => q.effective_at).join(", "), 200)}` : ""}${Array.isArray(e.cancelled) ? ` (${c(e.cancelled.map((q) => q.change).join("; "), 300)})` : ""}${Array.isArray(e.applied) ? ` (in force at once when the pause ended: ${c(e.applied.map((q) => q.change).join("; "), 300)})` : ""}`).join("\n") || "  (none)"}`,
           `backup:          ${backups.length ? `shown ${backups.length} time${backups.length === 1 ? "" : "s"}, last ${c(backups.at(-1).ts, 40)}` : "never shown (`backup` explains it; offer it to the owner once)"}`,
@@ -1440,6 +1446,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
           shipping_address: shipToStatus(),
           referrer: savedReferrer(),
           spent_24h_usd: roundUsd(spent.usd),
+          unfinished,
           unreadable_lines: spent.unreadable,
           wallet,
           frozen: seal.problems,
@@ -1453,7 +1460,14 @@ async function main(command = cmd, args = positionals.slice(1)) {
           checks,
           recent,
         },
+        unfinished.run ? { next: RECONCILE_NEXT } : undefined,
       );
+    }
+    case "reconcile": {
+      if (rest.length) throw new UsageError("reconcile");
+      const res = await reconcile();
+      const left = res.unfinished.run !== null;
+      return out(reconcileLines(res).join("\n"), res, left ? { next: { by: "agent", action: "read_status", args: ["status", "--json"], message: "Some spends still have no proven outcome and keep counting as before; each `reason` says what is missing. Run `reconcile` again later. Do not send any of them again." } } : undefined);
     }
     case "settings": {
       if (rest[0] === "set") {

@@ -1580,9 +1580,11 @@ test("execute: Jupiter's lastValidBlockHeight is not consulted; a plan that clai
   a.plan.last_valid_block_height = 1;
   b.plan.last_valid_block_height = Number.MAX_SAFE_INTEGER;
   for (const x of [a, b]) {
-    x.deps.rpc.getBlockHeight = () => assert.fail("the block height must not be read");
+    // The chain's own height is read for the ledger only (`reconcile` needs it), and is recorded whatever the plan claimed.
+    x.deps.rpc.getBlockHeight = () => ({ send: async () => 1000n });
     const out = await S.executeSolanaSwap(x.plan, x.deps);
     assert.ok(out.tx);
+    assert.equal(entries().filter((e) => e.status === "signed").at(-1).expires_by_height, 1151, "1000 plus the longest life of a blockhash");
   }
 });
 

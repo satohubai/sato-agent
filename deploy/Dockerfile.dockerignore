@@ -1,0 +1,20 @@
+# Only what the image needs is sent to the build. Anything else in the folder stays on your machine.
+*
+!package.json
+!npm-shrinkwrap.json
+!bin
+!src
+!skills
+!BOT.md
+!README.md
+!LICENSE
+!TRADEMARKS.md
+
+# And never these, wherever they are.
+**/.env*
+**/.sato
+**/.sato-agent*
+**/wallet.json
+**/backup*.txt
+**/sato-backup*
+**/node_modules

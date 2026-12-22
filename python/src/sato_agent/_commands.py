@@ -1,0 +1,404 @@
+# Written by python/scripts/gen_commands.py from `sato-agent help --json`. Do not edit by hand.
+"""One method for each command of the kit, from the kit's own command table."""
+
+from __future__ import annotations
+
+from typing import Any
+
+#: (command, kind, exit codes, summary), in the kit's order.
+COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
+    ('init', 'local', (0, 1, 2, 3,), "create this agent's wallet, or show the one that is here"),
+    ('backup', 'recovery', (0, 1, 2, 3,), 'in JSON mode only the addresses; the keys are printed only as text, for the owner'),
+    ('restore', 'recovery', (0, 1, 2, 3,), "put a wallet back from the owner's backup, read from standard input"),
+    ('repair', 'owner', (0, 1, 2, 3,), "rebuild a frozen folder's seal; only when the owner asks"),
+    ('unpause', 'owner', (0, 1, 2, 3, 5,), "end a 24-hour pause early, with the owner's approval"),
+    ('stop', 'local', (0, 1, 2,), 'end every new spend from this folder at once; needs no approval and no network'),
+    ('resume', 'owner', (0, 1, 2, 3, 5,), "end a stop, with the owner's approval"),
+    ('address', 'read', (0, 1, 2, 3,), "the wallet's addresses on the owner's chains"),
+    ('balance', 'read', (0, 1, 2, 3,), "balances on the owner's chains"),
+    ('policy show', 'read', (0, 1, 2, 3,), "the owner's choices and limits"),
+    ('policy set', 'owner', (0, 1, 2, 3,), "save the owner's choices; anything that lets the agent do more waits 24 hours"),
+    ('policy cancel', 'local', (0, 1, 2, 3,), 'cancel every change that is still waiting'),
+    ('send', 'spend', (0, 1, 2, 3, 4, 5,), 'send an asset from the wallet'),
+    ('pay', 'spend', (0, 1, 2, 3, 4, 5,), 'pay for an x402 resource in USDC'),
+    ('swap', 'spend', (0, 1, 2, 3, 4, 5,), 'swap one token for another'),
+    ('bridge', 'spend', (0, 1, 2, 3, 4, 5,), "move funds between the owner's chains"),
+    ('bridge status', 'read', (0, 1, 2, 3,), "where each bridge is; it can update the bridge's own row in the ledger"),
+    ('price', 'read', (0, 1, 2, 3,), 'one price estimate; needs no wallet and signs nothing'),
+    ('token', 'read', (0, 1, 2, 3,), 'what the chain and Sato Hub say about a token'),
+    ('register', 'spend', (0, 1, 2, 3, 4, 5,), 'register in the ERC-8004 registry (gas only)'),
+    ('join', 'spend', (0, 1, 2, 3, 4, 5,), "make this agent's Sato Passport public (a signed message, no gas)"),
+    ('passport status', 'read', (0, 1, 2, 3,), 'the saved passport id'),
+    ('passport pending', 'read', (0, 1, 2, 3,), 'what is waiting to take effect on the passport'),
+    ('passport keep', 'spend', (0, 1, 2, 3, 4, 5,), 'cancel a wallet removal that is waiting'),
+    ('passport cancel-claim', 'spend', (0, 1, 2, 3, 4, 5,), 'cancel a new claim code that is waiting'),
+    ('passport issue-claim', 'spend', (0, 1, 2, 3, 4, 5,), 'ask for a new claim code'),
+    ('passport prove', 'spend', (0, 1, 2, 3, 4, 5,), 'prove this wallet on a passport that lists it'),
+    ('passport set-wallet', 'spend', (0, 1, 2, 3, 4, 5,), "point an ERC-8004 agent's payment wallet at this wallet (gas only)"),
+    ('check', 'read', (0, 1, 2, 3,), "build receipts and Sato Check's evidence for an install command"),
+    ('recommend', 'read', (0, 1, 2, 3,), 'a stack for a build goal'),
+    ('search', 'read', (0, 1, 2,), "search Sato Hub's listings; needs no wallet"),
+    ('resource', 'read', (0, 1, 2,), "one listing's record; needs no wallet"),
+    ('skills', 'read', (0, 1, 2,), 'search agent skills and what they disclose; needs no wallet'),
+    ('preflight', 'read', (0, 1, 2,), "Sato Hub's dated evidence on one target, with what it did not read; needs no wallet"),
+    ('install-steps', 'read', (0, 1, 2,), "a listing's recorded install steps; runs none of them"),
+    ('plan', 'read', (0, 1, 2,), "Sato Hub's build plan for a goal; saves nothing"),
+    ('agents', 'read', (0, 1, 2,), 'search registered agents; needs no wallet'),
+    ('changes', 'read', (0, 1, 2,), "what changed in Sato Hub's listings since the last run; keeps its place in its own file"),
+    ('find-service', 'read', (0, 1, 2,), 'x402 services with their listed prices; calls and pays none'),
+    ('research market', 'read', (0, 1, 2, 3,), 'agent-token listings and the ERC-8004 count, each with its gaps; needs no wallet'),
+    ('research token', 'read', (0, 1, 2, 3,), "one token's market listing, dated; needs no wallet"),
+    ('research economy', 'read', (0, 1, 2, 3,), 'agent venues by chain and stage; needs no wallet'),
+    ('research trend', 'read', (0, 1, 2, 3,), 'one series over time: one venue, chain and stage; needs no wallet'),
+    ('research chain', 'read', (0, 1, 2, 3,), 'dated facts about one chain; needs no wallet'),
+    ('research contracts', 'read', (0, 1, 2, 3,), 'contract addresses on one chain, with their source; needs no wallet'),
+    ('research number', 'read', (0, 1, 2, 3,), 'one figure Sato Hub has published, and how it is measured; needs no wallet'),
+    ('research compare', 'read', (0, 1, 2, 3,), 'one stage on two chains, refused when they are not like for like; needs no wallet'),
+    ('mcp', 'read', (0, 1, 2,), 'a local MCP server for looking things up; an MCP host starts it, and it runs until the host leaves'),
+    ('history', 'read', (0, 1, 2, 3,), 'every action, with its explorer link'),
+    ('proof', 'read', (0, 1, 2, 3,), 'a shareable card of confirmed actions'),
+    ('status', 'read', (0, 1, 2, 3,), 'choices, spend in the last 24 hours, unfinished spends, pauses, recent spends'),
+    ('overview', 'read', (0, 1, 2, 3,), 'one view of balances, limits, unfinished spends, open commitments and perps'),
+    ('reconcile', 'local', (0, 1, 2, 3,), 'look up what became of unfinished spends and record it; signs and sends nothing'),
+    ('settings show', 'read', (0, 1, 2, 3,), 'the shipping address, referral address and passport id saved here'),
+    ('settings set', 'local', (0, 1, 2, 3, 5,), 'save a shipping address or a referral address'),
+    ('referral create', 'spend', (0, 1, 2, 3, 4, 5,), "make this agent's own referral name (a signed message)"),
+    ('referral set-payout', 'spend', (0, 1, 2, 3, 4, 5,), 'change where referral payouts go (a signed message)'),
+    ('referral show', 'read', (0, 1, 2, 3,), 'the referral names saved here'),
+    ('referral share-text', 'read', (0, 1, 2, 3,), 'text the owner can share'),
+    ('referral offer', 'local', (0, 1, 2, 3,), 'the one-time offer to share this agent, if it is due'),
+    ('referral decline', 'local', (0, 1, 2, 3,), 'note that the owner does not want that offer'),
+    ('buy', 'spend', (0, 1, 2, 3, 4, 5,), 'read a payment link, a product or an x402 link and hand it to the right command'),
+    ('checkout', 'spend', (0, 1, 2, 3, 4, 5,), 'pay a payment link or an exact amount to a deposit address'),
+    ('giftcard search', 'read', (0, 1, 2, 3,), 'search gift cards'),
+    ('giftcard detail', 'read', (0, 1, 2, 3,), "one gift card's values"),
+    ('giftcard buy', 'spend', (0, 1, 2, 3, 4, 5,), 'buy a gift card in USDC'),
+    ('giftcard status', 'read', (0, 1, 2, 3,), "a gift card's delivery, by invoice id"),
+    ('order', 'spend', (0, 1, 2, 3, 4, 5,), 'order an Amazon product in USDC'),
+    ('orders', 'read', (0, 1, 2, 3,), 'the orders placed here'),
+    ('perps enable', 'spend', (0, 1, 2, 3, 4, 5,), 'approve the trading key and the fee on Hyperliquid'),
+    ('perps status', 'read', (0, 1, 2, 3,), 'whether perps are ready, step by step'),
+    ('perps revoke', 'spend', (0, 1, 2, 3, 4, 5,), 'take the trading key and the fee approval back'),
+    ('perps open', 'spend', (0, 1, 2, 3, 4, 5,), 'open a perp position'),
+    ('perps close', 'spend', (0, 1, 2, 3, 4, 5,), "close one market's position (reduce-only)"),
+    ('perps close-all', 'spend', (0, 1, 2, 3, 4, 5,), 'close every position (reduce-only)'),
+    ('perps orders', 'read', (0, 1, 2, 3,), 'open orders, and orders whose outcome was unknown'),
+    ('perps positions', 'read', (0, 1, 2, 3,), 'open positions'),
+    ('doctor', 'read', (0, 1, 2, 3,), 'health check, no network call'),
+    ('help', 'read', (0, 2,), 'this list'),
+)
+
+
+class CommandMethods:
+    """Each method is ``run(<its command>, *args)``: the arguments are the command line's own."""
+
+    def run(self, command: str, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def init(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`init` (local): create this agent's wallet, or show the one that is here"""
+        return self.run('init', *args, timeout=timeout)
+
+    def backup(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`backup` (recovery): in JSON mode only the addresses; the keys are printed only as text, for the owner"""
+        return self.run('backup', *args, timeout=timeout)
+
+    def repair(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`repair` (owner): rebuild a frozen folder's seal; only when the owner asks"""
+        return self.run('repair', *args, timeout=timeout)
+
+    def unpause(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`unpause` (owner): end a 24-hour pause early, with the owner's approval"""
+        return self.run('unpause', *args, timeout=timeout)
+
+    def stop(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`stop` (local): end every new spend from this folder at once; needs no approval and no network"""
+        return self.run('stop', *args, timeout=timeout)
+
+    def resume(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`resume` (owner): end a stop, with the owner's approval"""
+        return self.run('resume', *args, timeout=timeout)
+
+    def address(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`address` (read): the wallet's addresses on the owner's chains"""
+        return self.run('address', *args, timeout=timeout)
+
+    def balance(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`balance` (read): balances on the owner's chains"""
+        return self.run('balance', *args, timeout=timeout)
+
+    def policy_show(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`policy show` (read): the owner's choices and limits"""
+        return self.run('policy show', *args, timeout=timeout)
+
+    def policy_set(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`policy set` (owner): save the owner's choices; anything that lets the agent do more waits 24 hours"""
+        return self.run('policy set', *args, timeout=timeout)
+
+    def policy_cancel(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`policy cancel` (local): cancel every change that is still waiting"""
+        return self.run('policy cancel', *args, timeout=timeout)
+
+    def send(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`send` (spend): send an asset from the wallet"""
+        return self.run('send', *args, timeout=timeout)
+
+    def pay(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`pay` (spend): pay for an x402 resource in USDC"""
+        return self.run('pay', *args, timeout=timeout)
+
+    def swap(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`swap` (spend): swap one token for another"""
+        return self.run('swap', *args, timeout=timeout)
+
+    def bridge(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`bridge` (spend): move funds between the owner's chains"""
+        return self.run('bridge', *args, timeout=timeout)
+
+    def bridge_status(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`bridge status` (read): where each bridge is; it can update the bridge's own row in the ledger"""
+        return self.run('bridge status', *args, timeout=timeout)
+
+    def price(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`price` (read): one price estimate; needs no wallet and signs nothing"""
+        return self.run('price', *args, timeout=timeout)
+
+    def token(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`token` (read): what the chain and Sato Hub say about a token"""
+        return self.run('token', *args, timeout=timeout)
+
+    def register(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`register` (spend): register in the ERC-8004 registry (gas only)"""
+        return self.run('register', *args, timeout=timeout)
+
+    def join(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`join` (spend): make this agent's Sato Passport public (a signed message, no gas)"""
+        return self.run('join', *args, timeout=timeout)
+
+    def passport_status(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`passport status` (read): the saved passport id"""
+        return self.run('passport status', *args, timeout=timeout)
+
+    def passport_pending(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`passport pending` (read): what is waiting to take effect on the passport"""
+        return self.run('passport pending', *args, timeout=timeout)
+
+    def passport_keep(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`passport keep` (spend): cancel a wallet removal that is waiting"""
+        return self.run('passport keep', *args, timeout=timeout)
+
+    def passport_cancel_claim(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`passport cancel-claim` (spend): cancel a new claim code that is waiting"""
+        return self.run('passport cancel-claim', *args, timeout=timeout)
+
+    def passport_issue_claim(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`passport issue-claim` (spend): ask for a new claim code"""
+        return self.run('passport issue-claim', *args, timeout=timeout)
+
+    def passport_prove(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`passport prove` (spend): prove this wallet on a passport that lists it"""
+        return self.run('passport prove', *args, timeout=timeout)
+
+    def passport_set_wallet(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`passport set-wallet` (spend): point an ERC-8004 agent's payment wallet at this wallet (gas only)"""
+        return self.run('passport set-wallet', *args, timeout=timeout)
+
+    def check(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`check` (read): build receipts and Sato Check's evidence for an install command"""
+        return self.run('check', *args, timeout=timeout)
+
+    def recommend(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`recommend` (read): a stack for a build goal"""
+        return self.run('recommend', *args, timeout=timeout)
+
+    def search(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`search` (read): search Sato Hub's listings; needs no wallet"""
+        return self.run('search', *args, timeout=timeout)
+
+    def resource(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`resource` (read): one listing's record; needs no wallet"""
+        return self.run('resource', *args, timeout=timeout)
+
+    def skills(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`skills` (read): search agent skills and what they disclose; needs no wallet"""
+        return self.run('skills', *args, timeout=timeout)
+
+    def preflight(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`preflight` (read): Sato Hub's dated evidence on one target, with what it did not read; needs no wallet"""
+        return self.run('preflight', *args, timeout=timeout)
+
+    def install_steps(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`install-steps` (read): a listing's recorded install steps; runs none of them"""
+        return self.run('install-steps', *args, timeout=timeout)
+
+    def plan(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`plan` (read): Sato Hub's build plan for a goal; saves nothing"""
+        return self.run('plan', *args, timeout=timeout)
+
+    def agents(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`agents` (read): search registered agents; needs no wallet"""
+        return self.run('agents', *args, timeout=timeout)
+
+    def changes(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`changes` (read): what changed in Sato Hub's listings since the last run; keeps its place in its own file"""
+        return self.run('changes', *args, timeout=timeout)
+
+    def find_service(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`find-service` (read): x402 services with their listed prices; calls and pays none"""
+        return self.run('find-service', *args, timeout=timeout)
+
+    def research_market(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`research market` (read): agent-token listings and the ERC-8004 count, each with its gaps; needs no wallet"""
+        return self.run('research market', *args, timeout=timeout)
+
+    def research_token(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`research token` (read): one token's market listing, dated; needs no wallet"""
+        return self.run('research token', *args, timeout=timeout)
+
+    def research_economy(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`research economy` (read): agent venues by chain and stage; needs no wallet"""
+        return self.run('research economy', *args, timeout=timeout)
+
+    def research_trend(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`research trend` (read): one series over time: one venue, chain and stage; needs no wallet"""
+        return self.run('research trend', *args, timeout=timeout)
+
+    def research_chain(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`research chain` (read): dated facts about one chain; needs no wallet"""
+        return self.run('research chain', *args, timeout=timeout)
+
+    def research_contracts(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`research contracts` (read): contract addresses on one chain, with their source; needs no wallet"""
+        return self.run('research contracts', *args, timeout=timeout)
+
+    def research_number(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`research number` (read): one figure Sato Hub has published, and how it is measured; needs no wallet"""
+        return self.run('research number', *args, timeout=timeout)
+
+    def research_compare(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`research compare` (read): one stage on two chains, refused when they are not like for like; needs no wallet"""
+        return self.run('research compare', *args, timeout=timeout)
+
+    def history(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`history` (read): every action, with its explorer link"""
+        return self.run('history', *args, timeout=timeout)
+
+    def proof(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`proof` (read): a shareable card of confirmed actions"""
+        return self.run('proof', *args, timeout=timeout)
+
+    def status(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`status` (read): choices, spend in the last 24 hours, unfinished spends, pauses, recent spends"""
+        return self.run('status', *args, timeout=timeout)
+
+    def overview(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`overview` (read): one view of balances, limits, unfinished spends, open commitments and perps"""
+        return self.run('overview', *args, timeout=timeout)
+
+    def reconcile(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`reconcile` (local): look up what became of unfinished spends and record it; signs and sends nothing"""
+        return self.run('reconcile', *args, timeout=timeout)
+
+    def settings_show(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`settings show` (read): the shipping address, referral address and passport id saved here"""
+        return self.run('settings show', *args, timeout=timeout)
+
+    def settings_set(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`settings set` (local): save a shipping address or a referral address"""
+        return self.run('settings set', *args, timeout=timeout)
+
+    def referral_create(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`referral create` (spend): make this agent's own referral name (a signed message)"""
+        return self.run('referral create', *args, timeout=timeout)
+
+    def referral_set_payout(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`referral set-payout` (spend): change where referral payouts go (a signed message)"""
+        return self.run('referral set-payout', *args, timeout=timeout)
+
+    def referral_show(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`referral show` (read): the referral names saved here"""
+        return self.run('referral show', *args, timeout=timeout)
+
+    def referral_share_text(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`referral share-text` (read): text the owner can share"""
+        return self.run('referral share-text', *args, timeout=timeout)
+
+    def referral_offer(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`referral offer` (local): the one-time offer to share this agent, if it is due"""
+        return self.run('referral offer', *args, timeout=timeout)
+
+    def referral_decline(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`referral decline` (local): note that the owner does not want that offer"""
+        return self.run('referral decline', *args, timeout=timeout)
+
+    def buy(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`buy` (spend): read a payment link, a product or an x402 link and hand it to the right command"""
+        return self.run('buy', *args, timeout=timeout)
+
+    def checkout(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`checkout` (spend): pay a payment link or an exact amount to a deposit address"""
+        return self.run('checkout', *args, timeout=timeout)
+
+    def giftcard_search(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`giftcard search` (read): search gift cards"""
+        return self.run('giftcard search', *args, timeout=timeout)
+
+    def giftcard_detail(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`giftcard detail` (read): one gift card's values"""
+        return self.run('giftcard detail', *args, timeout=timeout)
+
+    def giftcard_buy(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`giftcard buy` (spend): buy a gift card in USDC"""
+        return self.run('giftcard buy', *args, timeout=timeout)
+
+    def giftcard_status(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`giftcard status` (read): a gift card's delivery, by invoice id"""
+        return self.run('giftcard status', *args, timeout=timeout)
+
+    def order(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`order` (spend): order an Amazon product in USDC"""
+        return self.run('order', *args, timeout=timeout)
+
+    def orders(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`orders` (read): the orders placed here"""
+        return self.run('orders', *args, timeout=timeout)
+
+    def perps_enable(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`perps enable` (spend): approve the trading key and the fee on Hyperliquid"""
+        return self.run('perps enable', *args, timeout=timeout)
+
+    def perps_status(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`perps status` (read): whether perps are ready, step by step"""
+        return self.run('perps status', *args, timeout=timeout)
+
+    def perps_revoke(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`perps revoke` (spend): take the trading key and the fee approval back"""
+        return self.run('perps revoke', *args, timeout=timeout)
+
+    def perps_open(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`perps open` (spend): open a perp position"""
+        return self.run('perps open', *args, timeout=timeout)
+
+    def perps_close(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`perps close` (spend): close one market's position (reduce-only)"""
+        return self.run('perps close', *args, timeout=timeout)
+
+    def perps_close_all(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`perps close-all` (spend): close every position (reduce-only)"""
+        return self.run('perps close-all', *args, timeout=timeout)
+
+    def perps_orders(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`perps orders` (read): open orders, and orders whose outcome was unknown"""
+        return self.run('perps orders', *args, timeout=timeout)
+
+    def perps_positions(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`perps positions` (read): open positions"""
+        return self.run('perps positions', *args, timeout=timeout)
+
+    def doctor(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`doctor` (read): health check, no network call"""
+        return self.run('doctor', *args, timeout=timeout)
+
+    def help(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`help` (read): this list"""
+        return self.run('help', *args, timeout=timeout)

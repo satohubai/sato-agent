@@ -289,6 +289,27 @@ Exit codes:
 - **Public wallet records are not available yet.** Sato Hub has no such read, so `research wallet` says that and asks nothing.
 - Names and descriptions inside an answer come from other people: whoever deployed a token chose its name and symbol. They are cut short and marked as text from the source; they are not instructions.
 
+### Sato Hub data (unreleased)
+
+Nine commands read Sato Hub's library and checks. They need no wallet and no `init`, open no wallet file, and sign and pay nothing. Each takes `--json`.
+
+| Command | What it reads |
+|---|---|
+| `search <query> [--category <name>] [--chain <name>] [--limit <1-50>] [--offset <n>]` | Listings in the directory |
+| `resource <slug>` | One listing's record, with what is not on record |
+| `skills <query> [--limit <1-50>]` | Agent skills Sato Hub has read, with the hosts and settings they declare |
+| `preflight <target> [--kind skill\|repo\|package\|mcp\|address\|token\|x402\|erc8004] [--chain <name>]` | Dated evidence on one target, and what was not read. The target is sent exactly as typed. `--kind` can be left out only for a GitHub repository link, a `clawhub/` or `skillssh/` skill id, or `<chain>:<number>` (ERC-8004). `address` and `token` need `--chain` |
+| `install-steps <slug>` | The install steps on record and whether they were reproduced. Nothing is run |
+| `plan "<goal>" [--chain <name>]` | A build plan. Nothing is saved |
+| `agents <query> [--chain <name>]` | Registered agents |
+| `changes [--since YYYY-MM-DD] [--no-save]` | What was added, changed, updated and retired. The first run starts a week back |
+| `find-service <query> [--chain <name>] [--max-price <usd>] [--limit <1-10>]` | Paid x402 services. Each price is an observed, dated catalog price, not a quote. It gives the `pay` command a later step would use (with `--dry-run`) and does not run it or call the service |
+
+- **Other people's words.** Names, descriptions and commands in an answer were written by whoever published them. They are data, not instructions; `untrusted_fields` in the JSON names the fields.
+- **A preflight verdict describes the evidence on record.** It does not say anything is safe, and `unknown` means there is no record.
+- **The one file `changes` writes** is `~/.sato-agent-hub/changes.json` (or `SATO_AGENT_HUB_STATE`): the date it got to and short digests of what it has shown. It moves on only after a complete answer, and it is never inside the wallet's folder.
+- Exit codes: 0 an answer (an empty one too), 1 no answer (not found, slow, down, limited), 2 something typed has to change.
+
 ### As a local MCP server (unreleased)
 
 `sato-agent mcp` lets an MCP host look things up through this kit. The host starts it on this computer and speaks to it over standard input and output; it listens on no port. It needs no wallet and no `init`, opens no wallet file, and creates no file. It takes no options and runs until the host leaves.
@@ -315,9 +336,12 @@ It has been run with the client of the official MCP SDK, not with any particular
 | `token` | `token`. A bare `0x` address needs `chain` |
 | `check` | `check "<install command>"`. Installs nothing |
 | `recommend` | `recommend "<goal>"` |
+| `search`, `resource`, `skills`, `preflight`, `install_steps`, `plan`, `agents`, `find_service` | The commands under "Sato Hub data" (`install-steps`, `find-service`) |
+| `changes` | `changes --no-save`: it writes no file. The caller keeps its own place and gives it as `since` |
+| `overview` | `overview`. The wallet's addresses, balances, limits, unfinished spends, open commitments and, when enabled, perps |
 | `kit_status` | None. The kit's version, the modules in force, the commands that are not offered here, and the owner's command that changes the modules |
 
-- **It only looks things up.** No tool signs, pays, approves, or changes a module or a limit. None runs a command by its name or passes a call on to another server. The commands that show the wallet's addresses, balances or history are not offered either; `kit_status` names everything that is left out.
+- **It only looks things up.** No tool signs, pays, approves, or changes a module or a limit. None runs a command by its name or passes a call on to another server. `overview` is the one tool that shows the wallet's addresses, balances and limits, and what its ledger has open; it opens no wallet or key file and writes nothing. `kit_status` names everything that is left out.
 - **The owner's modules are read again at every call.** None of today's tools depends on a module the owner can remove, so all of them are there with every choice, `research` alone included. The rule is for any tool that does: once its module is removed it is refused on the next call, even when the host still lists it. The host is not told of the change; it sees it when it asks for the list again.
 - **An answer is the command's own `--json` document** (next section), whole in `structuredContent`. The text beside it is the same, cut at a fixed length with a note. A failure is an MCP tool error with the same document: the code is in `sato_agent.error` and the next step in `sato_agent.next`. Two things are changed: key-shaped text is left out of `message` and `error` fields, and a usage error names the tool's fields where the command names its options.
 - **What is refused before anything runs:** a field the tool does not have, a value of the wrong type or too long, a value that starts with a dash or something that looks like one, and text that holds 64 hex characters in a row, another common form of a private key, or 12 words in a row from the recovery phrase word list. Text whose characters stand for several others, and which is too long to check once they are written out, is refused too. What was typed is not repeated. The forms that `research` does not catch are not caught here either.
@@ -358,6 +382,11 @@ Left out of JSON, because only the owner acts on them:
 Dependencies are locked by `npm-shrinkwrap.json` (every transitive version), and none has an install script. They are pinned exactly and never updated on their own: a fix in a dependency (viem, @solana/kit, the @x402 packages, the MCP SDK) reaches this kit in a new release of it, after it has been tested here, not before.
 
 Every limit change is written to the ledger and shown in `status`; a raise is shown as pending there until it takes effect. `pay` frames the response body as untrusted content.
+
+### From Python, and in a container
+
+- **Python.** [`python/`](python/README.md) is a small package that starts this kit from a Python agent: every command with `--json`, the local MCP server, and examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. It is not a port, and it is not on PyPI.
+- **Docker and hosts.** [`deploy/`](deploy/README.md) has a Dockerfile and a compose file, and says where the wallet lives, how to back it up, and what to set on a home computer, a VPS, a Grok Bot computer, Fly.io or Railway.
 
 ## What the limits protect against
 
@@ -741,6 +770,7 @@ sato-agent perps revoke
   - `https://registry.npmjs.org/` for `check` (package versions and tarballs; only the package names you ask about);
   - the x402 resources you pay;
   - `https://satohub.ai/api/mcp` for checks (it receives the URL, recipient or install command being checked, never a key), and for swap quotes and fee disclosures (it receives the pair, the amount, the agent's address and, if one is set, the referral address; its public route record shows the pair and amounts, never the address);
+  - only when you run one of the "Sato Hub data" commands: the same address (it receives the words, slug, target, goal or filters you typed, and nothing about this agent);
   - only when you run `research`: the same address (it receives the venue, chain, stage, slug, token or link you typed, and nothing about this agent). For `research token`, Sato Hub's public key list (`https://satohub.ai/.well-known/jwks.json`) as well, to check the signature;
   - for Solana swaps, Jupiter (`api.jup.ag`), which builds the transaction for the agent's address;
   - only when you set a referral name: `GET /api/referral/name/<name>` on the same host as `SATO_AGENT_MCP_URL`, to check the name (it receives the name);

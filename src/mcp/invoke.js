@@ -101,7 +101,7 @@ export function commandLine(tool, input) {
     if (option === WORD) words.push(String(input[name]));
     else options.push(`--${option}=${input[name]}`);
   }
-  return [...tool.command, "--json", ...options, ...(words.length ? ["--", ...words] : [])];
+  return [...tool.command, "--json", ...(tool.fixed ?? []), ...options, ...(words.length ? ["--", ...words] : [])];
 }
 
 // ---------- the tools ----------

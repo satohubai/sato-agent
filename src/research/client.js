@@ -40,14 +40,14 @@ const said = (v, max = 600) => {
 };
 
 /** The body as text, or null when it is larger than the cap (counted as read, after decompression). */
-async function readCapped(res) {
+async function readCapped(res, maxBytes) {
   if (!res.body) return "";
   const decoder = new TextDecoder();
   let text = "";
   let bytes = 0;
   for await (const chunk of res.body) {
     bytes += chunk.byteLength;
-    if (bytes > MAX_ANSWER_BYTES) return null; // leaving the loop cancels the rest
+    if (bytes > maxBytes) return null; // leaving the loop cancels the rest
     text += decoder.decode(chunk, { stream: true });
   }
   return text + decoder.decode();
@@ -87,12 +87,27 @@ function endpointOf(deps) {
 }
 
 /**
- * Ask one research tool once. Returns its structured answer (a plain object); every other ending is a ResearchStop with a plain sentence.
- * `topic` is a key of RESEARCH_TOOLS, never a tool name. `deps.asked` is told which host the request goes to.
+ * The Hub tools the library commands (src/hub) can call, and the arguments each may be sent. All of them only read. `build_plan` can save
+ * a plan when it is asked to, so `save` and `public` are not on its list and cannot be sent from here.
  */
-export async function ask(topic, args, deps = {}) {
-  if (!Object.hasOwn(RESEARCH_TOOLS, topic)) throw new TypeError(`research has no tool for "${topic}"`);
-  const name = RESEARCH_TOOLS[topic];
+export const HUB_READS = Object.freeze(
+  Object.fromEntries(
+    Object.entries({
+      search: ["onchain_agent_search_resources", ["query", "category", "chain", "limit", "offset"]],
+      resource: ["onchain_agent_get_resource", ["slug"]],
+      skills: ["onchain_agent_search_skills", ["query", "limit"]],
+      preflight: ["onchain_agent_preflight", ["repo", "package", "endpoint", "agent", "token", "address", "skill", "x402", "chain"]],
+      "install-steps": ["onchain_agent_get_deploy_spec", ["slug"]],
+      plan: ["onchain_agent_build_plan", ["goal", "chain"]],
+      agents: ["onchain_agent_search_agents", ["query", "chain"]],
+      changes: ["onchain_agent_get_changes", ["since", "detail"]],
+      "find-service": ["onchain_agent_find_x402_service", ["need", "chain", "max_price_usd", "limit"]],
+    }).map(([read, [tool, args]]) => [read, Object.freeze({ tool, args: Object.freeze(args) })]),
+  ),
+);
+
+/** One `tools/call`, sent once. The tool's `result` as it came; every other ending is a ResearchStop. */
+async function post(name, args, deps, maxBytes = MAX_ANSWER_BYTES) {
   const timeoutMs = deps.timeoutMs ?? TIMEOUT_MS;
   const endpoint = endpointOf(deps);
   deps.asked?.(clean(endpoint.hostname, 200));
@@ -106,7 +121,7 @@ export async function ask(topic, args, deps = {}) {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    text = res.ok ? await readCapped(res) : (res.body?.cancel().catch(() => {}), "");
+    text = res.ok ? await readCapped(res, maxBytes) : (res.body?.cancel().catch(() => {}), "");
   } catch (err) {
     if (err?.name === "TimeoutError" || err?.name === "AbortError") throw stop(1, "timeout", `Sato Hub did not answer within ${timeoutMs / 1000} s. It was asked once.`);
     if (/redirect/i.test(`${err?.message} ${err?.cause?.message}`)) throw stop(1, "unreachable", "Sato Hub's address answered with a redirect to another address, which is not followed, so nothing was read. It was asked once.");
@@ -114,13 +129,17 @@ export async function ask(topic, args, deps = {}) {
   }
   if (res.status === 429) throw stop(1, "rate_limited", `Sato Hub is limiting how often it can be asked from here.${waitText(res)}`);
   if (res.status >= 500) throw stop(1, "hub_unavailable", `Sato Hub cannot answer right now (HTTP ${res.status}).`);
-  if (!res.ok) throw stop(1, "http_error", `Sato Hub answered HTTP ${res.status}.`);
-  if (text === null) throw stop(1, "unexpected_answer", `Sato Hub's answer is larger than ${MAX_ANSWER_BYTES / 1024} KB, so it was not used.`);
+  if (!res.ok) throw stop(1, "http_error", `Sato Hub answered HTTP ${res.status}.`, { status: res.status });
+  if (text === null) throw stop(1, "unexpected_answer", `Sato Hub's answer is larger than ${maxBytes / 1024} KB, so it was not used.`);
 
   const message = readMessage(text);
   if (!message) throw stop(1, "unexpected_answer", "Sato Hub's answer could not be read.");
   if (message.error) throw stop(1, "hub_error", `Sato Hub returned an error. ${said(message.error?.message) || "It gave no reason."}`);
-  const result = message.result;
+  return message.result;
+}
+
+/** The structured answer of a tool's result, or a ResearchStop. `none` starts the sentence for a tool that says it failed. */
+function structured(result, none) {
   const body = isObject(result?.structuredContent) ? result.structuredContent : null;
 
   // The fact tools ask back, or name an error, inside the structured answer.
@@ -141,8 +160,32 @@ export async function ask(topic, args, deps = {}) {
   if (result?.isError) {
     // A wrong name and a fault on Sato Hub's side come back in the same form, so the kit does not guess which one it was.
     const words = said((Array.isArray(result.content) ? result.content : []).find((c) => typeof c?.text === "string")?.text, 900);
-    throw stop(1, "not_answered", words ? `Sato Hub gave no figures. Sato Hub says: ${words}` : "Sato Hub gave no figures and no reason.");
+    throw stop(1, "not_answered", words ? `${none}. Sato Hub says: ${words}` : `${none} and no reason.`, { body });
   }
   if (!body) throw stop(1, "unexpected_answer", "Sato Hub's answer has a form this version of the kit does not know, so nothing from it is shown.");
   return body;
+}
+
+/**
+ * Ask one research tool once. Returns its structured answer (a plain object); every other ending is a ResearchStop with a plain sentence.
+ * `topic` is a key of RESEARCH_TOOLS, never a tool name. `deps.asked` is told which host the request goes to.
+ */
+export async function ask(topic, args, deps = {}) {
+  if (!Object.hasOwn(RESEARCH_TOOLS, topic)) throw new TypeError(`research has no tool for "${topic}"`);
+  return structured(await post(RESEARCH_TOOLS[topic], args, deps), "Sato Hub gave no figures");
+}
+
+/** A library answer can be longer than a figure: a change feed covers many days. */
+export const MAX_LIBRARY_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The same for the library commands. `read` is a key of HUB_READS, never a tool name, and only that tool's listed arguments are sent.
+ * A tool that reports a miss keeps its structured answer on the stop (`extra.body`).
+ */
+export async function askHub(read, args, deps = {}) {
+  if (!Object.hasOwn(HUB_READS, read)) throw new TypeError(`the library has no read called "${read}"`);
+  const { tool, args: allowed } = HUB_READS[read];
+  const extra = Object.keys(args).filter((k) => !allowed.includes(k));
+  if (extra.length) throw new TypeError(`"${read}" does not send ${extra.join(", ")}`);
+  return structured(await post(tool, args, deps, MAX_LIBRARY_BYTES), "Sato Hub gave no answer");
 }

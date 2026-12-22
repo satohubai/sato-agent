@@ -78,6 +78,8 @@ export function doctorReport({ now = Date.now() } = {}) {
     chains: null,
     perps: null,
     last_swap: null,
+    // The new spending authority decides nothing yet: "shadow" only records what it would have decided (src/authority/).
+    authority: process.env.SATO_AGENT_AUTHORITY === "shadow" ? "shadow" : "off",
   };
   if (!hasHome) return report;
 
@@ -134,6 +136,7 @@ export function doctorLines(r) {
     const rules = s.rules.map((x) => (x.reason ? `${x.rule}: ${x.reason}` : x.rule)).join("; ");
     lines.push(`last swap:    ${s.outcome} (exit ${s.exit}, ${s.at})${rules ? `: ${rules}` : ""}`);
   }
+  lines.push(r.authority === "shadow" ? "authority:    shadow (the new spending authority only writes down what it would decide, in authority-shadow.jsonl; today's limits decide)" : "authority:    off (today's limits decide; SATO_AGENT_AUTHORITY=shadow records a comparison and changes no decision)");
   lines.push("Sato Hub's own pause is not read here (doctor asks the network nothing); a paused swap says so when it is tried.");
   return lines;
 }

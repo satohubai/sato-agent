@@ -23,6 +23,7 @@ import { paths, readJson } from "./store.js";
 import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChainKeys, hasFeature, isEvm, labelList, labelOf, orList, pipeList } from "./chains.js";
 import { PlainError, Refused } from "./errors.js";
 import { RAISE_DELAY_MS } from "./facts.js";
+import { KIT_MODULES, modulesOf, parseModules, speaksOfModules, validModules } from "./modules.js";
 import { PAUSE_ENDED, appendRow, commitPolicy, folderHasHistory, lastLedgerRepair, lastRecordedPolicy, pauseRefusal, policyFileText, sha256, snapshot, withLedgerLock } from "./integrity.js";
 
 export { Refused } from "./errors.js";
@@ -188,6 +189,7 @@ export function policyShapeProblems(p) {
   if (!isLimit(n.max_usd_per_day)) bad.push("max_usd_per_day");
   if (!(n.allow_recipients === null || stringList(n.allow_recipients))) bad.push("allow_recipients");
   if (!(n.chains === undefined || n.chains === null || stringList(n.chains))) bad.push("chains");
+  if (!(n.modules === undefined || validModules(n.modules))) bad.push("modules");
   if (!isCount(n.max_slippage_bps)) bad.push("max_slippage_bps");
   if (!isCount(n.max_trades_per_day)) bad.push("max_trades_per_day");
   if (!oneOf(n.check_gate, CHECK_GATES)) bad.push("check_gate");
@@ -217,6 +219,8 @@ export function raisesBetween(prev, next) {
     else if (next.allow_recipients.some((a) => !prev.allow_recipients.map(norm).includes(norm(a)))) r.push("allow_recipients widened");
   }
   if (Array.isArray(prev.chains) && (next.chains ?? LEGACY_CHAINS).some((c) => !prev.chains.includes(c))) r.push("chains widened");
+  // Modules (src/modules.js): never chosen means all of them, so a first choice is a tightening and another module after it is a raise.
+  if (modulesOf(next).some((m) => !modulesOf(prev).includes(m))) r.push("modules widened");
   // Gates order strictest-last; a move toward "off" (or unset) loosens.
   if (looser(["off", "no", "caution"], next.check_gate, prev.check_gate)) r.push("check_gate loosened");
   if (prev.approval === "ask" && next.approval !== "ask") r.push("approval: ask -> auto");
@@ -401,6 +405,14 @@ export const PARTS = [
     meet: (n, c) => ({ chains: c.chains.filter((x) => (n.chains ?? LEGACY_CHAINS).includes(x)) }),
     text: (c, n) => `chains: ${listText(c.chains)} → ${listText(n.chains)}`,
   },
+  {
+    key: "modules",
+    fields: ["modules"],
+    opts: ["modules"],
+    raise: ["modules widened"],
+    meet: (n, c) => ({ modules: modulesOf(c).filter((m) => modulesOf(n).includes(m)) }),
+    text: (c, n) => `modules: ${listText(modulesOf(c))} → ${listText(modulesOf(n))}`,
+  },
   { key: "check_gate", fields: ["check_gate", "on_check_unavailable"], opts: ["checkGate", "onCheckUnavailable"], raise: ["check_gate loosened", "on_check_unavailable: refuse -> allow"], text: (c, n) => `Sato Hub checks: ${gateText(c)} → ${gateText(n)}` },
   { key: "approval", fields: ["approval"], opts: ["approval"], raise: ["approval: ask -> auto"], text: (c, n) => `approval: ${c.approval ?? "auto"} → ${n.approval ?? "auto"}` },
   { key: "purchases", fields: ["purchase_approval"], opts: ["purchases"], raise: ["purchases: ask -> auto"], text: (c, n) => `purchases: ${c.purchase_approval ?? "ask"} → ${n.purchase_approval ?? "ask"}` },
@@ -461,7 +473,7 @@ export function setPolicy(opts, o = {}) {
 }
 
 function setPolicyLocked(opts, { now = Date.now() } = {}) {
-  const { perTx, perDay, allowRecipients, chains, checkGate, approval, onCheckUnavailable, swapSlippageBps, maxTradesPerDay, swaps, purchases, bridges, perps, perpMarkets, perpMaxOrder, perpMaxDay, perpMaxLeverage, perpMaxOrdersPerDay } = opts;
+  const { perTx, perDay, allowRecipients, chains, checkGate, approval, onCheckUnavailable, swapSlippageBps, maxTradesPerDay, swaps, purchases, bridges, perps, perpMarkets, perpMaxOrder, perpMaxDay, perpMaxLeverage, perpMaxOrdersPerDay, modules } = opts;
   const { stored, rows } = verifiedStored();
   // If policy.json is gone (removed by a repair, or never written after a crash) but the
   // ledger recorded one, compare against that: starting over must still show up as a raise,
@@ -471,12 +483,17 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
   const prev = base ? fold(base, now) : null;
   // What the change is measured against: the policy in force, or "nothing allowed" in a folder with no limits but a history.
   const fromNothing = !prev && folderHasHistory(rows);
-  const cmp = prev ?? (fromNothing ? NOTHING_ALLOWED : null);
+  // A folder that lost its limits (a repair) also lost its choice of modules. If one was ever recorded here, it starts again from
+  // "research" alone, so every other module waits 24 hours too, and the owner says which.
+  const choseBefore = fromNothing && rows.some((r) => r?.kind === "policy" && (speaksOfModules(r.to) || speaksOfModules(r.from)));
+  const cmp = prev ?? (fromNothing ? (choseBefore ? { ...NOTHING_ALLOWED, modules: ["research"] } : NOTHING_ALLOWED) : null);
   if (!prev && (perTx === undefined || perDay === undefined)) {
     throw new Error("first time: set both --per-tx and --per-day (a USD amount, or \"none\")");
   }
   const nextChains = parseChains(chains);
   if (!prev && nextChains === undefined) throw new Error(`first time: set --chains (${CHAINS.join(", ")}): which chain(s) this agent may spend on`);
+  const nextModules = parseModules(modules);
+  if (choseBefore && nextModules === undefined) throw new Error(`this folder had a choice of modules and lost it with its limits: also set --modules (${KIT_MODULES.join(", ")})`);
   const pick = (v, key, fallback = null) => (v === undefined ? (prev?.[key] ?? fallback) : v);
   const next = {
     schema: POLICY_SCHEMA,
@@ -494,6 +511,8 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
     // null = never chosen, which asks (purchasesAsk).
     purchase_approval: pick(parseChoice(purchases, PURCHASE_MODES, "--purchases"), "purchase_approval"),
   };
+  // Written only once the owner chose modules: a policy that never did is unchanged, and every module is there.
+  if (nextModules !== undefined || (prev && Object.hasOwn(prev, "modules"))) next.modules = nextModules ?? prev.modules;
   // Swaps: on unless the owner turned them off (`--swaps off`, or the older `--swap-slippage-bps off`).
   // The two caps are optional; "none" removes one (a raise).
   const swapsChoice = parseChoice(swaps, ["on", "off"], "--swaps");
@@ -652,7 +671,7 @@ const UNPAUSE_CAPS = { per_tx: ["max_usd_per_tx", UNPAUSE_MAX_USD_PER_TX], per_d
  * and each perps limit wait 24 hours even in a new folder, and no kit before v0.6.0 (the only older record an upgrade queues) had
  * perps, so a perps part in that record was not written by one; the perps notional is not under the USD cap either.
  */
-const UNPAUSE_NEVER_EARLY = new Set(["approval", "purchases", "check_gate", ...PARTS.filter((x) => x.key.startsWith("perp")).map((x) => x.key)]);
+const UNPAUSE_NEVER_EARLY = new Set(["approval", "purchases", "check_gate", "modules", ...PARTS.filter((x) => x.key.startsWith("perp")).map((x) => x.key)]);
 
 /**
  * What `unpause` would do now: end the pause in force and, after the upgrade, put in force at once the raises the pause was holding

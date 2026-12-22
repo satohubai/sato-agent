@@ -103,6 +103,10 @@ test("every kind of loosening waits; each is its own part", () => {
     assert.ok(setPolicy(opts).queued.some((q) => q.part === part), part);
     cancelPending();
   }
+  // modules: a first choice takes some away (at once), and another one after it waits
+  assert.deepEqual(setPolicy({ modules: "payments" }).queued, []);
+  assert.deepEqual(setPolicy({ modules: "payments,trading" }).queued.map((q) => q.part), ["modules"]);
+  cancelPending();
   // perps (Hyperliquid, slice 4): turning them on and each perps part, from "not set" and from a value in force
   const PERPS = { perpMarkets: "BTC", perpMaxOrder: "100", perpMaxDay: "200", perpMaxLeverage: "2", perpMaxOrdersPerDay: "5" };
   setPolicy(PERPS, { now: Date.now() - DAY - 1000 }); // a day ago: in force, perps still off
@@ -110,7 +114,7 @@ test("every kind of loosening waits; each is its own part", () => {
     assert.ok(setPolicy(opts).queued.some((q) => q.part === part), part);
     cancelPending();
   }
-  assert.equal(PARTS.length, 17);
+  assert.equal(PARTS.length, 18);
 });
 
 test("tightening is instant, and drops a raise queued for the same part; a mixed change splits", () => {

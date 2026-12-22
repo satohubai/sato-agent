@@ -81,6 +81,7 @@ const EXAMPLE = {
   "--perp-max-orders-per-day": "10",
   "--swap-slippage-bps": "100",
   "--max-trades-per-day": "10",
+  "--modules": "research,payments",
 };
 const isPlaceholder = (v) => /^<.*>$/.test(v) || /^[A-Z][A-Z_]*$/.test(v);
 

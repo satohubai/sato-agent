@@ -37,6 +37,7 @@ import { randomBytes } from "node:crypto";
 import { hlClient, nextNonce, HlHttpError, HlUnknownOutcome } from "./hl.js";
 import { HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, HL_MAX_EXPIRES_MS, tenthsBpsToPercent } from "./signer.js";
 import { PERPS_LOCK_WAIT_MS, PERPS_RISK, feeRevokedLocally, jurisdictionFor, mainAccount, perpFeeSentence, perpsNetwork, readLegalCheck, tradingAccount } from "./setup.js";
+import { kindRefusal } from "../modules.js";
 import { PERP_MARKET, fold, loadPolicy, perpsRefusals, policyShapeProblems } from "../policy.js";
 import { inspect, pauseRefusal, sealedWallet, snapshot, withLedgerLock } from "../integrity.js";
 import { perpOrders, perpTotals, read, record, recordPerp } from "../ledger.js";
@@ -443,6 +444,8 @@ export function openLimitRefusals(policy, ctx) {
   if (out.length) return out;
   const malformed = policyShapeProblems(policy);
   if (malformed.length) return [refusal("policy_invalid", `the limits file has fields the kit never writes (${malformed.join(", ")}); nothing is opened until the owner asks for \`sato-agent repair\``, null, malformed)];
+  const outside = kindRefusal(policy, "perp");
+  if (outside) return [outside];
   if (!policy.perp_markets.includes(ctx.coin)) out.push(refusal("perp_market_not_allowed", `${ctx.coin} is not one of the owner's perp markets (${policy.perp_markets.join(", ") || "none"})`, policy.perp_markets, ctx.coin));
   if (ctx.leverage > policy.max_perp_leverage) out.push(refusal("max_perp_leverage", `${ctx.leverage}x is over the owner's leverage cap of ${policy.max_perp_leverage}x`, policy.max_perp_leverage, ctx.leverage));
   if (Number.isSafeInteger(ctx.marketMax) && ctx.leverage > ctx.marketMax) out.push(refusal("max_perp_leverage", `${ctx.coin} allows at most ${ctx.marketMax}x on Hyperliquid; ${ctx.leverage}x was asked`, ctx.marketMax, ctx.leverage));

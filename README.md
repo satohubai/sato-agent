@@ -107,6 +107,7 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | `settings set --stdin` / `settings set --ship-name --ship-line1 [--ship-line2] --ship-city --ship-state <XX> --ship-zip --ship-country --ship-email` / `settings show` / `settings set --ship-clear` | The shipping address for Amazon orders, kept only in `settings.json` (mode 600) on this computer. `--stdin` reads it as a JSON object (`name, line1, line2, city, state, postalCode, country, email`) so it never sits in a command line. |
 | `settings set --referrer <name\|address\|none>` | The referral name (like `sunny-otter`) or payout address (Base or Solana) of whoever shared this bot with the owner, or `none` to remove it. A name is checked with Sato Hub before it is saved. Setting or changing it stops with exit 5 and a one-time code (any approval mode) and saves nothing until the owner says yes and the same command is run with `--approve <code>`; `none` needs no approval. `--stdin` also accepts a `referrer` key. See "Referral share" below. `settings show`, `status` and `help` show it. |
 | `referral create --chain base\|bnb\|arbitrum\|polygon\|solana [--payout <address>]` / `referral set-payout <address>` / `referral show` / `referral share-text` / `referral offer --when setup\|swap` / `referral decline` | Share this bot: Sato Hub gives it a referral name, and bots copied from its share are referred by that name. `create` signs one message with the bot's own key on that chain (no payment, no gas); the payout defaults to that wallet's address. `share-text` prints the three texts a share carries. `offer` prints a one-time offer when the bot has no name and has not said no; `decline` records the no. Nothing here posts or sends anything. See "Referral share" below. |
+| `policy set --modules <research,trading,payments,identity,automation>` | Which parts of the kit this agent has (a comma-separated list; research is always on). Not chosen = all of them, as before. Taking one away takes effect at once; adding one is a raise: logged, and it takes effect 24 hours later. See "Choosing modules". |
 | `policy set --bridges on\|off` | Turns `bridge` on or off for this agent. A new policy has it on; a policy written before v0.5.0 has it off until this says on. Off to on is a raise: logged, and it takes effect 24 hours later. |
 | `policy set --purchases ask\|auto` | Purchases (gift cards, Amazon orders, checkouts, links paid through `buy`) ask the owner first unless BOTH `--purchases` and `--approval` are on auto. Unset means ask; ask → auto is a raise: logged, and it takes effect 24 hours later. `pay` and `send` keep following `--approval`. |
 | `send --chain base\|bnb\|arbitrum\|polygon\|solana --to <addr> --amount <amount\|all> [--asset <symbol\|0xToken\|mint>] [--dry-run]` | Sends anything in the wallet, after Sato Hub checks the recipient. With no `--asset`: the chain's stablecoin (USDC; USDT on BNB Chain), as before. `--asset`: the chain's coin (`ETH`, `BNB`, `POL`, `SOL`), a stablecoin, the wrapped coin, or any ERC-20 by its contract address (any SPL or Token-2022 token by its mint on Solana). **No Sato Hub fee; network gas only.** See "Sending any token" below |
@@ -359,12 +360,37 @@ Next (planned, not built): a MetaMask signer option, and a policy-enforced signe
 - **The hard bound is what you fund the wallet with.** Fund it like a spending account. Use a wallet dedicated to the agent, never your main wallet, and fund it with what you're willing to lose.
 - On Grok Bot, every Bot in your account shares one computer, so every one of your Bots can read the key file.
 
+## Choosing modules
+
+The owner can choose which parts of the kit this agent has. A command outside the choice is refused, whatever the limits say.
+
+```bash
+# An agent that pays and never trades. Research is always on.
+sato-agent policy set --modules payments
+```
+
+| Module | Its commands |
+|---|---|
+| `research` | `price`, `research ...`. Always on. They open none of the agent's files. |
+| `trading` | `swap`, `bridge`, `perps enable`, `perps open`, `settings set --referrer <name\|address>` |
+| `payments` | `send`, `pay`, `buy`, `checkout`, `giftcard search`, `giftcard detail`, `giftcard buy`, `order`, the shipping address in `settings set`, `backup --reveal` |
+| `identity` | `register`, `join`, `passport keep`, `passport issue-claim`, `passport prove`, `passport set-wallet`, `referral create`, `referral set-payout`, `referral offer` |
+| `automation` | Can be chosen, but no command belongs to it yet. |
+
+- **Always there, with every choice:** what only looks (`status`, `history`, `balance`, `address`, `token`, `check`, `orders`, `doctor`, `help` and the other read-only commands), what only takes something away or closes it (`policy cancel`, `perps revoke`, `perps close`, `perps close-all`, `passport cancel-claim`, `reconcile`), and what belongs to the folder and the owner's choices (`init`, `restore`, `repair`, `unpause`, `policy set`).
+- **Nothing chosen:** every command is there and works as before. `policy.json` gets a `modules` field only when the owner chooses.
+- **A refused command** ends with exit 3 and the rule `module_not_enabled`. It has read `policy.json` and `integrity.json` (and the ledger only when those two do not match): no key, no network. The message gives the owner's command that adds the module. `help` and `help --json` list only what is there, then what was left out and why.
+- **Taking a module away takes effect at once.** An approval code asked for before is not used and expires. A command that is still running reserves nothing more. A spend that is already on its way still shows in `status` and `history`, and `reconcile` still looks it up. An open perp position can still be closed. A trading key that was approved on Hyperliquid stays approved there until `perps revoke`.
+- **Adding a module is a raise** (next section): it waits 24 hours, is announced, and `policy cancel` drops it. `unpause` never brings it forward.
+- **The choice is in `policy.json`, under the same seal as the limits.** If that file is missing, damaged or was changed outside the kit after a choice was made, everything that belongs to a module other than research is refused (`modules_unreadable`) until the owner asks for `repair`. If a repair had to remove the limits, the owner sets them again with `--modules`, and every module except research waits 24 hours.
+- **What this does not do.** It is enforced by this program, like the limits. It does not stop someone who takes full control of the computer. A new folder or a new NAME has no choice in it until the owner makes one.
+
 ## Raises wait 24 hours (v0.6)
 
 A change that lets the agent do more is queued and takes effect 24 hours after it was asked for. Until then the current limits apply.
 
-- **What counts as a raise.** Raising either limit or setting it to `none`; adding a chain; approval `ask` to `auto`; purchases `ask` to `auto`; turning swaps or bridges on; loosening or turning off the check gate (which is what makes `--skip-check` usable); `--on-check-unavailable` `refuse` to `allow`; widening or removing the recipient allowlist; raising or removing the slippage or trades-per-day cap.
-- **What takes effect at once.** Tightening: a lower limit, removing a chain or a recipient, `auto` to `ask`, swaps or bridges off. A command that does both applies its tightening parts at once and queues its loosening parts. The first `policy set` (no limits yet) takes effect at once.
+- **What counts as a raise.** Raising either limit or setting it to `none`; adding a chain; approval `ask` to `auto`; purchases `ask` to `auto`; turning swaps or bridges on; loosening or turning off the check gate (which is what makes `--skip-check` usable); `--on-check-unavailable` `refuse` to `allow`; widening or removing the recipient allowlist; raising or removing the slippage or trades-per-day cap; adding a module.
+- **What takes effect at once.** Tightening: a lower limit, removing a chain, a recipient or a module, `auto` to `ask`, swaps or bridges off. A command that does both applies its tightening parts at once and queues its loosening parts. The first `policy set` (no limits yet) takes effect at once.
 - **A later `policy set` on the same part replaces the queued change.** Asking again for the same value keeps its clock.
 - **It is announced.** When a raise is queued, `policy set` prints `⚠ RAISE QUEUED, not in effect yet (...)`, each change with the time it takes effect, and a line `Tell the owner now, in these words: "<announcement>"`. The announcement says what was requested, when it takes effect, and "If you did not ask for this, say 'cancel the raise' and I will run policy cancel." BOT.md has the agent relay it word for word, at once. With `--json` it is `announce`, and the changes are `queued`.
 - **It is shown.** `status`, `policy show` and every spend command print `⚠ RAISE PENDING: <change>. It takes effect at <time> (in X h Y min)...` while one waits. The ledger still records a raise as "raised", now with the time it takes effect.

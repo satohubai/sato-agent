@@ -173,6 +173,7 @@ export async function main(command, args) {
               perDay: flags["per-day"],
               allowRecipients: allow,
               chains: flags.chains,
+              modules: flags.modules,
               checkGate: flags["check-gate"],
               approval: flags.approval,
               onCheckUnavailable: flags["on-check-unavailable"],

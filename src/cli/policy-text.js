@@ -4,6 +4,7 @@ import { roundUsd } from "../amount.js";
 import { lastLedgerRepair, PAUSE_ENDED } from "../integrity.js";
 import { spentLast24h } from "../ledger.js";
 import { bridgesEnabled, isLegacyBridgesOff, isLegacySwapsOff, pendingRaises, perpsOn, purchasesAsk, swapsEnabled, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX } from "../policy.js";
+import { modulesOf } from "../modules.js";
 import { clean } from "../text.js";
 import { limitText, untilText } from "./io.js";
 
@@ -21,6 +22,7 @@ export const perpsLine = (p) => {
 export function policyText(p) {
   return [
     `chains:          ${p.chains ? p.chains.join(", ") || "none (until a pending change takes effect)" : "base, solana (not chosen yet: a v0.1 policy)"}`,
+    ...(Object.hasOwn(p, "modules") ? [`modules:         ${modulesOf(p).join(", ")} (what belongs to another module is refused; \`help\` lists it)`] : []),
     `per transaction: ${limitText(p.max_usd_per_tx)}`,
     `per 24 hours:    ${limitText(p.max_usd_per_day)}`,
     `recipients:      ${p.allow_recipients ? p.allow_recipients.join(", ") || "none (until a pending change takes effect)" : "any"}`,

@@ -4,6 +4,16 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 ## Unreleased
 
+**Modules: the owner can choose which parts of the kit an agent has.** `policy set --modules <list>` takes `research`, `trading`, `payments`, `identity` and `automation` (README, "Choosing modules"). Research is always on; nothing belongs to automation yet. **Nothing changes for an agent whose owner chooses nothing.**
+
+- A command outside the choice is refused (exit 3, rule `module_not_enabled`) before a key or the network is touched. The message says which module it needs and gives the owner's command that adds it. `help` and `help --json` list what is there, then what was left out and why.
+- Sending or bridging to another address belongs to payments; trading alone does not cover it. Showing the private keys (`backup --reveal`) belongs to payments too.
+- Taking a module away takes effect at once. Adding one is a raise like the others: 24 hours, announced, and `policy cancel` drops it. `unpause` does not bring it forward.
+- What was asked for before a module was taken away cannot be used for it: an approval code stays unused and expires, and a command that is still running reserves nothing more. Looking, cancelling, closing a position and `reconcile` work with every choice.
+- The choice is in `policy.json`, under the same seal as the limits. When a choice was made and the file is missing, damaged or changed outside the kit, everything under a module other than research is refused (rule `modules_unreadable`); the message names the file and shows nothing from it. **For every agent:** when `policy.json` is there but cannot be opened, or neither it nor the ledger says what the limits were, this rule is now the one shown, and `backup --reveal`, `join` and the other commands under a module wait for the owner's `repair` too.
+
+**A command loads only its own code.** `help`, `price` and `research` finish without loading the code for the wallet, signing, the ledger, approvals, the limits, swaps or payments. Before, every command loaded all of it. What the commands do and print is unchanged.
+
 **`sato-agent reconcile`: what became of a spend that never got an answer.** When a run is cut off or the network drops, a spend stays unfinished in the ledger. `reconcile` looks each one up and records what the chain (or, for perps, Hyperliquid) proves. It only reads: it signs, sends, retries and cancels nothing, and uses no key. A spend is taken out of the 24-hour total only when the chain proves it can never move money; what cannot be proven is left as it was, with the reason (README, "Unfinished spends"). A run gives each spend at most 20 seconds and stops after 2 minutes; it starts with the spends still in the 24-hour total, keeps a share of the time for older ones and for perp orders, starts each run at another spend, does not ask a chain again that left a question unanswered, and says how many spends it did not look at and whether running it again helps.
 
 **A payment that was signed and sent stays in the 24-hour total until there is proof that it moved no money.** Before, some answers took it out at once: a node's refusal ("nonce too low", "insufficient funds"), a failed Solana preflight, a revert in a block that was not final yet. The payment could still land after that, uncounted.

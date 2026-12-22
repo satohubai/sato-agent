@@ -23,7 +23,9 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { home, readJson, withLock, writePrivate } from "./store.js";
+import { requireModules } from "./grants.js";
 import { record } from "./ledger.js";
+import { modulesForIntent } from "./modules.js";
 
 export const APPROVAL_TTL_MS = 15 * 60 * 1000;
 /** A code works only from this long after it was asked for. The owner's reply takes longer than this; a reflex re-run does not. */
@@ -66,11 +68,13 @@ export async function requestApproval(intent, options = {}) {
 /**
  * Consume an approval for exactly this intent, or throw with the reason. An approval that carries a `bound` is used only when the caller
  * passes `verify(bound)` and it does not throw: a code with a ceiling is never spent by a command that does not check it. A refused
- * verify leaves the code unused.
+ * verify leaves the code unused, and so does an intent outside the modules the owner chose (src/modules.js): a code asked for before
+ * the choice was narrowed is not used.
  */
 export async function consumeApproval(code, intent, { verify } = {}) {
   return withLock(
     async () => {
+      await requireModules(modulesForIntent(intent));
       const all = readJson(file()) ?? {};
       const a = all[code];
       if (!a) throw new Error(`approval ${code} not found (it may have been used already or expired)`);

@@ -1,6 +1,9 @@
-// The commands that need no wallet and read none of this agent's files: `price`, `research` and `help`.
+// The commands that need no wallet: `price`, `research` and `help`. Of this agent's files, only `help` reads any: the owner's choice of
+// modules (src/grants.js), to show what is there.
 
+import { moduleState } from "../grants.js";
 import { helpDocument } from "../machine.js";
+import { documentFor, helpFor } from "../modules.js";
 import { previewPrice } from "../price-preview.js";
 import { research } from "../research/index.js";
 import { flags, machine, out } from "./io.js";
@@ -26,7 +29,11 @@ export async function main(command, args) {
       process.exitCode = r.exit;
       return;
     }
-    case "help":
-      return out(HELP, machine && helpDocument(HELP));
+    case "help": {
+      // Only what this agent may run (src/modules.js). With no choice of modules it is the whole text, unchanged.
+      const state = await moduleState({ look: true });
+      const text = helpFor(HELP, state);
+      return out(text, machine && documentFor(helpDocument(text), state));
+    }
   }
 }

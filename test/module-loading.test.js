@@ -1,6 +1,7 @@
 // What a command loads and reads, recorded while it runs in its own process (test/stubs/record-run.mjs): never worked out from the
 // source text. `help`, `price`, `research` and a command line that is refused at the door finish without the wallet, a signer, the
-// ledger, an approval, the limits, or any code that swaps, sends or pays, and touch none of this agent's files.
+// ledger, an approval, the limits, or any code that swaps, sends or pays, and touch none of this agent's files (`help` looks up which
+// modules the owner chose; test/modules.test.js has the runs with a choice).
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -59,11 +60,13 @@ test("the recorder sees what it has to see: `address` loads the wallet and its s
 
 for (const [args, code] of LIGHT) {
   for (const answer of args[0] === "price" || args[0] === "research" ? ["", ANSWER] : [""]) {
-    test(`\`${args.join(" ") || "(nothing typed)"}\`${answer ? " with an answer" : ""} loads no wallet, signer, ledger, approval or swap code, and touches no file of the agent`, () => {
+    test(`\`${args.join(" ") || "(nothing typed)"}\`${answer ? " with an answer" : ""} loads no wallet, signer, ledger, approval or swap code, and ${args.length === 0 || args[0] === "help" ? "only looks up the chosen modules" : "touches no file of the agent"}`, () => {
       const r = recorded(args, { env: { SATO_TEST_FETCH_ANSWER: answer } });
       if (code !== null) assert.equal(r.status, code, r.stderr);
       assert.deepEqual(r.loaded.filter((f) => GUARDED.test(f)), []);
-      assert.deepEqual(r.files, []);
+      // `help` looks up which modules the owner chose (src/grants.js) to list what this agent may run: three reads, nothing else.
+      const looksUp = ["policy.json", "integrity.json", "ledger.jsonl"].map((f) => `readFileSync ${join(r.home, f)}`);
+      assert.deepEqual(r.files, args.length === 0 || args[0] === "help" ? looksUp : []);
       assert.equal(existsSync(r.home), false, "no folder made");
       if (!["price", "research"].includes(args[0])) assert.deepEqual(r.net, []);
     });

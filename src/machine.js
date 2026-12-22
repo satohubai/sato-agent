@@ -40,7 +40,7 @@ export function wantsJson(argv) {
 /** Refusals that end by themselves or on a fresh answer. Only when this run had signed nothing before one may the command be run again. */
 const RUN_AGAIN = new Set(["plan_expired", "sato_plan_unavailable", "hl_legal_check_unavailable", "check_unavailable", "answer_too_old", "answer_dated_ahead"]);
 /** This agent's own folder does not match its seal (src/integrity.js, src/policy.js, src/perps/setup.js). */
-const FROZEN = new Set(["wallet_tampered", "wallet_missing", "policy_tampered", "policy_unreadable", "policy_invalid", "ledger_tampered", "ledger_unreadable", "perps_tampered", "repair_first"]);
+const FROZEN = new Set(["wallet_tampered", "wallet_missing", "policy_tampered", "policy_unreadable", "policy_invalid", "modules_unreadable", "ledger_tampered", "ledger_unreadable", "perps_tampered", "repair_first"]);
 
 const agent = (action, args, message) => ({ by: "agent", action, args, message });
 const owner = (action, message) => ({ by: "owner", action, args: null, message });
@@ -60,6 +60,8 @@ function afterRefusal(refusals, look) {
     const { include, leave_out } = refusals.find((r) => r.rule === PASSPORT_UNDECIDED).choices;
     return owner("choose_passport", `Show the owner the sentence in \`refused\` and ask which it is; only the owner knows. Then run the command for that answer.\nTo include the saved passport: ${include.command}\nTo leave it out: ${leave_out.command}`);
   }
+  const outside = refusals.find((r) => r.rule === "module_not_enabled");
+  if (outside) return owner("choose_modules", `The owner did not choose the module this needs. Tell the owner, and do not look for another way to do it. Only the owner can add it, and it takes effect after the kit's wait for a raise: ${outside.command}`);
   if (rules.includes("spending_paused")) return owner("wait_or_decide", "Spending is paused. Tell the owner until when (`refused`). It ends by itself; ending it sooner is the owner's decision.");
   if (rules.every((r) => RUN_AGAIN.has(r))) return look ?? agent("run_again_later", null, "This run did not sign what was asked for. The same command may be run again later. If an earlier run of it ended without a known result, look at that first.");
   return owner("read_refusal", "Tell the owner what was refused and why (`refused`), then stop. Do not look for another way to do it.");

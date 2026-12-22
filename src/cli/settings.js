@@ -5,6 +5,7 @@ import { consumeApproval, requestApproval } from "../approvals.js";
 import { isKnownChain } from "../chains.js";
 import { DamagedFile, NeedsApproval, PlainError, UsageError } from "../errors.js";
 import { REFERRAL_SHARE_PERCENT } from "../facts.js";
+import { grantProblem } from "../grants.js";
 import { savedPassport } from "../passport.js";
 import { createReferralName, declineOffer, lookupReferralName, ownReferral, referralShow, setReferralPayout, shareTextLines, shareTexts, takeOffer } from "../referral-names.js";
 import { clearShipTo, isReferralName, parseReferrerInput, referrer as savedReferrer, setReferrer, setShipTo, settingsFromJson, SHIP_FIELDS, shipTo, shipToLines, shortReferrer } from "../settings.js";
@@ -25,6 +26,7 @@ export async function main(command, args) {
         }
         let s = null;
         let ref;
+        let notGranted = null;
         try {
           const fromFlags = Object.fromEntries(SHIP_FIELDS.map(([key, flag]) => [key, flags[flag.slice(2)]]).filter(([, v]) => v !== undefined));
           if (flags.stdin && Object.keys(fromFlags).length) throw new Error("use either --stdin or the --ship-* flags, not both");
@@ -37,6 +39,9 @@ export async function main(command, args) {
             throw new Error(`settings set needs at least one of: ${SHIP_FIELDS.map(([, f]) => f).join(", ")}, --referrer`);
           }
           const parsedRef = refRaw !== undefined ? parseReferrerInput(refRaw) : null; // refused before anything is written
+          // A referrer that came on standard input: bin/sato-agent.js could not see it, so its module is asked for here.
+          if (parsedRef?.referrer) notGranted = await grantProblem([{ name: "settings set --referrer", module: "trading" }]);
+          if (notGranted) throw notGranted;
           // A referral name is checked with Sato Hub before anything is saved (not found or no answer: refused, nothing written).
           if (parsedRef?.referrer && isReferralName(parsedRef.referrer)) {
             // A bot cannot be referred by itself: its own name is never its referrer (nothing is looked up or saved).
@@ -54,7 +59,7 @@ export async function main(command, args) {
           if (Object.keys(ship).length) s = setShipTo(ship);
           if (refRaw !== undefined) ref = setReferrer(refRaw);
         } catch (err) {
-          if (err instanceof PlainError || err instanceof NeedsApproval || err instanceof DamagedFile) throw err;
+          if (err === notGranted || err instanceof PlainError || err instanceof NeedsApproval || err instanceof DamagedFile) throw err;
           throw new UsageError(err.message); // names the flag, never echoes a value
         }
         const shipText = s ? `Shipping address saved on this computer only (mode 600). It is sent only inside an Amazon order request to Sato Hub, and never written to the spend log.\n${shipToLines(s).map((l) => `  ${l}`).join("\n")}\nRead it back to the owner to confirm it.` : null;

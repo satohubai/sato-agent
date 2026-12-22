@@ -14,6 +14,8 @@ import { recordSwapOutcome } from "../src/last-outcome.js";
 import { kitUpdateShown, lastKitUpdate } from "../src/kit-update.js";
 import { commandLineRefusal, shownWord } from "../src/dry-run.js";
 import { RESEARCH_FLAGS } from "../src/research/index.js";
+import { grantProblem } from "../src/grants.js";
+import { modulesFor } from "../src/modules.js";
 import { hideRpc } from "../src/rpc-redact.js";
 import { begin, errLine, kindLabel, scrub, scrubWith } from "../src/cli/io.js";
 
@@ -55,6 +57,7 @@ try {
       json: { type: "boolean" },
       chain: { type: "string" },
       chains: { type: "string" },
+      modules: { type: "string" },
       cluster: { type: "string" },
       to: { type: "string" },
       amount: { type: "string" },
@@ -179,9 +182,12 @@ for (const flag of RESEARCH_FLAGS) if (cmd !== "research" && flags[flag] !== und
 // would have been printed on standard output goes to stderr, so standard output holds that document and nothing more.
 const startedAt = Date.now();
 const typed = findCommand(positionals, { restore: Boolean(flags.import) });
+// The modules the owner chose (src/modules.js), asked before anything else is opened: a command outside them ends in main(), having read
+// the policy and its seal and nothing more. null when it may run, which it always may when no modules were chosen.
+const notGranted = await grantProblem(modulesFor(positionals, flags));
 let ledger = null; // src/ledger.js, for a command that can sign (ledgerSays)
 let ledgerRead = false; // could such a command read the ledger when it started?
-if (typed?.kind === "spend") {
+if (typed?.kind === "spend" && !notGranted) {
   ledger = await import("../src/ledger.js");
   try {
     ledger.read();
@@ -204,6 +210,7 @@ if (machine) {
 begin({ flags, machine });
 
 async function main() {
+  if (notGranted) throw notGranted;
   const load = LOADERS.find(([commands]) => commands.includes(cmd))?.[1];
   if (!READS_NOTHING.includes(cmd)) scrubWith((await import("../src/settings.js")).scrubAddress);
   if (!load) throw new UsageError(`unknown command ${shownWord(cmd)}. Run \`sato-agent help\`.`);
@@ -256,7 +263,7 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch(async (err) => {
   // A swap that ended without a swap leaves one note (exit code + rule ids, nothing else), sent once
   // with the next swap quote so Sato Hub can see why the kit stopped (src/last-outcome.js).
   // A signed swap that is not confirmed yet (exit 4) leaves no note: it may still land.
-  if (cmd === "swap" && !(err instanceof Pending)) {
+  if (cmd === "swap" && !(err instanceof Pending) && err !== notGranted) {
     const exit = err instanceof Refused ? 3 : err instanceof PlainError ? 1 : err instanceof NeedsApproval ? 5 : err instanceof UsageError ? 2 : 1;
     const rules = err instanceof Refused ? err.refusals.map((r) => r.rule) : err instanceof NeedsApproval ? (err.reason_codes ?? []) : [];
     if (typeof err?.code === "string") rules.push(err.code); // e.g. solana_swap.route_unbuildable; anything not a plain rule id is dropped

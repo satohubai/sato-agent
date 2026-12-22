@@ -14,7 +14,7 @@ import { RAISE_DELAY_MS, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX, allowe
 import { PERPS_HELP, perpsEnable, perpsEnableLines, perpsRevoke, perpsRevokeLines, perpsStatus, perpsStatusLines } from "../src/perps/setup.js";
 import { perpsClose, perpsCloseExitCode, perpsCloseLines, perpsOpen, perpsOpenLines, perpsOrders, perpsOrdersLines, perpsPositions, perpsPositionsLines } from "../src/perps/run.js";
 import { DamagedFile, NeedsApproval, Pending, PlainError, Refused, UsageError, refusalsOf, textOf } from "../src/errors.js";
-import { findCommand } from "../src/commands.js";
+import { findCommand, isDryRun } from "../src/commands.js";
 import { helpDocument, machineMode, wantsJson } from "../src/machine.js";
 import { PERP_OUTCOMES, VALUE_KINDS, actions, perpOrders, read, record, recordCheckEvent, spentLast24h } from "../src/ledger.js";
 import { PAUSE_ENDED, UNPAUSE_HINT, inspect, integrityRefusals, lastLedgerRepair, pauseCauseText, repair } from "../src/integrity.js";
@@ -47,7 +47,7 @@ import { recordSwapOutcome } from "../src/last-outcome.js";
 import { kitUpdateShown, lastKitUpdate, markKitUpdateShown } from "../src/kit-update.js";
 import { doctorReport, doctorLines } from "../src/doctor.js";
 import { PRICE_USAGE, previewPrice } from "../src/price-preview.js";
-import { commandLineRefusal } from "../src/dry-run.js";
+import { commandLineRefusal, shownWord } from "../src/dry-run.js";
 
 // The chains a command takes, as `a|b` in its usage line: from the registry's feature flags (src/chains.js).
 const CHAIN_ALL = pipeList(chainKeys());
@@ -379,16 +379,15 @@ try {
   usageExit(err.message);
 }
 
-/** An argument no command takes: the sentence on stderr, exit 2, and with --json the document too (src/machine.js). */
-function usageExit(message) {
-  const text = `usage error: ${message}\nRun \`sato-agent help\`.`;
+/** A command line that must not run: the sentence on stderr (`text`), exit 2, and with --json the document too (src/machine.js). */
+function usageExit(message, text = `usage error: ${message}\nRun \`sato-agent help\`.`) {
   if (!wantsJson(process.argv.slice(2))) {
     console.error(text);
     process.exit(2);
   }
   outliveReader();
   const words = positionals ?? process.argv.slice(2).filter((a) => !a.startsWith("-"));
-  const mode = machineMode({ words, version: VERSION, write: (t) => process.stdout.write(t), typed: process.argv.slice(2) });
+  const mode = machineMode({ words, version: VERSION, write: (t) => process.stdout.write(t), restore: Boolean(flags?.import), typed: process.argv.slice(2) });
   console.error(mode.clean(text));
   mode.fail(new UsageError(message), { text: message });
   process.exit(2);
@@ -402,12 +401,10 @@ function outliveReader() {
   for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
 }
 
-// Refused here, before a file is read or a request made (src/dry-run.js): --dry-run on a command with no dry run, and a word nobody reads.
+// Refused here, before a file is read or a request made (src/dry-run.js): --dry-run on a command with no dry run, a word nobody reads,
+// and --market on `perps close-all`.
 const refusal = commandLineRefusal(positionals, flags, tokens);
-if (refusal) {
-  console.error(`usage: ${clean(refusal, 500)}`);
-  process.exit(2);
-}
+if (refusal) usageExit(clean(refusal, 500), `usage: ${clean(refusal, 500)}`);
 
 const [cmd = "help"] = positionals;
 // parseArgs knows one list of flags for every command. These two are `price`'s alone, and any other command must refuse them, as it
@@ -421,7 +418,7 @@ for (const flag of ["from-decimals", "to-decimals"]) {
 // would have been printed on standard output goes to stderr, so standard output holds that document and nothing more.
 const startedAt = Date.now();
 const typed = findCommand(positionals, { restore: Boolean(flags.import) });
-let ledgerRead = false; // could a command that can sign read the ledger when it started? (unsettledSpend)
+let ledgerRead = false; // could a command that can sign read the ledger when it started? (ledgerSays)
 if (typed?.kind === "spend") {
   try {
     read();
@@ -1846,7 +1843,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
     case "help":
       return out(HELP, machine && helpDocument(HELP));
     default:
-      throw new UsageError(`unknown command "${command}". Run \`sato-agent help\`.`);
+      throw new UsageError(`unknown command ${shownWord(command)}. Run \`sato-agent help\`.`);
   }
 }
 
@@ -1862,23 +1859,27 @@ const errLine = (text) => {
 };
 
 /**
- * A spend this run wrote to the ledger that has no definite end there, in words; null when there is none. Reads only. A ledger that
- * could be read when this run started and cannot be now could hold one, and says so.
+ * What the ledger says about this run, for textOf (src/errors.js) and the document. Reads only.
+ *   unsettled  a spend this run signed that has no definite end there, in words; null when there is none. A ledger that could be read
+ *              when this run started and cannot be now could hold one, and says so
+ *   unread     the ledger cannot be read now, so a command that reads it cannot show anything either
+ * A row still at NOT_SENT never left: every path writes the signed line first and only then sends.
  */
-function unsettledSpend() {
-  if (typed?.kind !== "spend" || flags["dry-run"]) return null;
+const NOT_SENT = ["submitted", "reserved", "signed_not_sent", "failed"];
+function ledgerSays() {
+  if (typed?.kind !== "spend" || isDryRun(typed, flags["dry-run"])) return {};
   try {
     const ledger = read();
     const since = (at) => Date.parse(at) >= startedAt;
-    const open = [...actions(ledger).filter((a) => since(a.first_ts)), ...perpOrders(ledger).filter((o) => since(o.reserved_at))].filter((a) => !["failed", ...PERP_OUTCOMES].includes(a.status));
-    return open.length ? `The ledger shows a ${kindLabel(open[0])} from this run with the status "${clean(open[0].status, 40)}".` : null;
+    const open = [...actions(ledger).filter((a) => since(a.first_ts)), ...perpOrders(ledger).filter((o) => since(o.reserved_at))].filter((a) => ![...NOT_SENT, ...PERP_OUTCOMES].includes(a.status));
+    return { unsettled: open.length ? `The ledger shows a ${kindLabel(open[0])} from this run with the status "${clean(open[0].status, 40)}".` : null };
   } catch {
-    return ledgerRead ? "The ledger could be read when this run started and cannot be read now, so this kit cannot say what this run sent." : null;
+    return { unread: true, unsettled: ledgerRead ? "The ledger could be read when this run started and cannot be read now, so this kit cannot say what this run sent." : null };
   }
 }
 
 /** Without `--json`: an error's text, plus what may have left this computer and where to look (textOf, src/errors.js). */
-const withLook = (err, text, unsettled = null) => (flags["dry-run"] ? text : textOf(err, text, { command: typed, unsettled }));
+const withLook = (err, text, ledger = {}) => textOf(err, text, { command: typed, dryRun: Boolean(flags["dry-run"]), ...ledger });
 
 /** JSON mode: the document for an error. The refusal, pending and approval fields are the ones the CLI has always printed. */
 function failJson(err, { kitUpdate = null, text, code } = {}) {
@@ -1890,14 +1891,14 @@ function failJson(err, { kitUpdate = null, text, code } = {}) {
     }
   };
   if (err instanceof Refused) return machine.fail(err, { extra: { refused: refusalsOf(err), ...(kitUpdate ? { kit_update: kitUpdate } : {}) }, scrub });
-  if (err instanceof Pending) return machine.fail(err, { text: err.message, extra: { pending: err.details, message: err.message, ...(err.result ? { result: err.result } : {}) }, scrub });
+  if (err instanceof Pending) return machine.fail(err, { text: err.message, extra: { pending: err.details, message: err.message, ...(err.result ? { result: err.result } : {}) }, scrub, unread: ledgerSays().unread });
   if (err instanceof NeedsApproval) {
     // The one-time code works for whoever holds it, so it stays out of JSON: the owner's text output is the one place that prints it.
     machine.hide(err.approval.code);
     const extra = { needs_approval: { code: null, code_withheld: true, expires_at: err.approval.expires_at, intent: err.intent, ...(err.reasons ? { reasons: err.reasons } : {}), ...(err.cost_ceiling_pct ? { cost_ceiling_pct: err.cost_ceiling_pct } : {}), ...(err.fee_line ? { fee: err.fee_line } : {}), ...(err.card?.length ? { card: err.card } : {}) } };
     return machine.fail(err, { extra }); // not scrubbed: the card is there to be read by the owner, and can name the recipient
   }
-  return machine.fail(err, { text, code, scrub, unsettled: unsettledSpend() });
+  return machine.fail(err, { text, code, scrub, ...ledgerSays() });
 }
 
 main().then(() => machine?.finish(process.exitCode ?? 0)).catch((err) => {
@@ -1921,7 +1922,7 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch((err) => {
   }
   if (err instanceof PlainError) {
     const text = err.message.split("\n").map((l) => clean(l, 600)).join("\n"); // its own sentences, one cleaned line each (some quote Sato Hub)
-    errLine(machine ? (err.says ?? text) : withLook(err, text, unsettledSpend())); // `says`: the document's own sentence, where the text invites another try
+    errLine(machine ? (err.says ?? text) : withLook(err, text, ledgerSays())); // `says`: the document's own sentence, where the text invites another try
     if (machine) failJson(err, { text });
     process.exit(1);
   }
@@ -1955,7 +1956,7 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch((err) => {
   }
   // viem / x402 errors can echo server input: one cleaned line.
   const text = err instanceof UsageError ? clean(err.message, 500) : `${clean(err.shortMessage || err.message, 1000)}${hint}`;
-  errLine(err instanceof UsageError ? `usage: ${text}` : machine ? `error: ${text}` : withLook(err, `error: ${text}`, unsettledSpend()));
+  errLine(err instanceof UsageError ? `usage: ${text}` : machine ? `error: ${text}` : withLook(err, `error: ${text}`, ledgerSays()));
   if (machine) failJson(err, { text, code: hint ? "insufficient_funds" : undefined });
   process.exit(err instanceof UsageError ? 2 : 1);
 });

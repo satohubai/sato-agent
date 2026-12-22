@@ -25,6 +25,7 @@ const { initWallet } = await import("../src/wallet.js");
 const { setPolicy } = await import("../src/policy.js");
 const { NeedsApproval } = await import("../src/errors.js");
 const { perpsEnable } = await import("../src/perps/setup.js");
+const { COMMANDS, commandForm, formOf } = await import("../src/commands.js");
 
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const STUB = new URL("./stubs/only-local.mjs", import.meta.url).href;
@@ -85,6 +86,17 @@ const files = (home) =>
         .map(([f, s]) => `${f} ${s.mtimeMs} ${s.isFile() ? createHash("sha256").update(readFileSync(join(home, f))).digest("hex") : "dir"}`)
     : "no folder";
 
+/** With --json a refused command line is the one usage-error document. What is wrong with this one; "" when nothing is. */
+const refusalDocument = (r) => {
+  try {
+    const m = JSON.parse(r.stdout).sato_agent;
+    const right = m.result === "usage_error" && m.exit_code === 2 && m.error.code === "usage" && r.stderr === `usage: ${m.error.message}\n` && m.next.action === "fix_command";
+    return right ? "" : r.stdout;
+  } catch {
+    return `not one document: ${r.stdout}`;
+  }
+};
+
 /** A folder ready to trade perps on (stubbed) testnet: limits in force, the three owner steps done, a trading key. */
 async function tradingHome(approval) {
   const home = mkdtempSync(join(dir, `perps-${approval}-`));
@@ -125,7 +137,8 @@ for (const approval of ["auto", "ask"]) {
         const was = files(home);
         const r = await run(home, ...args, "--dry-run", ...json);
         const wrote = JSON.stringify(files(home)) !== JSON.stringify(was);
-        if (r.status !== 2 || requests().length || wrote || r.stdout) acted.push({ what, exit: r.status, wrote, requests: requests().map((l) => l.split("?")[0]) });
+        const doc = json.length ? refusalDocument(r) : r.stdout;
+        if (r.status !== 2 || requests().length || wrote || doc) acted.push({ what, exit: r.status, wrote, requests: requests().map((l) => l.split("?")[0]) });
         said.push([args, r.stderr]);
       }
     }
@@ -237,6 +250,30 @@ test("every command that acts refuses an extra word: with the limits set, and in
   assert.deepEqual(await notRefused(join(dir, "never-made"), lines, /^usage/), []);
 });
 
+test("with --json a refused command line is one usage-error document: exit 2, nothing read, asked or written, and nothing key-shaped in it", async () => {
+  const home = await tradingHome("auto");
+  const key = "ab".repeat(32);
+  const wrong = [];
+  for (const args of [[...CLOSE, "--dry-run"], [...CLOSE, "—dry-run"], [...ACTS.send, "please"], ["init", "--import", "Elm"], ["restore", key], ["pay", "https://shop.example/x", key], ["perps", "close-all", "--market", "BTC"], [key, "--dry-run"], ["stake", "--dry-run"]]) {
+    for (const h of [home, join(dir, "never-made")]) {
+      writeFileSync(LOG, "");
+      const was = files(h);
+      const r = await run(h, ...args, "--json");
+      if (r.status !== 2 || refusalDocument(r) || /Elm|abab/.test(r.stdout + r.stderr) || requests().length || JSON.stringify(files(h)) !== JSON.stringify(was)) wrong.push([args.join(" "), r.status, r.stdout, r.stderr]);
+    }
+  }
+  assert.deepEqual(wrong, []);
+  // The next step never leads to the same command without the flag.
+  const { next } = JSON.parse((await run(home, ...OPEN, "--dry-run", "--json")).stdout).sato_agent;
+  assert.match(next.message, /do not run it without --dry-run unless the owner says yes/i);
+});
+
+test("perps close-all with --market is refused: it closes every position and never reads one", async () => {
+  const home = await tradingHome("auto");
+  const lines = [["perps", "close-all", "--market", "BTC"], ["perps", "close-all", "--market=BTC", "--slippage-bps", "10"]];
+  assert.deepEqual(await notRefused(home, lines, /^usage: `sato-agent perps close-all` closes every position and does not read --market\. Nothing was done.*`perps close --market <market>`.*unless the owner says yes to closing every position\.\n$/), []);
+});
+
 test("an extra word that could be part of an address or a key is not repeated", async () => {
   const key = `0x${"ab".repeat(32)}`;
   for (const args of [["settings", "set", "--ship-line1", "12", "Elm", "Street"], ["restore", "Elm"], ["init", "--import", "Elm"], ["restore", key], ["pay", "https://shop.example/x", key], ["send", key]]) {
@@ -245,6 +282,14 @@ test("an extra word that could be part of an address or a key is not repeated", 
     assert.match(r.stderr, /^usage: An extra word \(not shown/, args[0]);
     assert.doesNotMatch(r.stderr, /Elm|abab/);
   }
+  // Nor is a command's own name, when a key was typed where the command goes, or a flag that carries one.
+  const b58 = "4NwMZ3kBq9dXe7VvLr2sTtYhGgPpCcRrJjWwKkMmNnQq5678abcdEFGH";
+  for (const args of [[key], [key, "--dry-run"], [b58], [b58, "--dry-run"], [`0x${"ab".repeat(20)}`], ["perps", key], ["perps", key, "--dry-run"], [...CLOSE, `dry-run=${"ab".repeat(20)}`]]) {
+    const r = await run(join(dir, "never-made"), ...args);
+    assert.equal(r.status, 2, args.join(" "));
+    assert.doesNotMatch(r.stdout + r.stderr, /abab|4NwM/, args.join(" "));
+  }
+  assert.match((await run(join(dir, "never-made"), "stake")).stderr, /unknown command "stake"/);
 });
 
 test("every refusal fits the length it is cut to, and ends with not running the command for real", async () => {
@@ -270,12 +315,29 @@ test("a link, a description or a header that only mentions a dry run is left alo
   assert.equal(commandLineRefusal(["register"], {}, opt("description", "Dry run helper: shows a trade first")), null);
   assert.equal(commandLineRefusal(["pay", "https://shop.example/x"], {}, opt("header", "dry-run: 1")), null);
   assert.equal(commandLineRefusal(["settings", "set"], {}, opt("ship-city", "Dry Run")), null, "a town in Pennsylvania");
+  assert.equal(commandLineRefusal(["register"], {}, opt("name", "dry-run")), null, "an agent may have that name: the flag keeps a dash in front");
+  for (const text of ["Adds —dry-run to every command it shows you first", "Shows the plan first - dry run", "The --dry-run bot", "A pre-dry-run", "Rehearsal—dry run"]) assert.equal(commandLineRefusal(["register"], {}, opt("description", text)), null, text);
+  for (const text of ['{"cmd":"tool --dry-run"}', '{"note":"—dry-run"}']) assert.equal(commandLineRefusal(["pay", "https://shop.example/x"], {}, opt("data", text)), null, text);
   assert.equal(commandLineRefusal(["swap"], {}, opt("to", "https://shop.example/dry-run")), null);
   assert.equal(commandLineRefusal(["send"], { "dry-run": true }, opt("approve", "1a2b3c4d")), null);
   // A very long value is not worked on for minutes.
   const at = Date.now();
-  for (const name of ["to", "data"]) assert.equal(commandLineRefusal(["send"], {}, opt(name, `x${" -".repeat(100_000)}`)), null);
+  for (const name of ["to", "data"]) for (const run of [" -", " ", "-", " dry"]) assert.equal(commandLineRefusal(["send"], {}, opt(name, `x${run.repeat(100_000)}`)), null);
   assert.ok(Date.now() - at < 2000);
+});
+
+test("a dashed flag at the end of a quoted text stops the command: it was meant as the flag", async () => {
+  const home = await tradingHome("auto");
+  const pay = ["pay", "https://shop.example/x", "--chain", "base"];
+  const lines = [
+    ["register", "--chain", "base", "--description", "y", "--name", "My agent —dry-run"],
+    ["register", "--chain", "base", "--name", "x", "--description", "my bot --dry-run"],
+    ["register", "--chain", "base", "--name", "x", "--description", `${"A long description of what it does. ".repeat(5)}–dry-run.`],
+    [...pay, "--method", "POST", "--data", '{"q":1} —dry-run'],
+    [...pay, "--header", "x-note: hello —dry run"],
+    ["settings", "set", "--ship-city", "Austin —dry-run"],
+  ];
+  assert.deepEqual(await notRefused(home, lines, /^usage: "—?[-–]*dry[ -]run\.?" .*Nothing was done[\s\S]*dry-run unless the owner says yes to the real action\.\n$/), []);
 });
 
 // Which group every command is in. A command missing here, or one the CLI accepts the flag on against this table, fails below.
@@ -359,12 +421,29 @@ test("every command the kit has is in exactly one group, and only the allowed on
   const forms = ["order --available", "backup --reveal", "init --import"]; // forms of a command that behave differently by a flag
   const listed = [...HONOURS, ...Object.keys(READS), ...Object.keys(REFUSES)];
   assert.equal(new Set(listed).size, listed.length, "no command in two groups");
-  assert.deepEqual([...commandsInSource().keys(), ...forms].sort(), [...listed].sort(), "a new command: put it in a group here and, if it reads or honours --dry-run, in src/dry-run.js");
+  assert.deepEqual([...commandsInSource().keys(), ...forms].sort(), [...listed].sort(), "a new command: put it in a group here and give its row in src/commands.js a `dry` value");
   // The code of a command that honours the flag names it; `buy` hands over to checkout, order or pay, which do.
   for (const [name, block] of commandsInSource()) {
     const cmd = name.split(" ")[0];
     assert.equal(block.includes('flags["dry-run"]'), cmd !== "buy" && HONOURS.some((h) => h.split(" ")[0] === cmd), name);
   }
+});
+
+test("src/commands.js is the one list: every row says how a dry run is handled and how many words are read, and it agrees with the groups here", () => {
+  const rows = COMMANDS.flatMap((c) => [c, ...Object.entries(c.forms ?? {}).map(([flag, f]) => ({ ...f, name: `${c.name} --${flag}` }))]);
+  for (const { name, dry, words } of rows) {
+    assert.ok(["honoured", "same", "refused"].includes(dry), `${name}: say how --dry-run is handled (\`dry\` in src/commands.js), after reading its code up to where it signs`);
+    assert.ok(words === null || Number.isInteger(words), `${name}: say how many words it reads (\`words\`), null for any number`);
+    if (dry !== "same") assert.notEqual(words, null, `${name}: a command that acts never ignores a word`);
+  }
+  const names = (dry) => rows.filter((r) => r.dry === dry).map((r) => r.name).sort();
+  assert.deepEqual(names("honoured"), [...HONOURS].sort());
+  assert.deepEqual(names("refused"), Object.keys(REFUSES).sort());
+  assert.deepEqual(names("same"), Object.keys(READS).filter((n) => !["policy", "settings"].includes(n)).sort()); // the bare words stand for `show`
+  // A row someone forgot to finish refuses.
+  assert.equal(commandForm(["perps", "open"]).dry, "refused");
+  assert.equal(formOf({ name: "stake" }, ["stake"]).dry, "refused");
+  assert.equal(formOf({ name: "stake", forms: { all: {} }, dry: "honoured", words: 0 }, ["stake"], { all: true }).dry, "refused");
 });
 
 test("every command that signs, spends, saves or registers and has no dry run refuses the flag, with nothing asked or written", async () => {

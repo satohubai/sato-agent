@@ -1,79 +1,94 @@
-// Every command an agent can run, in one table. The CLI reads it to name the command in `--json` output and to say what the agent
-// may do next; `help --json` prints it; test/json-mode.test.js walks it, and fails when bin/sato-agent.js has a command that is not here.
+// Every command an agent can run, in one table. The CLI reads it to name the command in `--json` output, to say what the agent may do
+// next, and to stop a dry run or a leftover word a command does not know (src/dry-run.js); `help --json` prints it.
+// test/json-mode.test.js and test/dry-run.test.js walk it, and fail when bin/sato-agent.js has a command that is not here.
 //
-// kind   read      changes nothing, spends nothing: it can simply be run again
+// kind   read      spends nothing: it can simply be run again. One can still write a row (see `writes`), and the gift card reads sign
+//                  in to Bitrefill when there is no valid session
 //        local     changes only this agent's own files
 //        spend     can sign something that leaves this computer: after an error, look before doing anything else
 //        owner     carries out a choice only the owner makes (limits, ending a pause, repairing a folder)
 //        recovery  the wallet's keys: never part of machine-readable output
+// dry    what `--dry-run` does. Up to v0.6.7 every command accepted the flag, and `perps open --dry-run` placed a real order.
+//        honoured  the command stops before it signs a payment, spends, or saves anything as done (test/dry-run.test.js names the
+//                  tests that hold it to that). Write it only after reading the command's code up to the point where it signs
+//        same      it does the same with or without the flag and spends nothing; refusing would only break an agent that adds the
+//                  flag by habit. `passport pending` is not one: it reads, but it signs its request with the wallet
+//        refused   there is no dry run. A row without a value refuses too, and a test fails until it has one
+// words  how many words the command reads after its name; one more stops it, because it may be a mistyped --dry-run ("—dry-run",
+//        "dry run"). null: any number, for a search or a read where a leftover word changes nothing
+// forms  a flag that makes the command another one, with its own `dry` and `words`
 // exits  the exit codes the command can end with
 // verify the read-only command that shows what happened when the outcome is unknown (none: tell the owner)
+// unread in its place when this agent's ledger cannot be read, for a `verify` that reads it
 // saved  in its place, a command that shows only what this computer saved: it cannot settle a lost answer
 // look   how to use `verify`, for a command that needs its own words
+// writes what a read can still write
 
 export const HISTORY = ["history", "--since", "24h"];
 const SPEND_EXITS = [0, 1, 2, 3, 4, 5];
-const CLOSE = "Look at the positions first. If a position is still open, the close may be run again: it is reduce-only, so it cannot open or flip a position.";
+/** What a repeated close can and cannot do (also in src/errors.js, for a close that is not confirmed). */
+export const CLOSE_AGAIN = "It is reduce-only, so it cannot open or flip a position, but it closes whatever is open by then: not if the position was opened again on purpose.";
+const CLOSE = `Look at the positions first. If a position is still open, the close may be run again. ${CLOSE_AGAIN}`;
 const ENABLE = "This command only looks: it reads the fee approval from Hyperliquid and shows the trading key only as saved here. Tell the owner what it shows. `perps enable` reads Hyperliquid before it signs and asks the owner again for a step that is missing; run it only when the owner says so.";
 
 export const COMMANDS = Object.freeze([
-  { name: "init", kind: "local", exits: [0, 1, 2, 3], summary: "create this agent's wallet, or show the one that is here" },
-  { name: "backup", kind: "recovery", exits: [0, 1, 2, 3], summary: "in JSON mode only the addresses; the keys are printed only as text, for the owner" },
-  { name: "restore", kind: "recovery", exits: [0, 1, 2, 3], summary: "put a wallet back from the owner's backup, read from standard input" },
-  { name: "repair", kind: "owner", exits: [0, 1, 2, 3], summary: "rebuild a frozen folder's seal; only when the owner asks" },
-  { name: "unpause", kind: "owner", exits: [0, 1, 2, 3, 5], verify: ["status"], summary: "end a 24-hour pause early, with the owner's approval" },
-  { name: "address", kind: "read", exits: [0, 1, 2, 3], summary: "the wallet's addresses on the owner's chains" },
-  { name: "balance", kind: "read", exits: [0, 1, 2, 3], summary: "balances on the owner's chains" },
-  { name: "policy show", kind: "read", bare: true, exits: [0, 1, 2, 3], summary: "the owner's choices and limits" },
-  { name: "policy set", kind: "owner", exits: [0, 1, 2, 3], summary: "save the owner's choices; anything that lets the agent do more waits 24 hours" },
-  { name: "policy cancel", kind: "local", exits: [0, 1, 2, 3], summary: "cancel every change that is still waiting" },
-  { name: "send", kind: "spend", exits: SPEND_EXITS, verify: HISTORY, summary: "send an asset from the wallet" },
-  { name: "pay", kind: "spend", exits: SPEND_EXITS, verify: HISTORY, summary: "pay for an x402 resource in USDC" },
-  { name: "swap", kind: "spend", exits: SPEND_EXITS, verify: HISTORY, summary: "swap one token for another" },
-  { name: "bridge", kind: "spend", exits: SPEND_EXITS, verify: ["bridge", "status"], summary: "move funds between the owner's chains" },
-  { name: "bridge status", kind: "read", exits: [0, 1, 2, 3], summary: "where each bridge is" },
-  { name: "price", kind: "read", exits: [0, 1, 2, 3], summary: "one price estimate; needs no wallet and signs nothing" },
-  { name: "token", kind: "read", exits: [0, 1, 2, 3], summary: "what the chain and Sato Hub say about a token" },
-  { name: "register", kind: "spend", exits: SPEND_EXITS, verify: HISTORY, summary: "register in the ERC-8004 registry (gas only)" },
-  { name: "join", kind: "spend", exits: SPEND_EXITS, saved: ["passport", "status"], summary: "make this agent's Sato Passport public (a signed message, no gas)" },
-  { name: "passport status", kind: "read", exits: [0, 1, 2, 3], summary: "the saved passport id" },
-  { name: "passport pending", kind: "read", exits: [0, 1, 2, 3], summary: "what is waiting to take effect on the passport" },
-  { name: "passport keep", kind: "spend", exits: SPEND_EXITS, verify: ["passport", "pending"], summary: "cancel a wallet removal that is waiting" },
-  { name: "passport cancel-claim", kind: "spend", exits: SPEND_EXITS, verify: ["passport", "pending"], summary: "cancel a new claim code that is waiting" },
-  { name: "passport issue-claim", kind: "spend", exits: SPEND_EXITS, verify: ["passport", "pending"], summary: "ask for a new claim code" },
-  { name: "passport prove", kind: "spend", exits: SPEND_EXITS, verify: ["passport", "pending"], summary: "prove this wallet on a passport that lists it" },
-  { name: "passport set-wallet", kind: "spend", exits: SPEND_EXITS, verify: HISTORY, summary: "point an ERC-8004 agent's payment wallet at this wallet (gas only)" },
-  { name: "check", kind: "read", exits: [0, 1, 2, 3], summary: "build receipts and Sato Check's evidence for an install command" },
-  { name: "recommend", kind: "read", exits: [0, 1, 2, 3], summary: "a stack for a build goal" },
-  { name: "history", kind: "read", exits: [0, 1, 2, 3], summary: "every action, with its explorer link" },
-  { name: "proof", kind: "read", exits: [0, 1, 2, 3], summary: "a shareable card of confirmed actions" },
-  { name: "status", kind: "read", exits: [0, 1, 2, 3], summary: "choices, spend in the last 24 hours, pauses, recent spends" },
-  { name: "settings show", kind: "read", bare: true, exits: [0, 1, 2, 3], summary: "the shipping address, referral address and passport id saved here" },
-  { name: "settings set", kind: "local", exits: [0, 1, 2, 3, 5], verify: ["settings", "show"], summary: "save a shipping address or a referral address" },
-  { name: "referral create", kind: "spend", exits: SPEND_EXITS, saved: ["referral", "show"], summary: "make this agent's own referral name (a signed message)" },
-  { name: "referral set-payout", kind: "spend", exits: SPEND_EXITS, saved: ["referral", "show"], summary: "change where referral payouts go (a signed message)" },
-  { name: "referral show", kind: "read", exits: [0, 1, 2, 3], summary: "the referral names saved here" },
-  { name: "referral share-text", kind: "read", exits: [0, 1, 2, 3], summary: "text the owner can share" },
-  { name: "referral offer", kind: "local", exits: [0, 1, 2, 3], summary: "the one-time offer to share this agent, if it is due" },
-  { name: "referral decline", kind: "local", exits: [0, 1, 2, 3], summary: "note that the owner does not want that offer" },
-  { name: "buy", kind: "spend", exits: SPEND_EXITS, verify: HISTORY, summary: "read a payment link, a product or an x402 link and hand it to the right command" },
-  { name: "checkout", kind: "spend", exits: SPEND_EXITS, verify: HISTORY, summary: "pay a payment link or an exact amount to a deposit address" },
-  { name: "giftcard search", kind: "read", exits: [0, 1, 2, 3], summary: "search gift cards" },
-  { name: "giftcard detail", kind: "read", exits: [0, 1, 2, 3], summary: "one gift card's values" },
-  { name: "giftcard buy", kind: "spend", exits: SPEND_EXITS, verify: HISTORY, summary: "buy a gift card in USDC" },
-  { name: "giftcard status", kind: "read", exits: [0, 1, 2, 3], summary: "a gift card's delivery, by invoice id" },
-  { name: "order", kind: "spend", exits: SPEND_EXITS, verify: ["orders"], summary: "order an Amazon product in USDC" },
-  { name: "orders", kind: "read", exits: [0, 1, 2, 3], summary: "the orders placed here" },
-  { name: "perps enable", kind: "spend", exits: SPEND_EXITS, verify: ["perps", "status"], look: ENABLE, summary: "approve the trading key and the fee on Hyperliquid" },
-  { name: "perps status", kind: "read", exits: [0, 1, 2, 3], summary: "whether perps are ready, step by step" },
-  { name: "perps revoke", kind: "spend", exits: SPEND_EXITS, verify: ["perps", "status"], summary: "take the trading key and the fee approval back" },
-  { name: "perps open", kind: "spend", exits: SPEND_EXITS, verify: ["perps", "orders"], summary: "open a perp position" },
-  { name: "perps close", kind: "spend", exits: SPEND_EXITS, verify: ["perps", "positions"], look: CLOSE, summary: "close one market's position (reduce-only)" },
-  { name: "perps close-all", kind: "spend", exits: SPEND_EXITS, verify: ["perps", "positions"], look: CLOSE, summary: "close every position (reduce-only)" },
-  { name: "perps orders", kind: "read", exits: [0, 1, 2, 3], summary: "open orders, and orders whose outcome was unknown" },
-  { name: "perps positions", kind: "read", exits: [0, 1, 2, 3], summary: "open positions" },
-  { name: "doctor", kind: "read", exits: [0, 1, 2, 3], summary: "health check, no network call" },
-  { name: "help", kind: "read", exits: [0, 2], summary: "this list" },
+  { name: "init", kind: "local", dry: "refused", words: 0, forms: { import: { dry: "refused", words: 0 } }, exits: [0, 1, 2, 3], summary: "create this agent's wallet, or show the one that is here" },
+  { name: "backup", kind: "recovery", dry: "same", words: null, forms: { reveal: { dry: "refused", words: 0 } }, exits: [0, 1, 2, 3], summary: "in JSON mode only the addresses; the keys are printed only as text, for the owner" },
+  { name: "restore", kind: "recovery", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "put a wallet back from the owner's backup, read from standard input" },
+  { name: "repair", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "rebuild a frozen folder's seal; only when the owner asks" },
+  { name: "unpause", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["status"], summary: "end a 24-hour pause early, with the owner's approval" },
+  { name: "address", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "the wallet's addresses on the owner's chains" },
+  { name: "balance", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "balances on the owner's chains" },
+  { name: "policy show", kind: "read", dry: "same", words: null, bare: true, exits: [0, 1, 2, 3], summary: "the owner's choices and limits" },
+  { name: "policy set", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "save the owner's choices; anything that lets the agent do more waits 24 hours" },
+  { name: "policy cancel", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "cancel every change that is still waiting" },
+  { name: "send", kind: "spend", dry: "honoured", words: 0, exits: SPEND_EXITS, verify: HISTORY, summary: "send an asset from the wallet" },
+  { name: "pay", kind: "spend", dry: "honoured", words: 1, exits: SPEND_EXITS, verify: HISTORY, summary: "pay for an x402 resource in USDC" },
+  { name: "swap", kind: "spend", dry: "honoured", words: 0, exits: SPEND_EXITS, verify: HISTORY, summary: "swap one token for another" },
+  { name: "bridge", kind: "spend", dry: "honoured", words: 0, exits: SPEND_EXITS, verify: ["bridge", "status"], summary: "move funds between the owner's chains" },
+  { name: "bridge status", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], writes: "it can update the bridge's own row in the ledger", summary: "where each bridge is; it can update the bridge's own row in the ledger" },
+  { name: "price", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "one price estimate; needs no wallet and signs nothing" },
+  { name: "token", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "what the chain and Sato Hub say about a token" },
+  { name: "register", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: HISTORY, summary: "register in the ERC-8004 registry (gas only)" },
+  { name: "join", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, saved: ["passport", "status"], summary: "make this agent's Sato Passport public (a signed message, no gas)" },
+  { name: "passport status", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "the saved passport id" },
+  { name: "passport pending", kind: "read", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "what is waiting to take effect on the passport" },
+  { name: "passport keep", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["passport", "pending"], summary: "cancel a wallet removal that is waiting" },
+  { name: "passport cancel-claim", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["passport", "pending"], summary: "cancel a new claim code that is waiting" },
+  { name: "passport issue-claim", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["passport", "pending"], summary: "ask for a new claim code" },
+  { name: "passport prove", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["passport", "pending"], summary: "prove this wallet on a passport that lists it" },
+  { name: "passport set-wallet", kind: "spend", dry: "honoured", words: 0, exits: SPEND_EXITS, verify: HISTORY, summary: "point an ERC-8004 agent's payment wallet at this wallet (gas only)" },
+  { name: "check", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "build receipts and Sato Check's evidence for an install command" },
+  { name: "recommend", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "a stack for a build goal" },
+  { name: "history", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "every action, with its explorer link" },
+  { name: "proof", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "a shareable card of confirmed actions" },
+  { name: "status", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "choices, spend in the last 24 hours, pauses, recent spends" },
+  { name: "settings show", kind: "read", dry: "same", words: null, bare: true, exits: [0, 1, 2, 3], summary: "the shipping address, referral address and passport id saved here" },
+  { name: "settings set", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["settings", "show"], summary: "save a shipping address or a referral address" },
+  { name: "referral create", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, saved: ["referral", "show"], summary: "make this agent's own referral name (a signed message)" },
+  { name: "referral set-payout", kind: "spend", dry: "refused", words: 1, exits: SPEND_EXITS, saved: ["referral", "show"], summary: "change where referral payouts go (a signed message)" },
+  { name: "referral show", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "the referral names saved here" },
+  { name: "referral share-text", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "text the owner can share" },
+  { name: "referral offer", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "the one-time offer to share this agent, if it is due" },
+  { name: "referral decline", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "note that the owner does not want that offer" },
+  { name: "buy", kind: "spend", dry: "honoured", words: 1, exits: SPEND_EXITS, verify: HISTORY, summary: "read a payment link, a product or an x402 link and hand it to the right command" },
+  { name: "checkout", kind: "spend", dry: "honoured", words: 1, exits: SPEND_EXITS, verify: HISTORY, summary: "pay a payment link or an exact amount to a deposit address" },
+  { name: "giftcard search", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "search gift cards" },
+  { name: "giftcard detail", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "one gift card's values" },
+  { name: "giftcard buy", kind: "spend", dry: "honoured", words: 1, exits: SPEND_EXITS, verify: HISTORY, summary: "buy a gift card in USDC" },
+  { name: "giftcard status", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "a gift card's delivery, by invoice id" },
+  { name: "order", kind: "spend", dry: "honoured", words: 1, forms: { available: { dry: "same", words: 0 } }, exits: SPEND_EXITS, verify: ["orders"], summary: "order an Amazon product in USDC" },
+  { name: "orders", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "the orders placed here" },
+  { name: "perps enable", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "status"], look: ENABLE, summary: "approve the trading key and the fee on Hyperliquid" },
+  { name: "perps status", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "whether perps are ready, step by step" },
+  { name: "perps revoke", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "status"], summary: "take the trading key and the fee approval back" },
+  { name: "perps open", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "orders"], unread: ["perps", "positions"], summary: "open a perp position" },
+  { name: "perps close", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "positions"], look: CLOSE, summary: "close one market's position (reduce-only)" },
+  { name: "perps close-all", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "positions"], look: CLOSE, summary: "close every position (reduce-only)" },
+  { name: "perps orders", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "open orders, and orders whose outcome was unknown" },
+  { name: "perps positions", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "open positions" },
+  { name: "doctor", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "health check, no network call" },
+  { name: "help", kind: "read", dry: "same", words: null, exits: [0, 2], summary: "this list" },
 ]);
 
 /**
@@ -89,4 +104,32 @@ export function findCommand(words, { restore = false } = {}) {
     (second === undefined ? COMMANDS.find((c) => c.bare && c.name.startsWith(`${first} `)) : undefined) ??
     null
   );
+}
+
+/**
+ * How the command line as typed handles a dry run and extra words: `{ name, dry, words, read }`, where `read` is how many of the typed
+ * words are its name. null for a command nobody listed.
+ */
+export function commandForm(words = [], flags = {}) {
+  const row = findCommand(words);
+  return row && formOf(row, words, flags);
+}
+
+/** The same for one row. What a row does not say is read as the strict answer: no dry run, no extra word. */
+export function formOf(row, typed, flags = {}) {
+  const [flag, form] = Object.entries(row.forms ?? {}).find(([f]) => flags[f]) ?? [];
+  const { dry = "refused", words = 0 } = form ?? row;
+  return { name: form ? `${row.name} --${flag}` : row.name, dry, words, read: typed.length > 1 && row.name.includes(" ") ? 2 : 1 };
+}
+
+/**
+ * Is this run a dry run? Only when the flag was given AND the command honours it: a command that ignored the flag and acted for real
+ * must never have its failures told as those of a dry run.
+ */
+export const isDryRun = (command, asked) => Boolean(asked) && command?.dry === "honoured";
+
+/** What a command named as the next step does to anything, as a sentence about "This command" or "That command". */
+export function onlyLooks(args, which = "This") {
+  const writes = findCommand((args ?? []).filter((a) => !a.startsWith("-")))?.writes;
+  return writes ? `${which} command signs and sends nothing, but ${writes}.` : `${which} command only looks.`;
 }

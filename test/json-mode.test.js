@@ -368,7 +368,7 @@ test("without --json, a command and an error print what they printed before --js
   same(SEND, 3, "", "REFUSED limits_not_set: no spending limits are set yet: the owner runs `sato-agent policy set --chains <base|bnb|arbitrum|polygon|solana|base,bnb,arbitrum,polygon,solana> --per-tx <usd|none> --per-day <usd|none>`\n");
   same(["address", "--nope"], 2, "", "usage error: Unknown option '--nope'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--nope\"\nRun `sato-agent help`.\n");
   assert.equal(cli(dir, ["policy", "set", "--chains", "base", "--per-tx", "5", "--per-day", "50", "--approval", "ask"]).status, 0);
-  same([...SEND, "--approve", "deadbeef"], 1, "", "error: approval deadbeef not found (it may have been used already or expired)\n");
+  same([...SEND, "--approve", "deadbeef"], 1, "", "error: approval deadbeef not found (it may have been used already or expired)\nThis code may already have been used: an earlier run of this command may have gone through. Do not ask the owner for a new code yet. Look first: `sato-agent history --since 24h`. That command only looks. Tell the owner what it shows; the owner decides.\n");
   same(SEND.map((a) => (a === "1" ? "20" : a)), 3, "", "REFUSED max_usd_per_tx: over the per-transaction limit of $5\n");
 });
 
@@ -438,8 +438,8 @@ test("without --json too: a spend that breaks after it was written to the ledger
   const to = "0x000000000000000000000000000000000000dEaD";
   const usdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
   // Every network call of the command writes a signed line first, then fails the way `then` says.
-  const run = (args, kind, then = "") => {
-    const breaks = inline(`import fs from "node:fs"; import { join } from "node:path"; import { record } from ${ledger}; const file = join(process.env.SATO_AGENT_HOME, "ledger.jsonl"); let e; globalThis.fetch = async () => { if (!e) { e = record({ kind: "${kind}", status: "signed", chain: "base", usd: 1 }); ${then} } throw new TypeError("socket closed"); };`);
+  const run = (args, kind, then = "", status = "signed") => {
+    const breaks = inline(`import fs from "node:fs"; import { join } from "node:path"; import { record } from ${ledger}; const file = join(process.env.SATO_AGENT_HOME, "ledger.jsonl"); let e; globalThis.fetch = async () => { if (!e) { e = record({ kind: "${kind}", status: "${status}", chain: "base", usd: 1 }); ${then} } throw new TypeError("socket closed"); };`);
     return spawnSync(process.execPath, [breaks, BIN, ...args], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, SATO_AGENT_HOME: dir, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x" } });
   };
   const PAY = ["pay", "https://example.invalid/x", "--chain", "base", "--skip-check"];
@@ -460,13 +460,21 @@ test("without --json too: a spend that breaks after it was written to the ledger
   assert.match(swap.stderr, /EACCES[^\n]*\n[^\n]*"signed"\.\nWhat this run sent may have gone through\. Do not run it again before you look: `sato-agent history --since 24h`/);
   // The ledger closed it as failed: nothing to add.
   assert.doesNotMatch(run(PAY, "x402", `record({ id: e.id, status: "failed" });`).stderr, /may have gone through/);
+  // Nor when it stopped before anything was signed: only the plan was written.
+  const planned = run(PAY, "x402", "", "submitted");
+  assert.equal(planned.status, 1);
+  assert.doesNotMatch(planned.stderr, /may have gone through|status "submitted"/);
+  assert.equal(machine(run([...PAY, "--json"], "x402", "", "submitted"), { dir }).sato_agent.result, "error");
+  // A dry run sent nothing, whatever else is in the ledger: its error is printed as it is.
+  assert.doesNotMatch(run([...PAY, "--dry-run"], "x402").stderr, /gone through|before you look|from this run/);
+  assert.equal(machine(run([...PAY, "--dry-run", "--json"], "x402"), { dir }).sato_agent.result, "error");
   // The ledger itself cannot be read any more: this run cannot say what it sent, in text and in the document, with the same exit code.
   const gone = `fs.renameSync(file, file + ".aside"); fs.mkdirSync(file);`;
   const back = () => (rmdirSync(join(dir, "ledger.jsonl")), renameSync(join(dir, "ledger.jsonl.aside"), join(dir, "ledger.jsonl")));
   const text = run(PAY, "x402", gone);
   back();
   assert.equal(text.status, 1);
-  assert.match(text.stderr, /cannot be read now, so this kit cannot say what this run sent\.\nWhat this run sent may have gone through\. Do not run it again before you look/);
+  assert.match(text.stderr, /cannot be read now, so this kit cannot say what this run sent\.\nIf this run sent anything, it may have gone through\. Do not run it again before you look/);
   const json = run([...PAY, "--json"], "x402", gone);
   back();
   assert.deepEqual([json.status, machine(json, { dir }).sato_agent.result], [1, "unknown"]);
@@ -516,7 +524,7 @@ test("backup and restore: no key in JSON, typed or read", () => {
   const typed = cli(home, [KEYS[0], "--json"]);
   assert.equal(typed.status, 2);
   for (const k of KEYS) assert.ok(!typed.stdout.includes(k));
-  assert.match(JSON.parse(typed.stdout).sato_agent.error.message, /\[left out\]/);
+  assert.match(JSON.parse(typed.stdout).sato_agent.error.message, /^unknown command \(not shown: it could be a key\)/);
 });
 
 test("a folder that does not match its seal: the owner decides", () => {
@@ -632,10 +640,80 @@ test("every command that can sign, without --json: what may have left is said wi
   assert.equal(textOf(unknownOutcome(new Error("x")), "error: x", { command: findCommand(["history"]) }), "error: x");
 });
 
+test("a dry run is told as one only for a command that has one; any other acted for real, so its failure still says to look", () => {
+  const { textOf } = errors;
+  const lost = () => unknownOutcome(new Error("x"));
+  for (const command of COMMANDS.filter((c) => c.kind === "spend" && c.verify)) {
+    const text = textOf(lost(), "error: x", { command, dryRun: true });
+    const { result, next } = direct(command.name.split(" "), (m) => m.fail(lost(), { text: "x" }), { dryRun: true }).sato_agent;
+    if (command.dry === "honoured") {
+      assert.equal(text, "error: x", command.name);
+      assert.deepEqual([result, next.action], ["error", "tell_owner"], command.name);
+    } else {
+      assert.match(text, /may have gone through\. Do not run it again before you look/, command.name);
+      assert.deepEqual([result, next.action], ["unknown", "check_outcome"], command.name);
+    }
+  }
+});
+
+test("a one-time code that may already have been used: look at what the earlier run did first, in text as in JSON", () => {
+  const { textOf } = errors;
+  const said = (words, message, more = {}) => textOf(new Error(message), `error: ${message}`, { command: findCommand(words), ...more });
+  for (const message of ["approval aaaaaaaa was already used", "approval aaaaaaaa not found (it may have been used already or expired)"]) {
+    assert.equal(
+      said(["send"], message),
+      `error: ${message}\nThis code may already have been used: an earlier run of this command may have gone through. Do not ask the owner for a new code yet. Look first: \`sato-agent history --since 24h\`. That command only looks. Tell the owner what it shows; the owner decides.`,
+    );
+    assert.match(said(["bridge"], message), /`sato-agent bridge status`\. That command signs and sends nothing, but it can update the bridge's own row in the ledger\./);
+    assert.match(said(["perps", "open"], message), /`sato-agent perps orders`/);
+    assert.match(said(["unpause"], message), /`sato-agent status`/);
+    assert.match(said(["join"], message), /`sato-agent passport status`\. That command only looks\. It shows only what was saved on this computer/);
+    for (const c of COMMANDS.filter((x) => x.exits.includes(5))) assert.doesNotMatch(said(c.name.split(" "), message), /What this run sent/, c.name);
+  }
+  assert.equal(said(["send"], "approval aaaaaaaa expired; ask the owner again"), "error: approval aaaaaaaa expired; ask the owner again");
+  // The CLI: a used code of an earlier run, then the same command again.
+  const dir = newDir();
+  for (const args of [["init"], ["policy", "set", "--chains", "base,arbitrum", "--per-tx", "5", "--per-day", "50", "--approval", "ask"]]) assert.equal(cli(dir, args).status, 0);
+  writeFileSync(join(dir, "approvals.json"), JSON.stringify({ abcd1234: { used: true, created_at: Date.now() - 60_000, expires_at: Date.now() + 60_000, intent: "{}" } }));
+  const r = cli(dir, ["send", "--chain", "base", "--to", DEAD, "--amount", "1", "--skip-check", "--approve", "abcd1234"]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /was already used\nThis code may already have been used: .*Look first: `sato-agent history --since 24h`/);
+});
+
+test("the docs name the commands that have no command to look with", () => {
+  const without = COMMANDS.filter((c) => c.kind === "spend" && !c.verify).map((c) => c.name);
+  for (const doc of ["README.md", "BOT.md", "CHANGELOG.md"]) {
+    const line = readFileSync(new URL(`../${doc}`, import.meta.url), "utf8").split("\n").find((l) => l.includes("may have gone through") && l.includes("`referral create`"));
+    assert.ok(line, doc);
+    for (const name of without) assert.ok(line.includes(`\`${name}\``), `${doc}: ${name}`);
+  }
+});
+
+test("`bridge status` is never called a command that only looks: it can write the bridge's own row", () => {
+  const nexts = [unknownOutcome(new Error("x")), new Error("approval aaaaaaaa was already used"), errors.afterSigning(new Error("x"), { step: "the approval", rest: "The bridge was not signed." })].map((e) => jsonOf(["bridge"], e).sato_agent.next);
+  for (const next of nexts) {
+    assert.deepEqual(next.args, ["bridge", "status", "--json"]);
+    assert.match(next.message, /This command signs and sends nothing, but it can update the bridge's own row in the ledger\./);
+    assert.doesNotMatch(next.message, /only looks/);
+  }
+  for (const doc of ["README.md", "BOT.md", "CHANGELOG.md", "skills/sato-agent/SKILL.md"]) {
+    for (const line of readFileSync(new URL(`../${doc}`, import.meta.url), "utf8").split("\n")) assert.doesNotMatch(line, /`(sato-agent )?bridge status`[^.;]*(only looks|read-only)/, doc);
+  }
+});
+
+test("perps open with a ledger that cannot be read: `perps orders` would fail too, so the next step is `perps positions`", () => {
+  const unread = { unsettled: "The ledger cannot be read.", unread: true };
+  const text = (words) => errors.textOf(new Error("x"), "error: x", { command: findCommand(words), ...unread });
+  assert.match(text(["perps", "open"]), /If this run sent anything, it may have gone through\. Do not run it again before you look: `sato-agent perps positions`\./);
+  assert.deepEqual(jsonOf(["perps", "open"], new Error("x"), unread).sato_agent.next.args, ["perps", "positions", "--json"]);
+  assert.deepEqual(jsonOf(["perps", "open"], new Pending("x", {}), { unread: true }).sato_agent.next.args, ["perps", "positions", "--json"]);
+  assert.match(text(["send"]), /`sato-agent history --since 24h`/);
+});
+
 test("perps close that did not close everything: positions first, then the close may be repeated", () => {
   for (const words of [["perps", "close"], ["perps", "close-all"]]) {
     const { next } = direct(words, (m) => (m.set({}, { code: "not_all_closed", message: "Not everything was closed." }), m.finish(1))).sato_agent;
     assert.deepEqual(next.args, ["perps", "positions", "--json"]);
-    assert.match(next.message, /positions first.*may be run again.*reduce-only/);
+    assert.match(next.message, /positions first.*may be run again.*reduce-only.*closes whatever is open by then: not if the position was opened again on purpose/);
   }
 });

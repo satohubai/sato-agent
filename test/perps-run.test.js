@@ -757,7 +757,7 @@ test("close-all with three markets: one pending, one refused, one filled: every 
   const e = await perpsClose({ all: true }, { ...w.deps, hl }).catch((x) => x);
   assert.ok(e instanceof Pending, e.message);
   assert.doesNotMatch(e.message, /Do NOT retry/);
-  assert.match(e.message, /running the close again is fine/);
+  assert.match(e.message, /running the close again is fine while the position is still open; `sato-agent perps positions` shows what is left\. Not if the position was opened again on purpose: the close would close that too\./);
   assert.match(e.message, /no new perp order is opened/);
   assert.doesNotMatch(e.message, /stays counted/);
   const by = Object.fromEntries(e.result.closed.map((c) => [c.market, c.outcome]));
@@ -829,6 +829,20 @@ test("--json after a signed leverage update or signed cancels: never 'nothing wa
   const part = jsonOf(["perps", "close-all"], half);
   assert.match(part.sato_agent.error.message, /already signed cancels of open orders/);
   looks(part);
+});
+
+test("an order the kit refused before signing stays a refusal when the ledger cannot be written either: nothing left, so it never may have gone through", async () => {
+  const { w } = await ready();
+  const send = (a) => {
+    if (a.action.type !== "order") return w.hl.send(a);
+    chmodSync(paths.ledger(), 0o400);
+    return Promise.reject(new Refused([{ rule: "hl_action_not_allowed", message: "refused for the test", limit: null, observed: null }]));
+  };
+  const e = await perpsOpen(BUY, {}, { ...w.deps, hl: { ...w.hl, send } })
+    .catch((x) => x)
+    .finally(() => chmodSync(paths.ledger(), 0o600));
+  assert.ok(e instanceof Refused && e.outcome === undefined, String(e));
+  assert.equal(perpLines().at(-1).status, "signed", "the row stays open: `perps orders` asks Hyperliquid before a new order is opened");
 });
 
 test("--json: a perps close whose outcome is unknown says to look at the positions, then that the close may be repeated", async () => {
@@ -1268,7 +1282,8 @@ test("the CLI: a filled order whose report failed exits 0, and only the note is 
 
 test("the CLI: once an order may have left, a failure to write the ledger says it may have gone through, where to look, and not to run it again first", async () => {
   for (const how of ["readonly", "gone"]) {
-    for (const [args, look] of [[OPEN, "perps orders"], [["perps", "close", "--market", "BTC"], "perps positions"], [["perps", "close-all"], "perps positions"]]) {
+    // `perps orders` reads the ledger too, so with a ledger that cannot be read it is `perps positions`.
+    for (const [args, look] of [[OPEN, how === "gone" ? "perps positions" : "perps orders"], [["perps", "close", "--market", "BTC"], "perps positions"], [["perps", "close-all"], "perps positions"]]) {
       const label = `${args[1]}, ledger ${how}`;
       const { w } = await ready();
       if (args !== OPEN) await perpsOpen(BUY, {}, w.deps);
@@ -1279,15 +1294,25 @@ test("the CLI: once an order may have left, a failure to write the ledger says i
       assert.match(r.stderr, /may have gone through/, label);
       assert.ok(r.stderr.includes(`Do not run it again before you look: \`sato-agent ${look}\``), `${label}: ${r.stderr}`);
       assert.doesNotMatch(r.stderr, /nothing was (signed|sent)|No order was (signed|sent)|try again/i, label);
-      if (args !== OPEN) assert.match(r.stderr, /reduce-only/, label);
+      if (args !== OPEN) assert.match(r.stderr, /reduce-only.*not if the position was opened again on purpose/, label);
     }
   }
   // --json, for the same failure: the same exit code, `unknown`, and the same place to look.
   const { w } = await ready();
   const r = await perpsCli(w, [...OPEN, "--json"], { brokenAfter: { type: "order", how: "gone" } });
   const doc = JSON.parse(r.stdout).sato_agent;
-  assert.deepEqual([r.status, doc.exit_code, doc.result, doc.next.args], [1, 1, "unknown", ["perps", "orders", "--json"]]);
+  assert.deepEqual([r.status, doc.exit_code, doc.result, doc.next.args], [1, 1, "unknown", ["perps", "positions", "--json"]]);
   assert.doesNotMatch(r.stdout, NOTHING_HAPPENED);
+  // The command it points to works without a ledger; the two others do not.
+  const ledger = paths.ledger();
+  renameSync(ledger, `${ledger}.aside`);
+  mkdirSync(ledger);
+  const exits = {};
+  for (const sub of ["positions", "orders", "history"]) exits[sub] = (await perpsCli(w, sub === "history" ? ["history"] : ["perps", sub])).status;
+  rmdirSync(ledger);
+  renameSync(`${ledger}.aside`, ledger);
+  assert.equal(exits.positions, 0);
+  assert.ok(exits.orders !== 0 && exits.history !== 0, JSON.stringify(exits));
 });
 
 test("the CLI: a leverage update that was signed is said in text too, and close-all keeps the markets it closed when the ledger breaks", async () => {

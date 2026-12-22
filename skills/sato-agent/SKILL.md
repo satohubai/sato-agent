@@ -99,7 +99,7 @@ Say so plainly when something is not on your chain, name the bot that has it, an
 - `3`: refused by the limits, or frozen (`ledger_tampered`, `policy_tampered`, `wallet_tampered`, `wallet_missing`) or paused (`spending_paused`). What was asked for was not signed; if a token approval was signed before it, the message says what became of it.
 - `4`: signed but not confirmed. NEVER retry.
 - `5`: needs the owner's approval. Nothing was spent. Never approve your own request: only the owner's yes in this chat counts, and a code works from 10 seconds after it was asked for. The code is printed only without `--json`.
-- With `--json`, read `sato_agent.result` first: `unknown` means do not send it again, whatever the exit code (1 too). `sato_agent.next` is the one next step, yours or the owner's. One exception: after `perps close` or `close-all`, run `perps positions`; if the position is still open, the close may be run again (it is reduce-only).
+- With `--json`, read `sato_agent.result` first: `unknown` means do not send it again, whatever the exit code (1 too). `sato_agent.next` is the one next step, yours or the owner's. One exception: after `perps close` or `close-all`, run `perps positions`; if the position is still open, the close may be run again (it is reduce-only), but not if it was opened again on purpose: the close would close that too.
 
 **Rules that never bend:**
 - Never show anything from `~/.sato-agent/`. The one exception is `backup --reveal`, only when the owner asks for it in this chat (or says yes to your offer in step 5), shown only to the owner. A gift card code the kit printed is shown to the owner only.

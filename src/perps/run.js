@@ -526,8 +526,13 @@ async function sendRecorded({ hl, signer, user, order, action, network }) {
     outcome = readOrderAnswer(answer, order);
   } catch (e) {
     if (e instanceof Refused) {
-      // The closed list refused it: nothing was signed or sent.
-      recordPerp({ id, status: "released", reason: e.refusals.map((r) => r.rule).join(",") });
+      // The closed list refused it: nothing was signed or sent. That stays the answer when this line cannot be written: the row then
+      // stays `signed`, and the next look asks Hyperliquid about it.
+      try {
+        recordPerp({ id, status: "released", reason: e.refusals.map((r) => r.rule).join(",") });
+      } catch {
+        /* the refusal is what the owner needs to hear */
+      }
       throw e;
     }
     if (e instanceof HlHttpError) outcome = { status: "rejected", opened_notional_usd: 0, filled_size: "0", venue_words: clean(e.message, 300) };
@@ -546,7 +551,7 @@ async function sendRecorded({ hl, signer, user, order, action, network }) {
 /**
  * The exit-4 error for orders whose outcome is unknown. It carries the whole result and its printed lines, so the other
  * markets' outcomes (close-all) are never lost. An opening order stays counted and must never be re-sent; a closing order is
- * reduce-only, so running the close again cannot open or flip a position.
+ * reduce-only, so running the close again cannot open or flip a position (it does close one opened again since).
  */
 const pendingError = (orders, result, lines) => {
   const closing = orders.every((o) => o.reduce_only === true);
@@ -1001,7 +1006,7 @@ export function perpsCloseLines(r) {
     ...(r.closed.length ? r.closed.map((c) => (c.outcome === "not_sent" ? `  ${c.market}: not sent (${c.why})` : c.outcome === "refused" ? `  ${c.market}: ${c.side} ${c.size}: refused by this kit before sending (${c.venue_words}) · cloid ${c.cloid}` : `  ${c.market}: ${c.side} ${c.size} at limit ${c.limit_px} (mid ${c.mid}): ${c.outcome}${c.filled_size && c.filled_size !== "0" ? `, filled ${c.filled_size}${c.avg_px ? ` at ${c.avg_px}` : ""}` : ""}${c.venue_words ? ` (Hyperliquid: ${c.venue_words})` : ""} · cloid ${c.cloid}`)) : ["  no open positions"]),
     ...r.notes.map((n) => `  Note: ${n}`),
     closeFeeLine(r.builder_fee),
-    r.all_closed === false ? `NOT every position was closed: ${r.closed.filter((c) => c.outcome !== "filled").map((c) => `${c.market} (${c.outcome === "not_sent" ? "not sent" : c.outcome})`).join(", ")}. \`sato-agent perps positions\` shows what is still open; run the close again, or close on Hyperliquid's own app.` : null,
+    r.all_closed === false ? `NOT every position was closed: ${r.closed.filter((c) => c.outcome !== "filled").map((c) => `${c.market} (${c.outcome === "not_sent" ? "not sent" : c.outcome})`).join(", ")}. \`sato-agent perps positions\` shows what is still open; run the close again, or close on Hyperliquid's own app. A close closes whatever is open by then, also a position opened again on purpose.` : null,
   ].filter(Boolean);
 }
 

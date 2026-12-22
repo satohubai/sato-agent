@@ -1,3 +1,4 @@
+import { HISTORY, isDryRun, onlyLooks } from "./commands.js";
 import { clean } from "./text.js";
 
 /** A spend the limits did not allow. Nothing was signed. CLI exit code 3. */
@@ -19,7 +20,7 @@ export class Pending extends Error {
     const counted = details.counted === false ? "" : " It stays counted against the limits.";
     const land = details.sent === false ? "" : "\nIt may still land."; // sent:false = signed but never sent
     // reduce_only: a closing order can only shrink a position, so running the close again cannot open or flip one.
-    const next = details.reduce_only === true ? ` A reduce-only order cannot open or flip a position, so running the close again is fine; ${details.explorer ?? "the explorer"} shows what is left.` : ` Do NOT retry; check ${details.explorer ?? "the explorer"} first.`;
+    const next = details.reduce_only === true ? ` A reduce-only order cannot open or flip a position, so running the close again is fine while the position is still open; ${details.explorer ?? "the explorer"} shows what is left. Not if the position was opened again on purpose: the close would close that too.` : ` Do NOT retry; check ${details.explorer ?? "the explorer"} first.`;
     // opens_held: an unknown perp close does not count against the limits, but no new perp order is opened until its outcome is known.
     const held = details.opens_held === true ? " Until its outcome is known, no new perp order is opened (`sato-agent perps orders` checks it)." : "";
     super(`${message}${land}${counted}${next}${held}`);
@@ -74,16 +75,25 @@ export const refusalsOf = (err) => (err.signed ? err.refusals.map((r) => ({ ...r
 /**
  * What the CLI prints without `--json` for an error of a command that can sign: `text` alone when nothing had left this computer,
  * else also what was signed, that it may have gone through, the read-only command that shows it, and not to run it again before
- * looking. From the same facts as `--json`: the marks above, and `unsettled` (a spend this run left open in the ledger, in words).
+ * looking. From the same facts as `--json`: the marks above, and what the ledger says: `unsettled` (a spend this run signed and left
+ * open there, or that the ledger can no longer say, in words) and `unread` (it cannot be read now). `dryRun`: the flag was given; only a
+ * command that honours it sent nothing. A one-time code that may have been used says the same about an earlier run.
  */
-export function textOf(err, text, { command = null, unsettled = null } = {}) {
+export function textOf(err, text, { command = null, unsettled = null, unread = false, dryRun = false } = {}) {
+  if (isDryRun(command, dryRun)) return text;
   const signed = err?.signed ?? null;
-  const unknown = Boolean(unsettled) || err?.outcome === "unknown";
-  const verify = signed?.verify ?? command?.verify;
-  if (command?.kind !== "spend" || !verify || !(signed || unknown)) return text;
+  if (!signed && errorCode(err) === "approval_may_be_used") {
+    const at = command?.verify ?? command?.saved ?? HISTORY;
+    const saved = command?.saved ? " It shows only what was saved on this computer, so the request may have arrived even if it shows nothing new." : "";
+    return `${text}\nThis code may already have been used: an earlier run of this command may have gone through. Do not ask the owner for a new code yet. Look first: \`sato-agent ${at.join(" ")}\`. ${onlyLooks(at, "That")}${saved} Tell the owner what it shows; the owner decides.`;
+  }
+  const known = err?.outcome === "unknown" || (Boolean(unsettled) && !unread);
+  const verify = (unread ? command?.unread : null) ?? signed?.verify ?? command?.verify;
+  if (command?.kind !== "spend" || !verify || !(signed || known || unsettled)) return text;
   const own = withRest(err, err.says ?? text);
   const already = signed ? [`This run had already signed ${signed.step}. ${signed.rest}`, own.includes(signed.note) ? "" : signed.note].filter(Boolean).join(" ") : "";
-  const look = `${unknown ? "What this run sent may have gone through. " : ""}Do not run it again before you look: \`sato-agent ${verify.join(" ")}\`. ${command.look ?? "That command only looks."}`;
+  const gone = known ? "What this run sent may have gone through. " : unsettled ? "If this run sent anything, it may have gone through. " : "";
+  const look = `${gone}Do not run it again before you look: \`sato-agent ${verify.join(" ")}\`. ${command.look ?? onlyLooks(verify, "That")}`;
   return [own, already, unsettled, look].filter(Boolean).join("\n");
 }
 

@@ -10,7 +10,7 @@
 // What never goes in it: a private key, and an owner's one-time approval code (a host that keeps JSON would keep a code that works).
 // The wallet's backup and restore do not use the general path at all: only the fields listed in RECOVERY_FIELDS leave them.
 
-import { COMMANDS, HISTORY, findCommand } from "./commands.js";
+import { COMMANDS, HISTORY, findCommand, isDryRun, onlyLooks } from "./commands.js";
 import { EXIT_CODES, errorShape } from "./errors.js";
 
 export const SCHEMA = 1;
@@ -60,7 +60,7 @@ function afterRefusal(refusals, look) {
 
 /** The one next step after an unknown outcome: look, never send again. */
 function afterUnknown(command, args) {
-  if (args) return agent("check_outcome", [...args, "--json"], `The outcome is not known. ${command?.look ?? "Do not send it again. This command only looks."}`);
+  if (args) return agent("check_outcome", [...args, "--json"], `The outcome is not known. ${command?.look ?? `Do not send it again. ${onlyLooks(args)}`}`);
   if (command?.saved) return agent("tell_owner", null, `The outcome is not known: Sato Hub may have taken the signed request. No command here can tell, because \`${command.saved.join(" ")}\` reads only what is saved on this computer. Tell the owner, and do not send it again before the owner decides.`);
   return agent("tell_owner", null, "The outcome is not known. Do not send it again. Tell the owner what `sato_agent.error` says.");
 }
@@ -68,15 +68,16 @@ function afterUnknown(command, args) {
 /** Where to look when an earlier run with the same one-time code may have gone through. `lead` says why; it ends with what not to do. */
 function afterUsedCode(command, args, lead) {
   const only = args ? "" : " It shows only what was saved on this computer, so the request may have arrived even if it shows nothing new.";
-  return agent("check_outcome", [...(args ?? command?.saved ?? HISTORY), "--json"], `${lead} This command only looks.${only} Tell the owner what it shows; the owner decides.`);
+  const at = args ?? command?.saved ?? HISTORY;
+  return agent("check_outcome", [...at, "--json"], `${lead} ${onlyLooks(at)}${only} Tell the owner what it shows; the owner decides.`);
 }
 
-/** `coded`: this run was given a one-time code. `verify`: the check this run named itself, when it did. */
-function nextStep({ shape, command, dryRun, fields, verify, coded }) {
+/** `coded`: this run was given a one-time code. `verify`: the check this run named itself, when it did. `unread`: no ledger can be read now. */
+function nextStep({ shape, command, dryRun, fields, verify, coded, unread }) {
   const spends = command?.kind === "spend" && !dryRun;
   const signed = shape.signed ?? null;
-  const args = verify ?? signed?.verify ?? command?.verify ?? null;
-  if (shape.result === "usage_error") return agent("fix_command", ["help", "--json"], "Nothing ran. Read how the command is written, then correct it.");
+  const args = (unread ? command?.unread : null) ?? verify ?? signed?.verify ?? command?.verify ?? null;
+  if (shape.result === "usage_error") return agent("fix_command", ["help", "--json"], "Nothing ran. Read how the command is written, then correct it. If a dry run was meant, do not run it without --dry-run unless the owner says yes.");
   if (shape.code === "file_damaged" && command?.kind !== "recovery") return owner("decide_repair", "A file in this agent's folder is damaged. Show the owner the sentence in `sato_agent.error` and stop. What happens next is the owner's decision.");
   if (signed?.open) return allowanceOpen("sato_agent.error");
   if (shape.result === "needs_approval") {
@@ -84,7 +85,7 @@ function nextStep({ shape, command, dryRun, fields, verify, coded }) {
   }
   if (shape.code === "approval_may_be_used") return afterUsedCode(command, args, "This code may already have been used: an earlier run of this command may have gone through. Do not ask the owner for a new code yet.");
   if (shape.result === "unknown") return afterUnknown(command, args);
-  if (signed) return agent("check_outcome", [...(args ?? HISTORY), "--json"], "A step before it was signed. This command only looks. Tell the owner what it shows before anything is run again.");
+  if (signed) return agent("check_outcome", [...(args ?? HISTORY), "--json"], `A step before it was signed. ${onlyLooks(args ?? HISTORY)} Tell the owner what it shows before anything is run again.`);
   if (shape.result === "refused") return afterRefusal(fields.refused ?? [], spends && coded ? afterUsedCode(command, args, "This run did not sign what was asked for, but an earlier run with the same code may have.") : null);
   if (shape.code === "approval_too_early") return owner("wait_for_owner", "The code is too new, and this run spent nothing. Wait until 10 s after it was asked for. Then, once the owner has said yes in this chat, the same command with the same code works. Do not ask for a new code.");
   if (shape.code === "approval_not_accepted") return owner("approve_or_decline", "The approval code was not accepted and this run spent nothing. The owner has to be asked again.");
@@ -130,8 +131,9 @@ function mapStrings(value, f, name = "") {
  * error's text. `secrets` are the one-time code this run was given. `words` are the command as typed, `typed` every argument: one that
  * looks like a private key is left out of the document and, through `clean`, of stderr.
  */
-export function machineMode({ words = [], version, write, dryRun = false, restore = false, secrets = [], typed = [] }) {
+export function machineMode({ words = [], version, write, dryRun: asked = false, restore = false, secrets = [], typed = [] }) {
   const command = findCommand(words, { restore });
+  const dryRun = isDryRun(command, asked);
   const codes = new Set();
   const hide = (code) => {
     if (typeof code === "string" && code.trim().length >= 4) codes.add(code.trim());
@@ -159,7 +161,7 @@ export function machineMode({ words = [], version, write, dryRun = false, restor
     const failed = shape.result !== "ok";
     const secret = command?.kind === "recovery" && shape.exit === 1; // the sentence can name a folder or what was pasted
     const message = secret ? "It stopped before it finished. The sentence for the owner is on stderr." : String(shape.message ?? "");
-    let next = failed ? (note.next ?? nextStep({ shape, command, dryRun, fields, verify: note.verify, coded })) : (note.next ?? null);
+    let next = failed ? (note.next ?? nextStep({ shape, command, dryRun, fields, verify: note.verify, coded, unread: note.unread })) : (note.next ?? null);
     // A swap or a bridge that went through and whose approval could not be set back to 0: the owner hears it with the result.
     if (!failed && own.allowance === "left_open") {
       const open = allowanceOpen("warnings");
@@ -217,15 +219,15 @@ export function machineMode({ words = [], version, write, dryRun = false, restor
       const result = { 2: "usage_error", 3: "refused", 4: "unknown", 5: "needs_approval" }[exit] ?? "error";
       emit({ result, exit, code: note.code ?? result, message: note.message ?? EXIT_CODES[exit] ?? "" });
     },
-    /** The command threw. `text`: the sentence the CLI prints on stderr. `unsettled`: a spend this run left open in the ledger, in words. */
-    fail(err, { text, code, extra = {}, scrub, unsettled = null } = {}) {
+    /** The command threw. `text`: the sentence the CLI prints on stderr. `unsettled`, `unread`: as in textOf (src/errors.js). */
+    fail(err, { text, code, extra = {}, scrub, unsettled = null, unread = false } = {}) {
       fields = { ...fields, ...extra };
       const shape = errorShape(err, text);
       if (code) shape.code = code;
       // A read has no outcome to lose; a spend that left something open is never told as a plain failure.
       if (shape.result === "unknown" && shape.exit === 1 && shape.code !== "approval_may_be_used" && (command?.kind === "read" || dryRun)) shape.result = "error";
       if (shape.exit === 1 && unsettled) Object.assign(shape, { result: "unknown", message: `${shape.message}\n${unsettled}` });
-      note = { verify: note.verify };
+      note = { verify: note.verify, unread };
       emit(shape, { scrub });
     },
     /** The process is ending. If nothing was written, say so; returns the exit code to end with. */

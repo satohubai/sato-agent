@@ -10,8 +10,8 @@
       "license": "MIT",
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.32.3",
-        "@solana-program/token": "0.13.0",
-        "@solana/kit": "6.9.0",
+        "@solana-program/token": "0.17.0",
+        "@solana/kit": "8.4.0",
         "@x402/evm": "2.28.0",
         "@x402/fetch": "2.28.0",
         "@x402/svm": "2.28.0",
@@ -161,38 +161,38 @@
       }
     },
     "node_modules/@solana-program/system": {
-      "version": "0.12.2",
-      "resolved": "https://registry.npmjs.org/@solana-program/system/-/system-0.12.2.tgz",
-      "integrity": "sha512-MaBeOxlvTruQhA7UYkOb3hVTEHPPagOtd+PvTm6a8rGgvEAP0kD4BbC37NceOaR4ABNqdaCmD5OMVRKgrE6KAg==",
+      "version": "0.15.0",
+      "resolved": "https://registry.npmjs.org/@solana-program/system/-/system-0.15.0.tgz",
+      "integrity": "sha512-xE08wZCyNRhOaO/XNRd9A3kSLfUrTe/BnmAHhql8uqc2eriNy2ZmnvaGRrs0m+kOSihvUbANzHljmJsTzGL5kg==",
       "license": "Apache-2.0",
       "peerDependencies": {
-        "@solana/kit": "^6.4.0"
+        "@solana/kit": "^8.3.0"
       }
     },
     "node_modules/@solana-program/token": {
-      "version": "0.13.0",
-      "resolved": "https://registry.npmjs.org/@solana-program/token/-/token-0.13.0.tgz",
-      "integrity": "sha512-/Apjrd5lwOJGrPB0J5Rv7EBeclvyEBQPAGA85Scm7wBH+GpkbdLDM9uK3TNg8jjFKyWQYai/JtPHbrx7VgFLSg==",
+      "version": "0.17.0",
+      "resolved": "https://registry.npmjs.org/@solana-program/token/-/token-0.17.0.tgz",
+      "integrity": "sha512-l7EhF3lCWXXdOllGI8qnbF4Pj7pCT/5zJTW2lPsNUQfa7G28pnFhSssHW2GCW7dzGttSHgPdJYdQRB5rvQoN9Q==",
       "license": "Apache-2.0",
       "dependencies": {
-        "@solana-program/system": "^0.12.0"
+        "@solana-program/system": "^0.15.0"
       },
       "peerDependencies": {
-        "@solana/kit": "^6.5.0"
+        "@solana/kit": "^8.3.0"
       }
     },
     "node_modules/@solana/accounts": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/accounts/-/accounts-6.9.0.tgz",
-      "integrity": "sha512-g36AJreJrgf9AAjOfbdFHEFUTymBgzbWHoEDElZ+fDKvqBINDiUVKzDApwc7C7kGPMFqQBaoEHnQRxf2IqfKZQ==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/accounts/-/accounts-8.4.0.tgz",
+      "integrity": "sha512-YklERWeG5UD2fzxR0zwWgzCVyuHRqg6eTIyGBAe8hOWIim8TYS1aPBVFAlVkSZiAXaFRxmu1E3IRfeCe/QSQmg==",
       "license": "MIT",
       "dependencies": {
-        "@solana/addresses": "6.9.0",
-        "@solana/codecs-core": "6.9.0",
-        "@solana/codecs-strings": "6.9.0",
-        "@solana/errors": "6.9.0",
-        "@solana/rpc-spec": "6.9.0",
-        "@solana/rpc-types": "6.9.0"
+        "@solana/addresses": "8.4.0",
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-strings": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/rpc-spec": "8.4.0",
+        "@solana/rpc-types": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -207,16 +207,16 @@
       }
     },
     "node_modules/@solana/addresses": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/addresses/-/addresses-6.9.0.tgz",
-      "integrity": "sha512-tWnG2L6lo/ZhcMT019F3myDsH87MM8EZbTO0cgwgvVPlEdIGblROFF3tGVrb7FVCOlbPI0ONCFyPbnrmR58LsA==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/addresses/-/addresses-8.4.0.tgz",
+      "integrity": "sha512-5nF1AAaCtmaSEHcFIIs6TPMIWplaYBxeJ2ZR0z5oPIY+fjpWb9lxCuJyYQxYKHIvp4OdSiueW0q11yXrnyqM+A==",
       "license": "MIT",
       "dependencies": {
-        "@solana/assertions": "6.9.0",
-        "@solana/codecs-core": "6.9.0",
-        "@solana/codecs-strings": "6.9.0",
-        "@solana/errors": "6.9.0",
-        "@solana/nominal-types": "6.9.0"
+        "@solana/assertions": "8.4.0",
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-strings": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/nominal-types": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -231,12 +231,12 @@
       }
     },
     "node_modules/@solana/assertions": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/assertions/-/assertions-6.9.0.tgz",
-      "integrity": "sha512-FjWWD6e0in+HFsHMvU2zKCbyPfKtDW6iGXZZ9+Qg1QUYpO1AEObsya3F7hb9RkZKUueK4WwWAQnIuvEUp3A1uA==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/assertions/-/assertions-8.4.0.tgz",
+      "integrity": "sha512-Pg/PKw/fA+KIHp6X6aGx4fIkr6S7k7wUw7v8Rkr3TkY4tzrbjZDnXEgv1/8dxGh+IX3UNb+5stD8rtAAscxW1g==",
       "license": "MIT",
       "dependencies": {
-        "@solana/errors": "6.9.0"
+        "@solana/errors": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -251,17 +251,17 @@
       }
     },
     "node_modules/@solana/codecs": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/codecs/-/codecs-6.9.0.tgz",
-      "integrity": "sha512-oWOybKa1PTGI1D/FyrvGKralADM1jmVZC2AtgEo+4JTKG0+i1p9ZbwNY2UcJqdYsDMDaGHAx0LMAid9LDCxXTQ==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/codecs/-/codecs-8.4.0.tgz",
+      "integrity": "sha512-mY7CpMQ4nbecxQIyvslEw7nEreiY0QVvg+aZOPbrBjIiZxu2qj9fyhCrDXJdQlcJ+aYh1sInbR8KARpmHgJLQg==",
       "license": "MIT",
       "dependencies": {
-        "@solana/codecs-core": "6.9.0",
-        "@solana/codecs-data-structures": "6.9.0",
-        "@solana/codecs-numbers": "6.9.0",
-        "@solana/codecs-strings": "6.9.0",
-        "@solana/fixed-points": "6.9.0",
-        "@solana/options": "6.9.0"
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-data-structures": "8.4.0",
+        "@solana/codecs-numbers": "8.4.0",
+        "@solana/codecs-strings": "8.4.0",
+        "@solana/fixed-points": "8.4.0",
+        "@solana/options": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -276,12 +276,12 @@
       }
     },
     "node_modules/@solana/codecs-core": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/codecs-core/-/codecs-core-6.9.0.tgz",
-      "integrity": "sha512-F2BmLecG/1nTtnjyD509NsEc254pxJKa2bpvotymv1lL1WfEn3zchcZ9SMIiLyL4G6J8b9F3OKIq2YSZho2AOQ==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-core/-/codecs-core-8.4.0.tgz",
+      "integrity": "sha512-HOsIB3Ic/qnlXv4V0Q5gpxFxBy5pBiINpEMtCzGtHRnj7mI3Amsh8HKR7x9nbP1SBDuDlOrP/Mds9yIqyKn8TQ==",
       "license": "MIT",
       "dependencies": {
-        "@solana/errors": "6.9.0"
+        "@solana/errors": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -296,14 +296,14 @@
       }
     },
     "node_modules/@solana/codecs-data-structures": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/codecs-data-structures/-/codecs-data-structures-6.9.0.tgz",
-      "integrity": "sha512-f7GYtiHafvJDhqiwzUUSr/6AYSK4DCw6quPmA80NZGtkNiFa+g6LoJy2wbC0wp2dxvCwNpxf6x3ILCYRutAvvg==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-data-structures/-/codecs-data-structures-8.4.0.tgz",
+      "integrity": "sha512-qx9EnKGZzpiNonUoYNMZC4gfw86jfu4uShh0bcWb1o9dPU1kgZ/xCsCgTRf/5WEPZU2fbPNGtvVMr4dKWCTjzw==",
       "license": "MIT",
       "dependencies": {
-        "@solana/codecs-core": "6.9.0",
-        "@solana/codecs-numbers": "6.9.0",
-        "@solana/errors": "6.9.0"
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-numbers": "8.4.0",
+        "@solana/errors": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -318,13 +318,13 @@
       }
     },
     "node_modules/@solana/codecs-numbers": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/codecs-numbers/-/codecs-numbers-6.9.0.tgz",
-      "integrity": "sha512-XMI0FOHV2h7yPAllxWCX8z+J1msidNjXzN1mRjH5KR6C+vfzyKa2xWHve0bNSV/bjVAhqqhc7dQCpBKuF4+ScQ==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-numbers/-/codecs-numbers-8.4.0.tgz",
+      "integrity": "sha512-A9SlaBylkTFjtBiVrFUX3We5SZK4L/Q6SKpPyazZQ1MTCO0FyTuKyZwDART2Pzg+C/5xLWjSns+FSTR8FhD/Rg==",
       "license": "MIT",
       "dependencies": {
-        "@solana/codecs-core": "6.9.0",
-        "@solana/errors": "6.9.0"
+        "@solana/codecs-core": "8.4.0",
+        "@solana/errors": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -339,14 +339,14 @@
       }
     },
     "node_modules/@solana/codecs-strings": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/codecs-strings/-/codecs-strings-6.9.0.tgz",
-      "integrity": "sha512-PTqYQxMsmdfEEq29bV1AnALD4FjFEsSxOj1fYNqooOSTEQEpUoYEQtsd55/kBsnIKltXbvYwXYXBusm19n1sQA==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-strings/-/codecs-strings-8.4.0.tgz",
+      "integrity": "sha512-jQhRrJT3ZoeDoSA5DtGxPmI5ODJi3STTCrtIXIniLr1J1cXUSlPfYe8BKOurNwC+SlEJyRmKfpVze+qeLacmmw==",
       "license": "MIT",
       "dependencies": {
-        "@solana/codecs-core": "6.9.0",
-        "@solana/codecs-numbers": "6.9.0",
-        "@solana/errors": "6.9.0"
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-numbers": "8.4.0",
+        "@solana/errors": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -365,13 +365,13 @@
       }
     },
     "node_modules/@solana/errors": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/errors/-/errors-6.9.0.tgz",
-      "integrity": "sha512-7i+b07KMnkbHvFlz7uWade3jvyc22UmVm8o9taxPK8YV3JNM/NkS8oQFvMac2MIaLPAlEs7I8MHyVLUal1yY4g==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/errors/-/errors-8.4.0.tgz",
+      "integrity": "sha512-t59ageeK8xa6LrCzj93QEhYtVr5t3GdnTH3qJMGqrCFMYM6IvNFLljlz4N75X+xYktj3sRABTrNoCfekeQlckA==",
       "license": "MIT",
       "dependencies": {
         "chalk": "5.6.2",
-        "commander": "14.0.3"
+        "commander": "15.0.0"
       },
       "bin": {
         "errors": "bin/cli.mjs"
@@ -388,10 +388,19 @@
         }
       }
     },
+    "node_modules/@solana/errors/node_modules/commander": {
+      "version": "14.0.2",
+      "resolved": "https://registry.npmjs.org/commander/-/commander-14.0.2.tgz",
+      "integrity": "sha512-TywoWNNRbhoD0BXs1P3ZEScW8W5iKrnbithIl0YH+uCmBd0QpPOA8yc82DS3BIE5Ma6FnBVUsJ7wVUDz4dvOWQ==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=20"
+      }
+    },
     "node_modules/@solana/fast-stable-stringify": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/fast-stable-stringify/-/fast-stable-stringify-6.9.0.tgz",
-      "integrity": "sha512-l14zGVsURbT5Aox/kLFQywqV4VaE9/j3h2EvCu9oULVPMwzQB6yezJb1/KyiDwhm/RscooPd0gFQFIKEGQbayw==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/fast-stable-stringify/-/fast-stable-stringify-8.4.0.tgz",
+      "integrity": "sha512-XKVKeocf0T9hjmUHKrOG+exxfZmv+IPQrdkvuTdegyB6V5X4aOlR6IfrJQiTMsJx6IY4EAW3aisxTgZmH5OlYg==",
       "license": "MIT",
       "engines": {
         "node": ">=20.18.0"
@@ -406,13 +415,13 @@
       }
     },
     "node_modules/@solana/fixed-points": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/fixed-points/-/fixed-points-6.9.0.tgz",
-      "integrity": "sha512-0K7mbYC4jdAZFlXqXjpNanmEyZxk7K9NtXDLc1zuhGuxwH8J9guvohwdw2V7TQ9bfjCYsprY3Tp2kUVQpECGmA==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/fixed-points/-/fixed-points-8.4.0.tgz",
+      "integrity": "sha512-YzWZDPn3B6o3j+leuOhxH7Soip12NJVx5lJaRpEeBB4AcJczTiKGCQMSsxQglGSRHc0jwfrH4+Uxla1BlCkgBg==",
       "license": "MIT",
       "dependencies": {
-        "@solana/codecs-core": "6.9.0",
-        "@solana/errors": "6.9.0"
+        "@solana/codecs-core": "8.4.0",
+        "@solana/errors": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -427,9 +436,9 @@
       }
     },
     "node_modules/@solana/functional": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/functional/-/functional-6.9.0.tgz",
-      "integrity": "sha512-sgNHOaIjETZZuziZdlwPsU5EjBVj5M0dUbwrSQTTNZe0SxX3pQ1QFVcs5KyvdS7AQcpBVdLjx4CfQjdKXk52GA==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/functional/-/functional-8.4.0.tgz",
+      "integrity": "sha512-q5pEoqAtEGFsJXK3mnlemLinzRJHvOMjGmuLoWU6c33NQHjfpTEz80hjnRA25BABMLC0l/vhymeLh+YhUv/szw==",
       "license": "MIT",
       "engines": {
         "node": ">=20.18.0"
@@ -444,17 +453,17 @@
       }
     },
     "node_modules/@solana/instruction-plans": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/instruction-plans/-/instruction-plans-6.9.0.tgz",
-      "integrity": "sha512-SxTSOetEKD+WPzvDuYRsP1+KkwUp8KqL1n7oFx9ThxjyfEY0ly0i9KdbvX5yYVDOA2TSwrltgdu14y/Pf6y3Cg==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/instruction-plans/-/instruction-plans-8.4.0.tgz",
+      "integrity": "sha512-+qY9d2Jzt2uxzjXs/ZZi448MbpMH0fiB3pWy8krUbCxW8eTl8tMuqIZvltMe05FldFR432xi6xFeMVl0Bw4CWA==",
       "license": "MIT",
       "dependencies": {
-        "@solana/errors": "6.9.0",
-        "@solana/instructions": "6.9.0",
-        "@solana/keys": "6.9.0",
-        "@solana/promises": "6.9.0",
-        "@solana/transaction-messages": "6.9.0",
-        "@solana/transactions": "6.9.0"
+        "@solana/errors": "8.4.0",
+        "@solana/instructions": "8.4.0",
+        "@solana/keys": "8.4.0",
+        "@solana/promises": "8.4.0",
+        "@solana/transaction-messages": "8.4.0",
+        "@solana/transactions": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -469,13 +478,13 @@
       }
     },
     "node_modules/@solana/instructions": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/instructions/-/instructions-6.9.0.tgz",
-      "integrity": "sha512-LZfJx3bGdUSbGaswoOEPHygticqkCg3TusRczPJXyCmKhoQzPCcGQQ99qMzP7Wg8pEV5tWA5t7tycf8E237ydg==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/instructions/-/instructions-8.4.0.tgz",
+      "integrity": "sha512-muT/BBKDTl0UsHsnKySVaNBWIcHbs8nn8nOd1GI9J0OvX4gV/pNtaJfrEW+ETX9SjcIB4AcBQZsIr3LjavvrKQ==",
       "license": "MIT",
       "dependencies": {
-        "@solana/codecs-core": "6.9.0",
-        "@solana/errors": "6.9.0"
+        "@solana/codecs-core": "8.4.0",
+        "@solana/errors": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -490,17 +499,17 @@
       }
     },
     "node_modules/@solana/keys": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/keys/-/keys-6.9.0.tgz",
-      "integrity": "sha512-1g2QARiqSjNqT0EIqLDLQ5vRm7hCsbqgFwFAp5GsMV/8BTYT8s1Ct2wLHDZiJ4eAX6beTHVf8LbOBfVejtn3oQ==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/keys/-/keys-8.4.0.tgz",
+      "integrity": "sha512-arjjFlJLBnGq0PWWswqO1n8kHxW02EbP9KTCoZo/TYDcSDcPdC4gL4fjAxbP6t5fVXTIu1tM3QGmab6FZxnmJg==",
       "license": "MIT",
       "dependencies": {
-        "@solana/assertions": "6.9.0",
-        "@solana/codecs-core": "6.9.0",
-        "@solana/codecs-strings": "6.9.0",
-        "@solana/errors": "6.9.0",
-        "@solana/nominal-types": "6.9.0",
-        "@solana/promises": "6.9.0"
+        "@solana/assertions": "8.4.0",
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-strings": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/nominal-types": "8.4.0",
+        "@solana/promises": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -515,36 +524,38 @@
       }
     },
     "node_modules/@solana/kit": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/kit/-/kit-6.9.0.tgz",
-      "integrity": "sha512-k7BRz7Akfv8wiRtlCR/xUyDLfuMfYMelMR1+AC5KgwaRRJReDF0BucMLNN1In7WoI+KuWwr1OKv4na/oKpyeAQ==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/kit/-/kit-8.4.0.tgz",
+      "integrity": "sha512-jbexijXuCqQ7MV5lFzPDEsVScreFENkhUOUVofniTkBsfi67cYGgEeGzJa7oskHGyXcWaEogW0VPVh4ep3cWnw==",
       "license": "MIT",
       "dependencies": {
-        "@solana/accounts": "6.9.0",
-        "@solana/addresses": "6.9.0",
-        "@solana/codecs": "6.9.0",
-        "@solana/errors": "6.9.0",
-        "@solana/functional": "6.9.0",
-        "@solana/instruction-plans": "6.9.0",
-        "@solana/instructions": "6.9.0",
-        "@solana/keys": "6.9.0",
-        "@solana/offchain-messages": "6.9.0",
-        "@solana/plugin-core": "6.9.0",
-        "@solana/plugin-interfaces": "6.9.0",
-        "@solana/program-client-core": "6.9.0",
-        "@solana/programs": "6.9.0",
-        "@solana/rpc": "6.9.0",
-        "@solana/rpc-api": "6.9.0",
-        "@solana/rpc-parsed-types": "6.9.0",
-        "@solana/rpc-spec-types": "6.9.0",
-        "@solana/rpc-subscriptions": "6.9.0",
-        "@solana/rpc-types": "6.9.0",
-        "@solana/signers": "6.9.0",
-        "@solana/subscribable": "6.9.0",
-        "@solana/sysvars": "6.9.0",
-        "@solana/transaction-confirmation": "6.9.0",
-        "@solana/transaction-messages": "6.9.0",
-        "@solana/transactions": "6.9.0"
+        "@solana/accounts": "8.4.0",
+        "@solana/addresses": "8.4.0",
+        "@solana/codecs": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/functional": "8.4.0",
+        "@solana/instruction-plans": "8.4.0",
+        "@solana/instructions": "8.4.0",
+        "@solana/keys": "8.4.0",
+        "@solana/offchain-messages": "8.4.0",
+        "@solana/plugin-core": "8.4.0",
+        "@solana/plugin-interfaces": "8.4.0",
+        "@solana/program-client-core": "8.4.0",
+        "@solana/programs": "8.4.0",
+        "@solana/promises": "8.4.0",
+        "@solana/rpc": "8.4.0",
+        "@solana/rpc-api": "8.4.0",
+        "@solana/rpc-parsed-types": "8.4.0",
+        "@solana/rpc-spec-types": "8.4.0",
+        "@solana/rpc-subscriptions": "8.4.0",
+        "@solana/rpc-types": "8.4.0",
+        "@solana/signers": "8.4.0",
+        "@solana/subscribable": "8.4.0",
+        "@solana/sysvars": "8.4.0",
+        "@solana/transaction-confirmation": "8.4.0",
+        "@solana/transaction-introspection": "8.4.0",
+        "@solana/transaction-messages": "8.4.0",
+        "@solana/transactions": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -559,9 +570,9 @@
       }
     },
     "node_modules/@solana/nominal-types": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/nominal-types/-/nominal-types-6.9.0.tgz",
-      "integrity": "sha512-ouhrnY7a6nsLXRGcariwcmHDdXroCNqOuzwtdjKt2c8e8Drwao9yxPH2VoViNgpq8IGNJeQMEI1TVnoJZRn0gw==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/nominal-types/-/nominal-types-8.4.0.tgz",
+      "integrity": "sha512-01LNXtH3THaR0SFXbJ9iXhaZAVBfLJoHWYC/x2GdNIontc45qMX8wFtglZe4RaT528/kre6J+f+4NGGGd4+YPA==",
       "license": "MIT",
       "engines": {
         "node": ">=20.18.0"
@@ -576,19 +587,19 @@
       }
     },
     "node_modules/@solana/offchain-messages": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/offchain-messages/-/offchain-messages-6.9.0.tgz",
-      "integrity": "sha512-qK3tqRPb+E0kmTz5qFXZbEdF4pyzfOWRZjyVESHVGemDDeGzZ1SV3zAxcA6HBCnv4wCBnlyaDPw8t+5sryNMAw==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/offchain-messages/-/offchain-messages-8.4.0.tgz",
+      "integrity": "sha512-vE28aDf14XldqoYGwwRG1OvsUKVal1FTxM+O1p1bPHho0bQgUiHvqtsDvQtTZBPJpx7d4l5Xo7TKN4DVZ+VgTQ==",
       "license": "MIT",
       "dependencies": {
-        "@solana/addresses": "6.9.0",
-        "@solana/codecs-core": "6.9.0",
-        "@solana/codecs-data-structures": "6.9.0",
-        "@solana/codecs-numbers": "6.9.0",
-        "@solana/codecs-strings": "6.9.0",
-        "@solana/errors": "6.9.0",
-        "@solana/keys": "6.9.0",
-        "@solana/nominal-types": "6.9.0"
+        "@solana/addresses": "8.4.0",
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-data-structures": "8.4.0",
+        "@solana/codecs-numbers": "8.4.0",
+        "@solana/codecs-strings": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/keys": "8.4.0",
+        "@solana/nominal-types": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -603,16 +614,16 @@
       }
     },
     "node_modules/@solana/options": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/options/-/options-6.9.0.tgz",
-      "integrity": "sha512-H5ZRWNzzLMwHU/fRU9aVx+3TaMN4gDNCUYxsZxq0h7mqiwxFy6mpy95xPsfdldthCHDYtYnUTxe2sBatGbNHig==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/options/-/options-8.4.0.tgz",
+      "integrity": "sha512-3fnmCT/WNWOMpD5uhyi1/aI4fwtb13MQSEqiTqsboZhHClli1WAOyPhyC5I/YeJ7wF+RMzX8UE/11KU9IMazNA==",
       "license": "MIT",
       "dependencies": {
-        "@solana/codecs-core": "6.9.0",
-        "@solana/codecs-data-structures": "6.9.0",
-        "@solana/codecs-numbers": "6.9.0",
-        "@solana/codecs-strings": "6.9.0",
-        "@solana/errors": "6.9.0"
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-data-structures": "8.4.0",
+        "@solana/codecs-numbers": "8.4.0",
+        "@solana/codecs-strings": "8.4.0",
+        "@solana/errors": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -627,9 +638,9 @@
       }
     },
     "node_modules/@solana/plugin-core": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/plugin-core/-/plugin-core-6.9.0.tgz",
-      "integrity": "sha512-KslLSnzY8zbGZibEBVMVUm2ZS8T2xf+cut7F65VjWPoWNAxU+p7933wsMz/az6CF7b65RI7iU3HhCr5/5QF50w==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/plugin-core/-/plugin-core-8.4.0.tgz",
+      "integrity": "sha512-mRB5iQ+ZEISGyHnFvFDUJyDmK7YbPxmsJk38SKg3ncxqcSxMEhK4hZ7kJBo2UMsyDX1Sn2VSGJYPhZwdOa3s8w==",
       "license": "MIT",
       "engines": {
         "node": ">=20.18.0"
@@ -644,18 +655,20 @@
       }
     },
     "node_modules/@solana/plugin-interfaces": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/plugin-interfaces/-/plugin-interfaces-6.9.0.tgz",
-      "integrity": "sha512-Qj4sk9thkM1UgnFXvWIoezd/CbqpX/2jigLBDsMB5Ed/gmFlkBSTL127LFDSY3OtzBpXl4hROs+Zqv+5xqtguA==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/plugin-interfaces/-/plugin-interfaces-8.4.0.tgz",
+      "integrity": "sha512-R1y8z9aBCHXnx7Aqax4ORBaC1wQaHS+KQjnbNEbVZijeJhfoKbSBA5vwlweEZPKT+l2iPL9jlxPrDlVDl4NyhQ==",
       "license": "MIT",
       "dependencies": {
-        "@solana/addresses": "6.9.0",
-        "@solana/instruction-plans": "6.9.0",
-        "@solana/keys": "6.9.0",
-        "@solana/rpc-spec": "6.9.0",
-        "@solana/rpc-subscriptions-spec": "6.9.0",
-        "@solana/rpc-types": "6.9.0",
-        "@solana/signers": "6.9.0"
+        "@solana/accounts": "8.4.0",
+        "@solana/addresses": "8.4.0",
+        "@solana/instruction-plans": "8.4.0",
+        "@solana/keys": "8.4.0",
+        "@solana/rpc-spec": "8.4.0",
+        "@solana/rpc-subscriptions-spec": "8.4.0",
+        "@solana/rpc-types": "8.4.0",
+        "@solana/signers": "8.4.0",
+        "@solana/transactions": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -670,20 +683,20 @@
       }
     },
     "node_modules/@solana/program-client-core": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/program-client-core/-/program-client-core-6.9.0.tgz",
-      "integrity": "sha512-+iUnsddhs72QoBJoUO+/yHUXoBvYWa1sGCBRJk35zeg8j7ZXEwRkk6eX0VOrUPxhEpQbYJsIOCrIYApNIt8RFw==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/program-client-core/-/program-client-core-8.4.0.tgz",
+      "integrity": "sha512-GBgz9wHMp2BOKRTp/IAATooTLPIe+6Y0jCTYOSkXME9F7xyh1o7mGu0lEbotnB6C3fubaXzU6Swk9SYskl7Sig==",
       "license": "MIT",
       "dependencies": {
-        "@solana/accounts": "6.9.0",
-        "@solana/addresses": "6.9.0",
-        "@solana/codecs-core": "6.9.0",
-        "@solana/errors": "6.9.0",
-        "@solana/instruction-plans": "6.9.0",
-        "@solana/instructions": "6.9.0",
-        "@solana/plugin-interfaces": "6.9.0",
-        "@solana/rpc-api": "6.9.0",
-        "@solana/signers": "6.9.0"
+        "@solana/accounts": "8.4.0",
+        "@solana/addresses": "8.4.0",
+        "@solana/codecs-core": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/instruction-plans": "8.4.0",
+        "@solana/instructions": "8.4.0",
+        "@solana/plugin-interfaces": "8.4.0",
+        "@solana/rpc-api": "8.4.0",
+        "@solana/signers": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -698,13 +711,13 @@
       }
     },
     "node_modules/@solana/programs": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/programs/-/programs-6.9.0.tgz",
-      "integrity": "sha512-L9LAnQtfFFcCDLcbbnxhUtgAmu/kS4aRmrVncdnX5CFyQshlpo0/Qhrq3UA7vnhute4gjYV4pFT+64onH5qGEQ==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/programs/-/programs-8.4.0.tgz",
+      "integrity": "sha512-KZvtGP7spytak0igTSb1tulNc5fhCEyjYNlMBObveohVhrzT7/t7M6ioqcJpAvv1bWm+E7E4FI5B+fjMKMpAxQ==",
       "license": "MIT",
       "dependencies": {
-        "@solana/addresses": "6.9.0",
-        "@solana/errors": "6.9.0"
+        "@solana/addresses": "8.4.0",
+        "@solana/errors": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -719,9 +732,9 @@
       }
     },
     "node_modules/@solana/promises": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/promises/-/promises-6.9.0.tgz",
-      "integrity": "sha512-227PlXRi6KZX4ODYTkJitr9InSa79NTquI72slay4gzxO9VmMepgvYdMAX6kawdN5pt+VzaklKhNhWXk50Pi9g==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/promises/-/promises-8.4.0.tgz",
+      "integrity": "sha512-keb+TXJZHRT605HLakRanfjnSVUFYG6za+P7W8UDKA2ZUp+LTi1As5fQTkhRyFO/GOrbmP9a7lYC5eNGAekg6w==",
       "license": "MIT",
       "engines": {
         "node": ">=20.18.0"
@@ -736,20 +749,20 @@
       }
     },
     "node_modules/@solana/rpc": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/rpc/-/rpc-6.9.0.tgz",
-      "integrity": "sha512-ny1Kt20+oq3xZErNA56+Magmb2JKYfQgHwZTsBmHKVl/9mBpv1y1+ygV+KNiiX/wWXWstLbdIo1jgPwZPbU2Vg==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc/-/rpc-8.4.0.tgz",
+      "integrity": "sha512-xrJa4Bapskl1aud+qirKFbDy1A22vWHGwW9YKav20Q1YjJRItE8MfJ9N4c3MAtaSkC59QhBeHOsuf3F0gm+Hxw==",
       "license": "MIT",
       "dependencies": {
-        "@solana/errors": "6.9.0",
-        "@solana/fast-stable-stringify": "6.9.0",
-        "@solana/functional": "6.9.0",
-        "@solana/rpc-api": "6.9.0",
-        "@solana/rpc-spec": "6.9.0",
-        "@solana/rpc-spec-types": "6.9.0",
-        "@solana/rpc-transformers": "6.9.0",
-        "@solana/rpc-transport-http": "6.9.0",
-        "@solana/rpc-types": "6.9.0"
+        "@solana/errors": "8.4.0",
+        "@solana/fast-stable-stringify": "8.4.0",
+        "@solana/functional": "8.4.0",
+        "@solana/rpc-api": "8.4.0",
+        "@solana/rpc-spec": "8.4.0",
+        "@solana/rpc-spec-types": "8.4.0",
+        "@solana/rpc-transformers": "8.4.0",
+        "@solana/rpc-transport-http": "8.4.0",
+        "@solana/rpc-types": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -764,22 +777,22 @@
       }
     },
     "node_modules/@solana/rpc-api": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-api/-/rpc-api-6.9.0.tgz",
-      "integrity": "sha512-3KhXS6A1ie6GqTywW/KEMSXJ1VJEU66fxjhuiiqPILuJstP7kex3ycr3H6DirKydUsy6gaKaPN43rE+LfyS7OA==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-api/-/rpc-api-8.4.0.tgz",
+      "integrity": "sha512-tD26U9U7pOQoLiTp7MoyWYPSmnvLAa9OrpQPGQ8NVUU7xXOeVKSKRe3rI4EL/zzcPNXeCAKtLJ449u8ejLT7LA==",
       "license": "MIT",
       "dependencies": {
-        "@solana/addresses": "6.9.0",
-        "@solana/codecs-core": "6.9.0",
-        "@solana/codecs-strings": "6.9.0",
-        "@solana/errors": "6.9.0",
-        "@solana/keys": "6.9.0",
-        "@solana/rpc-parsed-types": "6.9.0",
-        "@solana/rpc-spec": "6.9.0",
-        "@solana/rpc-transformers": "6.9.0",
-        "@solana/rpc-types": "6.9.0",
-        "@solana/transaction-messages": "6.9.0",
-        "@solana/transactions": "6.9.0"
+        "@solana/addresses": "8.4.0",
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-strings": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/keys": "8.4.0",
+        "@solana/rpc-parsed-types": "8.4.0",
+        "@solana/rpc-spec": "8.4.0",
+        "@solana/rpc-transformers": "8.4.0",
+        "@solana/rpc-types": "8.4.0",
+        "@solana/transaction-messages": "8.4.0",
+        "@solana/transactions": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -794,9 +807,9 @@
       }
     },
     "node_modules/@solana/rpc-parsed-types": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-parsed-types/-/rpc-parsed-types-6.9.0.tgz",
-      "integrity": "sha512-6ThH8izY+DWDyrVOOlS40vTcFjwjCinjfqnId7zhRk8OxhkfHQ/iEj+OnGwD4Yhe8pGdVa7GNVYlrQgQgzQ3eQ==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-parsed-types/-/rpc-parsed-types-8.4.0.tgz",
+      "integrity": "sha512-/vBcGcLy/W1r8t0ST+gc3EqVPFx7dRFxkt5RoYE9tepEiroOwLbVg7rKtgtKifkFBODSVDcupEkTBBhRbWpB9A==",
       "license": "MIT",
       "engines": {
         "node": ">=20.18.0"
@@ -811,13 +824,14 @@
       }
     },
     "node_modules/@solana/rpc-spec": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-spec/-/rpc-spec-6.9.0.tgz",
-      "integrity": "sha512-3yHRoChc0IpsJbUq0/94l+ar3t9U3Ax58W0HON7eyYe7zFP10UAxpkHn7DPch9DeALyuGph8kVnvl+kXRgJlGg==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-spec/-/rpc-spec-8.4.0.tgz",
+      "integrity": "sha512-g5R8jJoYDjwb4sEUw8PxReAw5OETSjWSgMF+f/Q+0BGRiX+hNO//3qxWRL0rpWAnHi9R03W5Li/sPOYC8IGL1Q==",
       "license": "MIT",
       "dependencies": {
-        "@solana/errors": "6.9.0",
-        "@solana/rpc-spec-types": "6.9.0"
+        "@solana/errors": "8.4.0",
+        "@solana/rpc-spec-types": "8.4.0",
+        "@solana/subscribable": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -832,10 +846,13 @@
       }
     },
     "node_modules/@solana/rpc-spec-types": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-spec-types/-/rpc-spec-types-6.9.0.tgz",
-      "integrity": "sha512-A4fY1JRrcKqX3EfttO4Q8L97nGPqdjfekAV0eDyxN5nu9ngf5p7GKenkl7AYDoHLNr6ZX/C96cRADxXjsRJ0iA==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-spec-types/-/rpc-spec-types-8.4.0.tgz",
+      "integrity": "sha512-YnxoUzWy/bwdclB3ipu7+4/mnnb4Jqmgq1O20zhQ81cUGZseEWy++Y4GJA0OBZvrcDHhoRntSd26ABg9q0XaVg==",
       "license": "MIT",
+      "dependencies": {
+        "@solana/errors": "8.4.0"
+      },
       "engines": {
         "node": ">=20.18.0"
       },
@@ -849,22 +866,22 @@
       }
     },
     "node_modules/@solana/rpc-subscriptions": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-subscriptions/-/rpc-subscriptions-6.9.0.tgz",
-      "integrity": "sha512-IMctZQaMxzvRACQ6ooW98lP+7tVoUJnRgOZtkAdzgBizldQAYPIKd3MulP0jbQPCMfdPsa2Hs0NBcUwfgonq3w==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-subscriptions/-/rpc-subscriptions-8.4.0.tgz",
+      "integrity": "sha512-XkWl2flaGKkHzw6+StjVsYtJoB5xoGpnsdanXa1h1KnwK4HFFy/wsJ0P+5TY1Z0DR1IDn6voNl3KSQrQuEQm9Q==",
       "license": "MIT",
       "dependencies": {
-        "@solana/errors": "6.9.0",
-        "@solana/fast-stable-stringify": "6.9.0",
-        "@solana/functional": "6.9.0",
-        "@solana/promises": "6.9.0",
-        "@solana/rpc-spec-types": "6.9.0",
-        "@solana/rpc-subscriptions-api": "6.9.0",
-        "@solana/rpc-subscriptions-channel-websocket": "6.9.0",
-        "@solana/rpc-subscriptions-spec": "6.9.0",
-        "@solana/rpc-transformers": "6.9.0",
-        "@solana/rpc-types": "6.9.0",
-        "@solana/subscribable": "6.9.0"
+        "@solana/errors": "8.4.0",
+        "@solana/fast-stable-stringify": "8.4.0",
+        "@solana/functional": "8.4.0",
+        "@solana/promises": "8.4.0",
+        "@solana/rpc-spec-types": "8.4.0",
+        "@solana/rpc-subscriptions-api": "8.4.0",
+        "@solana/rpc-subscriptions-channel-websocket": "8.4.0",
+        "@solana/rpc-subscriptions-spec": "8.4.0",
+        "@solana/rpc-transformers": "8.4.0",
+        "@solana/rpc-types": "8.4.0",
+        "@solana/subscribable": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -879,18 +896,18 @@
       }
     },
     "node_modules/@solana/rpc-subscriptions-api": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-subscriptions-api/-/rpc-subscriptions-api-6.9.0.tgz",
-      "integrity": "sha512-UA/rPQeNx6zQMUFcS8PPPuB4vzUOtSzIY/igMH0DRoP020NyES2GguIb7Zo7sqDNi4n0gkQRhoW4dPVotcNKdA==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-subscriptions-api/-/rpc-subscriptions-api-8.4.0.tgz",
+      "integrity": "sha512-qsSYyfmYSB8/VE6yks4Ls4fQyyi2VhS09PZaENfTSFk6iKAYyEnhOkwCu//MdeWOrrHDmGmxC2UdzpB61f+Fcg==",
       "license": "MIT",
       "dependencies": {
-        "@solana/addresses": "6.9.0",
-        "@solana/keys": "6.9.0",
-        "@solana/rpc-subscriptions-spec": "6.9.0",
-        "@solana/rpc-transformers": "6.9.0",
-        "@solana/rpc-types": "6.9.0",
-        "@solana/transaction-messages": "6.9.0",
-        "@solana/transactions": "6.9.0"
+        "@solana/addresses": "8.4.0",
+        "@solana/keys": "8.4.0",
+        "@solana/rpc-subscriptions-spec": "8.4.0",
+        "@solana/rpc-transformers": "8.4.0",
+        "@solana/rpc-types": "8.4.0",
+        "@solana/transaction-messages": "8.4.0",
+        "@solana/transactions": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -905,16 +922,16 @@
       }
     },
     "node_modules/@solana/rpc-subscriptions-channel-websocket": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-subscriptions-channel-websocket/-/rpc-subscriptions-channel-websocket-6.9.0.tgz",
-      "integrity": "sha512-kT8Yne9HjJD2gooaOFNSyKrvaIfOy2GR0Ymv8OfecBCwFStdz+SPo5eYXq8ZWoZbr5E/MMpHgqsHBanqa2Ffyg==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-subscriptions-channel-websocket/-/rpc-subscriptions-channel-websocket-8.4.0.tgz",
+      "integrity": "sha512-O0UAs9G/lgBRf4Aw7kvG5quHWDWdfuTn8BJUy3KOvCFADOOGrrH6leXLHJAMxN2T8KmyO28cs2+GGW/CD5kWNQ==",
       "license": "MIT",
       "dependencies": {
-        "@solana/errors": "6.9.0",
-        "@solana/functional": "6.9.0",
-        "@solana/rpc-subscriptions-spec": "6.9.0",
-        "@solana/subscribable": "6.9.0",
-        "ws": "^8.19.0"
+        "@solana/errors": "8.4.0",
+        "@solana/functional": "8.4.0",
+        "@solana/rpc-subscriptions-spec": "8.4.0",
+        "@solana/subscribable": "8.4.0",
+        "ws": "^8.21.3"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -929,15 +946,15 @@
       }
     },
     "node_modules/@solana/rpc-subscriptions-spec": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-subscriptions-spec/-/rpc-subscriptions-spec-6.9.0.tgz",
-      "integrity": "sha512-DbaG67s99vRZQxFMK80UQ7DEKkRJK6JEZeYg/U5UttD6n7ax/vct7qopxGnrt4RCkaaac2fU8Sr+fcnvWQweUg==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-subscriptions-spec/-/rpc-subscriptions-spec-8.4.0.tgz",
+      "integrity": "sha512-H7Jqleo+WR1hUcPexQCn5rIgGsXa7Ip0Pnl3Vzvv/DIpYEN5lpMrWXf3v9fVyG3jRxom5WW32xmYhiHa2dORzw==",
       "license": "MIT",
       "dependencies": {
-        "@solana/errors": "6.9.0",
-        "@solana/promises": "6.9.0",
-        "@solana/rpc-spec-types": "6.9.0",
-        "@solana/subscribable": "6.9.0"
+        "@solana/errors": "8.4.0",
+        "@solana/promises": "8.4.0",
+        "@solana/rpc-spec-types": "8.4.0",
+        "@solana/subscribable": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -952,16 +969,16 @@
       }
     },
     "node_modules/@solana/rpc-transformers": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-transformers/-/rpc-transformers-6.9.0.tgz",
-      "integrity": "sha512-dg4LK2wEBpaY+KRk/SJIkYvrvjdsc1AwD4bkmGY4Fp7EwVlvwBQShAQn78Qi4IP0WQ/0n9ncFyUxgcB1Y01ZuQ==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-transformers/-/rpc-transformers-8.4.0.tgz",
+      "integrity": "sha512-FTlLgsjN/1RKeBidS5Dfb81VpeqRYESiKg7jTkbY6MXVL96bOMUihQDXAjmgUMMp95nTykuQjKas7pkG2Zsz5w==",
       "license": "MIT",
       "dependencies": {
-        "@solana/errors": "6.9.0",
-        "@solana/functional": "6.9.0",
-        "@solana/nominal-types": "6.9.0",
-        "@solana/rpc-spec-types": "6.9.0",
-        "@solana/rpc-types": "6.9.0"
+        "@solana/errors": "8.4.0",
+        "@solana/functional": "8.4.0",
+        "@solana/nominal-types": "8.4.0",
+        "@solana/rpc-spec-types": "8.4.0",
+        "@solana/rpc-types": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -976,15 +993,15 @@
       }
     },
     "node_modules/@solana/rpc-transport-http": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-transport-http/-/rpc-transport-http-6.9.0.tgz",
-      "integrity": "sha512-4gy30fWJcS6jrcXCoP/optFpGJ/gD9xdkE8wDbe1Ys/Y+e4XjyBt45xtTnbdmMdukvdRX+oXS3zgUIYoagpNzQ==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-transport-http/-/rpc-transport-http-8.4.0.tgz",
+      "integrity": "sha512-MSlFqehp1CpADeSozzb/YnBEvkBlIrTcmLIVmeKbcTMOELV5yZKnp+bMQl05Q0swsyTr423kQ1XvV9Oqk3/KoA==",
       "license": "MIT",
       "dependencies": {
-        "@solana/errors": "6.9.0",
-        "@solana/rpc-spec": "6.9.0",
-        "@solana/rpc-spec-types": "6.9.0",
-        "undici-types": "^8.2.0"
+        "@solana/errors": "8.4.0",
+        "@solana/rpc-spec": "8.4.0",
+        "@solana/rpc-spec-types": "8.4.0",
+        "undici-types": "^8.11.2"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -999,18 +1016,18 @@
       }
     },
     "node_modules/@solana/rpc-types": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-types/-/rpc-types-6.9.0.tgz",
-      "integrity": "sha512-iFhPzZK3qiQ1lhfNTNBTI7BIs5PfWZSgRLD3enKm8ZAQggzvUklfO3KPh47jVsc/Jsr1UGPH8M3o3m17qjO1Cg==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-types/-/rpc-types-8.4.0.tgz",
+      "integrity": "sha512-orCi24z9u7AdaozJfgtXwdwHErQy5vO3h6/wCBd/W0bWsfRXiCCWqJcZJqyoZvl1y0oESGEkZR0CzrpedyaAqg==",
       "license": "MIT",
       "dependencies": {
-        "@solana/addresses": "6.9.0",
-        "@solana/codecs-core": "6.9.0",
-        "@solana/codecs-numbers": "6.9.0",
-        "@solana/codecs-strings": "6.9.0",
-        "@solana/errors": "6.9.0",
-        "@solana/fixed-points": "6.9.0",
-        "@solana/nominal-types": "6.9.0"
+        "@solana/addresses": "8.4.0",
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-numbers": "8.4.0",
+        "@solana/codecs-strings": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/fixed-points": "8.4.0",
+        "@solana/nominal-types": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -1025,20 +1042,20 @@
       }
     },
     "node_modules/@solana/signers": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/signers/-/signers-6.9.0.tgz",
-      "integrity": "sha512-x7WyoRm9IORMqeSqNivZgyY+RERPkmqWxpINPD13kUH+oaZzonORIgxk2Lz+u5iPRXiJPkdRPrQ4FoFWv8i6kQ==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/signers/-/signers-8.4.0.tgz",
+      "integrity": "sha512-hqBzc1M/+y+6rUy7OVAisjoS0/pwhIB3B0VOoJfQ9yBjFmx8TguxcKevn4dP0DIeBK4HqQgiqJyJN0f5hbHfxQ==",
       "license": "MIT",
       "dependencies": {
-        "@solana/addresses": "6.9.0",
-        "@solana/codecs-core": "6.9.0",
-        "@solana/errors": "6.9.0",
-        "@solana/instructions": "6.9.0",
-        "@solana/keys": "6.9.0",
-        "@solana/nominal-types": "6.9.0",
-        "@solana/offchain-messages": "6.9.0",
-        "@solana/transaction-messages": "6.9.0",
-        "@solana/transactions": "6.9.0"
+        "@solana/addresses": "8.4.0",
+        "@solana/codecs-core": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/instructions": "8.4.0",
+        "@solana/keys": "8.4.0",
+        "@solana/nominal-types": "8.4.0",
+        "@solana/offchain-messages": "8.4.0",
+        "@solana/transaction-messages": "8.4.0",
+        "@solana/transactions": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -1053,12 +1070,13 @@
       }
     },
     "node_modules/@solana/subscribable": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/subscribable/-/subscribable-6.9.0.tgz",
-      "integrity": "sha512-YV0/BrJNfepf10CTfLwD7kRY1kkELDHd+BbHJZhBeiuiXTY3xQTvvx1RFs3NtfFCcTHG25Uh8NpRacQJnxSSIQ==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/subscribable/-/subscribable-8.4.0.tgz",
+      "integrity": "sha512-EgRMZWnxo1GYan014TscE5i9iDl/dgazwRAgyQ/QRUtB5FVcedRHr0Wh6dW6MJno4htKN4rZsMN+jAuaxLNfmw==",
       "license": "MIT",
       "dependencies": {
-        "@solana/errors": "6.9.0"
+        "@solana/errors": "8.4.0",
+        "@solana/promises": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -1073,17 +1091,17 @@
       }
     },
     "node_modules/@solana/sysvars": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/sysvars/-/sysvars-6.9.0.tgz",
-      "integrity": "sha512-e0e+QKr/th9t/O2N1oUoJmcodLghzAtWKUlGb1zyYub0/WJrPImnKqJqp/gDP4tK98mJxopPMcprCeHk4B+TQg==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/sysvars/-/sysvars-8.4.0.tgz",
+      "integrity": "sha512-M2Wk70cji0n0muwHuZiPpDLeRy3Iq19FSOCNQPC/VL5Bg4Ltm7G9PXPvX4/TEODfFGgOLGja4rZmFlECl7tlXg==",
       "license": "MIT",
       "dependencies": {
-        "@solana/accounts": "6.9.0",
-        "@solana/codecs-core": "6.9.0",
-        "@solana/codecs-data-structures": "6.9.0",
-        "@solana/codecs-numbers": "6.9.0",
-        "@solana/errors": "6.9.0",
-        "@solana/rpc-types": "6.9.0"
+        "@solana/accounts": "8.4.0",
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-data-structures": "8.4.0",
+        "@solana/codecs-numbers": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/rpc-types": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -1098,21 +1116,48 @@
       }
     },
     "node_modules/@solana/transaction-confirmation": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/transaction-confirmation/-/transaction-confirmation-6.9.0.tgz",
-      "integrity": "sha512-fzYCOih7hhtBzzNSkAnxMjeFeQ8U7e27k9i0RsgQc3/e3OCynF5HoIVNhhqZbwfIBKiaD4ginJR6slRnfqO32Q==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/transaction-confirmation/-/transaction-confirmation-8.4.0.tgz",
+      "integrity": "sha512-tTKRbzqUzpQGh4ZmL8MTyvZBWHzvcuvDrGROFk8vw2b1FINsv6BAKbxXKWUTWp2RO0ABcznMt+sFHAyPwQ/2/w==",
       "license": "MIT",
       "dependencies": {
-        "@solana/addresses": "6.9.0",
-        "@solana/codecs-strings": "6.9.0",
-        "@solana/errors": "6.9.0",
-        "@solana/keys": "6.9.0",
-        "@solana/promises": "6.9.0",
-        "@solana/rpc": "6.9.0",
-        "@solana/rpc-subscriptions": "6.9.0",
-        "@solana/rpc-types": "6.9.0",
-        "@solana/transaction-messages": "6.9.0",
-        "@solana/transactions": "6.9.0"
+        "@solana/addresses": "8.4.0",
+        "@solana/codecs-strings": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/keys": "8.4.0",
+        "@solana/promises": "8.4.0",
+        "@solana/rpc": "8.4.0",
+        "@solana/rpc-subscriptions": "8.4.0",
+        "@solana/rpc-types": "8.4.0",
+        "@solana/transaction-messages": "8.4.0",
+        "@solana/transactions": "8.4.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@solana/transaction-introspection": {
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/transaction-introspection/-/transaction-introspection-8.4.0.tgz",
+      "integrity": "sha512-qVvPIRh7Q76k1UNcy2wZIKpA6emmfhMVNUFNheD+eCzOycGDcCT3Y/Mt7H5qU+dDq4NKLNR/20h4aRu1Qendbg==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/addresses": "8.4.0",
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-strings": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/instructions": "8.4.0",
+        "@solana/rpc-types": "8.4.0",
+        "@solana/transaction-messages": "8.4.0",
+        "@solana/transactions": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -1127,20 +1172,20 @@
       }
     },
     "node_modules/@solana/transaction-messages": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/transaction-messages/-/transaction-messages-6.9.0.tgz",
-      "integrity": "sha512-OWpryt0w6SHlwHx12Vd1wvx2QwSGBXAIUEHTCtkctcM3AaZRy5cIl7CAq9iD5PgahUsaOyRLBV0zlCJcC2JrJA==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/transaction-messages/-/transaction-messages-8.4.0.tgz",
+      "integrity": "sha512-LdihUr4z6bAIv44z13uaShCXgb9C8DY0gZ+RcW9U+CcaDJwWhgZuy5IG2TBAAGa5lbEyRcYPQxD+/aE6b1F/WA==",
       "license": "MIT",
       "dependencies": {
-        "@solana/addresses": "6.9.0",
-        "@solana/codecs-core": "6.9.0",
-        "@solana/codecs-data-structures": "6.9.0",
-        "@solana/codecs-numbers": "6.9.0",
-        "@solana/errors": "6.9.0",
-        "@solana/functional": "6.9.0",
-        "@solana/instructions": "6.9.0",
-        "@solana/nominal-types": "6.9.0",
-        "@solana/rpc-types": "6.9.0"
+        "@solana/addresses": "8.4.0",
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-data-structures": "8.4.0",
+        "@solana/codecs-numbers": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/functional": "8.4.0",
+        "@solana/instructions": "8.4.0",
+        "@solana/nominal-types": "8.4.0",
+        "@solana/rpc-types": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -1155,23 +1200,23 @@
       }
     },
     "node_modules/@solana/transactions": {
-      "version": "6.9.0",
-      "resolved": "https://registry.npmjs.org/@solana/transactions/-/transactions-6.9.0.tgz",
-      "integrity": "sha512-uKPzLwHbjwChfVl82he17ntkh02PfgnMMhN7uOAC+VbkIt1O+EEw8sX87gi6kdG/EV+QBDQXm9PLAo5W0tYylw==",
+      "version": "8.4.0",
+      "resolved": "https://registry.npmjs.org/@solana/transactions/-/transactions-8.4.0.tgz",
+      "integrity": "sha512-+FFNSlr5vVTcGS9c7seH7mNnjZY21uZ3pHxiN9jeduODD7z+caKnGgjmzokZSDYapFUcupniIr736CrJNmbMFw==",
       "license": "MIT",
       "dependencies": {
-        "@solana/addresses": "6.9.0",
-        "@solana/codecs-core": "6.9.0",
-        "@solana/codecs-data-structures": "6.9.0",
-        "@solana/codecs-numbers": "6.9.0",
-        "@solana/codecs-strings": "6.9.0",
-        "@solana/errors": "6.9.0",
-        "@solana/functional": "6.9.0",
-        "@solana/instructions": "6.9.0",
-        "@solana/keys": "6.9.0",
-        "@solana/nominal-types": "6.9.0",
-        "@solana/rpc-types": "6.9.0",
-        "@solana/transaction-messages": "6.9.0"
+        "@solana/addresses": "8.4.0",
+        "@solana/codecs-core": "8.4.0",
+        "@solana/codecs-data-structures": "8.4.0",
+        "@solana/codecs-numbers": "8.4.0",
+        "@solana/codecs-strings": "8.4.0",
+        "@solana/errors": "8.4.0",
+        "@solana/functional": "8.4.0",
+        "@solana/instructions": "8.4.0",
+        "@solana/keys": "8.4.0",
+        "@solana/nominal-types": "8.4.0",
+        "@solana/rpc-types": "8.4.0",
+        "@solana/transaction-messages": "8.4.0"
       },
       "engines": {
         "node": ">=20.18.0"
@@ -1260,24 +1305,23 @@
       }
     },
     "node_modules/@x402/svm/node_modules/@solana/accounts": {
-      "version": "5.5.1",
-      "resolved": "https://registry.npmjs.org/@solana/accounts/-/accounts-5.5.1.tgz",
-      "integrity": "sha512-TfOY9xixg5rizABuLVuZ9XI2x2tmWUC/OoN556xwfDlhBHBjKfszicYYOyD6nbFmwTGYarCmyGIdteXxTXIdhQ==",
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/accounts/-/accounts-6.10.0.tgz",
+      "integrity": "sha512-+FxfDOrnifoPlBkF+fr8eeQdgM6xtIgAg9xKMu3WnIz60oZd4Xnry6+ff6t+ePPoZZp397FSg9ZJet68VCWm5Q==",
       "license": "MIT",
-      "peer": true,
       "dependencies": {
-        "@solana/addresses": "5.5.1",
-        "@solana/codecs-core": "5.5.1",
-        "@solana/codecs-strings": "5.5.1",
-        "@solana/errors": "5.5.1",
-        "@solana/rpc-spec": "5.5.1",
-        "@solana/rpc-types": "5.5.1"
+        "@solana/addresses": "6.10.0",
+        "@solana/codecs-core": "6.10.0",
+        "@solana/codecs-strings": "6.10.0",
+        "@solana/errors": "6.10.0",
+        "@solana/rpc-spec": "6.10.0",
+        "@solana/rpc-types": "6.10.0"
       },
       "engines": {
         "node": ">=20.18.0"
       },
       "peerDependencies": {
-        "typescript": "^5.0.0"
+        "typescript": ">=5.4.0"
       },
       "peerDependenciesMeta": {
         "typescript": {
@@ -1286,23 +1330,22 @@
       }
     },
     "node_modules/@x402/svm/node_modules/@solana/addresses": {
-      "version": "5.5.1",
-      "resolved": "https://registry.npmjs.org/@solana/addresses/-/addresses-5.5.1.tgz",
-      "integrity": "sha512-5xoah3Q9G30HQghu/9BiHLb5pzlPKRC3zydQDmE3O9H//WfayxTFppsUDCL6FjYUHqj/wzK6CWHySglc2RkpdA==",
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/addresses/-/addresses-6.10.0.tgz",
+      "integrity": "sha512-vEoCGBTxG0HCERAn84KXkrJjl+pDaNzOpZ0qbgcPS98fYxP5yzbKB8SNOY2bzrbkRUmmw5Q3hqTRERemUN2Gcw==",
       "license": "MIT",
-      "peer": true,
       "dependencies": {
-        "@solana/assertions": "5.5.1",
-        "@solana/codecs-core": "5.5.1",
-        "@solana/codecs-strings": "5.5.1",
-        "@solana/errors": "5.5.1",
-        "@solana/nominal-types": "5.5.1"
+        "@solana/assertions": "6.10.0",
+        "@solana/codecs-core": "6.10.0",
+        "@solana/codecs-strings": "6.10.0",
+        "@solana/errors": "6.10.0",
+        "@solana/nominal-types": "6.10.0"
       },
       "engines": {
         "node": ">=20.18.0"
       },
       "peerDependencies": {
-        "typescript": "^5.0.0"
+        "typescript": ">=5.4.0"
       },
       "peerDependenciesMeta": {
         "typescript": {
@@ -1311,19 +1354,18 @@
       }
     },
     "node_modules/@x402/svm/node_modules/@solana/assertions": {
-      "version": "5.5.1",
-      "resolved": "https://registry.npmjs.org/@solana/assertions/-/assertions-5.5.1.tgz",
-      "integrity": "sha512-YTCSWAlGwSlVPnWtWLm3ukz81wH4j2YaCveK+TjpvUU88hTy6fmUqxi0+hvAMAe4zKXpJyj3Az7BrLJRxbIm4Q==",
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/assertions/-/assertions-6.10.0.tgz",
+      "integrity": "sha512-lKSAdVo+P/6Lp4vs6shstXmFOpvxrABwn4o1462tb7sKkNapk6o9pPFVPGw4DUgPS3WqWRs1j2tmpuVjhQRntg==",
       "license": "MIT",
-      "peer": true,
       "dependencies": {
-        "@solana/errors": "5.5.1"
+        "@solana/errors": "6.10.0"
       },
       "engines": {
         "node": ">=20.18.0"
       },
       "peerDependencies": {
-        "typescript": "^5.0.0"
+        "typescript": ">=5.4.0"
       },
       "peerDependenciesMeta": {
         "typescript": {
@@ -1357,6 +1399,95 @@
       }
     },
     "node_modules/@x402/svm/node_modules/@solana/codecs-core": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-core/-/codecs-core-6.10.0.tgz",
+      "integrity": "sha512-nfAl9OMGo4HanIMxGsQoVB7BxMoqBCYEUxl8oEAZZ09pDxnaXQZkTRXEwPPccag37XfW1ciPd1vWPKwB2b0HHQ==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/errors": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/codecs-data-structures": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-data-structures/-/codecs-data-structures-6.10.0.tgz",
+      "integrity": "sha512-CNasJW3bq5u+632Zt5aJ8rOjAjv2HyenpV8o9kAIqdmV4CBpjCCoBnKn8LkuR/sbeREZxJYfhKTXO/9ruAkw7A==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/codecs-core": "6.10.0",
+        "@solana/codecs-numbers": "6.10.0",
+        "@solana/errors": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/codecs-numbers": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-numbers/-/codecs-numbers-6.10.0.tgz",
+      "integrity": "sha512-CcM+wX4zOiA9zkh8A7t1787A0Ehgmu5+6Z2tKoHew6cNw/dkaUTPa8JnNHbvfsLC8dfHC1BhAEJl86sKmRsfkQ==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/codecs-core": "6.10.0",
+        "@solana/errors": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/codecs-strings": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-strings/-/codecs-strings-6.10.0.tgz",
+      "integrity": "sha512-zlaqkg7K6F6IN4V/Ec8TWkTn054gxv7ZLagvGkuEyAdPQ6BzzsehOm2TqCuyXgJJTCGPLY1bEk6yH9NxANe0kA==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/codecs-core": "6.10.0",
+        "@solana/codecs-numbers": "6.10.0",
+        "@solana/errors": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "fastestsmallesttextencoderdecoder": "^1.0.22",
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "fastestsmallesttextencoderdecoder": {
+          "optional": true
+        },
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/codecs/node_modules/@solana/codecs-core": {
       "version": "5.5.1",
       "resolved": "https://registry.npmjs.org/@solana/codecs-core/-/codecs-core-5.5.1.tgz",
       "integrity": "sha512-TgBt//bbKBct0t6/MpA8ElaOA3sa8eYVvR7LGslCZ84WiAwwjCY0lW/lOYsFHJQzwREMdUyuEyy5YWBKtdh8Rw==",
@@ -1377,7 +1508,7 @@
         }
       }
     },
-    "node_modules/@x402/svm/node_modules/@solana/codecs-data-structures": {
+    "node_modules/@x402/svm/node_modules/@solana/codecs/node_modules/@solana/codecs-data-structures": {
       "version": "5.5.1",
       "resolved": "https://registry.npmjs.org/@solana/codecs-data-structures/-/codecs-data-structures-5.5.1.tgz",
       "integrity": "sha512-97bJWGyUY9WvBz3mX1UV3YPWGDTez6btCfD0ip3UVEXJbItVuUiOkzcO5iFDUtQT5riKT6xC+Mzl+0nO76gd0w==",
@@ -1400,7 +1531,7 @@
         }
       }
     },
-    "node_modules/@x402/svm/node_modules/@solana/codecs-numbers": {
+    "node_modules/@x402/svm/node_modules/@solana/codecs/node_modules/@solana/codecs-numbers": {
       "version": "5.5.1",
       "resolved": "https://registry.npmjs.org/@solana/codecs-numbers/-/codecs-numbers-5.5.1.tgz",
       "integrity": "sha512-rllMIZAHqmtvC0HO/dc/21wDuWaD0B8Ryv8o+YtsICQBuiL/0U4AGwH7Pi5GNFySYk0/crSuwfIqQFtmxNSPFw==",
@@ -1422,7 +1553,7 @@
         }
       }
     },
-    "node_modules/@x402/svm/node_modules/@solana/codecs-strings": {
+    "node_modules/@x402/svm/node_modules/@solana/codecs/node_modules/@solana/codecs-strings": {
       "version": "5.5.1",
       "resolved": "https://registry.npmjs.org/@solana/codecs-strings/-/codecs-strings-5.5.1.tgz",
       "integrity": "sha512-7klX4AhfHYA+uKKC/nxRGP2MntbYQCR3N6+v7bk1W/rSxYuhNmt+FN8aoThSZtWIKwN6BEyR1167ka8Co1+E7A==",
@@ -1449,7 +1580,7 @@
         }
       }
     },
-    "node_modules/@x402/svm/node_modules/@solana/errors": {
+    "node_modules/@x402/svm/node_modules/@solana/codecs/node_modules/@solana/errors": {
       "version": "5.5.1",
       "resolved": "https://registry.npmjs.org/@solana/errors/-/errors-5.5.1.tgz",
       "integrity": "sha512-vFO3p+S7HoyyrcAectnXbdsMfwUzY2zYFUc2DEe5BwpiE9J1IAxPBGjOWO6hL1bbYdBrlmjNx8DXCslqS+Kcmg==",
@@ -1474,17 +1605,176 @@
         }
       }
     },
-    "node_modules/@x402/svm/node_modules/@solana/nominal-types": {
-      "version": "5.5.1",
-      "resolved": "https://registry.npmjs.org/@solana/nominal-types/-/nominal-types-5.5.1.tgz",
-      "integrity": "sha512-I1ImR+kfrLFxN5z22UDiTWLdRZeKtU0J/pkWkO8qm/8WxveiwdIv4hooi8pb6JnlR4mSrWhq0pCIOxDYrL9GIQ==",
+    "node_modules/@x402/svm/node_modules/@solana/errors": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/errors/-/errors-6.10.0.tgz",
+      "integrity": "sha512-KBLAxCtAXr357JNhCyIDQXWbuSj5vN6w+28FSfcYY6OOSiphmXLAV3V58jgV0C6iNbIzFJFi6yatFyDTdeJsNg==",
       "license": "MIT",
-      "peer": true,
+      "dependencies": {
+        "chalk": "5.6.2",
+        "commander": "15.0.0"
+      },
+      "bin": {
+        "errors": "bin/cli.mjs"
+      },
       "engines": {
         "node": ">=20.18.0"
       },
       "peerDependencies": {
-        "typescript": "^5.0.0"
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/fixed-points": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/fixed-points/-/fixed-points-6.10.0.tgz",
+      "integrity": "sha512-ZkKL0alXH3L7/wMiVG8YUuG8qBKunlM810+YBD7nUPRhifiGsX1zwADViHLYNqLr/jUk0mTYFUcKznTpB/K+Gg==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/codecs-core": "6.10.0",
+        "@solana/errors": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/functional": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/functional/-/functional-6.10.0.tgz",
+      "integrity": "sha512-P8cevu4mAqHTXC37h1TVoOh8zhWB2tlOI/R9vWjYPpcLwcyWf8p2qq4LEGHl5kY+1C+4PNX39HsmCocXOPCDkQ==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/instruction-plans": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/instruction-plans/-/instruction-plans-6.10.0.tgz",
+      "integrity": "sha512-YG7mo4zykzdc6ZTV0BuN6pveK9qeBySzlYYerq578A4eQu3xcypMAYRGAvhMZtWTanjjmD6CKtM0M7kVp0TNxg==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/errors": "6.10.0",
+        "@solana/instructions": "6.10.0",
+        "@solana/keys": "6.10.0",
+        "@solana/promises": "6.10.0",
+        "@solana/transaction-messages": "6.10.0",
+        "@solana/transactions": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/instructions": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/instructions/-/instructions-6.10.0.tgz",
+      "integrity": "sha512-0TToYF+8LXQ3ofPMx+yF6yaM9l4YJvcAPMy0qV5JsrBUFlWXBSANRuudKBQLHMvb+a3OiUTq5X7omuorKMBB3A==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/codecs-core": "6.10.0",
+        "@solana/errors": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/keys": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/keys/-/keys-6.10.0.tgz",
+      "integrity": "sha512-26IRfdm/hTUCmM7MeEeX0ULSbCM6OzkZTkfkrPircqmRM7xyNqP4hq7u0P7wjb9dl7NfgyG6K7cdvUxrj2e3mA==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/assertions": "6.10.0",
+        "@solana/codecs-core": "6.10.0",
+        "@solana/codecs-strings": "6.10.0",
+        "@solana/errors": "6.10.0",
+        "@solana/nominal-types": "6.10.0",
+        "@solana/promises": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/nominal-types": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/nominal-types/-/nominal-types-6.10.0.tgz",
+      "integrity": "sha512-9ykyBBvnkInH7fCacjJi7zu2PJyd+OCt+VTjIISv070fHzKIMFqZqJJ/dJ0SRH2aHwfB3n86iVsmtBtuxi4KKA==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/offchain-messages": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/offchain-messages/-/offchain-messages-6.10.0.tgz",
+      "integrity": "sha512-RiEgAueeMkFMC1suOXBIcmCZgtXRxy24yk0DldPB37bB4zwOF1SAaRjNRPjIkGK8RhCYrEpPosnzLyavw9ueRg==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/addresses": "6.10.0",
+        "@solana/codecs-core": "6.10.0",
+        "@solana/codecs-data-structures": "6.10.0",
+        "@solana/codecs-numbers": "6.10.0",
+        "@solana/codecs-strings": "6.10.0",
+        "@solana/errors": "6.10.0",
+        "@solana/keys": "6.10.0",
+        "@solana/nominal-types": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
       },
       "peerDependenciesMeta": {
         "typescript": {
@@ -1517,21 +1807,257 @@
         }
       }
     },
-    "node_modules/@x402/svm/node_modules/@solana/rpc-spec": {
+    "node_modules/@x402/svm/node_modules/@solana/options/node_modules/@solana/codecs-core": {
       "version": "5.5.1",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-spec/-/rpc-spec-5.5.1.tgz",
-      "integrity": "sha512-m3LX2bChm3E3by4mQrH4YwCAFY57QBzuUSWqlUw7ChuZ+oLLOq7b2czi4i6L4Vna67j3eCmB3e+4tqy1j5wy7Q==",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-core/-/codecs-core-5.5.1.tgz",
+      "integrity": "sha512-TgBt//bbKBct0t6/MpA8ElaOA3sa8eYVvR7LGslCZ84WiAwwjCY0lW/lOYsFHJQzwREMdUyuEyy5YWBKtdh8Rw==",
       "license": "MIT",
       "peer": true,
       "dependencies": {
-        "@solana/errors": "5.5.1",
-        "@solana/rpc-spec-types": "5.5.1"
+        "@solana/errors": "5.5.1"
       },
       "engines": {
         "node": ">=20.18.0"
       },
       "peerDependencies": {
         "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/options/node_modules/@solana/codecs-data-structures": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-data-structures/-/codecs-data-structures-5.5.1.tgz",
+      "integrity": "sha512-97bJWGyUY9WvBz3mX1UV3YPWGDTez6btCfD0ip3UVEXJbItVuUiOkzcO5iFDUtQT5riKT6xC+Mzl+0nO76gd0w==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "@solana/codecs-core": "5.5.1",
+        "@solana/codecs-numbers": "5.5.1",
+        "@solana/errors": "5.5.1"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/options/node_modules/@solana/codecs-numbers": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-numbers/-/codecs-numbers-5.5.1.tgz",
+      "integrity": "sha512-rllMIZAHqmtvC0HO/dc/21wDuWaD0B8Ryv8o+YtsICQBuiL/0U4AGwH7Pi5GNFySYk0/crSuwfIqQFtmxNSPFw==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "@solana/codecs-core": "5.5.1",
+        "@solana/errors": "5.5.1"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/options/node_modules/@solana/codecs-strings": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-strings/-/codecs-strings-5.5.1.tgz",
+      "integrity": "sha512-7klX4AhfHYA+uKKC/nxRGP2MntbYQCR3N6+v7bk1W/rSxYuhNmt+FN8aoThSZtWIKwN6BEyR1167ka8Co1+E7A==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "@solana/codecs-core": "5.5.1",
+        "@solana/codecs-numbers": "5.5.1",
+        "@solana/errors": "5.5.1"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "fastestsmallesttextencoderdecoder": "^1.0.22",
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "fastestsmallesttextencoderdecoder": {
+          "optional": true
+        },
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/options/node_modules/@solana/errors": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/errors/-/errors-5.5.1.tgz",
+      "integrity": "sha512-vFO3p+S7HoyyrcAectnXbdsMfwUzY2zYFUc2DEe5BwpiE9J1IAxPBGjOWO6hL1bbYdBrlmjNx8DXCslqS+Kcmg==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "chalk": "5.6.2",
+        "commander": "14.0.2"
+      },
+      "bin": {
+        "errors": "bin/cli.mjs"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/plugin-interfaces": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/plugin-interfaces/-/plugin-interfaces-6.10.0.tgz",
+      "integrity": "sha512-vr0/l9wcM4orwGr8cjkFWaJ9A4HvzuAv00jMFNMg0Spd0GZqnwnpW+D/fXa1lIJnTRaF3EeEjLh4VjKU037T0Q==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/addresses": "6.10.0",
+        "@solana/instruction-plans": "6.10.0",
+        "@solana/keys": "6.10.0",
+        "@solana/rpc-spec": "6.10.0",
+        "@solana/rpc-subscriptions-spec": "6.10.0",
+        "@solana/rpc-types": "6.10.0",
+        "@solana/signers": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/program-client-core": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/program-client-core/-/program-client-core-6.10.0.tgz",
+      "integrity": "sha512-4PPbTLdC1ylHIuvhOFDP8RnSkXPCFjNFWGslzc+UFKnoR4ajzBcByX94jmaruDMk5ncxgj7tr9pzJTvfGHIaMA==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/accounts": "6.10.0",
+        "@solana/addresses": "6.10.0",
+        "@solana/codecs-core": "6.10.0",
+        "@solana/errors": "6.10.0",
+        "@solana/instruction-plans": "6.10.0",
+        "@solana/instructions": "6.10.0",
+        "@solana/plugin-interfaces": "6.10.0",
+        "@solana/rpc-api": "6.10.0",
+        "@solana/signers": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/promises": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/promises/-/promises-6.10.0.tgz",
+      "integrity": "sha512-oJSIn+VBBMWDo8oqw7RV3tI6Jih+Ieup6FcQLYLDUriaeo7+8l1Zdezl8zh7SIfeU4lOfAbRg6mR0huaS/Lltg==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/rpc-api": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-api/-/rpc-api-6.10.0.tgz",
+      "integrity": "sha512-RjPIVsAb/85P1ptoO3WpC0x7QG6gG/e4q/3lo6gbSznUZOcoM+8sSBnCX7BwP1ZkCDS6NK/ClXLnhhhYZx+OGg==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/addresses": "6.10.0",
+        "@solana/codecs-core": "6.10.0",
+        "@solana/codecs-strings": "6.10.0",
+        "@solana/errors": "6.10.0",
+        "@solana/keys": "6.10.0",
+        "@solana/rpc-parsed-types": "6.10.0",
+        "@solana/rpc-spec": "6.10.0",
+        "@solana/rpc-transformers": "6.10.0",
+        "@solana/rpc-types": "6.10.0",
+        "@solana/transaction-messages": "6.10.0",
+        "@solana/transactions": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/rpc-parsed-types": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-parsed-types/-/rpc-parsed-types-6.10.0.tgz",
+      "integrity": "sha512-5275mvSV1mxhwvrMVa+K7BU/nAetpHfcb+8Ql9rtA8RRf6DyiimFQFZUukE4Ez6XJihEpCHNy98yhkgai9wytQ==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/rpc-spec": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-spec/-/rpc-spec-6.10.0.tgz",
+      "integrity": "sha512-yQdbWw5mZEWrwsunHR9NHkuhMXIB9sPOObwm18D53v5tAJnxTB0IcHvO647XqFDLTK/yQ4AdDtlYD1vsY07AMQ==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/errors": "6.10.0",
+        "@solana/rpc-spec-types": "6.10.0",
+        "@solana/subscribable": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
       },
       "peerDependenciesMeta": {
         "typescript": {
@@ -1540,16 +2066,62 @@
       }
     },
     "node_modules/@x402/svm/node_modules/@solana/rpc-spec-types": {
-      "version": "5.5.1",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-spec-types/-/rpc-spec-types-5.5.1.tgz",
-      "integrity": "sha512-6OFKtRpIEJQs8Jb2C4OO8KyP2h2Hy1MFhatMAoXA+0Ik8S3H+CicIuMZvGZ91mIu/tXicuOOsNNLu3HAkrakrw==",
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-spec-types/-/rpc-spec-types-6.10.0.tgz",
+      "integrity": "sha512-NDZrKyZrJk4HaMFhTE/lAiMB824cWAodKqDHyKi0UteHU9pyRmil3BN1jt7e+j08mwMWwfklSgyrTaq52g6DIQ==",
       "license": "MIT",
-      "peer": true,
       "engines": {
         "node": ">=20.18.0"
       },
       "peerDependencies": {
-        "typescript": "^5.0.0"
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/rpc-subscriptions-spec": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-subscriptions-spec/-/rpc-subscriptions-spec-6.10.0.tgz",
+      "integrity": "sha512-nWMwGaG4ulzeX2sskY5TywXF3cwEd8FDmUpLe2JBWxE8XDAOGOKcsYPYFcBgb8ee9KqfPT2PTNdcz9jOhJf34w==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/errors": "6.10.0",
+        "@solana/promises": "6.10.0",
+        "@solana/rpc-spec-types": "6.10.0",
+        "@solana/subscribable": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/rpc-transformers": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-transformers/-/rpc-transformers-6.10.0.tgz",
+      "integrity": "sha512-2nFUrVTiE720pJOY4XKx3HuYmishw0of/4oScu76YGm6O8wsmvFvPNAkrEinmieWXQkfpBfRvLZmpl8PaAy+ug==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/errors": "6.10.0",
+        "@solana/functional": "6.10.0",
+        "@solana/nominal-types": "6.10.0",
+        "@solana/rpc-spec-types": "6.10.0",
+        "@solana/rpc-types": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
       },
       "peerDependenciesMeta": {
         "typescript": {
@@ -1558,24 +2130,73 @@
       }
     },
     "node_modules/@x402/svm/node_modules/@solana/rpc-types": {
-      "version": "5.5.1",
-      "resolved": "https://registry.npmjs.org/@solana/rpc-types/-/rpc-types-5.5.1.tgz",
-      "integrity": "sha512-bibTFQ7PbHJJjGJPmfYC2I+/5CRFS4O2p9WwbFraX1Keeel+nRrt/NBXIy8veP5AEn2sVJIyJPpWBRpCx1oATA==",
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-types/-/rpc-types-6.10.0.tgz",
+      "integrity": "sha512-zaSecTfCPvz/vcoAmKD6XoRstGHTr1EKJBD8T9UcpEFFB6CtF6DxerDB+wrzkamuT6msmnR2DWXMrYOGDAsgIg==",
       "license": "MIT",
-      "peer": true,
       "dependencies": {
-        "@solana/addresses": "5.5.1",
-        "@solana/codecs-core": "5.5.1",
-        "@solana/codecs-numbers": "5.5.1",
-        "@solana/codecs-strings": "5.5.1",
-        "@solana/errors": "5.5.1",
-        "@solana/nominal-types": "5.5.1"
+        "@solana/addresses": "6.10.0",
+        "@solana/codecs-core": "6.10.0",
+        "@solana/codecs-numbers": "6.10.0",
+        "@solana/codecs-strings": "6.10.0",
+        "@solana/errors": "6.10.0",
+        "@solana/fixed-points": "6.10.0",
+        "@solana/nominal-types": "6.10.0"
       },
       "engines": {
         "node": ">=20.18.0"
       },
       "peerDependencies": {
-        "typescript": "^5.0.0"
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/signers": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/signers/-/signers-6.10.0.tgz",
+      "integrity": "sha512-+vtCc+mT1FpGxrA5oL2aaMxSHiMJ2hH5PcDIfjo2XJkHz2klZiCZyT5F9+zpltc9vdi1QTElQq59Sfplmtd33A==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/addresses": "6.10.0",
+        "@solana/codecs-core": "6.10.0",
+        "@solana/errors": "6.10.0",
+        "@solana/instructions": "6.10.0",
+        "@solana/keys": "6.10.0",
+        "@solana/nominal-types": "6.10.0",
+        "@solana/offchain-messages": "6.10.0",
+        "@solana/transaction-messages": "6.10.0",
+        "@solana/transactions": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/subscribable": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/subscribable/-/subscribable-6.10.0.tgz",
+      "integrity": "sha512-VsR6XMwkiDBkZJUcoGkEOhf397pOV75gKCL9Bx8bpi2T3Bbs0CxUpMn4yaUgAnRba3eXmjbXMNCXjttfa6sKbw==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/errors": "6.10.0",
+        "@solana/promises": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
       },
       "peerDependenciesMeta": {
         "typescript": {
@@ -1607,12 +2228,321 @@
         }
       }
     },
+    "node_modules/@x402/svm/node_modules/@solana/sysvars/node_modules/@solana/accounts": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/accounts/-/accounts-5.5.1.tgz",
+      "integrity": "sha512-TfOY9xixg5rizABuLVuZ9XI2x2tmWUC/OoN556xwfDlhBHBjKfszicYYOyD6nbFmwTGYarCmyGIdteXxTXIdhQ==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "@solana/addresses": "5.5.1",
+        "@solana/codecs-core": "5.5.1",
+        "@solana/codecs-strings": "5.5.1",
+        "@solana/errors": "5.5.1",
+        "@solana/rpc-spec": "5.5.1",
+        "@solana/rpc-types": "5.5.1"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/sysvars/node_modules/@solana/addresses": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/addresses/-/addresses-5.5.1.tgz",
+      "integrity": "sha512-5xoah3Q9G30HQghu/9BiHLb5pzlPKRC3zydQDmE3O9H//WfayxTFppsUDCL6FjYUHqj/wzK6CWHySglc2RkpdA==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "@solana/assertions": "5.5.1",
+        "@solana/codecs-core": "5.5.1",
+        "@solana/codecs-strings": "5.5.1",
+        "@solana/errors": "5.5.1",
+        "@solana/nominal-types": "5.5.1"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/sysvars/node_modules/@solana/assertions": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/assertions/-/assertions-5.5.1.tgz",
+      "integrity": "sha512-YTCSWAlGwSlVPnWtWLm3ukz81wH4j2YaCveK+TjpvUU88hTy6fmUqxi0+hvAMAe4zKXpJyj3Az7BrLJRxbIm4Q==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "@solana/errors": "5.5.1"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/sysvars/node_modules/@solana/codecs-core": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-core/-/codecs-core-5.5.1.tgz",
+      "integrity": "sha512-TgBt//bbKBct0t6/MpA8ElaOA3sa8eYVvR7LGslCZ84WiAwwjCY0lW/lOYsFHJQzwREMdUyuEyy5YWBKtdh8Rw==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "@solana/errors": "5.5.1"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/sysvars/node_modules/@solana/codecs-numbers": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-numbers/-/codecs-numbers-5.5.1.tgz",
+      "integrity": "sha512-rllMIZAHqmtvC0HO/dc/21wDuWaD0B8Ryv8o+YtsICQBuiL/0U4AGwH7Pi5GNFySYk0/crSuwfIqQFtmxNSPFw==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "@solana/codecs-core": "5.5.1",
+        "@solana/errors": "5.5.1"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/sysvars/node_modules/@solana/codecs-strings": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/codecs-strings/-/codecs-strings-5.5.1.tgz",
+      "integrity": "sha512-7klX4AhfHYA+uKKC/nxRGP2MntbYQCR3N6+v7bk1W/rSxYuhNmt+FN8aoThSZtWIKwN6BEyR1167ka8Co1+E7A==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "@solana/codecs-core": "5.5.1",
+        "@solana/codecs-numbers": "5.5.1",
+        "@solana/errors": "5.5.1"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "fastestsmallesttextencoderdecoder": "^1.0.22",
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "fastestsmallesttextencoderdecoder": {
+          "optional": true
+        },
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/sysvars/node_modules/@solana/errors": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/errors/-/errors-5.5.1.tgz",
+      "integrity": "sha512-vFO3p+S7HoyyrcAectnXbdsMfwUzY2zYFUc2DEe5BwpiE9J1IAxPBGjOWO6hL1bbYdBrlmjNx8DXCslqS+Kcmg==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "chalk": "5.6.2",
+        "commander": "14.0.2"
+      },
+      "bin": {
+        "errors": "bin/cli.mjs"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/sysvars/node_modules/@solana/nominal-types": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/nominal-types/-/nominal-types-5.5.1.tgz",
+      "integrity": "sha512-I1ImR+kfrLFxN5z22UDiTWLdRZeKtU0J/pkWkO8qm/8WxveiwdIv4hooi8pb6JnlR4mSrWhq0pCIOxDYrL9GIQ==",
+      "license": "MIT",
+      "peer": true,
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/sysvars/node_modules/@solana/rpc-spec": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-spec/-/rpc-spec-5.5.1.tgz",
+      "integrity": "sha512-m3LX2bChm3E3by4mQrH4YwCAFY57QBzuUSWqlUw7ChuZ+oLLOq7b2czi4i6L4Vna67j3eCmB3e+4tqy1j5wy7Q==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "@solana/errors": "5.5.1",
+        "@solana/rpc-spec-types": "5.5.1"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/sysvars/node_modules/@solana/rpc-spec-types": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-spec-types/-/rpc-spec-types-5.5.1.tgz",
+      "integrity": "sha512-6OFKtRpIEJQs8Jb2C4OO8KyP2h2Hy1MFhatMAoXA+0Ik8S3H+CicIuMZvGZ91mIu/tXicuOOsNNLu3HAkrakrw==",
+      "license": "MIT",
+      "peer": true,
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/sysvars/node_modules/@solana/rpc-types": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/@solana/rpc-types/-/rpc-types-5.5.1.tgz",
+      "integrity": "sha512-bibTFQ7PbHJJjGJPmfYC2I+/5CRFS4O2p9WwbFraX1Keeel+nRrt/NBXIy8veP5AEn2sVJIyJPpWBRpCx1oATA==",
+      "license": "MIT",
+      "peer": true,
+      "dependencies": {
+        "@solana/addresses": "5.5.1",
+        "@solana/codecs-core": "5.5.1",
+        "@solana/codecs-numbers": "5.5.1",
+        "@solana/codecs-strings": "5.5.1",
+        "@solana/errors": "5.5.1",
+        "@solana/nominal-types": "5.5.1"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": "^5.0.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/transaction-messages": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/transaction-messages/-/transaction-messages-6.10.0.tgz",
+      "integrity": "sha512-s7v8G3BTxGlKYIj3eWCG0g1296v+1LBt16mVnlRH5FuyaJ5AdhlhtRho5HUDpdwE8EXun+y1c48V6uhcZ8wdbQ==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/addresses": "6.10.0",
+        "@solana/codecs-core": "6.10.0",
+        "@solana/codecs-data-structures": "6.10.0",
+        "@solana/codecs-numbers": "6.10.0",
+        "@solana/errors": "6.10.0",
+        "@solana/functional": "6.10.0",
+        "@solana/instructions": "6.10.0",
+        "@solana/nominal-types": "6.10.0",
+        "@solana/rpc-types": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
+    "node_modules/@x402/svm/node_modules/@solana/transactions": {
+      "version": "6.10.0",
+      "resolved": "https://registry.npmjs.org/@solana/transactions/-/transactions-6.10.0.tgz",
+      "integrity": "sha512-VADSqP9OTYmhrox4pcgDd4+RjVmednXSE0+8Y7SPK4PN1pK5Az2RJ0nSsy0xcTnaOr8mF/crwFktqPrRQwSbQA==",
+      "license": "MIT",
+      "dependencies": {
+        "@solana/addresses": "6.10.0",
+        "@solana/codecs-core": "6.10.0",
+        "@solana/codecs-data-structures": "6.10.0",
+        "@solana/codecs-numbers": "6.10.0",
+        "@solana/codecs-strings": "6.10.0",
+        "@solana/errors": "6.10.0",
+        "@solana/functional": "6.10.0",
+        "@solana/instructions": "6.10.0",
+        "@solana/keys": "6.10.0",
+        "@solana/nominal-types": "6.10.0",
+        "@solana/rpc-types": "6.10.0",
+        "@solana/transaction-messages": "6.10.0"
+      },
+      "engines": {
+        "node": ">=20.18.0"
+      },
+      "peerDependencies": {
+        "typescript": ">=5.4.0"
+      },
+      "peerDependenciesMeta": {
+        "typescript": {
+          "optional": true
+        }
+      }
+    },
     "node_modules/@x402/svm/node_modules/commander": {
       "version": "14.0.2",
       "resolved": "https://registry.npmjs.org/commander/-/commander-14.0.2.tgz",
       "integrity": "sha512-TywoWNNRbhoD0BXs1P3ZEScW8W5iKrnbithIl0YH+uCmBd0QpPOA8yc82DS3BIE5Ma6FnBVUsJ7wVUDz4dvOWQ==",
       "license": "MIT",
-      "peer": true,
       "engines": {
         "node": ">=20"
       }
@@ -1769,15 +2699,6 @@
       },
       "funding": {
         "url": "https://github.com/chalk/chalk?sponsor=1"
-      }
-    },
-    "node_modules/commander": {
-      "version": "14.0.3",
-      "resolved": "https://registry.npmjs.org/commander/-/commander-14.0.3.tgz",
-      "integrity": "sha512-H+y0Jo/T1RZ9qPP4Eh1pkcQcLRglraJaSLoyOtHxu6AapkjWVCy2Sit1QQ4x3Dng8qDlSsZEet7g5Pq06MvTgw==",
-      "license": "MIT",
-      "engines": {
-        "node": ">=20"
       }
     },
     "node_modules/content-disposition": {
@@ -2814,9 +3735,9 @@
       }
     },
     "node_modules/undici-types": {
-      "version": "8.14.1",
-      "resolved": "https://registry.npmjs.org/undici-types/-/undici-types-8.14.1.tgz",
-      "integrity": "sha512-yzyRonQ9qjBl2nyeY0t5/7K6j54Liqfi7zPRCn+GH1a+sIAUG+PMatjpIeKyZKgphmKmvtl5nX7xa3J6RJMqgQ==",
+      "version": "8.11.2",
+      "resolved": "https://registry.npmjs.org/undici-types/-/undici-types-8.11.2.tgz",
+      "integrity": "sha512-iMVNmWZ0leK/goS6eXMizSzmm9CDWtyphwbaCms3DNLqRxDL+mMoNVcZMTyyVgXP0N+Z8neAMzDoUOUJL8veKg==",
       "license": "MIT"
     },
     "node_modules/unpipe": {
@@ -2910,9 +3831,9 @@
       "license": "ISC"
     },
     "node_modules/ws": {
-      "version": "8.23.4",
-      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.4.tgz",
-      "integrity": "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==",
+      "version": "8.22.0",
+      "resolved": "https://registry.npmjs.org/ws/-/ws-8.22.0.tgz",
+      "integrity": "sha512-Ydggc987+RO0AnWtZ/7Wq9FtNvcrL1b/RO0ud9mWjUPgDrsAAwQSF51sm2hm1XofbU/4jkpGEsLFsZZxU+1DOg==",
       "license": "MIT",
       "engines": {
         "node": ">=10.0.0"

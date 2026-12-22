@@ -49,6 +49,7 @@ import { kitUpdateShown, lastKitUpdate, markKitUpdateShown } from "../src/kit-up
 import { doctorReport, doctorLines } from "../src/doctor.js";
 import { PRICE_USAGE, previewPrice } from "../src/price-preview.js";
 import { commandLineRefusal, shownWord } from "../src/dry-run.js";
+import { hideRpc } from "../src/rpc-redact.js";
 
 // The chains a command takes, as `a|b` in its usage line: from the registry's feature flags (src/chains.js).
 const CHAIN_ALL = pipeList(chainKeys());
@@ -293,6 +294,12 @@ Add --json for machine-readable output. Files: ${home()} (SATO_AGENT_HOME to mov
 Exit codes: 3 refused (nothing signed) · 4 signed but not confirmed (do NOT retry) · 5 needs the owner's approval (nothing spent).
 The key never leaves this machine; only \`backup --reveal\` prints it. The limits stop mistakes, bad quotes and oversized
 trades; they do not stop someone who takes full control of this computer. Fund the wallet like a spending account.`;
+
+// Every line this process prints passes here, on both outputs: an RPC address the owner set is shown as its host only, because the rest
+// of it often holds an access key and error texts repeat it (src/rpc-redact.js). With --json the lines go to stderr by way of `machine`.
+const printed = { log: console.log.bind(console), error: console.error.bind(console) };
+console.log = console.info = console.debug = (...args) => printed.log(hideRpc(format(...args)));
+console.error = console.warn = (...args) => printed.error(hideRpc(format(...args)));
 
 let flags;
 let positionals;

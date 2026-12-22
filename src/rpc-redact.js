@@ -7,13 +7,17 @@
 // whether a call may be made again, and that decision comes first.
 //
 // What it recognises, for each address in the variables below:
-//   - the address, as it was set or as URL writes it, percent-encoded or JSON-escaped, whole or cut short;
-//   - any other http or https address on the same host and port that holds a login or a key part of it. One that holds neither is left
-//     whole: a paid page can be on the RPC's own host, and the owner has to see what is paid for;
-//   - on their own: its path when a key can be in it, and the parts of it that look like a key (`keyLike`), whole or cut short after MIN_CUT characters. Of a
-//     query pair it is the value that is hidden, never the parameter's name;
+//   - the address, as it was set or as URL writes it, percent-encoded or JSON-escaped, whole, cut anywhere after its first path or query
+//     character, or with more behind it;
+//   - any other http or https address on the same host and port that holds a login or a part of it that can be a key. One that holds
+//     neither is left whole: a paid page can be on the RPC's own host, and the owner has to see what is paid for;
+//   - on their own: its path and query, whole or cut short inside a key; the parts of it that look like a key (`keyLike`), whole or cut
+//     short after MIN_CUT characters; and the value of a query pair next to its parameter's name. The name by itself is an ordinary word;
 //   - a value that is no http or https address: the name of its variable takes its place.
-// What it cannot recognise: the address of a variable that is no longer set, and a key of plain lower-case letters standing by itself.
+// Inside an address, a path segment or a query value can be a key unless it is a known network, version or route word (`knownWord`).
+// Standing by itself, a plain word is a word: "premium" in a sentence stays, whatever the address holds.
+// What it cannot recognise: the address of a variable that is no longer set, a key in the host name, and a key of plain lower-case words
+// ("correct-horse-battery") or of fewer than 8 characters standing by itself, away from the path, the parameter's name or the address.
 
 import { evmChain, evmChainKeys } from "./chains.js";
 
@@ -40,14 +44,27 @@ const spellings = (s) => [s, attempt(encodeURI, s), attempt(encodeURIComponent, 
  */
 const keyLike = (s) => s.length >= 8 && !plain(s);
 const plain = (s) => /^0x[0-9a-f]{40}$/i.test(s) || s.split(/[-_.]/).every((w) => /^([a-z]*|v?\d{1,4})$/.test(w));
-/** Too short to look for by itself; next to its parameter's name or inside the address it is still hidden. */
-const shortKey = (s) => s.length >= MIN_CUT && s.length < 8 && !plain(s);
 
-/** Replace `secret`: whole, or its first `min` characters and more where the text (or the word) ends there. Any letter case. */
-function replacer(secret, by, min = secret.length) {
+/** Words of public RPC addresses: networks, chain ids and routes. Everything else in the path or query of an owner's address can be a key. */
+const KNOWN = new Set([
+  ...evmChainKeys().map((k) => String(evmChain(k).chainId)),
+  ...(
+    "mainnet testnet devnet sepolia amoy goerli holesky beta ethereum eth base bnb bsc arbitrum arb one nova polygon matic pos bor optimism op avalanche avax solana sol " +
+    "1 10 43114 rpc jsonrpc json api evm http https ws wss node public x402"
+  ).split(" "),
+]);
+/** "base-mainnet", "v2", "rpc", or one letter or digit, which gives nothing away. */
+const knownWord = (s) => s.length < 2 || /^v\d{1,2}(\.\d{1,2}){0,2}$/i.test(s) || s.toLowerCase().split(/[-_.]/).every((w) => KNOWN.has(w) || /^v\d{1,2}$/.test(w));
+
+const isWord = (c) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+
+/**
+ * Replace `secret`: whole, or its first `min` characters and more where the text (or the word) ends there. Any letter case. `leave(text,
+ * index)`: true where it is left as it is. `rest(text, end)`: where the text that goes with a cut one ends.
+ */
+function replacer(secret, by, min = secret.length, leave = () => false, rest = (_, end) => end) {
   const start = new RegExp(escape(secret.slice(0, min)), "gi");
-  const word = (c) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
-  const wordStart = word(secret[0]);
+  const wordStart = isWord(secret[0]);
   return (text) => {
     let out = "";
     let from = 0;
@@ -60,10 +77,11 @@ function replacer(secret, by, min = secret.length) {
         i++;
       }
       // Part of a longer word (a hash, an address) is not this secret.
-      if ((i < secret.length && word(text[end])) || (wordStart && word(text[m.index - 1]) && i < secret.length)) {
+      if ((i < secret.length && (isWord(text[end]) || (wordStart && isWord(text[m.index - 1])))) || leave(text, m.index)) {
         start.lastIndex = m.index + 1;
         continue;
       }
+      if (i < secret.length) end = rest(text, end);
       out += text.slice(from, m.index) + by;
       from = start.lastIndex = end;
     }
@@ -74,52 +92,119 @@ function replacer(secret, by, min = secret.length) {
 const COLON = "(?::|%(?:25)*3A)";
 const SLASH = "(?:\\\\?/|%(?:25)*2F)";
 const REST = "(?:[^\\s\"'<>\\\\`]|\\\\/)*";
+/** Where the value of a query pair ends that goes on at `end`. A sentence's own ")" or "." is not part of it. */
+function valueEnd(text, end) {
+  let to = end;
+  while (to < text.length && !/[\s"'<>`&]/.test(text[to])) to++;
+  while (to > end && PUNCTUATION.includes(text[to - 1])) to--;
+  return to;
+}
 /** What can stand before the host: a login. */
 const LOGIN = "[^\\s/\"'<>]{0,512}(?:@|%(?:25)*40)";
 
-/** A query parameter whose name says that its value is a key, however short or plain that value is. */
+/** A query parameter whose name says that its value is a key, however plain that value is. */
 const KEY_NAME = /key|token|secret|auth|pass|pwd|cred|sig/i;
-/** Words that end the path of many RPC addresses and are no key. */
-const PATH_WORD = /^(ethereum|arbitrum|optimism|avalanche|endpoint|blockchain)$/;
+
+const decode = (s) => {
+  let t = s.replaceAll("\\/", "/");
+  for (let i = 0; i < 3; i++) t = t.replace(/%[0-7]?$/, "").replace(/%([0-7][0-9a-f])/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  return t.toLowerCase();
+};
+/** Where the run of `chars` at the end of `s` starts. (A regular expression for this takes quadratic time on a long run elsewhere.) */
+function trimmed(s, chars) {
+  let end = s.length;
+  while (end > 0 && chars.includes(s[end - 1])) end--;
+  return end;
+}
+/** What a sentence can put right after an address. */
+const PUNCTUATION = ").,;:]…";
 
 /**
  * One address as text to compare: decoded, unescaped, lower case, without the scheme, a default port and the slashes at its end. Only
  * ASCII is decoded, letter by letter, and half an escape at the end is dropped: an address can be cut anywhere.
  */
 function plainForm(s) {
-  let t = s.replaceAll("\\/", "/");
-  for (let i = 0; i < 3; i++) t = t.replace(/%[0-7]?$/, "").replace(/%([0-7][0-9a-f])/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
-  return t.toLowerCase().replace(/^https?:\/\//, "").replace(/^([^/?#]*):(?:443|80)(?=[/?#]|$)/, "$1").replace(/\/+(?=[?#]|$)/, "");
+  const t = decode(s).replace(/^https?:\/\//, "").replace(/^([^/?#]*):(?:443|80)(?=[/?#]|$)/, "$1");
+  const query = t.search(/[?#]/);
+  const path = query < 0 ? t : t.slice(0, query);
+  const rest = query < 0 ? "" : t.slice(query);
+  return path.slice(0, trimmed(path, "/")) + rest.slice(0, trimmed(rest, "/"));
 }
+
+/** Is this place in the text inside a web address: anything after "://" with no space or quote between? Looks back 4,096 characters. */
+function inWebAddress(text, index) {
+  let from = index;
+  while (from > 0 && index - from < 4096 && !/[\s"'<>`]/.test(text[from - 1])) from--;
+  return /:\/\/|:\\\/\\\/|%(?:25)*3A%(?:25)*2F/i.test(text.slice(from, index));
+}
+
+const shared = (a, b) => {
+  let n = 0;
+  while (n < a.length && a[n] === b[n]) n++;
+  return n;
+};
 
 /**
  * What of an address can be a key, by where it stands:
- *   parts  the login, the path's segments, the query's values, the fragment: a key when it looks like one (`keyLike`)
- *   words  path segments that can be one all the same: a short one (`shortKey`), and one of lower-case letters only when it is the last
- *          and has eight or more, or has sixteen or more
- *   pairs  query pairs with a short key, or with a name that says so (KEY_NAME) and a value that does not look like one
+ *   parts    the login, the path's segments, the query's values (or a parameter without one) and the fragment
+ *   secrets  those of them that can be a key: all but a `knownWord`, and that too under a name that says so (KEY_NAME)
+ *   pairs    the query's name=value pairs. `secret`: the value can be a key
  */
 function keysIn(url) {
   const segments = url.pathname.split("/").filter(Boolean);
-  const query = url.search.slice(1).split("&").map((p) => [p, p.includes("=") ? p.slice(0, p.indexOf("=")) : "", p.slice(p.indexOf("=") + 1)]);
-  return {
-    parts: [url.username, url.password, ...segments, ...query.map(([, , v]) => v), url.hash.slice(1)].filter(Boolean),
-    words: segments.filter((s, i) => shortKey(s) || (/^[a-z]+$/.test(s) && !PATH_WORD.test(s) && s.length >= (i === segments.length - 1 ? 8 : 16))),
-    pairs: query.filter(([, name, v]) => name && v && (KEY_NAME.test(name) || shortKey(v)) && !spellings(v).some(keyLike)).map(([p, name, v]) => ({ pair: p, name, v })),
-  };
+  const query = url.search.slice(1).split("&").map((p) => ({ pair: p, name: p.includes("=") ? p.slice(0, p.indexOf("=")) : "", value: p.slice(p.indexOf("=") + 1) }));
+  const canBe = (s) => !spellings(s).every(knownWord);
+  const pairs = query.filter((q) => q.name && q.value).map((q) => ({ ...q, secret: canBe(q.value) || KEY_NAME.test(q.name) }));
+  const others = [url.username, url.password, ...segments, ...query.filter((q) => !q.name).map((q) => q.value), url.hash.slice(1)].filter(Boolean);
+  return { parts: [...others, ...query.filter((q) => q.name).map((q) => q.value)].filter(Boolean), secrets: [...others.filter(canBe), ...pairs.filter((q) => q.secret).map((q) => q.value)], pairs };
 }
 
-/** Says of an address on the owner's host whether it is the owner's address, or holds a key part of it. */
-function givesAway(value, url, { parts, words, pairs }) {
-  const own = [value, url.href].map(plainForm);
-  const keys = [...parts.filter((s) => spellings(s).some(keyLike)), ...words, ...pairs.map((p) => p.v)].map(plainForm);
-  const finds = [...parts.flatMap(keyHiders), ...[...words, ...pairs.map((p) => p.pair)].flatMap((s) => spellings(s).map((one) => replacer(one, HIDDEN)))];
-  return (text) => {
-    const t = plainForm(text);
-    if (own.includes(t)) return true;
-    // The owner's address, cut short inside a key.
-    if (own.some((o) => o.startsWith(t) && keys.some((k) => o.includes(k) && t.length > o.indexOf(k)))) return true;
-    return [text, t].some((one) => finds.some((hide) => hide(one) !== one));
+/**
+ * Two questions about an address on the owner's host (`onHost`) and about a path without a host (`path`): is it the owner's address, whole,
+ * cut short or with more behind it, or does it hold a part of it that can be a key? About a path the answer needs more of the key, or the
+ * whole of it: "/rpc" in a sentence, or a file's path, is not the owner's address.
+ */
+function givesAway(value, url, { parts, secrets }) {
+  const hostEnd = plainForm(`https://${url.host}`).length;
+  const own = [...new Set([value.replace(/\/\/[^/?#]*@/, "//"), url.href.replace(/\/\/[^/?#]*@/, "//")].map(plainForm))];
+  const keys = [...new Set(secrets.flatMap((s) => [decode(s), decode(attempt(decodeURIComponent, s))]))].filter(Boolean);
+  const finds = parts.flatMap(keyHiders);
+  // Where the first key starts in the owner's address.
+  const starts = own.map((o) => Math.min(...keys.map((k) => o.indexOf(k, hostEnd)).filter((i) => i >= 0), Infinity));
+  // The owner's address, whole or cut after its first path or query character, also where the text marks the cut and goes on ("/rpc/corr***").
+  const cut = (t) => t.length > hostEnd + 1 && own.some((o) => o.startsWith(t));
+  const upToMark = (t) => t.slice(0, t.search(/…|\.{3}|\*\*|$/)).replace(/%[0-7]?$/, "");
+  // A key, or a part of one, in another place on the host: whole between two signs, its first three characters or more where the text
+  // stops or goes on otherwise, any six of it in a row, or one of the words it is joined of. A public word is no part of a key.
+  const starting = (t, k) => {
+    const head = k.slice(0, 3);
+    for (let i = t.indexOf(head, hostEnd); i >= 0; i = t.indexOf(head, i + 1)) {
+      if (isWord(t[i - 1])) continue;
+      let n = head.length;
+      while (n < k.length && t[i + n] === k[n]) n++;
+      if (n >= MIN_CUT || (!isWord(t[i + n]) && (n === k.length || !knownWord(k.slice(0, n).replace(/[^\p{L}\p{N}]+$/u, ""))))) return true;
+    }
+    return false;
+  };
+  const joined = new Set(keys.flatMap((k) => k.split(/[^\p{L}\p{N}]+/u)).filter((w) => w.length >= 3 && !knownWord(w)));
+  const holds = (t) =>
+    keys.some((k) => (k.length >= MIN_CUT && t.includes(k, hostEnd)) || starting(t, k)) ||
+    t.slice(hostEnd).split(/[^\p{L}\p{N}%._~-]+/u).some((c) => c.split(/[^\p{L}\p{N}]+/u).some((w) => joined.has(w)) || (c.length >= MIN_CUT && !knownWord(c) && keys.some((k) => k.includes(c))));
+  return {
+    onHost(text) {
+      const t = plainForm(text);
+      if (cut(t) || cut(upToMark(t)) || holds(t)) return true;
+      // The owner's address up to somewhere in its first key, then something else.
+      const same = own.map((o) => shared(o, t));
+      if (same.some((n, i) => n >= starts[i] + 4 || (n > starts[i] && !isWord(t[n])))) return true;
+      return [text, t].some((one) => finds.some((hide) => hide(one) !== one));
+    },
+    path(text) {
+      const t = plainForm(`https://${url.host}${text}`);
+      // Whole, or with more behind it.
+      if (keys.length && own.some((o) => o.length > hostEnd + 1 && t.startsWith(o) && !isWord(t[o.length]))) return true;
+      return (cut(t) && own.some((o, i) => o.startsWith(t) && t.length >= starts[i] + 3)) || keys.some((k) => k.length >= 8 && t.includes(k, hostEnd));
+    },
   };
 }
 
@@ -142,24 +227,28 @@ function hidersFor(name, value) {
   const whole = [];
   const alone = [];
   const keys = keysIn(url);
-  const { parts, words, pairs } = keys;
-  const holdsKey = Boolean(login || words.length || pairs.length || parts.some((s) => spellings(s).some(keyLike)));
+  const { parts, secrets, pairs } = keys;
+  const holdsKey = Boolean(login || secrets.length);
   // As it was set and as URL writes it. First the forms with a space or a quote in them, where the general form below would stop. An
   // address without a key is only replaced where it stands alone (below): another one can start with it ("/x402" and "/x402/report").
-  const forms = !holdsKey ? [] : [...new Set([value, value.replace(/\/+$/, ""), url.href, url.href.replace(/\/+$/, "")].flatMap(spellings))].sort((a, b) => b.length - a.length);
-  const odd = (s) => /[\s"'<>`]/.test(s);
-  for (const s of forms.filter(odd)) whole.push(replacer(s, host));
+  const withPort = url.port ? [] : [value.replace(/^https?:\/\/[^/?#]*/i, (m) => `${m}:${url.protocol === "https:" ? 443 : 80}`)];
+  const forms = !holdsKey ? [] : [...new Set([value, value.replace(/\/+$/, ""), url.href, url.href.replace(/\/+$/, ""), ...withPort].flatMap(spellings))].sort((a, b) => b.length - a.length);
+  const oddAt = (s) => s.search(/[\s"'<>`]/);
+  const odd = (s) => oddAt(s) >= 0;
+  for (const s of forms.filter(odd)) whole.push(replacer(s, host, oddAt(s) + 1));
   // The same host and port, with whatever follows: replaced with a login before it, or when it is this address or gives a key part of it
-  // away. A sentence's own ")" or "." stays.
+  // away.
   const port = url.port ? `${COLON}${url.port}(?!\\d)` : `(?:${COLON}(?:443|80)(?!\\d))?(?!${COLON}\\d)`;
-  const general = new RegExp(`https?${COLON}${SLASH}{2}(${LOGIN})?${escape(url.hostname)}${port}(?![\\w-]|\\.\\w)${REST}`, "gi");
+  const HOST = `${escape(url.hostname)}${port}(?![\\w-]|\\.\\w)`;
+  const general = new RegExp(`https?${COLON}${SLASH}{2}(${LOGIN})?${HOST}${REST}`, "gi");
+  const bare = new RegExp(`(?<![\\w.%-])${HOST}(?=\\?|${SLASH})${REST}`, "gi"); // the host without http in front: "rpc.example/<key>"
   const gives = givesAway(value, url, keys);
-  whole.push((text) =>
-    text.replace(general, (m, before) => {
-      const end = /[).,;:\]…]*$/.exec(m)[0];
-      return before || gives(m) || gives(m.slice(0, m.length - end.length)) ? `${host}${end}` : m;
-    }),
-  );
+  // `m` as it is, or `by` in its place; a sentence's own ")" or "." stays.
+  const ask = (is, by) => (m, login) => {
+    const end = trimmed(m, PUNCTUATION);
+    return login || is(m) || is(m.slice(0, end)) ? `${by}${m.slice(end)}` : m;
+  };
+  whole.push((text) => text.replace(general, ask(gives.onHost, host)));
   for (const s of forms.filter((s) => !odd(s))) whole.push(replacer(s, host));
   if (login) {
     // Cut before the host was reached: "http://name:pass".
@@ -169,11 +258,27 @@ function hidersFor(name, value) {
     for (const pair of new Set(spellings(login))) if (url.password && pair.length >= 8) alone.push(replacer(pair, HIDDEN));
     alone.push(...keyHiders(Buffer.from(attempt(decodeURIComponent, login)).toString("base64")));
   }
-  // On its own, as a server repeats it ("Cannot POST /v2/<key>").
-  if (path.length >= 8 && holdsKey) {
-    for (const p of new Set([path, path.replace(/\/+$/, "")].flatMap(spellings))) if (p.length >= 8) alone.push(replacer(p, HIDDEN));
+  // On its own, as a server repeats it ("Cannot POST /v2/<key>"). A path or a pair of known words only ("/x402", "network=mainnet") is left
+  // where it is part of a web address: that one is not the owner's, and the owner may be asked to pay it.
+  if (path.length >= 8 && (url.search || parts.some(keyLike) || secrets.some((s) => s.length >= 8 || (s.length >= MIN_CUT && !plain(s))) || url.pathname.split("/").filter(Boolean).length > 1)) {
+    for (const p of new Set([path, path.replace(/\/+$/, "")].flatMap(spellings))) if (p) alone.push(replacer(p, HIDDEN, p.length, holdsKey ? undefined : inWebAddress));
   }
-  for (const { pair, name: parameter } of pairs) for (const p of new Set(spellings(pair))) alone.push(replacer(p, `${parameter}=${HIDDEN}`));
+  if (holdsKey) {
+    whole.push((text) => text.replace(bare, (m) => ask(gives.onHost, host)(m)));
+    // A path or a query with no host before it, whole or cut inside a key.
+    const start = `(?<![\\p{L}\\p{N}._~%/\\\\)\\]-])(?!${SLASH}{2})(?:${SLASH}|\\?)`;
+    const paths = new RegExp(`${start}${REST}`, "giu");
+    alone.push((text) => text.replace(paths, (m) => ask(gives.path, HIDDEN)(m)));
+  }
+  // The whole pairs of the address first, then a value cut short together with what stands behind it: no pair may take the start of another
+  // one and leave the rest of it.
+  const named = pairs.filter(({ pair, name: parameter, value: v }) => pair.length >= 8 || KEY_NAME.test(parameter) || (v.length >= MIN_CUT && !plain(v))); // not "x=1"
+  for (const isCut of [false, true]) {
+    for (const { pair, name: parameter, secret } of named) {
+      const heads = spellings(`${parameter}=`);
+      for (const [p, min] of new Map(spellings(pair).map((p, i) => [p, Math.min(p.length, heads[i].length + 1)]))) alone.push(replacer(p, `${parameter}=${HIDDEN}`, isCut ? min : p.length, secret ? undefined : inWebAddress, valueEnd));
+    }
+  }
   return { whole, alone: [...alone, ...parts.flatMap(keyHiders)] };
 }
 

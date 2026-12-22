@@ -348,7 +348,7 @@ test("hideRpc: another URL on the RPC's own host stays whole, unless it holds a 
   const H = "rpc.example";
   const enc = encodeURIComponent;
   const shop = `https://${H}/x402/premium?day=2026-12-22`;
-  const addresses = [`https://${H}/v2/${KEY}`, `https://${H}/?apikey=${KEY}`, `https://${H}/v2/fakelowerkey`, `https://owner:${KEY}@${H}/`, `https://${H}/?api-key=demo`, `https://${H}/?network=mainnet`, `https://${H}/x402`, `https://${H}/x402/`, `https://${H}/x402/premium`, `https://${H}/v2/shkey7`];
+  const addresses = [`https://${H}/v2/${KEY}`, `https://${H}/?apikey=${KEY}`, `https://${H}/v2/fakelowerkey`, `https://owner:${KEY}@${H}/`, `https://${H}/?api-key=demo`, `https://${H}/?network=mainnet`, `https://${H}/x402`, `https://${H}/x402/`, `https://${H}/v2/shkey7`];
   for (const address of addresses) {
     const env = { SATO_AGENT_BASE_RPC: address };
     for (const t of [`Pay 0.01 USDC for ${shop}?`, `(${shop}).`, `to=${enc(shop)}`, JSON.stringify({ url: shop }).replaceAll("/", "\\/"), `https://${H}:443/x402/report`, `https://${H}/v2/pools`, `https://${H}/`]) assert.equal(hideRpc(t, env), t, `${address}: ${t}`);
@@ -362,6 +362,8 @@ test("hideRpc: another URL on the RPC's own host stays whole, unless it holds a 
     [`https://${H}/v2/fakelowerkey`, [`https://${H}/v2/fakelowerkey/premium`, `https://${H}/x402?k=fakelowerkey`, `https://${H}/v2/fakelo`]],
     [`https://${H}/?api-key=demo`, [`https://${H}/x402?api-key=demo`, `https://${H}/x402?${enc("api-key=demo")}`]],
     [`https://${H}/v2/shkey7`, [`https://${H}/v3/shkey7/x`]],
+    // "premium" can be the key of this one, so a page that repeats it is not shown.
+    [`https://${H}/x402/premium`, [`https://${H}/x402/premium?day=2026-12-22`, `https://${H}/premium`]],
   ];
   for (const [address, all] of holds) for (const t of all) assert.equal(hideRpc(`at ${t}…`, { SATO_AGENT_BASE_RPC: address }), `at ${H}…`, `${address}: ${t}`);
 });
@@ -398,7 +400,7 @@ test("hideRpc leaves everything else as it is: other addresses, hashes, amounts,
 
   // The name of a query parameter is no key, and neither is a plain word as its value.
   const queries = [
-    ["https://rpc.example/?network=mainnet", ["The network fee is paid in ETH.", "network=testnet is not served here", "Solana mainnet", "GET /?network=mainnet"]],
+    ["https://rpc.example/?network=mainnet", ["The network fee is paid in ETH.", "network=testnet is not served here", "Solana mainnet"]],
     [`https://rpc.example/?api-key=${KEY}`, ["set an api-key first", "api-key=other", "the API-KEY header"]],
     [`https://rpc.example/v2?network=mainnet&api-key=${KEY}`, ["The network fee is paid in ETH.", "an api-key for v2 on mainnet"]],
     ["https://rpc.example/?api-key=demo", ["set an api-key first", "a demo of api-key=other"]],

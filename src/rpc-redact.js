@@ -12,12 +12,14 @@
 //   - any other http or https address on the same host and port that holds a login or a part of it that can be a key. One that holds
 //     neither is left whole: a paid page can be on the RPC's own host, and the owner has to see what is paid for;
 //   - on their own: its path and query, whole or cut short inside a key; the parts of it that look like a key (`keyLike`), whole or cut
-//     short after MIN_CUT characters; and the value of a query pair next to its parameter's name. The name by itself is an ordinary word;
+//     short after MIN_CUT characters; and the value of a query pair next to its parameter's name. The name by itself is an ordinary word,
+//     unless it is a key: one without a value ("?<key>", "?<key>=="), or one that looks like a key and holds a digit ("?<key>=1");
 //   - a value that is no http or https address: the name of its variable takes its place.
 // Inside an address, a path segment or a query value can be a key unless it is a known network, version or route word (`knownWord`).
 // Standing by itself, a plain word is a word: "premium" in a sentence stays, whatever the address holds.
-// What it cannot recognise: the address of a variable that is no longer set, a key in the host name, and a key of plain lower-case words
-// ("correct-horse-battery") or of fewer than 8 characters standing by itself, away from the path, the parameter's name or the address.
+// What it cannot recognise: the address of a variable that is no longer set, a key in the host name, a key of plain lower-case words
+// ("correct-horse-battery") or of fewer than 8 characters standing by itself, away from the path, the parameter's name or the address, and
+// a key that is the name of a parameter with a value and has no digit or fewer than 8 characters ("?AbCdEfGh=1").
 
 import { evmChain, evmChainKeys } from "./chains.js";
 
@@ -144,19 +146,48 @@ const shared = (a, b) => {
   return n;
 };
 
+/** Words that names of query parameters are made of, besides KNOWN: "x-api-key", "projectId". */
+const NAME_WORDS = new Set("api key apikey dkey x access token accesstoken auth authorization secret password pass pwd cred credentials sig signature id project projectid app appid client clientid user userid chain chainid network cluster name version".split(" "));
+/** A name of a query parameter made of such words only. */
+const ordinaryName = (s) =>
+  attempt(decodeURIComponent, s)
+    .split(/[^\p{L}\p{N}]+|(?<=[\p{Ll}\p{N}])(?=\p{Lu})/u)
+    .every((w) => w.length < 2 || KNOWN.has(w.toLowerCase()) || NAME_WORDS.has(w.toLowerCase()));
+/** Is the name of a pair, "<name>=1", itself a key? One that looks like a key and has a digit in it: "maxRetries" is a name. */
+const isKeyName = (s) => {
+  const name = attempt(decodeURIComponent, s);
+  return keyLike(name) && /\d/.test(name) && !ordinaryName(name);
+};
+
+/**
+ * A parameter without a value ("?<key>", or "?<key>==" with the padding of a base64 key) as the parts that can be the key: as it stands,
+ * and without the padding. A plain word only without it: "premium=" is no key, and must not take "premium" out of a sentence.
+ */
+function withoutValue({ pair, name, value }) {
+  if (name && ordinaryName(name)) return []; // "?apikey="
+  const bare = pair.replace(/^=+/, "").replace(/(?:=|%(?:25)*3D)+$/i, "");
+  return [...new Set(name ? (keyLike(bare) ? [pair, bare] : [bare]) : keyLike(bare) ? [value, bare] : [value])];
+}
+
 /**
  * What of an address can be a key, by where it stands:
- *   parts    the login, the path's segments, the query's values (or a parameter without one) and the fragment
+ *   parts    the login, the path's segments, the query's values, a parameter without one, a name that is a key, and the fragment
  *   secrets  those of them that can be a key: all but a `knownWord`, and that too under a name that says so (KEY_NAME)
- *   pairs    the query's name=value pairs. `secret`: the value can be a key
+ *   pairs    the query's name=value pairs. `secret`: the value can be a key. `keyName`: the name is one
  */
 function keysIn(url) {
   const segments = url.pathname.split("/").filter(Boolean);
   const query = url.search.slice(1).split("&").map((p) => ({ pair: p, name: p.includes("=") ? p.slice(0, p.indexOf("=")) : "", value: p.slice(p.indexOf("=") + 1) }));
   const canBe = (s) => !spellings(s).every(knownWord);
-  const pairs = query.filter((q) => q.name && q.value).map((q) => ({ ...q, secret: canBe(q.value) || KEY_NAME.test(q.name) }));
-  const others = [url.username, url.password, ...segments, ...query.filter((q) => !q.name).map((q) => q.value), url.hash.slice(1)].filter(Boolean);
-  return { parts: [...others, ...query.filter((q) => q.name).map((q) => q.value)].filter(Boolean), secrets: [...others.filter(canBe), ...pairs.filter((q) => q.secret).map((q) => q.value)], pairs };
+  const hasValue = (q) => q.name && !/^=*$/.test(q.value);
+  const pairs = query.filter(hasValue).map((q) => {
+    const keyName = isKeyName(q.name);
+    // A key can hold "key" or "sig" by chance, which says nothing about its value ("<key>=1").
+    return { ...q, keyName, secret: canBe(q.value) || (!keyName && KEY_NAME.test(q.name)) };
+  });
+  const keyNames = pairs.filter((q) => q.keyName).map((q) => q.name);
+  const others = [url.username, url.password, ...segments, ...query.filter((q) => !hasValue(q)).flatMap(withoutValue), url.hash.slice(1)].filter(Boolean);
+  return { parts: [...others, ...keyNames, ...pairs.map((q) => q.value)], secrets: [...others.filter(canBe), ...keyNames, ...pairs.filter((q) => q.secret).map((q) => q.value)], pairs };
 }
 
 /**
@@ -274,9 +305,10 @@ function hidersFor(name, value) {
   // one and leave the rest of it.
   const named = pairs.filter(({ pair, name: parameter, value: v }) => pair.length >= 8 || KEY_NAME.test(parameter) || (v.length >= MIN_CUT && !plain(v))); // not "x=1"
   for (const isCut of [false, true]) {
-    for (const { pair, name: parameter, secret } of named) {
+    for (const { pair, name: parameter, secret, keyName } of named) {
       const heads = spellings(`${parameter}=`);
-      for (const [p, min] of new Map(spellings(pair).map((p, i) => [p, Math.min(p.length, heads[i].length + 1)]))) alone.push(replacer(p, `${parameter}=${HIDDEN}`, isCut ? min : p.length, secret ? undefined : inWebAddress, valueEnd));
+      const by = keyName ? HIDDEN : `${parameter}=${HIDDEN}`;
+      for (const [p, min] of new Map(spellings(pair).map((p, i) => [p, Math.min(p.length, heads[i].length + 1)]))) alone.push(replacer(p, by, isCut ? min : p.length, secret || keyName ? undefined : inWebAddress, valueEnd));
     }
   }
   return { whole, alone: [...alone, ...parts.flatMap(keyHiders)] };

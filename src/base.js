@@ -334,7 +334,7 @@ export function registeredIds(chain = DEFAULT_EVM_CHAIN) {
  * ledger alone; nothing is read from a chain. `saved` is the saved id, or null.
  *   { kind: "first" }     a first registration (no --resume), or the agent `id` that the ledger shows to be that one
  *   { kind: "another" }   known to be another agent. `why`: "again" (--again was typed), "marked" (its rows say so), "later" (the ledger lists
- *                         agent `first` as registered before it)
+ *                         agent `first` as registered before it, or its registration as sent before this one's)
  *   { kind: "unknown" }   the ledger does not show it. `linkedTo`: the agent whose file, written here, links to the saved passport. `others`:
  *                         the ledger holds another agent, or an unconfirmed registration of one
  * A `register` row says when an agent was REGISTERED only when this computer sent that registration. A --resume of an agent the ledger did
@@ -365,7 +365,9 @@ export function agentStanding(resume, { again = false, chain = DEFAULT_EVM_CHAIN
   const resumed = rows.slice(0, at).some((e) => e.kind === "register_uri" && String(e.agent_id) === id);
   if (sent < 0 && resumed) return unknown;
   const before = rows.slice(0, sent < 0 ? at : sent);
-  const first = before.find((e) => registered(e) && String(e.agent_id) !== id);
+  // A transaction sent before this agent's counts from there, also when a --resume found out only later which agent it registered.
+  const registeredBy = (e) => (registered(e) ? e : e.kind === "register_sent" && e.tx ? rows.find((r) => registered(r) && r.tx === e.tx) : undefined);
+  const first = before.map(registeredBy).find((r) => r && String(r.agent_id) !== id);
   if (first) return { kind: "another", why: "later", id, first: String(first.agent_id) };
   return linked || before.some(open) ? unknown : { kind: "first", id };
 }

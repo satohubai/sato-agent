@@ -540,6 +540,8 @@ test("ledgers of an older kit, which never says that --again was typed: the firs
     { what: "listed by a --resume after another one: its place says nothing about its age", rows: () => (oldSent(2), oldDone(2, 2), oldFile(2), oldFile(1), oldDone(1)), 1: "unknown", 2: "first" },
     { what: "finished by a --resume that found its transaction", rows: () => (oldSent(1), oldFile(1), oldDone(1, 1)), 1: "first" },
     { what: "the same, after another one was registered", rows: () => (oldSent(2), oldDone(2, 2), oldFile(2), oldSent(1), oldFile(1), oldDone(1, 1)), 1: "another", 2: "first" },
+    { what: "sent first, and finished by a --resume only after a second one (--again) was registered", rows: () => (oldSent(1), oldSent(2), oldDone(2, 2), oldFile(2), oldFile(1), oldDone(1, 1)), 1: "first", 2: "another" },
+    { what: "the same, before the second one's file was written", rows: () => (oldSent(1), oldSent(2), oldDone(2, 2), oldFile(1), oldDone(1, 1)), 1: "first", 2: "another" },
   ];
   for (const { what, rows, ...expected } of cases) {
     reset();

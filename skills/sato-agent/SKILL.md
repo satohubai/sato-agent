@@ -85,7 +85,7 @@ Say so plainly when something is not on your chain, name the bot that has it, an
 
 **Upgrading to 0.4.4:** a send of a token with no price always asks the owner first (exit 5), even in auto mode; token cards on BNB Chain, Arbitrum and Polygon show Sato Hub's name, price and liquidity again.
 
-**Upgrading to 0.4.3:** nothing changes for a working bot; a transaction that landed is no longer reported as "no receipt" when one RPC endpoint misbehaves (seen on Polygon). If a `register` landed but was not saved, run `register --resume <agent id> --name "<same name>" --description "<same description>" --chain <chain>` once.
+**Upgrading to 0.4.3:** nothing changes for a working bot; a transaction that landed is no longer reported as "no receipt" when one RPC endpoint misbehaves (seen on Polygon). If a `register` landed but was not saved, run `register --resume <agent id> --name "<same name>" --description "<same description>" --chain <chain>` once (add `--again` when it is a second agent from the same wallet).
 
 **Upgrading to 0.4.2:** nothing changes for a working bot; `send` can now also move the chain's coin and any token (`--asset`), with no Sato Hub fee (network gas only), and `init` on a name that already has a wallet means pick a new NAME, never replace it.
 

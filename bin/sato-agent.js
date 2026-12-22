@@ -217,13 +217,15 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          and a higher price at pay time is refused. A server that does not
                                          ask for payment is not paid.
   register --name <name> --description <text> [--image <url>] [--service name=endpoint ...]
-           [--x402-support] [--passport <sato:agt:id|none>] [--again | --resume <agent id>] [--chain ${CHAIN_REGISTER}]
+           [--x402-support] [--passport <sato:agt:id|none>] [--again] [--resume <agent id>] [--chain ${CHAIN_REGISTER}]
                                          register in the ERC-8004 registry on this agent's EVM chain (gas only; --chain is needed
                                          when the owner chose more than one). --passport adds a services entry to the registration
                                          file that links it to this agent's Sato Passport (satohub.ai/passport/<id>): the agent's own
                                          declaration, not checked here and not a verification. It is saved on this computer, so a
                                          later --resume keeps it; --passport none drops it. Another agent (--again) never takes
-                                         the saved one: it gets a passport only from its own --passport. With a passport, a
+                                         the saved one: it gets a passport only from its own --passport. --resume <agent id>
+                                         finishes or rewrites the file of an agent that is registered already, and registers
+                                         none; add --again when it is another agent. With a passport, a
                                          registration also writes the registry tag satohub.passport (the id) and, on Base when
                                          SATO_BUILDER_CODE is set, the Base Builder Code (ERC-8021) on each transaction
   join [--name "<name>"] [--via kit|sato-bot] [--no-solana] [--again] [--approve <code>]
@@ -1197,7 +1199,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
       if (frozen.length) throw new Refused(frozen);
       // The id this registration file will carry: the one given, else the one saved on this computer, except for ANOTHER agent from the same
       // wallet (--again, or finishing one with --resume), which only ever gets an id given on this command (src/passport.js).
-      const pp = resolveForRegister(passportGiven, { again: Boolean(flags.again), resume: flags.resume, laterAgent: baseChain.isLaterAgent(flags.resume, baseChain.registeredIds(regChain).done) });
+      const pp = resolveForRegister(passportGiven, { again: Boolean(flags.again), laterAgent: baseChain.isLaterAgent(flags.resume, baseChain.registeredIds(regChain).done) });
       const passport = pp.passport;
       if (loadPolicy()?.approval === "ask") {
         const intent = { cmd: "register", ...(regChain === DEFAULT_EVM_CHAIN ? {} : { chain: regChain }), name: flags.name ?? null, description: flags.description ?? null, image: flags.image ?? null, services, x402_support: Boolean(flags["x402-support"]), ...(passport ? { passport } : {}), again: Boolean(flags.again), resume: flags.resume ?? null };

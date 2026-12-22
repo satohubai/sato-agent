@@ -3,7 +3,7 @@
 // surviving a later --resume. A stub client stands in for the chain; nothing here reaches a node or Sato Hub.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { chmodSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, keccak256 } from "viem";
@@ -12,7 +12,8 @@ import { freshHome } from "./helpers.js";
 let home = freshHome();
 const { initWallet } = await import("../src/wallet.js");
 const { setPolicy } = await import("../src/policy.js");
-const { entries } = await import("../src/ledger.js");
+const { entries, record } = await import("../src/ledger.js");
+const { paths } = await import("../src/store.js");
 const { patchSettings, loadSettings } = await import("../src/settings.js");
 const { registerAgent, registrationUri, isLaterAgent, IDENTITY_REGISTRY, identityRegistryAbi } = await import("../src/base.js");
 const { PASSPORT_ID_RE, PASSPORT_SERVICE_NAME, parsePassportId, passportService, passportUrl, passportResultLines, resolveForRegister, resolvePassport, savedPassport, savePassport, skippedPassportNote, withPassportService } = await import("../src/passport.js");
@@ -383,7 +384,7 @@ test("--again with a bad --passport is refused before anything is sent, like any
   assert.equal(second.state.simulated, 0);
 });
 
-test("--resume keeps the saved entry for the wallet's first agent, also after a second agent was registered; --resume with --again is still --resume", async () => {
+test("--resume keeps the saved entry for the wallet's first agent, also after a second agent was registered; --resume with --again says that it is another agent, so it does not", async () => {
   await firstAgentWithPassport();
   await registerAgent({ name: "Second", description: "d", again: true }, client({ agentId: 99047n }).c);
   // The first agent (99046): the saved passport, as before.
@@ -392,14 +393,74 @@ test("--resume keeps the saved entry for the wallet's first agent, also after a 
   assert.deepEqual(servicesSent(resumeFirst.state), [[PASSPORT_ENTRY]]);
   assert.equal(r.passport, ID);
   assert.equal(r.passport_skipped, undefined);
-  // The same with --again on the command: a --resume is the same agent, so --resume decides.
+  // With --again on the command: the command states that this is another agent, and it is believed even about an id the ledger holds.
   const both = client();
-  await registerAgent({ name: "First", description: "d", resume: 99046, again: true }, both.c);
-  assert.deepEqual(servicesSent(both.state), [[PASSPORT_ENTRY]]);
-  // An id the ledger has never seen behaves as it always did: the saved passport.
+  const r2 = await registerAgent({ name: "First", description: "d", resume: 99046, again: true }, both.c);
+  assert.deepEqual(servicesSent(both.state), [[]]);
+  assert.equal(r2.passport_skipped, ID, "and the result says that the saved one was left out");
+  assert.equal(savedPassport(), ID);
+  // An id the ledger has never seen, with no --again, behaves as it always did: the saved passport (an older or restored ledger can lack it).
   const unknown = client();
   await registerAgent({ name: "Other", description: "d", resume: 4242 }, unknown.c);
   assert.deepEqual(servicesSent(unknown.state), [[PASSPORT_ENTRY]]);
+});
+
+/** The options `registerAgent` gets from the `register` command at the end of `message`, as the CLI would read them. */
+function optionsOf(message) {
+  const [, command] = /(sato-agent register --resume .*)$/.exec(message);
+  const words = command.split(" ").slice(2);
+  const o = { name: "Second", description: "d" };
+  while (words.length) {
+    const flag = words.shift();
+    if (flag === "--again") o.again = true;
+    else if (["--resume", "--passport", "--chain"].includes(flag)) o[flag.slice(2)] = words.shift();
+    else {
+      assert.ok(["--name", "--description"].includes(flag), `unknown flag in the printed command: ${flag}`);
+      assert.equal(words.shift(), "...");
+    }
+  }
+  return o;
+}
+
+test("a second agent whose step one could not be recorded: the exact command that was printed finishes it without the first agent's saved passport, and registers nothing", async () => {
+  // How the second agent's own passport reaches its file: not at all, from the first command (so the error prints it), or added to the printed command.
+  for (const { given, added, entry } of [{ entry: [] }, { given: ID2, entry: [PASSPORT_ENTRY_2] }, { added: ID2, entry: [PASSPORT_ENTRY_2] }]) {
+    await firstAgentWithPassport();
+    const settingsBefore = readFileSync(settingsFile(), "utf8");
+    const second = client({ agentId: 99047n });
+    const wait = second.c.pub.waitForTransactionReceipt;
+    let refused;
+    second.c.pub.waitForTransactionReceipt = async (q) => {
+      chmodSync(paths.ledger(), 0o400); // the disk refuses the next line
+      try {
+        record({ kind: "check", status: "probe" });
+      } catch (e) {
+        refused = e.code;
+      }
+      return wait(q);
+    };
+    const err = await registerAgent({ name: "Second", description: "d", again: true, passport: given }, second.c)
+      .catch((e) => e)
+      .finally(() => chmodSync(paths.ledger(), 0o600));
+    assert.equal(refused, "EACCES", "the ledger really could not be written");
+    assert.equal(entries().some((e) => e.kind === "register" && e.agent_id === "99047"), false, "so it does not know the second agent");
+    assert.equal(second.state.sent.length, 1, "one transaction so far: step one");
+
+    // The ledger can be written again, and the owner runs what was printed.
+    const opts = optionsOf(err.message);
+    assert.equal(opts.resume, "99047");
+    const finish = client();
+    const r = await registerAgent({ ...opts, ...(added ? { passport: added } : {}) }, finish.c);
+    assert.deepEqual(finish.state.sent.map((req) => uriOf(req).functionName), ["setAgentURI"], "one transaction, and not a registration");
+    assert.deepEqual(servicesSent(finish.state), [entry], "never the first agent's passport");
+    assert.equal(r.agent_id, "99047");
+    assert.equal(readFileSync(settingsFile(), "utf8"), settingsBefore, "settings.json is byte for byte as it was");
+
+    // The first agent still has its saved passport on a plain --resume.
+    const first = client();
+    await registerAgent({ name: "First", description: "d", resume: 99046 }, first.c);
+    assert.deepEqual(servicesSent(first.state), [[PASSPORT_ENTRY]]);
+  }
 });
 
 test("--resume of the second agent does not take the saved passport either: only an id given on that command, used for that file alone", async () => {
@@ -426,10 +487,18 @@ test("a second agent whose step two fails: the --resume the error names carries 
     };
     return x;
   };
-  await assert.rejects(registerAgent({ name: "Second", description: "d", again: true, passport: ID2 }, failing(99047n).c), /registered as agent 99047, but writing its registration file failed.*--resume 99047 --name \.\.\. --description \.\.\. --passport sato:agt:pqrstuvwxy23$/s);
-  await assert.rejects(registerAgent({ name: "Third", description: "d", again: true }, failing(99048n).c), (e) => /--resume 99048 --name \.\.\. --description \.\.\.$/.test(e.message) && !/--passport/.test(e.message.split("Finish with:")[1]));
+  await assert.rejects(registerAgent({ name: "Second", description: "d", again: true, passport: ID2 }, failing(99047n).c), /registered as agent 99047, but writing its registration file failed.*--resume 99047 --again --name \.\.\. --description \.\.\. --passport sato:agt:pqrstuvwxy23$/s);
+  await assert.rejects(registerAgent({ name: "Third", description: "d", again: true }, failing(99048n).c), (e) => /--resume 99048 --again --name \.\.\. --description \.\.\.$/.test(e.message) && !/--passport/.test(e.message.split("Finish with:")[1]));
   // The id named is the one used for that file, whichever it is.
   await assert.rejects(registerAgent({ name: "x", description: "y", again: true, passport: ID2 }, failing(99049n).c), /--passport sato:agt:pqrstuvwxy23$/);
+  // Signed and not confirmed: the same command, in the other text.
+  const unconfirmed = client({ agentId: 99050n });
+  unconfirmed.c.pub.sendRawTransaction = async () => {
+    if (unconfirmed.state.sent.length === 2) throw new Error("socket hang up");
+  };
+  await assert.rejects(registerAgent({ name: "x", description: "y", again: true, passport: ID2 }, unconfirmed.c), /not confirmed.*--resume 99050 --again --name \.\.\. --description \.\.\. --passport sato:agt:pqrstuvwxy23/s);
+  // The first agent's own --resume has no --again.
+  await assert.rejects(registerAgent({ name: "First", description: "d", resume: 99046 }, failing().c), /--resume 99046 --name \.\.\. --description \.\.\.$/);
   assert.equal(savedPassport(), ID);
 });
 
@@ -460,8 +529,10 @@ test("resolveForRegister and isLaterAgent: the rules in one table", () => {
   assert.deepEqual(r(ID2, {}), { passport: ID2, save: true, skippedSaved: null, another: false });
   assert.deepEqual(r(null, {}), { passport: null, save: true, skippedSaved: null, another: false });
   assert.deepEqual(r(undefined, { resume: 5 }), { passport: ID, save: false, skippedSaved: null, another: false });
-  assert.deepEqual(r(undefined, { again: true, resume: 5 }), { passport: ID, save: false, skippedSaved: null, another: false }, "--resume decides");
-  // Another agent: --again (no resume), or a resume of a later one. Never the saved one, never saved.
+  // Another agent: --again, or a resume of a later one. Never the saved one, never saved.
+  // --again counts with --resume too: the command states that this is another agent, and the ledger may not know it yet (`laterAgent` is false then).
+  assert.deepEqual(r(undefined, { again: true, resume: 5 }), { passport: null, save: false, skippedSaved: ID, another: true });
+  assert.deepEqual(r(ID2, { again: true, resume: 5 }), { passport: ID2, save: false, skippedSaved: null, another: true });
   assert.deepEqual(r(undefined, { again: true }), { passport: null, save: false, skippedSaved: ID, another: true });
   assert.deepEqual(r(ID2, { again: true }), { passport: ID2, save: false, skippedSaved: null, another: true });
   assert.deepEqual(r(null, { again: true }), { passport: null, save: false, skippedSaved: null, another: true });

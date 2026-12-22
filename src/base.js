@@ -348,10 +348,10 @@ export async function registerAgent({ name, description, image, services = [], x
   if (!name || !description) throw new Error("--name and --description are required");
   // The Sato Passport link (see src/passport.js): checked first, so a bad id stops here with nothing read from a chain or sent. `passport`
   // undefined = the one saved on this computer, an id = that one (saved below), null = none from now on. No call to Sato Hub is made.
-  // Another agent from the same wallet (`again`, or a --resume of one registered after the first) never takes the saved one: a passport
-  // belongs to one agent. Only an id given on that command is used, for that file alone, and nothing saved is changed.
+  // Another agent from the same wallet (`again`, with or without --resume, or a --resume of one registered after the first) never takes the
+  // saved one: a passport belongs to one agent. Only an id given on that command is used, for that file alone, and nothing saved is changed.
   const prior = registeredIds(chain);
-  const pp = resolveForRegister(passport, { again, resume, laterAgent: isLaterAgent(resume, prior.done) });
+  const pp = resolveForRegister(passport, { again, laterAgent: isLaterAgent(resume, prior.done) });
   const keepPassport = () => {
     if (pp.save) savePassport(pp.passport); // only once every check below has passed, and before anything is signed, so a --resume keeps it
   };
@@ -367,8 +367,8 @@ export async function registerAgent({ name, description, image, services = [], x
   const policy = loadPolicy();
   if (policy && !Array.isArray(policy.chains)) throw new Error("choose which chain(s) this agent works on first: `sato-agent policy set --chains <" + CHAINS_USAGE + ">`");
   if (policy && !allowedChains(policy).includes(chain)) throw new Error(`this agent is set to work on ${allowedChains(policy).join(" and ")} only; ERC-8004 registration is on ${ch.label}`);
-  /** The command that writes the registration file of an agent whose first step landed. */
-  const finishWith = (id) => `sato-agent register --resume ${id} --name ... --description ...${pp.another && pp.passport ? ` --passport ${pp.passport}` : ""}`;
+  /** The command that writes the registration file of an agent whose first step landed. `--again`: the ledger may not know that it is another agent. */
+  const finishWith = (id) => `sato-agent register --resume ${id}${pp.another ? " --again" : ""} --name ... --description ...${pp.another && pp.passport ? ` --passport ${pp.passport}` : ""}${chain === DEFAULT_EVM_CHAIN ? "" : ` --chain ${chain}`}`;
   let agentId;
   let r1; // step one's receipt (a fresh registration only)
   if (resume !== undefined) {
@@ -414,7 +414,7 @@ export async function registerAgent({ name, description, image, services = [], x
     } catch {
       // logs that cannot be read: the same as no event
     }
-    if (!ev) throw confirmed(`the registration transaction is confirmed onchain (${landed}), but the new agent id could not be read from it (no Registered event), so its registration file was not written. ${notAgain} Look up the agent id at that link, then finish with: ${finishWith("<agent id>")}`);
+    if (!ev) throw confirmed(`the registration transaction is confirmed onchain (${landed}), but the new agent id could not be read from it (no Registered event), so its registration file was not written. ${notAgain} Look up the agent id at that link; if it shows none, stop and do not register again until you know why. With the id, finish with: ${finishWith("<agent id>")}`);
     agentId = ev.args.agentId;
     try {
       record({ kind: "register", status: "registered", chain, usd: 0, agent_id: agentId.toString(), tx: r1.transactionHash });

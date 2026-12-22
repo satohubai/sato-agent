@@ -191,7 +191,7 @@ test("step one is confirmed and the ledger cannot be written: the error names th
     assert.ok(!entries().some((e) => e.kind === "register"), "the write that was meant to fail did fail");
     assert.equal(state.sent.length, 1, "step two was not signed");
     assert.equal(state.calls, 0, "nor simulated");
-    const resume = `sato-agent register --resume 99046 --name ... --description ...${opts.passport ? ` --passport ${OWN}` : ""}`;
+    const resume = `sato-agent register --resume 99046${opts.again ? " --again" : ""} --name ... --description ...${opts.passport ? ` --passport ${OWN}` : ""}`;
     assert.match(err.message, /^registered as agent 99046, and that is confirmed onchain \(https:\/\/basescan\.org\/tx\/0x[0-9a-f]{64}\), but it could not be recorded in this computer's ledger \(EACCES/);
     const doc = jsonOf(["register"], err).sato_agent;
     assert.deepEqual([doc.result, doc.exit_code], ["error", 1], "as for a confirmed step two");
@@ -216,10 +216,10 @@ test("step one is confirmed and the ledger cannot be written: the error names th
 });
 
 test("step one is confirmed but its Registered event cannot be read: the error says it is confirmed, keeps the link, and never leads to a plain rerun", async () => {
-  for (const logs of [[], undefined]) {
+  for (const { logs, again } of [{ logs: [] }, { logs: undefined }, { logs: [], again: true }]) {
     const { c, state } = freshClient();
     c.pub.waitForTransactionReceipt = async ({ hash }) => ({ transactionHash: hash, status: "success", logs });
-    const err = await registerAgent({ name: "Sato Base Agent", description: "test" }, c).catch((e) => e);
+    const err = await registerAgent({ name: "Sato Base Agent", description: "test", again }, c).catch((e) => e);
     const [sent] = entries().filter((e) => e.kind === "register_sent");
     assert.equal(state.sent.length, 1, "step two was not signed");
     const doc = jsonOf(["register"], err).sato_agent;
@@ -228,7 +228,8 @@ test("step one is confirmed but its Registered event cannot be read: the error s
     for (const text of [printed(err), doc.error.message]) {
       assert.ok(text.startsWith(`the registration transaction is confirmed onchain (https://basescan.org/tx/${sent.tx}), but the new agent id could not be read from it`), text);
       assert.match(text, /Do not run a plain `register` again/);
-      assert.match(text, /finish with: sato-agent register --resume <agent id> --name \.\.\. --description \.\.\.\n/);
+      assert.match(text, /if it shows none, stop and do not register again until you know why\./);
+      assert.ok(text.includes(`finish with: sato-agent register --resume <agent id>${again ? " --again" : ""} --name ... --description ...\n`), text);
       assert.doesNotMatch(text, NOTHING_HAPPENED);
     }
   }

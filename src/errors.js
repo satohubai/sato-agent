@@ -43,8 +43,16 @@ export class Pending extends Error {
 /** A refusal with its own sentence for the owner (no "error:" prefix), nothing spent or signed onchain. CLI exit code 1. */
 export class PlainError extends Error {}
 
-/** A command typed wrong. Nothing ran. CLI exit code 2. */
-export class UsageError extends Error {}
+/**
+ * A command typed wrong. Nothing ran. CLI exit code 2. `usageCode` names the mistake for the `error.code` of `--json`:
+ * unknown_command, unknown_option, invalid_option_value, extra_argument, unsupported_flag, mistyped_flag, else usage.
+ */
+export class UsageError extends Error {
+  constructor(message, usageCode = "usage") {
+    super(message);
+    this.usageCode = usageCode;
+  }
+}
 
 /** One of the kit's own files is there but is not JSON (src/store.js). `file` is its path. CLI exit code 1. */
 export class DamagedFile extends Error {
@@ -177,7 +185,7 @@ export function errorShape(err, text) {
     const done = signed.look ? [`${already} ${signed.rest}`, signed.look] : [already];
     return [message, ...done, signed.note && !String(message).includes(signed.note) ? signed.note : ""].filter(Boolean).join("\n");
   };
-  if (err instanceof UsageError) return { result: "usage_error", exit: 2, code: "usage", message: text };
+  if (err instanceof UsageError) return { result: "usage_error", exit: 2, code: "usage", message: text, usageCode: err.usageCode };
   if (err instanceof Refused) return { result: "refused", exit: 3, code: clean(err.refusals[0]?.rule ?? "refused", 60), message: signed ? `Refused part way. ${said} \`refused\` lists every reason.` : "Refused. This run did not sign what was asked for. `refused` lists every reason.", signed };
   if (err instanceof Pending) return { result: "unknown", exit: 4, code: err.details?.sent === false ? "signed_not_sent" : "not_confirmed", message: with_(text), signed };
   if (err instanceof NeedsApproval) return { result: "needs_approval", exit: 5, code: "needs_approval", message: signed ? `The owner must approve this exact request first. ${already}` : "The owner must approve this exact request first. This run spent nothing.", signed };

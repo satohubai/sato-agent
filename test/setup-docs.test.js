@@ -150,7 +150,7 @@ test("the check gate needs its unavailable-check choice: the docs say so, and th
   assert.equal(runIn(home, "policy", "set", ...FIRST).status, 0);
   const alone = runIn(home, "policy", "set", "--approval", "ask", "--check-gate", "no");
   assert.equal(alone.status, 1);
-  assert.match(alone.stderr, /with --check-gate on, also choose --on-check-unavailable allow\|refuse/);
+  assert.match(alone.stderr, /with --check-gate on, also choose --on-check-unavailable allow\|refuse.*for example: sato-agent policy set --check-gate no --on-check-unavailable refuse/);
   for (const s of all.filter((x) => /--check-gate (no|caution)\b/.test(x.raw) && complete(x.args))) {
     assert.match(s.raw, /--on-check-unavailable (allow|refuse)/, `${s.doc}:${s.line} sets the gate without --on-check-unavailable`);
   }

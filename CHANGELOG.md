@@ -4,6 +4,12 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 ## Unreleased
 
+**Packaging.** The stated Node minimum is now 22.12 (was 20.18): a Solana library the kit uses depends on `commander` 15, which asks for it, so `npm install --engine-strict` failed below that. On Node 20 a plain install still goes through, with "EBADENGINE" warnings, and the kit never loads `commander`. The changelog is now part of the package.
+
+- With `--json`, a command typed wrong also has `ok: false` and `error: { code, message, hint }` at the top of the document; the exit code stays 2 and `sato_agent` is unchanged.
+- A key-shaped value typed behind two dashes is no longer repeated in the "unknown option" sentence.
+- The sentence for `--check-gate` without `--on-check-unavailable` now shows the command to type.
+
 **`pay --collect`: ask again for an x402 answer that was lost or failed, without paying twice.** The same command with `--collect` sends the payment that is already signed and signs nothing new. It never runs by itself (README, "Paid, but no answer").
 
 - The payment and the delivery are shown as two facts, in `pay`, `history` and `reconcile`. In `--json` they are `payment` (`not_signed`, `unknown`, `settled`, `not_settled`) with `payment_basis`, and `delivery` (`awaiting`, `delivered`, `failed`, `unknown`, or null when nothing is due). The fields that were there keep their names and meaning.

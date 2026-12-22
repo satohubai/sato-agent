@@ -351,6 +351,7 @@ With `--json`, standard output is exactly one JSON document, for help, mistakes,
 - `next` is one step or `null`. With `"by": "agent"`, the agent may do it: `args`, when there are any, is a command that only reads. With `"by": "owner"`, the agent tells the owner and stops.
 - `error.message` says so when this run had already signed a step before it stopped (a token approval, a leverage update, a builder fee approval), and names an allowance that is still open.
 - `help --json` lists every command with its exit codes.
+- A command typed wrong (`result` `usage_error`, exit 2, nothing ran) also has two fields at the top: `"ok": false` and `"error": { "code", "message", "hint" }`. `error.code` is `unknown_command`, `unknown_option`, `invalid_option_value`, `extra_argument`, `unsupported_flag` (an option this command does not take, such as `--dry-run` where there is no dry run), `mistyped_flag` (a `--dry-run` that was not read as one) or `usage`. `sato_agent.error.code` stays `usage` for all of them. A known option that a command simply does not read is not reported.
 - No document at all (the process was killed) also means `unknown`.
 
 Left out of JSON, because only the owner acts on them:

@@ -68,7 +68,7 @@ function mangledFlag(words, tokens) {
 }
 
 /** Could this hold a key or an address? 32 letters and digits (or base64's + and /) in a row. */
-const KEY_SHAPED = /[0-9a-z+/]{32}/i;
+export const KEY_SHAPED = /[0-9a-z+/]{32}/i;
 /** Something typed, in quotes for a message; `instead` when it could hold a key or an address. */
 export const shownWord = (word, instead = "(not shown: it could be a key)") => (KEY_SHAPED.test(word) ? instead : `"${clean(word, 40)}"`);
 
@@ -82,8 +82,12 @@ function extraWord(word, name) {
  * Why this command line must not run, as one line for the usage error (at most 500 characters); null when it may. `tokens` are
  * parseArgs' own: they hold every value of an option given twice, not only the last.
  */
-export function commandLineRefusal(positionals, flags, tokens = []) {
+export const commandLineRefusal = (positionals, flags, tokens = []) => commandLineProblem(positionals, flags, tokens)?.message ?? null;
+
+/** The same, with the `error.code` of `--json` for it: `{ code, message }` or null. */
+export function commandLineProblem(positionals, flags, tokens = []) {
   const [cmd = "help", sub] = positionals;
+  const problem = (code, message) => ({ code, message });
   const form = commandForm(positionals, flags);
   // `research` with no topic, or one it does not know, asks nothing and signs nothing. It says what it takes without repeating what was
   // typed, which could be a recovery phrase; the sentences below would repeat it.
@@ -96,30 +100,36 @@ export function commandLineRefusal(positionals, flags, tokens = []) {
   const mangled = looks || asked ? undefined : mangledFlag(positionals.slice(1), tokens);
 
   if (honoured && mangled) {
-    return `${mangled} was not read as the --dry-run flag, so this would have run for real. ${DONE} Type --dry-run with two plain hyphens, as a word of its own and not after a bare "--". ${ASK}`;
+    return problem("mistyped_flag", `${mangled} was not read as the --dry-run flag, so this would have run for real. ${DONE} Type --dry-run with two plain hyphens, as a word of its own and not after a bare "--". ${ASK}`);
   }
   if (!looks && !honoured && (asked || mangled)) {
     const look = Object.hasOwn(LOOK, cmd) ? LOOK[cmd].map((c) => `\`${c}\``) : [];
-    return [
-      `${mangled ? `${mangled} looks like --dry-run, and ` : ""}${command} has no dry run. ${DONE}`,
-      Object.hasOwn(REAL, name) ? REAL[name] : "",
-      look.length ? `To look without changing anything: ${look.join(", ").replace(/, ([^,]*)$/, " and $1")}.` : "",
-      ASK,
-    ]
-      .filter(Boolean)
-      .join(" ");
+    return problem(
+      mangled ? "mistyped_flag" : "unsupported_flag",
+      [
+        `${mangled ? `${mangled} looks like --dry-run, and ` : ""}${command} has no dry run. ${DONE}`,
+        Object.hasOwn(REAL, name) ? REAL[name] : "",
+        look.length ? `To look without changing anything: ${look.join(", ").replace(/, ([^,]*)$/, " and $1")}.` : "",
+        ASK,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
   }
   if (name === "perps close-all" && flags.market !== undefined) {
-    return `${command} closes every position and does not read --market. ${DONE} To close one position: \`perps close --market <market>\`. Do not run it without --market unless the owner says yes to closing every position.`;
+    return problem("unsupported_flag", `${command} closes every position and does not read --market. ${DONE} To close one position: \`perps close --market <market>\`. Do not run it without --market unless the owner says yes to closing every position.`);
   }
   if (!form || form.words === null) return null; // a command nobody listed says so itself
   const extra = positionals[form.read + form.words];
   if (extra === undefined) return null;
-  return [
-    `${extraWord(extra, name)} was not understood. ${DONE}`,
-    `${command} takes ${form.words ? "one word (a link, an id, a name or an address) and nothing after it" : "no extra words"}. An option starts with two plain hyphens; a value with spaces needs quotes.`,
-    looks ? "" : "Do not drop the word and run it for real unless the owner says yes to that.",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  return problem(
+    "extra_argument",
+    [
+      `${extraWord(extra, name)} was not understood. ${DONE}`,
+      `${command} takes ${form.words ? "one word (a link, an id, a name or an address) and nothing after it" : "no extra words"}. An option starts with two plain hyphens; a value with spaces needs quotes.`,
+      looks ? "" : "Do not drop the word and run it for real unless the owner says yes to that.",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
 }

@@ -243,3 +243,23 @@ test("when the kit is stopped nothing runs", async () => {
   assert.ok(out.stopped);
   assert.deepEqual([out.runs, io.calls.length], [[], 0]);
 });
+
+test("balance and change conditions: an unread value never fires, and the first look at changes only notes what is there", async () => {
+  const { checkCondition } = await import("../src/automation/conditions.js");
+  const now = Date.parse("2026-12-22T12:00:00Z");
+  const reading = (doc, exit = 0) => ({ run: async () => ({ exit, doc, timedOut: false }) });
+  const balance = { kind: "balance", chain: "base", asset: "USDC", side: "below", level: 10 };
+  assert.equal((await checkCondition(balance, { io: reading({ base: { usdc: "4" } }), now })).met, true);
+  assert.equal((await checkCondition(balance, { io: reading({ base: { usdc: "40" } }), now })).met, false);
+  assert.equal((await checkCondition(balance, { io: reading({ base: { error: "down" } }), now })).met, null);
+  assert.equal((await checkCondition(balance, { io: reading(null, 1), now })).met, null);
+
+  const changes = { kind: "changes", slug: null };
+  const first = await checkCondition(changes, { io: reading({ data: { added: [{ slug: "one" }] } }), now });
+  assert.equal(first.met, false);
+  const same = await checkCondition(changes, { io: reading({ data: { added: [{ slug: "one" }] } }), state: first.patch, now: now + 60_000 });
+  assert.equal(same.met, false);
+  const more = await checkCondition(changes, { io: reading({ data: { added: [{ slug: "one" }, { slug: "two" }] } }), state: same.patch, now: now + 120_000 });
+  assert.deepEqual([more.met, more.observed], [true, 1]);
+  assert.equal((await checkCondition(changes, { io: reading(null, 1), state: more.patch, now })).met, null);
+});

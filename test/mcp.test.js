@@ -118,7 +118,7 @@ const GOOD = {
   overview: [{ chain: "base" }, ["overview", "--json", "--chain=base"], []],
   auto_list: [{}, ["auto", "list", "--json"], []],
   auto_show: [{ id: "r00000001" }, ["auto", "show", "--json", "--", "r00000001"], []],
-  auto_runs: [{}, ["auto", "runs", "--json"], []],
+  auto_history: [{}, ["auto", "runs", "--json"], []],
   auto_next: [{}, ["auto", "next", "--json"], []],
 };
 /** The one rule `auto_show` is asked about. Paused, so nothing in the answers moves with the clock. */
@@ -135,6 +135,7 @@ const MORE = {
   plan: [{ goal: "an agent that pays for data", chain: "base" }],
   agents: [{ query: "trading", chain: "base" }],
   find_service: [{ query: "price data", chain: "base", max_price: "0.05", count: 2 }],
+  auto_history: [{ id: "r00000001" }],
 };
 const BOUND = TOOLS.filter((t) => t.command);
 const toolNamed = (name) => TOOLS.find((t) => t.name === name);
@@ -170,7 +171,7 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     ["overview", "overview", LOOKS],
     ["auto_list", "auto list", LOOKS],
     ["auto_show", "auto show", LOOKS],
-    ["auto_runs", "auto runs", LOOKS],
+    ["auto_history", "auto runs", LOOKS],
     ["auto_next", "auto next", LOOKS],
   ]);
   for (const t of BOUND) {
@@ -275,7 +276,8 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   // The policy and its seal say which modules are chosen, as for `help`. A failed lookup asks for a shipping address to keep out of its error.
   // kit_status looks in the two places a stop is kept (src/stop.js).
   // `overview` reads the limits, so it also asks whether policy.json is there.
-  assert.deepEqual(s.touched(), ["existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync integrity.json", "readFileSync ledger.jsonl", "readFileSync policy.json"]);
+  // The `auto_` tools read the rules and their run log, and the run lock to tell a run in progress from one that was cut off.
+  assert.deepEqual(s.touched(), ["existsSync automation-runs.jsonl", "existsSync automation-state.json", "existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync automation-run.lock", "readFileSync automation.json", "readFileSync integrity.json", "readFileSync ledger.jsonl", "readFileSync policy.json"]);
   assert.deepEqual(snapshot(home), before, "the folder is as it was");
   assert.deepEqual(s.lines("net").filter((l) => !/^fetch https:\/\/(satohub\.ai|registry\.npmjs\.org|api\.mainnet-beta\.solana\.com|[\w.-]*base[\w.-]*)\//.test(`${l}/`)), []);
 });

@@ -260,6 +260,8 @@ test("every command that acts refuses an extra word: with the limits set, and in
     order: ["B0EXAMPLE1"],
     "giftcard buy": ["amazon_com-usa", "--value", "5"],
     "passport set-wallet": ["--agent-id", "1"],
+    "auto add": ["recurring", "--do", "status", "--schedule", "every 1d"],
+    "auto run-due": [],
     ...REFUSES,
   };
   for (const name of HONOURS) assert.ok(args[name], `${name}: give it a line here`);

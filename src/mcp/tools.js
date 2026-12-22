@@ -250,7 +250,7 @@ export const TOOLS = Object.freeze([
     fields: { id: [WORD, text(20, "The rule's id, as auto_list shows it.", { pattern: "^r[0-9a-f]{8}$" })] },
     required: ["id"],
   }),
-  tool("auto_runs", "auto runs", {
+  tool("auto_history", "auto runs", {
     title: "Automation run log",
     description: "What the rules have run, missed or been refused, newest last (the last 50). A run marked unknown was interrupted and is not repeated. It only looks.",
     fields: { id: [WORD, text(20, "Only one rule's runs.", { pattern: "^r[0-9a-f]{8}$" })] },

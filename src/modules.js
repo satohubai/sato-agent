@@ -104,6 +104,10 @@ export const COMMAND_MODULES = Object.freeze({
   "perps close-all": LOWERS,
   "perps orders": LOOKS,
   "perps positions": LOOKS,
+  "wallet list": LOOKS,
+  "wallet use": UPKEEP,
+  "wallet pair": UPKEEP,
+  "wallet unpair": LOWERS,
   doctor: LOOKS,
   help: LOOKS,
 });

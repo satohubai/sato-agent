@@ -2,9 +2,11 @@
 // (test/signer-fixtures.js), then the setup refusals, the credential scan and the choice of signer. No network, no real account:
 // every key is made for this run.
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { generateKeyPair, getAddressFromPublicKey, getBase58Decoder, getBase58Encoder, getBase64Encoder, getTransactionDecoder, getTransactionEncoder, partiallySignTransaction, signBytes } from "@solana/kit";
 import { keccak256, parseSignature, parseTransaction } from "viem";
@@ -430,4 +432,33 @@ test("the choice of signer: environment, then the owner's stored choice, then th
   assert.match(result.reason, /privy/);
   storeSigner("evm", "local");
   assert.deepEqual(chosenSigner("evm", {}), { id: "local", from: "default" });
+});
+
+test("wallet use: the owner approves the change, the list shows it with its address, and no credential is printed", () => {
+  const home = mkdtempSync(join(tmpdir(), "sato-walletcli-"));
+  const account = privateKeyToAccount(generatePrivateKey()).address;
+  const env = { ...configFile({ command: [process.execPath, script("process.exit(1)")], address: account, ops: ["sendTx"] }), HOME: home, SATO_AGENT_HOME: join(home, "agent"), NODE_OPTIONS: process.env.NODE_OPTIONS ?? "", PRIVY_APP_SECRET: SECRET, CDP_API_KEY_SECRET: SECRET };
+  const bin = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
+  const printed = [];
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, [bin, ...args, "--json"], { env, encoding: "utf8", timeout: 60_000 });
+    printed.push(r.stdout, r.stderr);
+    return { code: r.status, doc: JSON.parse(r.stdout) };
+  };
+  const chosen = () => run("wallet", "list").doc.chosen.evm;
+
+  const asked = run("wallet", "use", "external-command", "evm");
+  assert.equal(asked.code, 5, JSON.stringify(asked.doc));
+  assert.equal(chosen().id, "local", "nothing changes before the owner's yes");
+  assert.equal(asked.doc.needs_approval.code, null, "JSON output withholds the code");
+  const [code] = Object.keys(JSON.parse(readFileSync(join(home, "agent", "approvals.json"), "utf8")));
+  const used = run("wallet", "use", "external-command", "evm", "--approve", code);
+  assert.equal(used.code, 0, JSON.stringify(used.doc));
+  assert.equal(used.doc.address, account);
+  assert.equal(used.doc.commands_use_choice, false);
+  assert.deepEqual(chosen(), { id: "external-command", from: "settings" });
+  const row = run("wallet", "list").doc.signers.find((s) => s.id === "external-command" && s.family === "evm");
+  assert.equal(row.address, account);
+  assert.equal(run("wallet", "use", "nobody", "evm").code, 2);
+  assert.equal(printed.join("").includes(SECRET), false);
 });

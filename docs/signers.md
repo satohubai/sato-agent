@@ -2,8 +2,9 @@
 
 `src/signers/` is one interface over "who signs": the kit's own wallet, or an account you already have.
 
-State of this version: no command uses it yet (the commands still sign with the kit's own wallet, as before), there is no
-CLI flag for it, and the package exports no module, so an adapter can only be built by code inside the package.
+State of this version: the spending commands do not use it yet (they still sign with the kit's own wallet, as before), and
+the package exports no module. `wallet list|use|pair|unpair` choose and show a signer: see [wallets.md](wallets.md) for the
+provider adapters.
 
 ## The interface
 
@@ -98,7 +99,8 @@ const signer = await resolveSigner({ chain: "base", need: ["signTx"] }, { adapte
 if (isRefusal(signer)) console.log(signer.reason, signer.missing);
 ```
 
-Without `adapters`, the kit's own wallet is used (`SATO_AGENT_SIGNER`, default `local`, the only name there is so far).
+Without `adapters`, the signer is the one named by `SATO_AGENT_SIGNER_EVM` / `_SVM`, then `SATO_AGENT_SIGNER`, then
+`wallet use`, else the kit's own wallet ([wallets.md](wallets.md)).
 
 ## A new adapter
 

@@ -80,6 +80,10 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          A raise (anything that lets the agent do more) takes effect ${RAISE_DELAY_MS / 3_600_000} hours later and
                                          shows as pending in status; a tightening takes effect at once
   policy cancel                          cancel every raise that is still pending
+  wallet list                            the signers this kit can use (its own wallet, or yours), which is chosen, and addresses
+  wallet use <local|id> <evm|solana>     choose one, with the owner's approval (docs/wallets.md)
+  wallet pair <evm|solana> | wallet unpair
+                                         connect or disconnect a phone wallet over WalletConnect
   settings show | settings set --stdin  (a JSON object of name, line1, line2, city, state, postalCode, country, email)
                | settings set --ship-name <n> --ship-line1 <l> [--ship-line2 <l>] --ship-city <c> --ship-state <XX>
                               --ship-zip <z> --ship-country US --ship-email <e> | settings set --ship-clear

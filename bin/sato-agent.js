@@ -42,6 +42,7 @@ const LOADERS = [
   [["send", "pay", "buy", "checkout", "giftcard", "order", "orders"], () => import("../src/cli/payments.js")],
   [["register", "join", "passport"], () => import("../src/cli/identity.js")],
   [["stop", "resume"], () => import("../src/cli/stop.js")],
+  [["wallet"], () => import("../src/cli/wallet.js")],
 ];
 /** These read none of this agent's files, not even to word an error (`stop` reads the stop itself, and must work when the rest is damaged). */
 const READS_NOTHING = [...LOADERS[0][0], ...HUB_WORDS, "mcp", "stop"];

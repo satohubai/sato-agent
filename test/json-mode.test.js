@@ -148,6 +148,10 @@ const CASES = {
   reconcile: { run: ["reconcile"], exit: 0, bad: ["reconcile", "now"] },
   "settings show": { run: ["settings", "show"], exit: 0, bad: ["settings", "nope"], badCommand: null },
   "settings set": { run: ["settings", "set", "--ship-name", "Test Owner", "--ship-line1", "1 Test St", "--ship-city", "Austin", "--ship-state", "TX", "--ship-zip", "78701", "--ship-country", "US", "--ship-email", "owner@example.com"], exit: 0, bad: ["settings", "set"] },
+  "wallet list": { run: ["wallet", "list"], exit: 0, bad: ["wallet", "list", "--nope"] },
+  "wallet use": { run: ["wallet", "use", "local", "evm"], exit: 0, bad: ["wallet", "use"] },
+  "wallet pair": { run: ["wallet", "pair", "evm"], exit: 1, bad: ["wallet", "pair"] }, // no project id here
+  "wallet unpair": { run: ["wallet", "unpair"], exit: 1, bad: ["wallet", "unpair", "--nope"] },
   "referral create": { run: ["referral", "create", "--chain", "base"], exit: 1, bad: ["referral", "create"] },
   "referral set-payout": { run: ["referral", "set-payout", DEAD], exit: 1, bad: ["referral", "set-payout"] },
   "referral show": { run: ["referral", "show"], exit: 0, bad: ["referral", "show", "--nope"] },

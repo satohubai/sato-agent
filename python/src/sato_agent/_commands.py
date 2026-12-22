@@ -35,6 +35,10 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('passport issue-claim', 'spend', (0, 1, 2, 3, 4, 5,), 'ask for a new claim code'),
     ('passport prove', 'spend', (0, 1, 2, 3, 4, 5,), 'prove this wallet on a passport that lists it'),
     ('passport set-wallet', 'spend', (0, 1, 2, 3, 4, 5,), "point an ERC-8004 agent's payment wallet at this wallet (gas only)"),
+    ('wallet list', 'read', (0, 1, 2, 3,), 'the signers this kit can use, which one is chosen, and their addresses'),
+    ('wallet use', 'owner', (0, 1, 2, 3, 5,), "choose which signer signs for EVM or Solana, with the owner's approval"),
+    ('wallet pair', 'local', (0, 1, 2, 3,), 'pair a phone wallet over WalletConnect; the owner approves it on the device'),
+    ('wallet unpair', 'local', (0, 1, 2, 3,), 'end the WalletConnect session'),
     ('check', 'read', (0, 1, 2, 3,), "build receipts and Sato Check's evidence for an install command"),
     ('recommend', 'read', (0, 1, 2, 3,), 'a stack for a build goal'),
     ('search', 'read', (0, 1, 2,), "search Sato Hub's listings; needs no wallet"),
@@ -202,6 +206,22 @@ class CommandMethods:
     def passport_set_wallet(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`passport set-wallet` (spend): point an ERC-8004 agent's payment wallet at this wallet (gas only)"""
         return self.run('passport set-wallet', *args, timeout=timeout)
+
+    def wallet_list(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`wallet list` (read): the signers this kit can use, which one is chosen, and their addresses"""
+        return self.run('wallet list', *args, timeout=timeout)
+
+    def wallet_use(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`wallet use` (owner): choose which signer signs for EVM or Solana, with the owner's approval"""
+        return self.run('wallet use', *args, timeout=timeout)
+
+    def wallet_pair(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`wallet pair` (local): pair a phone wallet over WalletConnect; the owner approves it on the device"""
+        return self.run('wallet pair', *args, timeout=timeout)
+
+    def wallet_unpair(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`wallet unpair` (local): end the WalletConnect session"""
+        return self.run('wallet unpair', *args, timeout=timeout)
 
     def check(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`check` (read): build receipts and Sato Check's evidence for an install command"""

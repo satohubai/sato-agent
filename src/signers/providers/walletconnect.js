@@ -194,6 +194,16 @@ export async function openWalletConnect(family, { env = process.env, load, argv 
   return adapter;
 }
 
+/** The stored session's account, without keeping a connection open: { address, chains, expires }, or a refusal. */
+export async function walletConnectSession(family, { env = process.env, load, argv } = {}) {
+  const { client, refusal: no } = await initClient(env, load, argv);
+  if (no) return no;
+  const session = liveSession(client, family);
+  await client.core?.relayer?.transportClose?.().catch(() => {});
+  if (!session) return refusal("no live WalletConnect session: run `sato-agent wallet pair` and approve it on your device", ["ready"]);
+  return { address: session.address, chains: session.chains, expires: new Date(session.expiry * 1000).toISOString() };
+}
+
 /**
  * Pair with a wallet. `show(uri)` puts the pairing link in front of the owner; the call ends when they approve on their device.
  * Only the listed methods and the kit's chains are asked for.

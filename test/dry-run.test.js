@@ -365,6 +365,7 @@ test("a dashed flag at the end of a quoted text stops the command: it was meant 
 const HONOURS = ["send", "pay", "swap", "bridge", "buy", "checkout", "order", "giftcard buy", "passport set-wallet"];
 const READS = {
   help: [],
+  "wallet list": [],
   address: [],
   balance: [],
   policy: [],
@@ -413,6 +414,9 @@ const READS = {
 };
 const REFUSES = {
   init: [],
+  "wallet use": ["local", "evm"],
+  "wallet pair": ["evm"],
+  "wallet unpair": [],
   "init --import": [],
   restore: ["--stdin"],
   "backup --reveal": [],

@@ -27,6 +27,7 @@ import { begin, errLine, kindLabel, scrub, scrubWith } from "../src/cli/io.js";
 const LOADERS = [
   [["help", "price", "research"], () => import("../src/cli/light.js")],
   [["token", "check", "recommend"], () => import("../src/cli/lookup.js")],
+  [["mcp"], () => import("../src/cli/mcp.js")],
   [["doctor"], () => import("../src/cli/doctor.js")],
   [["address", "balance", "history", "proof", "status", "reconcile"], () => import("../src/cli/look.js")],
   [["init", "backup", "restore", "repair", "unpause", "policy"], () => import("../src/cli/owner.js")],
@@ -37,7 +38,7 @@ const LOADERS = [
   [["register", "join", "passport"], () => import("../src/cli/identity.js")],
 ];
 /** These read none of this agent's files, not even to word an error. */
-const READS_NOTHING = LOADERS[0][0];
+const READS_NOTHING = [...LOADERS[0][0], "mcp"];
 
 // Every line this process prints passes here, on both outputs: an RPC address the owner set is shown as its host only, because the rest
 // of it often holds an access key and error texts repeat it (src/rpc-redact.js). With --json the lines go to stderr by way of `machine`.
@@ -303,8 +304,9 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch(async (err) => {
     process.exit(5);
   }
   let hint = "";
-  // Out of funds: tell the owner exactly where to send them, instead of a bare error.
-  if (/exceeds balance|insufficient (funds|lamports)|insufficient balance|custom program error: 0x1\b/i.test(`${err.shortMessage || ""} ${err.message || ""}`)) {
+  // Out of funds: tell the owner exactly where to send them, instead of a bare error. Only for a command that spends: a lookup can
+  // pass on the same words from someone else's server, and it must not open the wallet for them.
+  if (typed?.kind === "spend" && /exceeds balance|insufficient (funds|lamports)|insufficient balance|custom program error: 0x1\b/i.test(`${err.shortMessage || ""} ${err.message || ""}`)) {
     try {
       const a = (await import("../src/wallet.js")).addresses();
       hint = `\nThe wallet may be short of funds. Deposit address: Base ${a.base} (USDC + a little ETH for gas) · Solana ${a.solana} (USDC + a little SOL).`;

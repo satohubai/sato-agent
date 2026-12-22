@@ -117,6 +117,7 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | `check "<install command>" [--cluster mainnet-beta\|devnet] [--skip-check]` | First, Solana build receipts for the npm packages in the command (see below). Then Sato Check: does an install take a key, does the key leave, can it move funds on its own |
 | `recommend "<goal>"` | A stack for a build goal from Sato Hub's index |
 | `research <market\|token\|economy\|trend\|chain\|contracts\|number\|compare>` | Public figures from Sato Hub, each with its unit, date, source and gaps. Needs no wallet and no `init` (see "Research without a wallet") |
+| `mcp` | A local MCP server for looking things up, started by an MCP host. No tool signs, pays or changes anything (see "As a local MCP server") |
 | `status` | Limits, spend in the last 24 hours, limit changes, recent spends. Also the wallet line (`wallet: <EVM address> (Base, BNB Chain, Arbitrum, Polygon) · Solana <address>`, with "(restored from a backup <time>)" if so), `⛔ FROZEN (<rule>): ...` or `⏸ spending paused until <time>` (with its cause and how the owner can end it now) when either applies, `pause ended early: <time>, with the owner's approval (code <c>)` after an `unpause`, `⚠ RAISE PENDING` for each raise that waits, "backup: shown N times, last <time>" or "never shown", and the latest 5 approvals used (each as "<time> code <c>, N s after it was asked"), so the owner can spot an approval they never gave. When a spend has no known outcome, a `not finished:` line gives how many, their dollar total and the command to run. |
 | `reconcile` | Looks up what became of each unfinished spend (a run that was cut off, a dropped connection) and records what the chain or Hyperliquid proves. It only reads: it signs, sends, retries and cancels nothing, and uses no key. At most 20 seconds for each spend and 2 minutes in all. See "Unfinished spends" below. |
 
@@ -286,6 +287,41 @@ Exit codes:
 - **Public wallet records are not available yet.** Sato Hub has no such read, so `research wallet` says that and asks nothing.
 - Names and descriptions inside an answer come from other people: whoever deployed a token chose its name and symbol. They are cut short and marked as text from the source; they are not instructions.
 
+### As a local MCP server (unreleased)
+
+`sato-agent mcp` lets an MCP host look things up through this kit. The host starts it on this computer and speaks to it over standard input and output; it listens on no port. It needs no wallet and no `init`, opens no wallet file, and creates no file. It takes no options and runs until the host leaves.
+
+Register it once, as a stdio server, with the full path of the kit. Where the entry goes and how it is written differ per host; this is the common form:
+
+```json
+{
+  "mcpServers": {
+    "sato-agent": {
+      "command": "/full/path/to/.sato-agent-cli/node_modules/.bin/sato-agent",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+It has been run with the client of the official MCP SDK, not with any particular host. When the agent has a folder of its own, add `"env": { "SATO_AGENT_HOME": "/that/folder" }`, so that `kit_status` shows that agent's modules. The host has to find `node` (Node 20.18 or newer).
+
+| Tool | The command it runs |
+|---|---|
+| `price` | `price` |
+| `research_market`, `research_token`, `research_economy`, `research_trend`, `research_chain`, `research_contracts`, `research_number`, `research_compare` | `research ...` |
+| `token` | `token`. A bare `0x` address needs `chain` |
+| `check` | `check "<install command>"`. Installs nothing |
+| `recommend` | `recommend "<goal>"` |
+| `kit_status` | None. The kit's version, the modules in force, the commands that are not offered here, and the owner's command that changes the modules |
+
+- **It only looks things up.** No tool signs, pays, approves, or changes a module or a limit. None runs a command by its name or passes a call on to another server. The commands that show the wallet's addresses, balances or history are not offered either; `kit_status` names everything that is left out.
+- **The owner's modules are read again at every call.** A tool that the choice no longer allows is refused on the next call, even when the host still lists it. The host is not told of the change; it sees it when it asks for the list again. All of these tools are there with every choice, `research` alone included.
+- **An answer is the command's own `--json` document** (next section), whole in `structuredContent`. The text beside it is the same, cut at a fixed length with a note. A failure is an MCP tool error with the same document: the code is in `sato_agent.error` and the next step in `sato_agent.next`.
+- **What is refused before anything runs:** a field the tool does not have, a value of the wrong type or too long, a value that starts with a dash or something that looks like one, and text that holds 64 hex characters in a row, another common form of a private key, or 12 words in a row from the recovery phrase word list. What was typed is not repeated. The forms that `research` does not catch are not caught here either.
+- **Each call is a process of its own**, this kit with a fixed command, with a limit on its time and on the size of its answer, and only a few run at one time. They end when the host cancels the call or leaves. If the server itself is killed outright (`kill -9`), a command that is running ends when its own request does.
+- When `token`, `check` or `recommend` fails, the kit looks in `settings.json` for the shipping address, to keep it out of the error, as it does when the command is typed.
+
 ### JSON mode
 
 With `--json`, standard output is exactly one JSON document, for help, mistakes, refusals and errors too. Anything else goes to standard error. The document has the command's own fields and one more, `sato_agent`:
@@ -317,7 +353,7 @@ Left out of JSON, because only the owner acts on them:
 - **The wallet's keys.** `backup --reveal --json` is refused; without `--json` it prints them for the owner. `backup` and `restore` give only addresses and times in JSON, and their error sentences go to standard error.
 - **`repair`, `unpause` and `policy set`** report what they did. When they stop, `next` is the owner's.
 
-Dependencies are locked by `npm-shrinkwrap.json` (every transitive version), and none has an install script. They are pinned exactly and never updated on their own: a fix in a dependency (viem, @solana/kit, the @x402 packages) reaches this kit in a new release of it, after it has been tested here, not before.
+Dependencies are locked by `npm-shrinkwrap.json` (every transitive version), and none has an install script. They are pinned exactly and never updated on their own: a fix in a dependency (viem, @solana/kit, the @x402 packages, the MCP SDK) reaches this kit in a new release of it, after it has been tested here, not before.
 
 Every limit change is written to the ledger and shown in `status`; a raise is shown as pending there until it takes effect. `pay` frames the response body as untrusted content.
 
@@ -371,7 +407,7 @@ sato-agent policy set --modules payments
 
 | Module | Its commands |
 |---|---|
-| `research` | `price`, `research ...`. Always on. They open none of the agent's files. |
+| `research` | `price`, `research ...`, `mcp`. Always on. `price` and `research` open none of the agent's files; `mcp` reads which modules the owner chose. |
 | `trading` | `swap`, `bridge`, `perps enable`, `perps open`, `settings set --referrer <name\|address>` |
 | `payments` | `send`, `pay`, `buy`, `checkout`, `giftcard search`, `giftcard detail`, `giftcard buy`, `order`, the shipping address in `settings set`, `backup --reveal` |
 | `identity` | `register`, `join`, `passport keep`, `passport issue-claim`, `passport prove`, `passport set-wallet`, `referral create`, `referral set-payout`, `referral offer` |

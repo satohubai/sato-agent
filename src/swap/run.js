@@ -45,7 +45,7 @@ import { addressFor, addresses } from "../wallet.js";
 import { usdcUnits, roundUsd } from "../amount.js";
 import { clean, cleanBody, kitUpdateLine, satoPausedMessage } from "../text.js";
 import { noteKitUpdate, verifiedKitUpdate } from "../kit-update.js";
-import { clients as baseClients } from "../base.js";
+import { clients as baseClients, reader as baseReader } from "../base.js";
 import * as evm from "./evm.js";
 import * as sol from "./solana.js";
 import { rpc as solanaRpc } from "../solana.js";
@@ -1006,7 +1006,7 @@ export async function describeToken(input, { chain, evmChain: evmHint } = {}, de
   // The chain, always (decimals, program, authorities, extensions). Refusals to read (no contract, not a mint) come through as Refused.
   let info;
   const onEvm = isEvm(where);
-  if (onEvm) info = await (deps.resolveBaseToken ?? evm.resolveBaseToken)(address, evmDeps(deps, where));
+  if (onEvm) info = await (deps.resolveBaseToken ?? evm.resolveBaseToken)(address, { getClient: () => baseReader(where), ...evmDeps(deps, where) });
   else info = await (deps.resolveSolanaToken ?? sol.resolveSolanaToken)(address, deps.solDeps ?? {});
   const disagreements = compareHubWithChain(where, hub, info);
 

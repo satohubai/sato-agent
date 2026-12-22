@@ -229,6 +229,10 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          keys and money (Sato Check). It describes; it never blocks.
   recommend "<goal>" [--chain <chain>]   a stack for a build goal, from Sato Hub
   ${RESEARCH_HELP}
+  mcp                                    a local MCP server over standard input and output, for an MCP host to start: price,
+                                         research, token, check and recommend as tools, and kit_status. It only looks things
+                                         up: no tool signs, pays, approves or changes a module or a limit. It needs no wallet
+                                         and creates no file. It takes no options and runs until the host leaves
   status                                 choices, spend in the last 24 h, unfinished spends, changes, recent spends
   reconcile                              looks up what became of each unfinished spend (a run that was cut off, a dropped
                                          connection) and records what the chain proves. It reads only: it signs, sends,

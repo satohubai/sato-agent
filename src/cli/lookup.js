@@ -11,6 +11,12 @@ import { clean, cleanBody, cleanStrings } from "../text.js";
 import { flags, out } from "./io.js";
 import { CHAIN_ALL } from "./usage.js";
 
+/** Sato Hub's answer, or an error when its tool said that it failed: a failure is not shown as an answer. */
+function answered(r) {
+  if (r.isError) throw new Error(`Sato Hub could not answer this: ${clean(r.text || "no reason given", 300)}`);
+  return r;
+}
+
 export async function main(command, args) {
   const rest = args;
   switch (command) {
@@ -50,7 +56,7 @@ export async function main(command, args) {
       let hubError = null;
       if (!flags["skip-check"]) {
         try {
-          hub = await checkInstall(command);
+          hub = answered(await checkInstall(command));
         } catch (err) {
           hubError = err;
         }
@@ -69,7 +75,7 @@ export async function main(command, args) {
     case "recommend": {
       const goal = rest.join(" ");
       if (!goal) throw new UsageError('recommend "<goal>" [--chain <chain>]');
-      const r = await recommend(goal, flags.chain);
+      const r = answered(await recommend(goal, flags.chain));
       return out(r.text, r.structured ?? { text: r.text });
     }
   }

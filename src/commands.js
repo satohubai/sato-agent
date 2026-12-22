@@ -69,6 +69,7 @@ export const COMMANDS = Object.freeze([
   { name: "research contracts", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "contract addresses on one chain, with their source; needs no wallet" },
   { name: "research number", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one figure Sato Hub has published, and how it is measured; needs no wallet" },
   { name: "research compare", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one stage on two chains, refused when they are not like for like; needs no wallet" },
+  { name: "mcp", kind: "read", dry: "refused", words: 0, exits: [0, 1, 2], summary: "a local MCP server for looking things up; an MCP host starts it, and it runs until the host leaves" },
   { name: "history", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "every action, with its explorer link" },
   { name: "proof", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "a shareable card of confirmed actions" },
   { name: "status", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "choices, spend in the last 24 hours, unfinished spends, pauses, recent spends" },

@@ -201,9 +201,9 @@ function satisfiesOne(v, comparator) {
   }
 }
 
-/** A range: `a || b`, each side a space-separated set of comparators that must all hold. */
+/** A range: `a || b`, each side a space-separated set of comparators that must all hold. An operator may stand apart from its version (`>= 18`). */
 const satisfies = (version, range) =>
-  range.split("||").some((set) => set.trim().split(/\s+/).every((c) => satisfiesOne(parseVersion(version), c.replace(/\s+/g, ""))));
+  range.split("||").some((set) => set.trim().replace(/([<>=~^])\s+(?=v?\d)/g, "$1").split(/\s+/).every((c) => satisfiesOne(parseVersion(version), c)));
 
 const pkg = JSON.parse(read("package.json"));
 const lock = JSON.parse(read("npm-shrinkwrap.json"));
@@ -217,6 +217,9 @@ test("the range checker reads the engines forms the shrinkwrap uses", () => {
   assert.equal(satisfies("20.18.0", ">=20"), true);
   assert.equal(satisfies("20.18.0", ">=18 <20"), false);
   assert.equal(satisfies("20.18.0", "20.x"), true);
+  assert.equal(satisfies("20.18.0", ">= 0.10"), true);
+  assert.equal(satisfies("20.18.0", ">= 22"), false);
+  assert.equal(satisfies("20.18.0", ">= 18 < 20"), false);
   assert.throws(() => satisfies("20.18.0", "node@lts"), /cannot read/);
 });
 

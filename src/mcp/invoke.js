@@ -1,0 +1,241 @@
+// What `sato-agent mcp` does with a tool: whether it is offered now, whether its input may be used, and one run of its command.
+// It knows nothing of MCP (src/mcp/server.js does), so another transport can take that file's place.
+//
+// A command runs as a child process of its own, not in this one, because then
+//   - it goes through the same door as when it is typed: the owner's modules are asked again, and its one JSON document has already lost
+//     RPC addresses, approval codes and key-shaped words (src/machine.js);
+//   - nothing it prints can reach this process's standard output, which carries protocol messages only;
+//   - a run that hangs or answers without end is killed, and so is every run when the client leaves.
+// No shell is involved, and the command's name is fixed by the tool's row in src/mcp/tools.js. A caller's value is always the text after
+// "=" of one named option, or one word after "--", so the command line parser cannot read it as an option.
+
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { COMMANDS } from "../commands.js";
+import { UsageError, refusalsOf } from "../errors.js";
+import { grantProblem, moduleState } from "../grants.js";
+import { machineMode } from "../machine.js";
+import { AUTOMATION_NOTE, COMMAND_MODULES, KIT_MODULES, modulesFor } from "../modules.js";
+import { keyMaterial } from "../research/typed.js";
+import { VERSION } from "../version.js";
+import { STATUS_TOOL, TOOLS, WORD } from "./tools.js";
+
+const ENTRY = fileURLToPath(new URL("../../bin/sato-agent.js", import.meta.url));
+/** More than any answer of these commands; a longer one is not passed on in part. */
+const MAX_ANSWER_BYTES = 2 * 1024 * 1024;
+/** Runs at one time. Each is a process of its own. */
+const MAX_RUNS = 8;
+
+const NOTHING = "Nothing was signed or sent.";
+const agent = (action, message) => ({ by: "agent", action, args: null, message });
+const FIX = agent("fix_input", "Nothing ran. Read the tool's input schema, then correct the input.");
+
+// ---------- the input ----------
+
+const DASH_FIRST = /^[\s\p{Z}\p{Cc}\p{Cf}]*[\p{Pd}\u2212]/u; // the dashes src/dry-run.js reads as one, also behind something that cannot be seen
+const CONTROL = /[^\P{Cc}\t\n\r]/u;
+/** A published file's checksum, as an install command names it. It has the length of a key and is none. */
+const CHECKSUM = /sha(?:256:[0-9a-f]{64}(?![0-9a-z])|(?:256|384|512)-[A-Za-z0-9+/]{43,88}={0,2})/gi;
+const PHRASE_WORDS = 12;
+
+/** Why `value` does not match `schema`, as the end of a sentence, or null. The keywords src/mcp/tools.js uses; test/mcp.test.js compares it with the SDK's own validator. */
+function mismatch(value, schema) {
+  if (schema.type === "integer") {
+    if (!Number.isInteger(value)) return "must be a whole number, without quotes";
+    if (value < schema.minimum || value > schema.maximum) return `must be from ${schema.minimum} to ${schema.maximum}`;
+    return null;
+  }
+  if (typeof value !== "string") return "must be text";
+  if (schema.enum && !schema.enum.includes(value)) return `must be one of: ${schema.enum.join(", ")}`;
+  const length = [...value].length;
+  if (length < (schema.minLength ?? 0)) return "is empty";
+  if (length > (schema.maxLength ?? Infinity)) return `is longer than ${schema.maxLength} characters`;
+  if (schema.pattern && !new RegExp(schema.pattern, "u").test(value)) return "is not written the way its description says";
+  return null;
+}
+
+/** Twelve or more words of the recovery phrase word list in a row. */
+async function hasPhrase(value) {
+  const words = value.normalize("NFKC").toLowerCase().match(/\p{L}+/gu) ?? [];
+  if (words.length < PHRASE_WORDS) return false;
+  const { english } = await import("viem/accounts");
+  const known = new Set(english);
+  let run = 0;
+  for (const w of words) if ((run = known.has(w) ? run + 1 : 0) >= PHRASE_WORDS) return true;
+  return false;
+}
+
+/**
+ * What is wrong with a tool's input, as a sentence, or null. A value, and the name of a field the tool does not have, are never repeated:
+ * they could be something that should not be on a screen.
+ */
+export async function inputProblem(tool, input) {
+  const { properties, required } = tool.inputSchema;
+  const names = Object.keys(properties);
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return "the input must be an object";
+  if (Object.keys(input).some((k) => !Object.hasOwn(properties, k))) return names.length ? `the input has a field this tool does not take. It takes: ${names.join(", ")}` : "this tool takes no input";
+  const missing = required.filter((k) => !Object.hasOwn(input, k));
+  if (missing.length) return `still needed: ${missing.join(", ")}`;
+  for (const [name, value] of Object.entries(input)) {
+    const why = mismatch(value, properties[name]);
+    if (why) return `\`${name}\` ${why}`;
+    if (typeof value !== "string") continue;
+    if (!value.trim()) return `\`${name}\` is empty`;
+    if (DASH_FIRST.test(value)) return `\`${name}\` starts with a dash, so it could be read as an option`;
+    if (CONTROL.test(value)) return `\`${name}\` has a control character in it`;
+    if (keyMaterial(value.replace(CHECKSUM, " checksum ")) === "key") return `\`${name}\` has something in it with the shape of a private key or a transaction hash. It was not sent anywhere`;
+    if (await hasPhrase(value)) return `\`${name}\` has twelve or more words in a row that a recovery phrase is made of. It was not sent anywhere`;
+  }
+  return tool.check?.(input) ?? null;
+}
+
+/** The command line for a tool's input: the tool's own words, then options as one argument each, then the caller's word after "--". */
+export function commandLine(tool, input) {
+  const options = [];
+  const words = [];
+  for (const [name, option] of Object.entries(tool.options)) {
+    if (!Object.hasOwn(input, name)) continue;
+    if (option === WORD) words.push(String(input[name]));
+    else options.push(`--${option}=${input[name]}`);
+  }
+  return [...tool.command, "--json", ...options, ...(words.length ? ["--", ...words] : [])];
+}
+
+// ---------- the tools ----------
+
+/** A failure of this server's own, in the kit's own document. `next` takes the place of the step the command line would name. */
+function failure(words, err, { code, fields = {}, next } = {}) {
+  let text = "";
+  const m = machineMode({ words, version: VERSION, write: (t) => (text += t) });
+  m.fail(err, { text: err.message, code, extra: fields });
+  const document = JSON.parse(text);
+  if (next) document.sato_agent.next = next;
+  return document;
+}
+
+const SELF = Object.freeze(["mcp"]);
+const wrongInput = (tool, why) => failure(tool.command ?? SELF, new UsageError(`${tool.name}: ${why}`), { next: FIX });
+const refused = (tool, err) => failure(tool.command, err, { fields: { refused: refusalsOf(err) } });
+
+/** `tools` and the limits are for tests: they cannot be set from outside this process. */
+export function createInvoker({ tools = TOOLS, entry = ENTRY, timeoutMs = null, maxBytes = MAX_ANSWER_BYTES, maxRuns = MAX_RUNS } = {}) {
+  const running = new Set();
+  let stopped = false;
+
+  /** The one rule for "is this tool there now", read from the owner's files each time: what is listed, described and run all go by it. */
+  const problemOf = (tool) => (tool.command ? grantProblem(modulesFor(tool.command), { look: true }) : null);
+  async function offered() {
+    const out = [];
+    for (const tool of tools) if (!(await problemOf(tool))) out.push(tool);
+    return out;
+  }
+
+  /** One run of the kit. Always resolves, with the command's own document or with one that says why there is none. */
+  const run = (tool, input, signal) =>
+    new Promise((resolve) => {
+      const fail = (code, message, next) => resolve(failure(tool.command, Object.assign(new Error(`${message} ${NOTHING}`), { code }), { next }));
+      if (stopped || signal?.aborted) return fail("cancelled", "The call was cancelled before it ran.");
+      if (running.size >= maxRuns) return fail("busy", `${maxRuns} calls are running already.`, agent("run_again_later", "Nothing ran. Wait for a call to end, then ask again."));
+      const limit = timeoutMs ?? tool.timeoutMs;
+      let cancelled = false;
+      const child = execFile(process.execPath, [entry, ...commandLine(tool, input)], { timeout: limit, killSignal: "SIGKILL", maxBuffer: maxBytes, windowsHide: true }, (err, stdout) => {
+        running.delete(run_);
+        signal?.removeEventListener("abort", run_.kill);
+        if (cancelled) return fail("cancelled", "The call was cancelled.");
+        if (err?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return fail("answer_too_large", "The answer was larger than this server passes on, so none of it is shown.", agent("ask_for_less", "Ask for less, for example one venue or one chain."));
+        if (err?.killed) return fail("timeout", `There was no answer within ${Math.round(limit / 1000)} s.`);
+        const document = documentOf(stdout, tool);
+        if (document) return resolve(document);
+        // Its standard error is not shown: only the document has been through the kit's own cleaning.
+        fail("no_result", "The command ended without a result.");
+      });
+      const run_ = {
+        kill: () => {
+          cancelled = true;
+          child.kill("SIGKILL");
+        },
+      };
+      running.add(run_);
+      signal?.addEventListener("abort", run_.kill, { once: true });
+      // The command reads no standard input; closed, so nothing can wait for it.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end();
+    });
+
+  return {
+    offered,
+    /** Runs one tool. Returns the kit's document; `sato_agent.ok` says whether it is an answer. Nothing of an unknown name is repeated. */
+    async call(name, input, { signal } = {}) {
+      const tool = tools.find((t) => t.name === name);
+      if (!tool) return failure(SELF, new UsageError("this server has no tool with that name. Nothing ran"), { code: "unknown_tool", next: agent("list_tools", `Ask for the list of tools, or call ${STATUS_TOOL}. What is not there is not offered; do not look for another way to do it.`) });
+      const problem = await problemOf(tool);
+      if (problem) return refused(tool, problem);
+      const why = await inputProblem(tool, input ?? {});
+      if (why) return wrongInput(tool, why);
+      return tool.command ? run(tool, input ?? {}, signal) : status(tools, await offered());
+    },
+    /** The client left: ends every run and starts no other. */
+    stop() {
+      stopped = true;
+      for (const r of running) r.kill();
+    },
+  };
+}
+
+/** Something with the shape of a private key: 64 hex characters, or 64 bytes in base58 or base64. A transaction hash has it too. */
+const KEY_SHAPED = /(?<![0-9a-z])(?:0x)?[0-9a-f]{64}(?![0-9a-z])|(?<![0-9a-z])[1-9A-HJ-NP-Za-km-z]{80,90}(?![0-9a-z])|[A-Za-z0-9+/]{86}==/gi;
+/**
+ * A failure without anything key-shaped in its words. The kit has already taken out what was typed; this is for the words of someone
+ * else's server, which an error can repeat. The evidence beside them (a build's checksum, for one) stays as it is.
+ */
+function withoutKeys(document) {
+  const cut = (text) => (typeof text === "string" ? text.replace(KEY_SHAPED, "[left out]") : text);
+  if (document.sato_agent.error) document.sato_agent.error.message = cut(document.sato_agent.error.message);
+  for (const k of Object.keys(document)) if (/^message$|error$/.test(k)) document[k] = cut(document[k]);
+  return document;
+}
+
+/** The command's document, or null when what was printed is not one of this command's. */
+function documentOf(stdout, tool) {
+  try {
+    const d = JSON.parse(stdout);
+    if (typeof d?.sato_agent?.ok !== "boolean" || d.sato_agent.command !== tool.command.join(" ")) return null;
+    return d.sato_agent.ok ? d : withoutKeys(d);
+  } catch {
+    return null;
+  }
+}
+
+/** kit_status: the version, the owner's modules and what is not here. It opens the policy and its seal, as `help` does, and nothing else. */
+async function status(tools, now) {
+  const { chosen, waiting, unreadable } = await moduleState({ look: true });
+  const bound = new Set(tools.filter((t) => t.command).map((t) => t.command.join(" ")));
+  const missing = COMMANDS.filter((c) => !bound.has(c.name) && c.name !== "mcp");
+  const group = (test) => missing.filter((c) => test(COMMAND_MODULES[c.name])).map((c) => c.name);
+  let text = "";
+  const m = machineMode({ words: SELF, version: VERSION, write: (t) => (text += t) });
+  m.set({
+    kit: { name: "sato-agent", version: VERSION },
+    modules: {
+      in_force: unreadable ? null : (chosen ?? [...KIT_MODULES]),
+      chosen_by_owner: unreadable ? null : chosen !== null,
+      waiting,
+      unreadable: Boolean(unreadable),
+      note: unreadable
+        ? "Which modules the owner chose cannot be told: the file that holds the choice, or its seal, is missing, damaged or was changed outside the kit. Tell the owner. Commands that pay, trade or sign are refused until it is settled."
+        : chosen === null
+          ? "No modules were chosen, so the command line has all of them."
+          : (chosen.includes("automation") ? AUTOMATION_NOTE : null),
+      change: { by: "owner", command: "sato-agent policy set --modules <list>", message: "Only the owner runs it, never an AI by itself. Adding a module waits 24 hours; removing one works at once." },
+    },
+    tools: now.map((t) => t.name),
+    tools_refused_now: tools.filter((t) => !now.includes(t)).map((t) => t.name),
+    not_offered: {
+      message: "This server only looks things up. It has no tool for these commands of the kit, and choosing more modules adds none here: it changes what the command line may run.",
+      by_module: Object.fromEntries(KIT_MODULES.map((k) => [k, group((v) => v === k)]).filter(([, names]) => names.length)),
+      always_on_the_command_line: group((v) => !KIT_MODULES.includes(v)),
+    },
+  });
+  m.finish(0);
+  return JSON.parse(text);
+}

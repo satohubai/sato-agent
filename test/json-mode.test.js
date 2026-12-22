@@ -109,6 +109,7 @@ const CASES = {
   swap: { run: ["swap", "--chain", "polygon", "--from", "USDC", "--to", "ETH", "--amount", "1", "--skip-check"], exit: 3, bad: ["swap", "--from", "USDC"] },
   bridge: { run: ["bridge", "--chain", "base", "--to-chain", "arbitrum", "--asset", "USDC", "--amount", "1"], exit: 3, bad: ["bridge"] },
   "bridge status": { run: ["bridge", "status"], exit: 0, bad: ["bridge", "status", "--nope"] },
+  mcp: { run: ["mcp"], exit: 2, bad: ["mcp", "extra"] }, // it speaks MCP on standard output, so --json is refused like every other option
   price: { run: ["price", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "1"], exit: 1, bad: ["price"] },
   token: { run: ["token", DEAD, "--chain", "base"], exit: 3, bad: ["token"] },
   register: { run: ["register", "--name", "Test Bot", "--description", "test"], exit: 5, bad: ["register", "--nope"] },

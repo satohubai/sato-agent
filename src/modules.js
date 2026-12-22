@@ -63,6 +63,7 @@ export const COMMAND_MODULES = Object.freeze({
   "research contracts": "research",
   "research number": "research",
   "research compare": "research",
+  mcp: "research", // each of its tools is also asked for by its own command's row (src/mcp/invoke.js)
   history: LOOKS,
   proof: LOOKS,
   status: LOOKS,

@@ -13,7 +13,9 @@ import { chain, chainKey, contracts, economy, finding, market, plain, token, tre
 import { isAddress, keyMaterial, keyMaterialText, noWordOver, tokenInput } from "./typed.js";
 
 const KINDS = ["chain", "usdc", "cctp_domain", "deployment", "x402_default_asset"];
-const MAX_POINTS = 30; // Sato Hub sends no more
+export const MAX_POINTS = 30; // Sato Hub sends no more
+export const GRAINS = ["weekly", "daily"];
+export { KINDS as CONTRACT_KINDS }; // src/mcp/tools.js offers the same values
 
 /** Something typed is missing or wrong. Nothing has been requested. */
 class AskError extends Error {}
@@ -72,7 +74,7 @@ const TOPICS = Object.freeze({
   trend: {
     usage: `research trend --venue <venue> --stage <stage> [--chain <chain>] [--grain weekly|daily] [--points <1-${MAX_POINTS}>]`, flags: ["venue", "stage", "chain", "grain", "points"],
     read: (_w, f) => {
-      if (f.grain !== undefined && f.grain !== "weekly" && f.grain !== "daily") throw new AskError("--grain must be weekly or daily");
+      if (f.grain !== undefined && !GRAINS.includes(f.grain)) throw new AskError(`--grain must be ${GRAINS.join(" or ")}`);
       const points = f.points === undefined ? undefined : /^\d{1,2}$/.test(f.points) ? Number(f.points) : 0;
       if (points !== undefined && (points < 1 || points > MAX_POINTS)) throw new AskError(`--points must be a whole number from 1 to ${MAX_POINTS}`);
       return { venue: text(f.venue, "--venue", NAME), stage: text(f.stage, "--stage", STAGE), chain: optional(f.chain, "--chain", CHAIN), grain: f.grain, points };

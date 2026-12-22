@@ -64,6 +64,9 @@ export function clients(account = evmAccount(), chain = DEFAULT_EVM_CHAIN) {
   };
 }
 
+/** A client that can only read a chain. It has no account, so making it opens no wallet (`clients` loads the agent's key). */
+export const reader = (chain = DEFAULT_EVM_CHAIN) => ({ account: null, chainKey: chain, pub: createPublicClient({ chain: evmChain(chain).viem, transport: transport(chain) }) });
+
 /**
  * The wallet's balances on a chain: { address, <native symbol lower case>: "…", <stable symbol lower case>: "…" … }.
  * On Base that is { address, eth, usdc }, the shape v0.3 printed.

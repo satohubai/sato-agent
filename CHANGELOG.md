@@ -52,6 +52,18 @@ New with `reconcile`:
 - Sato Hub's public key list, which every signed answer is checked against, is now fetched without following a redirect and read up to 64 KB. When it cannot be read, the key pinned in the kit is used, as before.
 - Public wallet records are not available yet: `research wallet` says so and asks nothing.
 
+**`sato-agent mcp`: a local MCP server for looking things up.** An MCP host starts it and speaks to it over standard input and output (README, "As a local MCP server"). Its tools are `price`, the `research` commands, `token`, `check`, `recommend` and `kit_status`. No tool signs, pays, approves, or changes a module or a limit, and none runs a command by its name. It needs no wallet, opens no wallet file and creates no file.
+
+- The owner's modules are read again at every call: a tool the choice no longer allows is refused on the next call, even when the host still lists it.
+- An answer is the command's own `--json` document. A failure is an MCP tool error with the kit's code and next step.
+- New dependency: `@modelcontextprotocol/sdk` 1.30.1, pinned exactly, with the packages it needs. None has an install script, and no other command loads it.
+
+Changed with it, for the command line too:
+
+- `token` no longer opens the wallet file. For a contract that is not one of the kit's known tokens it did, only to read the chain, and it failed with "no wallet yet" when there was none.
+- `recommend` ends with exit 1 when Sato Hub's tool says that it failed. Before, the failure was printed as if it were the answer, with exit 0. `check` now says that Sato Hub could not answer, instead of showing the failure as evidence.
+- The deposit addresses are added to an "insufficient funds" error only for a command that spends. Before, the same words in an answer to a lookup opened the wallet file to show them.
+
 **The wallet's private keys are never in `--json` output.** A host that reads machine-readable output may store and replay it, so `backup` prints the keys only as text, for the owner to read. `backup --reveal --json` is now refused (exit 3, rule `backup_keys_not_in_json`): nothing is shown, nothing is recorded in the ledger, and the refusal carries `command`, the text command to run instead: the absolute path of the kit that is running, then `backup --reveal`, with the folder's `SATO_AGENT_HOME` in front when one is set. `backup --json` gives the two addresses as before, plus `keys_in_json: false`.
 
 - **Behaviour change for existing users:** a script that read the keys from `backup --reveal --json` now gets the refusal (exit 3) instead. `backup --reveal` without `--json` is unchanged: it prints both keys and records the showing, as in v0.6.0.

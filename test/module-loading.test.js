@@ -26,7 +26,7 @@ export function recorded(args, { home = join(dir, `home-${runs}`), env = {}, inp
   });
   const lines = readFileSync(log, "utf8").split("\n");
   const of = (word) => lines.filter((l) => l.startsWith(`${word} `)).map((l) => l.slice(word.length + 1));
-  return { ...r, home, loaded: [...new Set(of("load").filter((u) => u.startsWith(ROOT.href) && !u.includes("/node_modules/") && !u.includes("/test/")).map((u) => decodeURIComponent(u.slice(ROOT.href.length))))].sort(), files: of("file"), net: of("net") };
+  return { ...r, home, loaded: [...new Set(of("load").filter((u) => u.startsWith(ROOT.href) && !u.includes("/node_modules/") && !u.includes("/test/")).map((u) => decodeURIComponent(u.slice(ROOT.href.length))))].sort(), files: of("file"), net: of("net"), sdk: of("load").some((u) => u.includes("/@modelcontextprotocol/")) };
 }
 
 /** The files that hold, use or guard the wallet's keys, what the agent spent, what the owner approved, or can move funds. */
@@ -82,4 +82,18 @@ test("a command loads its own file and no other command's", () => {
   assert.deepEqual(cli(["perps"]), ["src/cli/perps.js"]);
   assert.deepEqual(cli(["pay"]), ["src/cli/payments.js"]);
   assert.deepEqual(cli(["register"]), ["src/cli/identity.js"]);
+  assert.deepEqual(cli(["mcp"]), ["src/cli/mcp.js"]);
+});
+
+test("only `mcp` loads the MCP SDK, and it loads no wallet, signer, ledger or swap code of its own", () => {
+  // One command for every file of commands, each run to its end or to its refusal.
+  for (const args of [["help"], ["price"], ["research"], ["token"], ["check"], ["recommend"], ["doctor"], ["status"], ["policy", "show"], ["swap"], ["perps", "status"], ["pay"], ["settings", "show"], ["register"], ["mcp", "extra"]]) {
+    const r = recorded(args);
+    assert.ok(r.loaded.length > 0, args.join(" "));
+    assert.equal(r.sdk, false, args.join(" "));
+  }
+  const r = recorded(["mcp"]); // a client that leaves without a word
+  assert.deepEqual([r.status, r.stdout, r.sdk], [0, "", true], r.stderr);
+  assert.deepEqual(r.loaded.filter((f) => GUARDED.test(f)), []);
+  assert.deepEqual([r.files, r.net, existsSync(r.home)], [[], [], false]);
 });

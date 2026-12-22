@@ -391,6 +391,7 @@ const REFUSES = {
   restore: ["--stdin"],
   "backup --reveal": [],
   repair: [],
+  mcp: [], // it takes no option at all: an MCP host starts it
   reconcile: [], // signs nothing, but what it writes in the ledger can take a spend out of the 24-hour total
   unpause: [],
   "policy set": ["--per-tx", "1"],

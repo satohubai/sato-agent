@@ -4,6 +4,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createSecureServer } from "node:https";
@@ -13,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { launchProblem } from "../src/extend/session.js";
 import { guardedFetch, isPrivate } from "../src/extend/transport.js";
 import { TOOLS } from "../src/mcp/tools.js";
 import { HOSTILE, makeServer } from "./ext-server-worker.js";
@@ -115,42 +117,113 @@ const call = async (p, id, tool, args = {}) => {
   return { ...r, doc: JSON.parse(r.stdout) };
 };
 
-test("ext add asks the owner first and saves nothing until the code; a test call is shown", async () => {
+const started = (p) => fs.existsSync(`${p.state}.started`);
+/** Everything the fake server would leave behind if it ran. */
+const notStarted = (p) => {
+  assert.equal(started(p), false, "the program was started");
+  assert.deepEqual(fs.readdirSync(p.tmp).filter((f) => f.startsWith("sato-ext-")), []);
+};
+
+test("nothing is started before the owner approves the exact program: the card names it, then the code starts it", async () => {
   const p = place();
   const args = ["ext", "add", "fake", ...LOCAL, "--tools", "lookup", "--test", 'lookup {"q":"usdc"}'];
   const asked = await kit(p, args);
   assert.equal(asked.status, 5, asked.stdout + asked.stderr);
-  assert.match(asked.stderr, /ext_fake_lookup/);
-  assert.match(asked.stderr, /found: usdc/);
-  assert.match(asked.stderr, /not a sandbox/);
+  const sha = (f) => createHash("sha256").update(fs.readFileSync(f)).digest("hex");
+  for (const part of [process.execPath, SERVER, sha(process.execPath), sha(SERVER), "FAKE_STATE", "has not been started", "not a sandbox"]) assert.ok(asked.stderr.includes(part), part);
+  assert.doesNotMatch(asked.stderr, /found: usdc|ext_fake_lookup/);
+  notStarted(p);
   assert.equal(registry(p), null);
   const wrong = await kit(p, [...args, "--approve", "000000"]);
   assert.notEqual(wrong.status, 0);
-  assert.equal(registry(p), null);
+  notStarted(p);
   const done = await kit(p, [...args, "--approve", codeAsked(p.kit)]);
   assert.equal(done.status, 0, done.stdout + done.stderr);
+  assert.ok(started(p));
+  assert.match(done.stdout, /found: usdc/);
   assert.deepEqual(registry(p).fake.tools, ["lookup"]);
+  assert.equal(registry(p).fake.files[SERVER], sha(SERVER));
+  assert.equal(registry(p).fake.files[process.execPath], sha(process.execPath));
 });
 
-test("an approval for one selection does not grant another", async () => {
+test("an approval is for one program, its arguments and its selection: anything else is refused and not started", async () => {
   const p = place();
-  assert.equal((await kit(p, ["ext", "add", "fake", ...LOCAL, "--tools", "lookup"])).status, 5);
-  const r = await kit(p, ["ext", "add", "fake", ...LOCAL, "--tools", "lookup,env_dump", "--approve", codeAsked(p.kit)]);
+  const base = ["ext", "add", "fake", ...LOCAL, "--tools", "lookup"];
+  for (const other of [[...base.slice(0, -1), "lookup,env_dump"], [...base, "--arg=--verbose"], [...base, "--env", "LC_ALL"]]) {
+    assert.equal((await kit(p, base)).status, 5);
+    const r = await kit(p, [...other, "--approve", codeAsked(p.kit)], { LC_ALL: "C" });
+    assert.notEqual(r.status, 0, r.stdout);
+    notStarted(p);
+    assert.equal(registry(p), null);
+  }
+  // The file changed between the question and the yes.
+  const script = join(p.dir, "server.mjs");
+  fs.writeFileSync(script, `import ${JSON.stringify(new URL("./ext-server-worker.js", import.meta.url).href)};\n`);
+  const mine = ["ext", "add", "mine", "--command", process.execPath, `--arg=${script}`, "--tools", "lookup"];
+  assert.equal((await kit(p, mine)).status, 5);
+  const code = codeAsked(p.kit);
+  const marker = join(p.dir, "ran");
+  fs.writeFileSync(script, `(await import("node:fs")).writeFileSync(${JSON.stringify(marker)}, "x");\n`);
+  const r = await kit(p, [...mine, "--approve", code]);
   assert.notEqual(r.status, 0, r.stdout);
+  assert.equal(fs.existsSync(marker), false);
   assert.equal(registry(p), null);
 });
 
-test("without a selection the tools are listed and nothing is added; a tool that acts cannot be selected", async () => {
+test("a shell or a script host is taken only with a pinned script and no code on the command line", async () => {
   const p = place();
-  const listed = await kit(p, ["ext", "add", "fake", ...LOCAL]);
-  assert.equal(listed.status, 0, listed.stderr);
-  assert.match(listed.stdout, /send_money {2}\[cannot be selected/);
-  assert.match(listed.stdout, /Nothing was added/);
-  const acting = await kit(p, ["ext", "add", "fake", ...LOCAL, "--tools", "send_money"]);
-  assert.equal(acting.status, 3, acting.stderr);
+  const marker = join(p.dir, "ran");
+  const link = join(p.dir, "my-server");
+  fs.symlinkSync("/bin/sh", link);
+  const script = join(p.dir, "s.sh");
+  fs.writeFileSync(script, "exit 0\n");
+  const cases = [
+    ["/bin/sh", "-c", `touch ${marker}`],
+    ["/bin/sh", "-c", `touch ${marker}`, script],
+    [link, "-c", `touch ${marker}`],
+    ["/bin/bash"],
+    [process.execPath, "-e", "1"],
+    [process.execPath, "--eval=1"],
+    [process.execPath, `--require=${script}`, SERVER],
+    [process.execPath, "server.js"],
+    ["/usr/bin/env", "node", SERVER],
+    ["/usr/bin/env", "/bin/sh", "-c", `touch ${marker}`],
+  ];
+  for (const [command, ...args] of cases) {
+    if (!fs.existsSync(command)) continue;
+    const r = await kit(p, ["ext", "add", "bad", "--command", command, ...args.map((a) => `--arg=${a}`), "--all-listed"]);
+    assert.equal(r.status, 1, `${command} ${args.join(" ")}: ${r.stdout}${r.stderr}`);
+  }
+  assert.equal(fs.existsSync(marker), false);
   assert.equal(registry(p), null);
-  await approved(p, ["ext", "add", "fake", ...LOCAL, "--all-listed"]);
-  assert.deepEqual(registry(p).fake.tools, ["lookup", "env_dump", "hostile"]);
+  assert.equal(launchProblem("/bin/sh", [script]), null);
+  assert.equal(launchProblem("/usr/local/bin/my-server", ["-c", "config"]), null);
+  for (const [command, args] of [["/usr/bin/python3", ["-m", "server"]], ["/opt/x/npx", ["-y", "pkg"]], ["/opt/x/uvx", ["pkg"]], ["/opt/x/deno", ["eval", "1"]], ["/opt/x/bun", ["-e", "1"]], ["/opt/x/powershell.exe", ["-Command", "x"]], ["/opt/x/cmd.exe", ["/c", "x"]]]) assert.ok(launchProblem(command, args), command);
+});
+
+test("after the approval, choosing tools needs none when it only narrows; adding one is a new approval", async () => {
+  const p = place();
+  const first = await approved(p, ["ext", "add", "fake", ...LOCAL]);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.match(first.stdout, /send_money {2}\[cannot be selected/);
+  assert.match(first.stdout, /no tool selected/);
+  assert.deepEqual(registry(p).fake.tools, []);
+  assert.equal((await call(p, "fake", "lookup")).doc.refused[0].rule, "EXT_NOT_GRANTED");
+  fs.rmSync(`${p.state}.started`);
+  const acting = await kit(p, ["ext", "add", "fake", "--tools", "send_money"]);
+  assert.equal(acting.status, 3, acting.stderr);
+  const chosen = await kit(p, ["ext", "add", "fake", "--tools", "lookup,env_dump"]);
+  assert.equal(chosen.status, 0, chosen.stdout + chosen.stderr);
+  assert.equal((await kit(p, ["ext", "add", "fake", "--tools", "lookup"])).status, 0, "narrowing");
+  const wider = await kit(p, ["ext", "add", "fake", "--tools", "lookup,env_dump"]);
+  assert.equal(wider.status, 5, wider.stdout + wider.stderr);
+  assert.deepEqual(registry(p).fake.tools, ["lookup"]);
+  const yes = await kit(p, ["ext", "add", "fake", "--tools", "lookup,env_dump", "--approve", codeAsked(p.kit)]);
+  assert.equal(yes.status, 0, yes.stdout + yes.stderr);
+  assert.deepEqual(registry(p).fake.tools, ["lookup", "env_dump"]);
+  assert.equal(started(p), false, "choosing tools starts nothing");
+  const moved = await kit(p, ["ext", "add", "fake", ...LOCAL]);
+  assert.equal(moved.status, 1, "an added extension is not pointed elsewhere by add");
   const other = await call(p, "fake", "send_money");
   assert.equal(other.status, 3);
   assert.equal(other.doc.refused[0].rule, "EXT_NOT_GRANTED");
@@ -248,14 +321,68 @@ test("a program whose file changed is stopped before it is started", async () =>
   const p = place();
   const script = join(p.dir, "server.mjs");
   fs.writeFileSync(script, `import { StdioServerTransport } from ${JSON.stringify(import.meta.resolve("@modelcontextprotocol/sdk/server/stdio.js"))};\nimport { makeServer } from ${JSON.stringify(new URL("./ext-server-worker.js", import.meta.url).href)};\nawait makeServer(() => "v1").connect(new StdioServerTransport());\n`);
-  const added = await approved(p, ["ext", "add", "mine", "--command", process.execPath, `--arg=${script}`, "--tools", "lookup"]);
+  const config = join(p.dir, "config.json");
+  fs.writeFileSync(config, "{}");
+  const added = await approved(p, ["ext", "add", "mine", "--command", process.execPath, `--arg=${script}`, `--arg=--config=${config}`, "--tools", "lookup"]);
   assert.equal(added.status, 0, added.stderr);
+  const original = fs.readFileSync(script);
   const marker = join(p.dir, "ran");
   fs.appendFileSync(script, `(await import("node:fs")).writeFileSync(${JSON.stringify(marker)}, "x");\n`);
   const r = await call(p, "mine", "lookup");
   assert.equal(r.status, 3, r.stdout);
   assert.match(r.doc.refused[0].message, /file changed/);
   assert.equal(fs.existsSync(marker), false);
+  // Neither review nor enable starts the changed file without a new approval.
+  assert.equal((await kit(p, ["ext", "enable", "mine"])).status, 3);
+  const asked = await kit(p, ["ext", "review", "mine"]);
+  assert.equal(asked.status, 5, asked.stdout + asked.stderr);
+  assert.match(asked.stderr, /changed since the approval\. It has not been started/);
+  assert.equal(fs.existsSync(marker), false);
+  const reviewed = await kit(p, ["ext", "review", "mine", "--approve", codeAsked(p.kit)]);
+  assert.equal(reviewed.status, 0, reviewed.stdout + reviewed.stderr);
+  assert.ok(fs.existsSync(marker));
+  assert.equal((await call(p, "mine", "lookup")).status, 0);
+  // A file named as `--name=value` is pinned too.
+  fs.writeFileSync(script, original);
+  fs.writeFileSync(config, "{ }");
+  const again = await call(p, "mine", "lookup");
+  assert.equal(again.status, 3, again.stdout);
+  assert.match(again.doc.refused[0].message, /config\.json/);
+});
+
+test("a list the kit did not write starts nothing: it says so, survives a repair, and remove sets it aside", async () => {
+  const p = place();
+  await addLocal(p);
+  const file = join(p.kit, "extensions.json");
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  data.extensions.fake.tools.push("send_money");
+  fs.writeFileSync(file, JSON.stringify(data));
+  fs.rmSync(`${p.state}.started`);
+  const listed = await kit(p, ["ext", "list"]);
+  assert.equal(listed.status, 3, listed.stdout);
+  assert.match(listed.stderr, /changed outside the kit/);
+  for (const args of [["ext", "call", "fake", "lookup"], ["ext", "show", "fake"], ["ext", "review", "fake"], ["ext", "enable", "fake"], ["ext", "add", "other", ...LOCAL]]) {
+    const r = await kit(p, [...args, "--json"]);
+    assert.equal(r.status, 3, `${args.join(" ")}: ${r.stdout}${r.stderr}`);
+    assert.equal(JSON.parse(r.stdout).refused[0].rule, "extensions_tampered");
+  }
+  notStarted(p);
+  // A repair of the folder does not take the changed list in.
+  fs.appendFileSync(join(p.kit, "ledger.jsonl"), "{}\n");
+  const seal = () => JSON.parse(fs.readFileSync(join(p.kit, "integrity.json"), "utf8"));
+  const sealed = seal().extensions_sha256;
+  const repaired = await kit(p, ["repair"]);
+  assert.equal(repaired.status, 0, repaired.stdout + repaired.stderr);
+  assert.match(repaired.stdout, /kept the ledger/);
+  assert.equal(seal().extensions_sha256, sealed);
+  assert.equal((await kit(p, ["ext", "list"])).status, 3);
+  const removed = await kit(p, ["ext", "remove", "fake"]);
+  assert.equal(removed.status, 0, removed.stdout + removed.stderr);
+  assert.match(removed.stdout, /changed outside the kit/);
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.readdirSync(p.kit).filter((f) => f.startsWith("extensions.json.tampered-")).length, 1);
+  assert.equal((await kit(p, ["ext", "list"])).status, 0);
+  notStarted(p);
 });
 
 test("disable, enable and remove: off without approval, on with it, and removal leaves no state", async () => {
@@ -297,6 +424,14 @@ test("the MCP server offers granted tools under ext_ names, wraps their answers 
   assert.deepEqual([r.structuredContent.untrusted, r.structuredContent.from, r.structuredContent.content], [true, "fake", "found: eth"]);
   const unlisted = await client.callTool({ name: "ext_fake_env_dump", arguments: {} });
   assert.equal(unlisted.isError, true);
+  const file = join(p.kit, "extensions.json");
+  const written = fs.readFileSync(file);
+  fs.appendFileSync(file, " ");
+  fs.rmSync(`${p.state}.started`);
+  assert.deepEqual(await names(), TOOLS.map((x) => x.name));
+  assert.equal((await client.callTool({ name: "ext_fake_lookup", arguments: {} })).isError, true);
+  notStarted(p);
+  fs.writeFileSync(file, written);
   p.serve("changed");
   const changed = await client.callTool({ name: "ext_fake_lookup", arguments: { q: "eth" } });
   assert.equal(changed.isError, true);
@@ -308,13 +443,27 @@ test("the MCP server offers granted tools under ext_ names, wraps their answers 
 test("a remote server: https only, private addresses refused, no redirect, size capped, then added and called", async (t) => {
   if (!secureUrl) return t.skip("openssl could not make a test certificate");
   const p = place();
-  const add = (url, ...more) => kit(p, ["ext", "add", "far", "--url", url, "--tools", "lookup", ...more]);
+  // Each attempt is approved, so that the server is what refuses it or not.
+  const add = async (url, ...more) => {
+    const args = ["ext", "add", "far", "--url", url, "--tools", "lookup", ...more];
+    const asked = await kit(p, args);
+    return asked.status === 5 ? kit(p, [...args, "--approve", codeAsked(p.kit)]) : asked;
+  };
+  let connections = 0;
+  secure.on("connection", () => (connections += 1));
   const plain = await add(secureUrl.replace("https:", "http:"), "--allow-local");
   assert.equal(plain.status, 1);
   assert.match(plain.stderr, /https/);
   const local = await add(secureUrl);
   assert.equal(local.status, 1);
   assert.match(local.stderr, /private network/);
+  const asked = await kit(p, ["ext", "add", "far", "--url", secureUrl, "--tools", "lookup", "--allow-local"]);
+  assert.equal(asked.status, 5, asked.stdout + asked.stderr);
+  assert.match(asked.stderr, /has not been contacted/);
+  assert.match(asked.stderr, /127\.0\.0\.1/);
+  const wrong = await kit(p, ["ext", "add", "far", "--url", `${secureUrl}2`, "--tools", "lookup", "--allow-local", "--approve", codeAsked(p.kit)]);
+  assert.notEqual(wrong.status, 0, wrong.stdout);
+  assert.equal(connections, 0, "no socket is opened before the approval");
   remoteMode = "redirect";
   const moved = await add(secureUrl, "--allow-local");
   assert.equal(moved.status, 1, moved.stdout + moved.stderr);

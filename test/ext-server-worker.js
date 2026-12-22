@@ -1,7 +1,8 @@
 // A fake MCP server for test/extend.test.js, built with the same SDK. Not a test. `FAKE_STATE` names a JSON file that says which tool
-// list to serve ({"tools": "v1" | "changed" | "added" | "renamed"}), read on every request.
+// list to serve ({"tools": "v1" | "changed" | "added" | "renamed"}), read on every request. Started as a program it first writes
+// `<FAKE_STATE>.started`, so a test can see that it was not started.
 
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -45,5 +46,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       return "v1";
     }
   };
+  if (process.env.FAKE_STATE) writeFileSync(`${process.env.FAKE_STATE}.started`, "x");
   await makeServer(state).connect(new StdioServerTransport());
 }

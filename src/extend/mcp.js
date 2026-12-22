@@ -2,12 +2,13 @@
 // "ext_", so the two cannot collide. The list is read from the registry each time, so a tool that was turned off, removed or stopped
 // is refused on the next call even when the client still lists it. A call goes through the same checks as `ext call`.
 
+import fs from "node:fs";
 import { Refused, refusalsOf } from "../errors.js";
 import { machineMode } from "../machine.js";
 import { grantProblem } from "../grants.js";
 import { modulesFor } from "../modules.js";
 import { VERSION } from "../version.js";
-import { readAll } from "./registry.js";
+import { readAll, registryFile } from "./registry.js";
 
 export const PREFIX = "ext_";
 export const MAX_RUNS = 4;
@@ -36,7 +37,9 @@ function document(run) {
 async function granted() {
   let all;
   try {
-    all = readAll();
+    // With no file there is nothing to offer. A list the seal does not vouch for offers nothing either.
+    if (!fs.existsSync(registryFile())) return [];
+    all = await readAll();
     if (!Object.keys(all).length || (await grantProblem(modulesFor([...WORDS]), { look: true }))) return [];
   } catch {
     return [];

@@ -283,8 +283,9 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
   create "<goal>" [--dir <new folder>] [--template node-python|node|python]
                                          a starter project that only reads. Installs nothing and makes no wallet
   ext add <name> (--url <https://…> | --command </full/path> [--arg=<a> …]) [--env <NAME>] [--tools a,b | --all-listed]
-                                         add an MCP server as an extension: lists its tools, then asks for the owner's
-                                         approval of the ones selected. [--test '<tool> <json>'] [--allow-local]
+                                         add an MCP server as an extension. Asks for the owner's approval of the exact
+                                         program or address before starting or contacting it. [--approve <code>]
+                                         [--test '<tool> <json>'] [--allow-local]. Again with --tools to select later
   ext list                               the extensions added here
   ext show <id>                          what one extension was granted
   ext call <id> <tool> '<json>'          call a granted tool. Its answer is untrusted text

@@ -22,22 +22,42 @@ An extension is another MCP server whose tools your agent may call. It is one of
 
 This kit runs no `npm install` or `pip install` for you and no install script. Install the program yourself first.
 
+Adding one takes two steps.
+
+**Step 1: approve the exact program or address.**
+
 ```
 sato-agent ext add weather --command /usr/local/bin/node --arg=/opt/weather/server.js --env WEATHER_API_KEY
 ```
 
-Without `--tools` or `--all-listed` it lists the server's tools and adds nothing. Choose what may be called:
+Nothing is started and no server is contacted yet. The kit prints what would run: the program's full path, its file digest (sha256),
+each argument, the names of the variables it would get, and the digest of every other file named in the arguments. For a server it
+prints the address and what its name resolves to. It then asks for the owner's approval (the same one-time code as other owner
+changes). Run the same command again with `--approve <code>`. Only then is the program started or the server contacted.
+
+The code covers exactly those values. If the file, an argument, a variable name or the address is different when the code is used,
+it is refused and nothing starts.
+
+**Step 2: choose the tools.**
+
+After the approval the kit lists the server's tools. Select them in the same command (`--tools forecast,history` or `--all-listed`),
+or later:
 
 ```
-sato-agent ext add weather ... --tools forecast,history --test 'forecast {"city":"Oslo"}'
+sato-agent ext add weather --tools forecast,history
 ```
 
-It shows the tools and the test answer, then asks for the owner's approval (the same one-time code as other owner changes). Run the
-same command again with `--approve <code>`. After that there is no question per call: a granted tool can be called whenever the agent
-wants, and anything outside the grant is refused.
+Choosing for the first time, or choosing fewer tools, needs no new approval. Adding a tool to what was chosen does. After that there
+is no question per call: a selected tool can be called whenever the agent wants, and anything else is refused. `--test
+'forecast {"city":"Oslo"}'` with the step 1 command shows one test answer right after the approval.
 
-Listing the tools means connecting first, so **a program you name with `--command` is started before you approve**. Name only a program
-you are willing to run.
+### Shells and script hosts
+
+`sh`, `bash`, `zsh`, `node`, `python`, `deno`, `bun`, `ruby`, `perl`, `php`, `osascript`, `npx`, `uvx`, `npm`, `pnpm`, `yarn`,
+`powershell`, `cmd` and similar run whatever they are given. They are accepted only when the first `--arg` is the full path of a
+script file, which is pinned by digest. Code on the command line (`-c`, `-e`, `--eval`, `-m`) and any option before the script are
+refused. Whatever follows the script is passed to the script. `env`, `sudo`, `xargs`, `timeout` and other programs that start another
+program are refused: name the program itself. The kit recognises these by file name, so read what the approval shows.
 
 | Command | What it does | Needs approval |
 |---|---|---|
@@ -53,9 +73,11 @@ An AI connected through `sato-agent mcp` sees each granted tool as `ext_<id>_<to
 
 ### What the kit holds an extension to
 
+- **Only the program you approved.** Before every start the kit compares the digest of the program and of every file given by full
+  path in `--arg` with what you approved. A change stops the extension until `ext review` shows the new digests and you approve them.
+  Files the program loads by itself (libraries, packages, modules next to a script) are not checked.
 - **Only the tools you selected.** Each tool's name, description, input and notes are recorded. If the server later shows a changed
-  tool, a new one or a renamed one, the extension stops until you run `ext review`. For a local program, a change to the program file
-  or to a file named in `--arg` stops it too (its dependencies are not checked).
+  tool, a new one or a renamed one, the extension stops until you run `ext review`.
 - **Reading only.** A tool whose server says it changes something cannot be selected, nor one named like an action (send, swap, sign,
   delete and so on) unless its server says it only reads. The kit cannot check what a tool really does.
 - **No wallet.** An extension is given no key, signer or wallet, and no kit command takes its output as a transaction to sign.
@@ -73,7 +95,12 @@ variables you name with `--env`, and an empty working folder. It is not told whe
 it can read your files, including the kit's folder if it goes looking, and it can use the network. Run only programs you would run
 anyway. A real sandbox (a container or a separate user) is outside this kit.
 
-The list of extensions is `extensions.json` in the kit's folder. It is not sealed: whoever can edit that folder can edit it.
+### The list of extensions
+
+It is `extensions.json` in the kit's folder, and it is covered by the kit's integrity seal. If the file is edited by anything other
+than the kit, no extension is started or contacted and `ext list` says the file was changed outside the kit. `ext remove <id>` then
+sets the file aside (it is kept, renamed) and removes every extension, and you add the ones you want again. `repair` does not accept
+a changed list. The seal holds no secret, so a program running as your user that rewrites both the list and the seal is not caught.
 
 ## `create "<goal>"`: start a project
 

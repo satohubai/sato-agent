@@ -390,6 +390,28 @@ Every limit change is written to the ledger and shown in `status`; a raise is sh
 - **Python.** [`python/`](python/README.md) is a small package that starts this kit from a Python agent: every command with `--json`, the local MCP server, and examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. It is not a port, and it is not on PyPI.
 - **Docker and hosts.** [`deploy/`](deploy/README.md) has a Dockerfile and a compose file, and says where the wallet lives, how to back it up, and what to set on a home computer, a VPS, a Grok Bot computer, Fly.io or Railway.
 
+## Add a capability (unreleased)
+
+An extension is another MCP server, over HTTPS or as a program you already installed, whose tools your agent may call.
+
+```
+sato-agent add "onchain analytics"                                      # what Sato Hub lists; changes nothing
+sato-agent ext add weather --command /usr/local/bin/my-weather-server   # shows what would run and asks for approval
+sato-agent ext add weather --command /usr/local/bin/my-weather-server --approve <code>
+sato-agent ext add weather --tools forecast                             # choose what may be called
+sato-agent ext call weather forecast '{"city":"Oslo"}'
+```
+
+- **Nothing starts before you approve it.** The approval covers the exact program (its path and file digest), each argument and the
+  names of the variables it gets, or the exact address. A change stops it until you approve again.
+- **What an extension can do:** answer calls to the tools you selected, without asking again. Its answers are marked untrusted.
+- **What it cannot do through the kit:** get your wallet, a key or the kit's folder path, or have its output signed as a transaction.
+- **A local program is not sandboxed.** It runs as your user, so it can read your files and use the network. Run only programs you
+  would run anyway.
+- **The kit cannot prove a tool only reads.** It refuses tools that say or look like they act; what a tool really does is up to it.
+
+[docs/extend.md](docs/extend.md) has the details, and `create "<goal>"` for a starter project.
+
 ## What the limits protect against
 
 **They protect against:**

@@ -9,6 +9,8 @@
 //                   them. With perps set up, the seal also holds `perps_sha256`, the SHA-256 of perps.json (the trading key):
 //                   a hand edit there stops perps (perps_tampered), not other spending. Once the owner chose modules, it says so
 //                   for good (`modules_chosen`), so a lost choice is never taken for one that was never made (choiceOf below).
+//                   With an extension added, it holds `extensions_sha256`, the SHA-256 of extensions.json (the programs and
+//                   servers the owner approved): a hand edit there stops every extension (extensions_tampered), not spending.
 //
 // If anything is missing, cut short, out of order or does not match, every spend is refused (ledger_tampered, policy_tampered,
 // wallet_tampered, wallet_missing) until the owner asks for `sato-agent repair`. Deleting a file never unlocks spending: a wallet
@@ -624,6 +626,47 @@ export function perpsFile() {
   });
 }
 
+/**
+ * Write (or, with `text` null, remove) extensions.json (the programs and servers the owner approved, src/extend/), record `row` and
+ * seal the new digest as `extensions_sha256`: one step under the ledger lock, like commitPerps. With no readable seal the file can
+ * only be removed.
+ */
+export function commitExtensions(text, row) {
+  return withLedgerLock(() => {
+    const integ = readJsonOr(paths.integrity());
+    if (!integ || integ === UNREADABLE) {
+      if (text !== null) throw new PlainError("This folder has no readable seal (integrity.json), so extensions cannot be changed here. Nothing was changed. Tell the owner.");
+      fs.rmSync(paths.extensions(), { force: true });
+      return row;
+    }
+    if (text === null) fs.rmSync(paths.extensions(), { force: true });
+    else writePrivate(paths.extensions(), text, { atomic: true });
+    appendRow(row);
+    const now = readJsonOr(paths.integrity());
+    if (now && now !== UNREADABLE) writeSeal({ ...strip(now), extensions_sha256: text === null ? null : sha256(text) });
+    return row;
+  });
+}
+
+/**
+ * extensions.json as the kit last wrote it: `{ text, problem }`, like perpsFile. `problem` is an `extensions_tampered` refusal when
+ * the file does not match the seal's `extensions_sha256`; then no extension starts. A folder with neither file is not locked or read.
+ */
+export function extensionsFile() {
+  if (!fs.existsSync(paths.extensions()) && !fs.existsSync(paths.integrity())) return { text: null, problem: null };
+  return withLedgerLock(() => {
+    const text = readText(paths.extensions());
+    const integ = readJsonOr(paths.integrity());
+    const want = integ && integ !== UNREADABLE ? (integ.extensions_sha256 ?? null) : null;
+    if ((text === null ? null : sha256(text)) === want) return { text, problem: null };
+    const detail = text === null ? "is missing" : want === null ? "appeared outside the kit" : "was changed outside the kit";
+    return {
+      text,
+      problem: { rule: "extensions_tampered", limit: null, observed: detail, message: `no extension is used: the list of extensions (extensions.json) ${detail}, so nothing on it is started or contacted. Tell the owner. \`sato-agent ext remove <id>\` sets that file aside and removes every extension; then add the ones you want again.` },
+    };
+  });
+}
+
 /** The wallet this folder was sealed with, or null. */
 export function sealedWallet() {
   const integ = withLedgerLock(() => readJsonOr(paths.integrity()));
@@ -709,7 +752,9 @@ export function repair({ now = Date.now() } = {}) {
       fs.appendFileSync(paths.ledger(), `${text}\n`, { mode: 0o600 });
       // The perps file's digest is carried over from a readable seal (without one, perps stop until `perps revoke`).
       const perps = integ && integ !== UNREADABLE && typeof integ.perps_sha256 === "string" ? { perps_sha256: integ.perps_sha256 } : {};
-      writeSeal({ wallet: sealWallet, policy_sha256: policy, ledger: { lines: before.raw.length + 1, head: sha256(text) }, ...perps, ...mark });
+      // So is the extension list's: a repair never accepts a changed list.
+      const extensions = integ && integ !== UNREADABLE && typeof integ.extensions_sha256 === "string" ? { extensions_sha256: integ.extensions_sha256 } : {};
+      writeSeal({ wallet: sealWallet, policy_sha256: policy, ledger: { lines: before.raw.length + 1, head: sha256(text) }, ...perps, ...extensions, ...mark });
     } else {
       // The ledger matches (or is a pre-chain one, sealed by this write): an ordinary line, then the seal's wallet and digest.
       appendRow(row);

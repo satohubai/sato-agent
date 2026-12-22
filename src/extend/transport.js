@@ -148,6 +148,23 @@ export function checkUrl(value, { allowLocal = false } = {}) {
   return url;
 }
 
+/**
+ * The addresses the URL's host stands for now, to show the owner before anything is sent there: a name lookup, no connection.
+ * [] when it could not be resolved. The check that counts is made again where the connection is.
+ */
+export async function resolveHost(url, { allowLocal = false, timeoutMs = 5_000 } = {}) {
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host)) return [host];
+  let timer;
+  const found = await Promise.race([
+    new Promise((resolve) => dnsLookup(host, { all: true }, (err, addresses) => resolve(err ? [] : addresses.map((a) => a.address)))),
+    new Promise((resolve) => (timer = setTimeout(resolve, timeoutMs, []))),
+  ]);
+  clearTimeout(timer);
+  if (!allowLocal && found.some(isPrivate)) throw new PlainError(PRIVATE);
+  return found;
+}
+
 /** The addresses a name stands for are checked where the connection is made, so a second answer cannot differ from the checked one. */
 const guardedLookup = (allowLocal, lookup) => (host, options, callback) => {
   lookup(host, { ...options, all: true }, (err, addresses) => {

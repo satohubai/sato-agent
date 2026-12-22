@@ -41,6 +41,8 @@ export const paths = {
   perps: () => join(home(), "perps.json"),
   // The local stop (src/stop.js).
   stop: () => join(home(), "stop.json"),
+  // The extensions the owner added (src/extend/, 0600, sealed).
+  extensions: () => join(home(), "extensions.json"),
   lock: (name = "spend") => join(home(), `${name}.lock`),
 };
 

@@ -3,7 +3,7 @@
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { isAbsolute } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { PlainError } from "../errors.js";
@@ -26,10 +26,17 @@ export const toolDigest = (t) => digest({ name: t.name, title: t.title ?? null, 
 
 // ---------- the program's files ----------
 
-/** The sha256 of the program and of every argument that is a file on this computer. Their dependencies are not covered. */
+/**
+ * The sha256 of the program and of every argument (or `--name=` value) that is the full path of a file. What those files load by
+ * themselves is not covered.
+ */
 export function filePins(command, args = []) {
   const pins = {};
-  for (const path of [command, ...args]) {
+  const values = args.flatMap((a) => {
+    const after = /^-[^=]*=(.+)$/s.exec(a)?.[1];
+    return after ? [a, after] : [a];
+  });
+  for (const path of [command, ...values]) {
     if (!isAbsolute(path)) continue;
     let stat;
     try {
@@ -42,10 +49,50 @@ export function filePins(command, args = []) {
   return pins;
 }
 
-export function changedFiles(record) {
-  if (record.kind !== "local") return [];
-  const now = filePins(record.command, record.args);
-  return [...new Set([...Object.keys(record.files), ...Object.keys(now)])].filter((path) => record.files[path] !== now[path]);
+/** The files that are not as they were approved. A file with no approved digest counts, and so does a program with none. */
+export function changedFiles(spec) {
+  if (spec.kind !== "local") return [];
+  const now = filePins(spec.command, spec.args);
+  const approved = spec.files ?? {};
+  return [...new Set([spec.command, ...Object.keys(approved), ...Object.keys(now)])].filter((path) => !approved[path] || approved[path] !== now[path]);
+}
+
+// ---------- programs that run what they are given ----------
+
+/** Programs that start another program named in their arguments. */
+const WRAPPERS = /^(env|xargs|nohup|nice|timeout|time|sudo|doas|busybox|open|xcrun|stdbuf|setsid|chroot)$/;
+/** Shells and script hosts: what they run is in their arguments, so it has to be a file there, and pinned. */
+const HOSTS = /^((ba|z|da|k|c|tc|fi|a)?sh|node(js)?|deno|bun|python[\d.]*|pypy[\d.]*|ruby[\d.]*|perl[\d.]*|php[\d.]*|lua[\d.]*|awk|gawk|osascript|tsx|ts-node|npm|npx|pnpm|yarn|uv|uvx|pipx|cmd|powershell|pwsh)$/;
+
+const isFile = (path) => {
+  try {
+    return isAbsolute(path) && fs.statSync(path).isFile();
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Why this program and these arguments are not taken, or null. A shell or a script host (by its file's name, links followed) is taken
+ * only with the full path of a script as its first argument: no option before it, so no code on the command line.
+ */
+export function launchProblem(command, args = []) {
+  const paths = [command];
+  try {
+    paths.push(fs.realpathSync(command));
+  } catch {
+    /* there is no such file, which is said elsewhere */
+  }
+  const names = paths.map((p) => basename(p).toLowerCase().replace(/\.(exe|cmd|bat)$/, ""));
+  const wrapper = names.find((n) => WRAPPERS.test(n));
+  if (wrapper) return `${wrapper} starts another program from its arguments. Name that program itself as --command`;
+  const host = names.find((n) => HOSTS.test(n));
+  if (!host) return null;
+  let rest = args;
+  if ((host === "deno" || host === "bun") && rest[0] === "run") rest = rest.slice(1);
+  while (host === "deno" && /^--allow-[a-z]+(=|$)/.test(rest[0] ?? "")) rest = rest.slice(1);
+  if (rest[0] !== undefined && isFile(rest[0])) return null;
+  return `${host} runs whatever it is given, so give the full path of the script as the first --arg. Options before the script, and code on the command line (-c, -e, --eval, -m), are refused`;
 }
 
 // ---------- the connection ----------
@@ -70,6 +117,13 @@ const hidden = (text, values) => values.filter((v) => v.length >= 6).reduce((s, 
  * `listed` is the server's whole tool list.
  */
 export async function visit(spec, fn, { env = process.env, timeouts = {} } = {}) {
+  // Looked at before every start: a local program is started only as it was approved.
+  if (spec.kind === "local") {
+    const why = launchProblem(spec.command, spec.args);
+    if (why) throw new PlainError(`${why}. Nothing was started.`);
+    const moved = changedFiles(spec);
+    if (moved.length) throw new PlainError(`the extension's file is not the one that was approved (${moved.join(", ")}). Nothing was started.`);
+  }
   const named = spec.kind === "local" ? await namedEnv(spec.env ?? [], env) : {};
   const values = Object.values(named);
   const seen = {};

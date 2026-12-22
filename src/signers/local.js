@@ -6,7 +6,7 @@
 
 import { createKeyPairSignerFromBytes, getTransactionDecoder, getTransactionEncoder, partiallySignTransaction, signBytes } from "@solana/kit";
 import { evmChainById, evmChainKeys, getChain } from "../chains.js";
-import { loadPolicy } from "../policy.js";
+import { allowedChains, loadPolicy } from "../policy.js";
 import { assertNotStopped } from "../stop.js";
 import { addresses, evmAccount, solanaSecret, walletExists } from "../wallet.js";
 import { createAdapter } from "./adapter.js";
@@ -30,7 +30,7 @@ function kitLimits() {
     limit("per-tx", usd(p.max_usd_per_tx, "USD")),
     limit("window", usd(p.max_usd_per_day, "USD per 24 hours")),
     limit("recipient", Array.isArray(p.allow_recipients) ? p.allow_recipients.join(", ") || "no recipient allowed" : "any"),
-    limit("chain", Array.isArray(p.chains) ? p.chains.join(", ") || "no chain allowed" : "not set"),
+    limit("chain", allowedChains(p).join(", ") || "no chain allowed"), // as the kit's own checks read it
   ].map((l) => ({ ...l, readAt }));
 }
 

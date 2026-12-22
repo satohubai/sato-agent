@@ -23,6 +23,8 @@ const { createExternalSvmAdapter } = await import("../src/signers/external-svm.j
 const { isRefusal, resolveSigner } = await import("../src/signers/select.js");
 const { describeSigner } = await import("../src/signers/describe.js");
 const { CTX, SECRET_LIKE, TO, evmTx, typedData, svmTransfer, runSignerConformance, stoppedHome } = await import("./signer-fixtures.js");
+const { setPolicy } = await import("../src/policy.js");
+const { raisesInForce } = await import("./helpers.js");
 
 await initWallet();
 
@@ -390,6 +392,24 @@ test("describeSigner: address, custody and who enforces each limit; never key ma
   assert.deepEqual([theirs.custody, theirs.approval, theirs.limits], ["provider", "over-policy", [{ enforcedBy: "provider", kind: "per-tx", value: "25 USDC" }]]);
   const broken = await describeSigner({ id: "x", family: "evm", address: async () => { throw leaky(); }, capabilities: async () => { throw leaky(); }, status: async () => { throw leaky(); } });
   assert.deepEqual(broken, { id: "x", family: "evm", address: null, status: "unavailable", custody: null, approval: null, can: null, chains: null, limits: null });
+});
+
+test("the local adapter reports the owner's limits as the kit's own", async () => {
+  const before = process.env.SATO_AGENT_HOME;
+  process.env.SATO_AGENT_HOME = mkdtempSync(join(tmpdir(), "sato-signers-limits-"));
+  try {
+    await initWallet();
+    await raisesInForce(setPolicy)({ perTx: "25", perDay: "100", chains: "base" });
+    const limits = (await createLocalEvmAdapter().capabilities()).limits.map((l) => [l.enforcedBy, l.kind, l.value]);
+    assert.deepEqual(limits, [
+      ["kit", "per-tx", "25 USD"],
+      ["kit", "window", "100 USD per 24 hours"],
+      ["kit", "recipient", "any"],
+      ["kit", "chain", "base"],
+    ]);
+  } finally {
+    process.env.SATO_AGENT_HOME = before;
+  }
 });
 
 test("the external adapters and the choice of signer do not load the kit's wallet", () => {

@@ -57,8 +57,8 @@
 // broadcast error) stays counted and throws Pending: do not retry.
 
 import { decodeFunctionData, encodeFunctionData, erc20Abi, getAddress, isAddress, parseEventLogs, toHex } from "viem";
-import { Pending, Refused, Rejected, afterSigning } from "../errors.js";
-import { assertClientChain, clients, signAndSend } from "../base.js";
+import { Pending, Refused, afterSigning } from "../errors.js";
+import { assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
 import { DEFAULT_EVM_CHAIN, NATIVE_PLACEHOLDER, defaultStable, evmChain, explorerTx, isStableSymbol, isWrappedBtcId, kyberApiBase, lockName, majorTokens, orList, stableByAddress, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal, wrappedBtcSymbols } from "../chains.js";
 import { loadPolicy } from "../policy.js";
 import { record, release, reserve } from "../ledger.js";
@@ -1560,8 +1560,9 @@ async function measureOutput({ plan, receipt, c }) {
  * Order, and what each failure does to the reservation:
  *   reserve (Refused: nothing reserved) -> approve (exact amount, pinned router, only if short)
  *   -> swap, hash recorded before broadcast -> receipt -> read the output -> record.
- * Pending (unknown outcome) keeps the spend counted. Any other failure before the
- * swap is signed, a definite node rejection, or a revert gives it back.
+ * Pending (unknown outcome) keeps the spend counted: once signed bytes were handed to an RPC,
+ * a refusal or a revert gives it back only with proof (`sendFailed`, `revertFailed` in
+ * src/base.js). A failure before anything was signed gives it back at once.
  *
  * An approval WE granted is never left behind: if the swap then fails for good (or
  * leaves allowance unspent), the allowance is set back to 0 (gas only, not counted)
@@ -1698,13 +1699,9 @@ async function executeLocked(plan, deps) {
         record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_tx: hash, ...at });
       }, { chain });
     } catch (err) {
-      if (!(err instanceof Pending)) release(entry, err instanceof Rejected ? "approval rejected; never landed" : "failed before broadcast", { error: errText(err) });
-      throw err;
+      throw await sendFailed(entry, err, c);
     }
-    if (r.status !== "success") {
-      release(entry, "approval reverted onchain", { tx: r.transactionHash });
-      throw new Error(`the approval reverted: ${explorerOf(r.transactionHash)}`);
-    }
+    if (r.status !== "success") throw await revertFailed(entry, r, c, { chain, what: "the approval" });
     approvedHere = true;
     if (Number.isInteger(r.sentNonce)) nextNonce = r.sentNonce + 1;
     record({ id: entry.id, status: "approved", step: "approve", approve_tx: r.transactionHash });
@@ -1726,16 +1723,15 @@ async function executeLocked(plan, deps) {
     const swapTx = { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value };
     const swapGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, swapTx, swapGasLimit(plan), { deps, what: "swap" }) } : {};
     receipt = await signAndSend(c, { ...swapTx, ...afterApproval, ...swapGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "swap", tx: hash, ...at }), { chain });
-  } catch (err) {
+  } catch (thrown) {
+    const err = await sendFailed(entry, thrown, c);
     // may still land: stays counted, allowance untouched
     if (err instanceof Pending) throw approvedHere ? signedApproval(err, { rest: "The swap's outcome is not known.", note: "The approval was left as it is, because the swap may still use it." }) : err;
-    release(entry, err instanceof Rejected ? "rejected; never landed" : "failed before broadcast", { error: errText(err) });
     throw approvedHere ? withNote(err, await resetAllowance({ force: true }), err instanceof Refused ? "The swap was not signed." : "The swap did not go through.") : err;
   }
   if (nextNonce !== undefined) nextNonce += 1; // the swap used it, whatever its outcome
   if (receipt.status !== "success") {
-    release(entry, "reverted onchain", { tx: receipt.transactionHash });
-    const err = new Error(`transaction reverted: ${explorerOf(receipt.transactionHash)}`);
+    const err = await revertFailed(entry, receipt, c, { chain });
     throw approvedHere ? withNote(err, await resetAllowance({ force: true }), "The swap was signed and reverted onchain.") : err;
   }
 

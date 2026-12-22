@@ -124,10 +124,14 @@ export const transferLog = (token, from, to, value) => ({
  * allowance from before our approval, and a gas estimate it has to make for the swap reverts with
  * TRANSFER_FROM_FAILED (seen live on Base, 2026-10-09). Only a request that brings its own nonce
  * and gas avoids the estimate.
+ *
+ * Every transaction is in block 100. `finalized` is the last final block (99n: none of them is final yet). `others`: transactions of
+ * this wallet from before, { [hash]: nonce }, all in block 100 too. `landed`: a refused transaction is in a block all the same.
  */
-export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n, balanceAfter = 0n, stale = false, chainKey, estimate = 150_000n } = {}) {
+export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n, balanceAfter = 0n, stale = false, chainKey, estimate = 150_000n, finalized = 1000n, others = {}, landed = false } = {}) {
   const state = { allowance, sent: [], hashes: [], staleAllowance: allowance, estimated: [] };
   let n = 0;
+  const chainNo = ++chains;
   const account = { address };
   const wallet = {
     async prepareTransactionRequest(req) {
@@ -138,8 +142,8 @@ export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n
       return { ...req, nonce: req.nonce ?? state.sent.length };
     },
     async signTransaction(prepared) {
-      // nonce + calldata: two different transactions never share a hash, even on the same nonce
-      return `0x${String(prepared.nonce).padStart(8, "0")}${keccak256(prepared.data ?? "0x").slice(2)}`;
+      // client + nonce + calldata: two different transactions never share a hash, even on the same nonce
+      return `0x${String(chainNo).padStart(8, "0")}${String(prepared.nonce).padStart(8, "0")}${keccak256(prepared.data ?? "0x").slice(2)}`;
     },
   };
   const pub = {
@@ -155,7 +159,25 @@ export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n
       const status = spec.status === "revert" ? "reverted" : "success";
       if (status === "success" && h.tx.data?.startsWith(APPROVE)) state.allowance = BigInt(`0x${h.tx.data.slice(-64)}`);
       if (status === "success" && spec.spends !== undefined) state.allowance -= spec.spends;
-      return { transactionHash: hash, status, logs: spec.logs ?? [], blockNumber: 100n, gasUsed: 100_000n, effectiveGasPrice: 1_000_000n, l1Fee: 0n };
+      return { transactionHash: hash, from: address, status, logs: spec.logs ?? [], blockNumber: 100n, blockHash: blockHash(100n), gasUsed: 100_000n, effectiveGasPrice: 1_000_000n, l1Fee: 0n };
+    },
+    // What proof is read from (src/reconcile.js).
+    async getTransactionReceipt({ hash }) {
+      const h = state.hashes.find((x) => x.hash === hash);
+      if (!(hash in others) && (!h || h.step === "nonce" || (h.step === "reject" && !landed))) throw Object.assign(new Error("could not be found"), { name: "TransactionReceiptNotFoundError" });
+      const status = (h?.step.status ?? h?.step) === "revert" ? "reverted" : "success";
+      return { transactionHash: hash, from: address, status, logs: h?.step.logs ?? [], blockNumber: 100n, blockHash: blockHash(100n) };
+    },
+    async getTransaction({ hash }) {
+      if (!(hash in others)) throw new Error("not found");
+      return { hash, from: address, nonce: others[hash] };
+    },
+    async getBlock({ blockTag, blockNumber }) {
+      const number = blockTag ? finalized : blockNumber;
+      return { number, hash: blockHash(number), timestamp: 1_700_000_000n };
+    },
+    async getChainId() {
+      return { bnb: 56, arbitrum: 42161, polygon: 137 }[chainKey] ?? 8453;
     },
     async readContract() {
       return stale ? state.staleAllowance : state.allowance;
@@ -171,5 +193,18 @@ export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n
     },
   };
   // `chainKey`: the chain this client is for, as a real client (src/base.js `clients`) carries it. None means Base's, like a v0.3 client.
-  return { c: { account, wallet, pub, ...(chainKey ? { chainKey } : {}) }, state };
+  return { c: { account, wallet, pub, sleep: async () => {}, ...(chainKey ? { chainKey } : {}) }, state };
+}
+let chains = 0;
+const blockHash = (n) => `0x${n.toString(16).padStart(64, "0")}`;
+
+/**
+ * Seal this (temporary) home with the public address of a recorded fixture instead of a key of its own: proof is only read for the
+ * folder's own wallet. No key exists, so nothing can sign. Call it after freshHome().
+ */
+export async function sealAs(evm, solana = "vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg") {
+  const { paths, writePrivate } = await import("../src/store.js");
+  const { SEALED_WALLET_VERSION, commitWallet } = await import("../src/integrity.js");
+  writePrivate(paths.wallet(), JSON.stringify({ version: SEALED_WALLET_VERSION, evm: { address: evm }, solana: { address: solana } }));
+  commitWallet({ evm, solana }, { id: "wallet", ts: new Date().toISOString(), kind: "wallet", status: "created", evm, solana });
 }

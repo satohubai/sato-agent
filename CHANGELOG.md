@@ -4,7 +4,17 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 ## Unreleased
 
-**`sato-agent reconcile`: what became of a spend that never got an answer.** When a run is cut off or the network drops, a spend stays unfinished in the ledger. `reconcile` looks each one up and records what the chain (or, for perps, Hyperliquid) proves. It only reads: it signs, sends, retries and cancels nothing, and uses no key. A spend is taken out of the 24-hour total only when the chain proves it can never move money; what cannot be proven is left as it was, with the reason (README, "Unfinished spends"). A run stops after 2 minutes and says how many spends it did not look at.
+**`sato-agent reconcile`: what became of a spend that never got an answer.** When a run is cut off or the network drops, a spend stays unfinished in the ledger. `reconcile` looks each one up and records what the chain (or, for perps, Hyperliquid) proves. It only reads: it signs, sends, retries and cancels nothing, and uses no key. A spend is taken out of the 24-hour total only when the chain proves it can never move money; what cannot be proven is left as it was, with the reason (README, "Unfinished spends"). A run gives each spend at most 20 seconds and stops after 2 minutes; it starts with the spends still in the 24-hour total, does not ask a chain again that left a question unanswered, and says how many spends it did not look at and whether running it again helps.
+
+**A payment that was signed and sent stays in the 24-hour total until there is proof that it moved no money.** Before, some answers took it out at once: a node's refusal ("nonce too low", "insufficient funds"), a failed Solana preflight, a revert in a block that was not final yet. The payment could still land after that, uncounted.
+
+- **Behaviour change for existing users:** these cases now end with exit 4 (outcome unknown, do not retry) instead of exit 1, unless the kit finds proof within a few seconds, and the message names `sato-agent reconcile`. The spend counts against the limits until then, at most 24 hours as before. README, "When a node refuses a payment, or it fails onchain", says how long each case holds.
+- More is checked before signing, so that most refusals hold nothing: on EVM chains, that the wallet covers the network fee; for a USDC payment on Solana, a Solana Pay transfer and an order, the simulation runs on the unsigned transaction.
+- After a refused EVM payment that may still land, the token approval made for it is left as it is. After a revert it is set back to 0, as before.
+- Perps: "never placed" is decided by Hyperliquid's own time, never this computer's clock. An HTTP error in answer to an order is an unknown outcome, not a rejection.
+- On Solana, "not found" counts only when the RPC's list of the wallet's transactions reaches back past the time asked about.
+
+New with `reconcile`:
 
 - `status` shows how many spends are unfinished, their dollar total and the command to run; `--json` has them in `unfinished`.
 - `bridge status` shows the source, destination, cancellation and refund as separate facts (`legs` in `--json`). `history` and `reconcile` show "payment settled" and "service delivered" separately for paid requests.

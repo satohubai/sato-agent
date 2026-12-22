@@ -15,7 +15,7 @@ import { SENDER, fakeChain, load, passes, satoResponseFrom, topicAddr, transferL
 freshHome();
 const evm = await import("../src/swap/evm.js");
 const chainsMod = await import("../src/chains.js");
-const { Pending, Refused, Rejected } = await import("../src/errors.js");
+const { Pending, Refused } = await import("../src/errors.js");
 const baseMod = await import("../src/base.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
 const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
@@ -567,7 +567,7 @@ test("signAndSend: the client's chain must be the transaction's chain", async ()
 
 // ------------------------------------------------------------------ a send that touched more than one endpoint
 
-test("signAndSend: 'nonce too low' / 'already known' after more than one endpoint is Pending (exit 4), never Rejected; after one it keeps its meaning", async () => {
+test("signAndSend: a node's refusal is Pending (exit 4) after one endpoint as after several: each was handed the signed bytes", async () => {
   const to = "0x000000000000000000000000000000000000dEaD";
   const attempt = async (message, hosts, nested = false) => {
     const { c } = fakeChain({ address: SENDER, chainKey: "bnb" });
@@ -580,11 +580,11 @@ test("signAndSend: 'nonce too low' / 'already known' after more than one endpoin
   for (const message of ["nonce too low: next nonce 7, tx nonce 6", "already known", "replacement transaction underpriced", "insufficient funds for gas * price + value"]) {
     const two = await attempt(message, 2);
     assert.ok(two instanceof Pending, `${message} after two endpoints: ${two?.constructor?.name}`);
-    assert.ok((await attempt(message, 3, true)) instanceof Pending, `${message}: found through the cause chain`);
+    assert.ok((await attempt(message, 3, true)) instanceof Pending, `${message}: wrapped in another error`);
+    for (const hosts of [1, undefined]) {
+      const one = await attempt(message, hosts);
+      assert.ok(one instanceof Pending, `${message} after one endpoint: ${one?.constructor?.name}`);
+      assert.match(one.message, /handed the signed transaction, so that is not proof/);
+    }
   }
-  // one endpoint (or none counted): a refusal is a refusal, and "already known" is still not one
-  assert.ok((await attempt("nonce too low: next nonce 7, tx nonce 6", 1)) instanceof Rejected);
-  assert.ok((await attempt("nonce too low", undefined)) instanceof Rejected);
-  assert.ok((await attempt("insufficient funds for gas * price + value", 1)) instanceof Rejected);
-  assert.ok((await attempt("already known", 1)) instanceof Pending);
 });

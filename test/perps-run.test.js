@@ -505,6 +505,20 @@ test("a write answered 2xx with a body that is not JSON (cut short) is an unknow
   assert.ok(perpTotals().pending.length === 1, "it stays unresolved, so opening waits for its outcome");
 });
 
+test("a write answered with an HTTP error was handed the signed order: orderStatus is asked, then Pending, never a rejection", async () => {
+  const { w } = await ready();
+  const orig = w.fetchImpl;
+  const refused = async (url, init) => {
+    const r = await orig(url, init);
+    return String(url).endsWith("/exchange") && JSON.parse(init.body).action.type === "order" ? { ok: false, status: 422, text: async () => "Failed to deserialize" } : r;
+  };
+  const err = await perpsOpen(BUY, {}, { ...w.deps, hl: hlClient({ network: "testnet", fetchImpl: refused }) }).then(() => null, (e) => e);
+  assert.ok(err instanceof Pending, `${err?.constructor?.name}: ${err?.message}`);
+  assert.equal(perpLines().at(-1).status, "pending");
+  assert.ok(!perpLines().some((l) => l.status === "rejected"));
+  assert.equal(orders(w).length, 1, "never sent again");
+});
+
 test("close and close-all: reduce-only, no Sato Hub, never stopped by opening limits, perps off or a pending order", async () => {
   const { w } = await ready();
   await perpsOpen(BUY, {}, w.deps);

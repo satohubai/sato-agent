@@ -20,7 +20,7 @@ const { defaultStable, evmChain } = await import("../src/chains.js");
 const { expiryCeiling } = await import("../src/solana.js");
 const { paths, withLock } = await import("../src/store.js");
 const { bridgeFacts, bridgeStatus, bridgeStatusLines } = await import("../src/bridge/run.js");
-const { RECONCILE_NEXT, RUN_MS, SOLANA_GENESIS, SPEND_STATUS, defaultSolana, reconcile, reconcileLines, reconcileNext,unfinishedLine, unfinishedSpends, unfinishedSummary, x402Facts } = await import("../src/reconcile.js");
+const { RECONCILE_NEXT, RUN_MS, SOLANA_GENESIS, SPEND_STATUS, defaultSolana, reconcile, reconcileLines, reconcileNext, unfinishedLine, unfinishedSpends, unfinishedSummary, x402Facts } = await import("../src/reconcile.js");
 
 globalThis.fetch = async (url) => assert.fail(`a network request: ${url}`);
 initWallet();
@@ -111,6 +111,7 @@ const EXPIRES = 5_000_000;
 const HISTORY_FROM = EXPIRES - 151 - 300;
 const send = (v) => ({ send: async () => (v instanceof Error ? Promise.reject(v) : typeof v === "function" ? v() : v) });
 
+const OLD = { signature: "old", slot: 2, others: [] };
 /** A Solana RPC. In this chain a block's height is its slot. `history`: the wallet's own transactions, newest first. */
 function sol({ status = null, height = EXPIRES + 1000, first = 0, genesis = SOLANA_GENESIS, history = [], ...over } = {}) {
   return {
@@ -119,7 +120,13 @@ function sol({ status = null, height = EXPIRES + 1000, first = 0, genesis = SOLA
     getFirstAvailableBlock: () => send(BigInt(first)),
     getBlock: (slot) => send({ blockHeight: slot }),
     getSignatureStatuses: () => send(status instanceof Error ? status : { value: [status] }),
-    getSignaturesForAddress: (who) => (assert.equal(who, MY_SOL), send(history.map((t) => ({ signature: t.signature, slot: BigInt(t.slot) })))),
+    // Pages of at most `limit`, newest first, from after `before`. The last entry is one from long before any time asked about.
+    getSignaturesForAddress: (who, { limit = 1000, before } = {}) => {
+      assert.equal(who, MY_SOL);
+      const all = [...history, OLD];
+      const from = before ? all.findIndex((t) => t.signature === before) + 1 : 0;
+      return send(all.slice(from, from + limit).map((t) => ({ signature: t.signature, slot: BigInt(t.slot) })));
+    },
     getTransaction: (s) => {
       const t = history.find((x) => x.signature === s);
       return send(t.gone ? null : { transaction: { signatures: [s, ...t.others] }, meta: { err: t.err ?? null } });
@@ -216,8 +223,8 @@ test("EVM: a nonce another finalized transaction of this wallet used is proof; a
   record({ id: otherId, status: "confirmed", tx: other });
   const id = open("send", [{ status: "signed", tx: ours, tx_nonce: 41 }]);
   const taken = { status: "success", nonce: 41 };
-  await holds(id, { evm: evm({ [other]: { ...taken, block: 1001n } }) }, /may still land/, "not final");
-  await holds(id, { evm: evm({ [other]: { ...taken, blockHash: blockHash(3) } }) }, /may still land/, "not in the chain's block");
+  await holds(id, { evm: evm({ [other]: { ...taken, block: 1001n } }) }, /no finalized block has it yet/, "not final");
+  await holds(id, { evm: evm({ [other]: { ...taken, blockHash: blockHash(3) } }) }, /no finalized block has it yet/, "not in the chain's block");
   await holds(id, { evm: evm({ [other]: { ...taken, nonce: 40 } }) }, /may still land/, "the ledger is wrong about its nonce");
   await holds(id, { evm: evm({ [other]: { ...taken, from: "0x000000000000000000000000000000000000dEaD" } }) }, /may still land/, "another wallet");
   await holds(id, { evm: evm({ [other]: { nonce: 41 } }) }, /may still land/, "in the mempool only");
@@ -329,7 +336,7 @@ test("Solana: the height is read before the lookup, so a transaction that lands 
   const race = () => {
     let looked = false;
     const none = (v) => ({ send: async () => ((looked = true), v) });
-    return sol({ getBlockHeight: () => ({ send: async () => BigInt(looked ? EXPIRES + 1000 : EXPIRES) }), getSignatureStatuses: () => none({ value: [null] }), getSignaturesForAddress: () => none([]) });
+    return sol({ getBlockHeight: () => ({ send: async () => BigInt(looked ? EXPIRES + 1000 : EXPIRES) }), getSignatureStatuses: () => none({ value: [null] }), getSignaturesForAddress: () => none([{ signature: "old", slot: 2n }]) });
   };
   const deps = { solana: () => [{ name: "one.example", r: race() }, { name: "two.example", r: race() }] };
   for (const cut of [solRow, paid, coSigned]) {
@@ -467,12 +474,15 @@ test("x402 on Solana: found among the wallet's own transactions by our signature
 
 test("x402 on Solana: weak answers leave it", async () => {
   const id = paid();
-  const many = (from, count, step = 1) => Array.from({ length: count }, (_, i) => ({ signature: sig(), slot: from - i * step, others: [sig()] }));
+  const many = (from, count, step = 1) => Array.from({ length: count }, (_, i) => ({ signature: `many-${i}`, slot: from - i * step, others: [sig()] }));
   const cases = [
     [two({}, { getSignaturesForAddress: () => send(null) }), /no usable answer/, "no list"],
     [two({}, { history: [{ signature: sig(), slot: EXPIRES - 5, gone: true, others: [] }] }), /no usable answer/, "a transaction it does not give"],
     [two({}, { history: [{ signature: sig(), slot: 5, others: [] }, { signature: sig(), slot: 9, others: [] }] }), /out of order/, "an unordered list"],
-    [two({}, { history: many(EXPIRES + 5000, 1000) }), /too many transactions since/, "a full page that ends too early"],
+    [two({}, { history: many(EXPIRES + 20_000, 5000) }), /too many transactions since/, "five full pages that end too early"],
+    [two({}, { getSignaturesForAddress: () => send([]) }), /does not reach back past the time asked about/, "an empty list"],
+    [two({}, { history: [{ signature: "new", slot: EXPIRES + 9, others: [] }], getSignaturesForAddress: (_w, { before } = {}) => send(before ? [] : [{ signature: "new", slot: BigInt(EXPIRES + 9) }]) }), /does not reach back past the time asked about/, "a short list with nothing older"],
+    [two({}, { getSignaturesForAddress: () => send([{ signature: "new", slot: BigInt(EXPIRES + 9) }]) }), /listed the same transaction twice/, "an RPC that ignores `before`"],
     [two({}, { history: many(EXPIRES - 1, 150) }), /too many transactions in that time/, "too many to open"],
     [two({}, { first: HISTORY_FROM + 1 }), /history does not reach back/, "a pruned RPC"],
     [two({}, { height: EXPIRES + 10 }), /may still land/, "not expired"],
@@ -577,6 +587,96 @@ test("a run has a time limit: oldest first, what was decided is saved, and the r
   assert.equal(stuck.not_looked_at, 1, "a venue that never answers");
   assert.ok(RUN_MS >= 60_000 && RUN_MS <= 300_000);
   recordPerp({ id: order, status: "never_placed" });
+});
+
+test("a short page of the wallet's transactions is not the whole list: the payment on the next one is found", async () => {
+  const id = paid();
+  const list = [{ signature: sig(), slot: EXPIRES + 900, others: [sig()] }, { signature: sig(), slot: EXPIRES - 20, others: [payerSig(id)] }];
+  const asked = [];
+  const r = () => {
+    const s = sol({ history: list });
+    return { ...s, getSignaturesForAddress: (who, q) => (asked.push(q.before ?? null), s.getSignaturesForAddress(who, { ...q, limit: 1 })) };
+  };
+  await settles(id, { solana: () => [{ name: "one.example", r: r() }, { name: "two.example", r: r() }] }, "confirmed", "signature_confirmed", 0);
+  assert.ok(asked.includes(list[0].signature) && asked.includes(list[1].signature), "asked again from the last one listed");
+});
+
+test("one slow spend does not take the time of the others, and a chain that does not answer is asked once", async () => {
+  closeAll();
+  const never = () => new Promise(() => {});
+  const line = () => [{ status: "signed", tx: hash(), tx_nonce: 200 + n }];
+  const [stuck, second, elsewhere] = [open("send", line()), open("send", line()), open("send", line(), { chain: "polygon" })];
+  const asked = [];
+  const deps = { spendMs: 120, evm: (chain) => ({ ...evm({ [entries().find((e) => e.id === elsewhere && e.tx).tx]: { status: "success" } })(chain), ...(chain === "base" ? { getChainId: never, getTransactionReceipt: never } : {}), asked: asked.push(chain) }) };
+  const t0 = Date.now();
+  const res = await reconcile(deps);
+  assert.ok(Date.now() - t0 < 5_000);
+  assert.equal(only(res, elsewhere).status, "confirmed", "another chain is still looked at");
+  assert.match(only(res, stuck).reason, /took more than 20 s, so it was given up to leave time for the others/);
+  assert.deepEqual([only(res, stuck).looked_at, only(res, second).looked_at, only(res, second).skipped], [true, false, "Base"]);
+  assert.match(only(res, second).reason, /Base left a question unanswered earlier in this run, so it was not asked again/);
+  assert.equal(asked.filter((c) => c === "base").length, 1);
+  assert.deepEqual([res.checked, res.not_looked_at], [2, 1]);
+  const text = reconcileLines(res).join("\n");
+  assert.match(text, /1 was not looked at: Base did not answer\. Running this again does not help while it does not; try later/);
+  assert.doesNotMatch(text, /Run `sato-agent reconcile` again/);
+  assert.equal(reconcileNext(res), null, "no step that would not help");
+  // An RPC that is slow but answers is not skipped.
+  const slow = evm({})("base");
+  const late = await reconcile({ spendMs: 400, evm: () => ({ ...slow, getTransactionReceipt: () => new Promise((_, no) => setTimeout(() => no(notFound()), 20)) }) });
+  assert.deepEqual(late.spends.map((s) => s.looked_at), [true, true]);
+  closeAll();
+  // Hyperliquid too.
+  const orders = [perp(), perp()];
+  for (const id of orders) recordPerp({ id, status: "signed", expires_after: 1 });
+  const p = await reconcile({ spendMs: 120, hl: () => ({ clearinghouseState: never, orderStatus: never }) });
+  assert.deepEqual(p.spends.map((s) => s.looked_at), [true, false]);
+  assert.match(reconcileLines(p).join("\n"), /1 was not looked at: Hyperliquid mainnet did not answer/);
+  for (const id of orders) recordPerp({ id, status: "never_placed" });
+});
+
+test("spends still in the 24-hour total are looked at first, the oldest first in each group", async () => {
+  closeAll();
+  const at = (h) => ({ ts: new Date(Date.now() - h * 3_600_000).toISOString() });
+  const ids = [40, 30, 5, 1].map((h) => open("send", [{ status: "signed", tx: hash(), tx_nonce: 300 + h }], at(h)));
+  const res = await reconcile({ evm: evm({}) });
+  assert.deepEqual(res.spends.map((s) => s.id), [ids[2], ids[3], ids[0], ids[1]]);
+  // The run stops on the third one: the two that count were looked at. It settled nothing, and says that another run may not either.
+  let looked = 0;
+  const c = evm({})("base");
+  const cut = await reconcile({ runMs: 200, evm: () => (++looked > 2 ? { ...c, getTransactionReceipt: () => new Promise(() => {}) } : c) });
+  assert.deepEqual(cut.spends.map((s) => s.looked_at), [true, true, false, false]);
+  assert.ok(reconcileLines(cut).includes("2 were not looked at: the run stopped at its time limit. It settled nothing, so running it again now can stop at the same place; try later."));
+  assert.equal(reconcileNext(cut), null);
+  closeAll();
+});
+
+test("no request of the kit's own EVM client outlives the spend it is for", async () => {
+  closeAll();
+  open("send", [{ status: "signed", tx: hash(), tx_nonce: 400 }]);
+  const was = globalThis.fetch;
+  const signals = [];
+  globalThis.fetch = (url, init) =>
+    new Promise((_, no) => {
+      const signal = init?.signal ?? url?.signal;
+      signals.push(signal);
+      signal?.addEventListener("abort", () => no(signal.reason));
+    });
+  try {
+    const t0 = Date.now();
+    const res = await reconcile({ runMs: 300 });
+    assert.equal(res.not_looked_at, 1);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(signals.length > 0);
+    const asked = signals.length;
+    assert.ok(signals.every((s) => s?.aborted), "every request was broken off");
+    assert.ok(Date.now() - t0 < 2_000);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(signals.length, asked, "and none was started afterwards");
+  } finally {
+    globalThis.fetch = was;
+  }
+  closeAll();
 });
 
 test("the next step after `reconcile`: the owner's second Solana RPC when that is what is missing, else none", async () => {

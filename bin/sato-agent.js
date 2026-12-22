@@ -43,7 +43,7 @@ import { checkBuilds, renderReceipts } from "../src/build-check.js";
 import { normalizeCluster } from "../src/receipts.js";
 import { clean, cleanBody, cleanStrings, kitUpdateLine } from "../src/text.js";
 import { recordSwapOutcome } from "../src/last-outcome.js";
-import { RECONCILE_NEXT, reconcile, reconcileLines, reconcileNext,unfinishedLine, unfinishedSummary, x402Facts, x402FactsText } from "../src/reconcile.js";
+import { RECONCILE_NEXT, reconcile, reconcileLines, reconcileNext, unfinishedLine, unfinishedSummary, x402Facts, x402FactsText } from "../src/reconcile.js";
 import { kitUpdateShown, lastKitUpdate, markKitUpdateShown } from "../src/kit-update.js";
 import { doctorReport, doctorLines } from "../src/doctor.js";
 import { PRICE_USAGE, previewPrice } from "../src/price-preview.js";
@@ -275,8 +275,9 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
   reconcile                              looks up what became of each unfinished spend (a run that was cut off, a dropped
                                          connection) and records what the chain proves. It reads only: it signs, sends,
                                          retries and cancels nothing. What it cannot prove it leaves as it was, which
-                                         changes nothing in the 24-hour total. Oldest first; it stops after 2 minutes, keeps
-                                         what it found and says how many spends it did not look at
+                                         changes nothing in the 24-hour total. Spends still in that total first. At most 20 s
+                                         for each spend and 2 minutes in all; it keeps what it found and says how many spends
+                                         it did not look at, and whether running it again helps
   doctor                                 health check: kit version, pause, chains, last swap note, perps. No network call;
                                          reads the wallet file only for its two addresses, as status does; never prints a
                                          key; holds the ledger lock briefly; changes no record

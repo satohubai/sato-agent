@@ -13,11 +13,10 @@
 // never refused for lacking a price, and nothing asks any venue for a quote.
 
 import { encodeFunctionData, erc20Abi, isAddress, zeroAddress } from "viem";
-import { Pending, Rejected } from "../errors.js";
-import { assertClientChain, clients, signAndSend } from "../base.js";
+import { assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
 import { NATIVE_PLACEHOLDER, evmChain, explorerTx, isStableSymbol, otherStableByAddress, otherStablesOf, sendL1ReserveWei } from "../chains.js";
 import { loadPolicy } from "../policy.js";
-import { record, release, reserve } from "../ledger.js";
+import { record, reserve } from "../ledger.js";
 import { PriceUnavailable, oraclePrice } from "../price.js";
 import { stableUnits, unitsToText, unitsToUsd } from "../amount.js";
 import { assetDeltas, cleanTokenText, defaultSimulate, exactGasLimit, resolveBaseToken } from "../swap/evm.js";
@@ -312,7 +311,7 @@ export async function planEvmSend({ chain, to, amount, asset: rawAsset }, deps =
 
 /**
  * Reserve the send against the limits, sign it, record the hash, broadcast, wait. Throws Refused when the limits say no (nothing signed),
- * Pending when it may have gone out (stays counted; never retry), Rejected when the node refused it. Never retried.
+ * Pending when it may still land, a node's refusal and a revert that is not final included (stays counted; never retry). Never retried.
  */
 export async function executeEvmSend(plan, deps = {}) {
   const { chain } = plan;
@@ -322,14 +321,9 @@ export async function executeEvmSend(plan, deps = {}) {
   try {
     receipt = await signAndSend(c, { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value, gas: plan.gas.limit }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain });
   } catch (err) {
-    // Pending = it may have gone out: stays counted. Anything else (an error before signing, a definite rejection) never moved funds.
-    if (!(err instanceof Pending)) release(entry, err instanceof Rejected ? "rejected; never landed" : "failed before broadcast", { error: String(err.shortMessage || err.message) });
-    throw err;
+    throw await sendFailed(entry, err, c);
   }
-  if (receipt.status !== "success") {
-    release(entry, "reverted onchain", { tx: receipt.transactionHash });
-    throw new Error(`transaction reverted: ${explorerTx(chain, receipt.transactionHash)}`);
-  }
+  if (receipt.status !== "success") throw await revertFailed(entry, receipt, c, { chain });
   record({ id: entry.id, status: "confirmed", tx: receipt.transactionHash, ...(plan.received ? { received: plan.received.text } : {}) });
   return { tx: receipt.transactionHash, explorer: explorerTx(chain, receipt.transactionHash) };
 }

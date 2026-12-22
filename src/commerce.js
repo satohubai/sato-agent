@@ -25,7 +25,7 @@ import { MCP_URL } from "./satohub.js";
 import { canonicalJson, pinnedFromJwks, verifyHubSignature } from "./hub-signature.js";
 import { loadPolicy } from "./policy.js";
 import { actions, record, release, reserve } from "./ledger.js";
-import { Pending, Refused, Rejected } from "./errors.js";
+import { Refused } from "./errors.js";
 import { addressFor } from "./wallet.js";
 import { chainsWith, explorerTx, isEvm, labelOf, stableBySymbol } from "./chains.js";
 import { unitsToUsd } from "./amount.js";
@@ -36,7 +36,7 @@ import { checkLimits, purchaseChain, purchaseGate, refuse } from "./purchase.js"
 import { SIM_GAS, decodeBaseTx, simulateBasePurchase } from "./purchase-evm.js";
 import { TOKEN_ACCOUNT_RENT, blockhashValid, decodeWire, inspectPurchaseTx, signWithAgent, simulatePurchaseTx } from "./purchase-solana.js";
 import { broadcastAndConfirm, expiryCeiling, rpc as solanaRpc } from "./solana.js";
-import { clients as baseClients, signAndSend } from "./base.js";
+import { clients as baseClients, revertFailed, sendFailed, signAndSend } from "./base.js";
 
 export const ORDER_PATH = "/api/commerce/order";
 const HTTP_TIMEOUT_MS = 30_000;
@@ -261,6 +261,12 @@ export async function checkOrderPayment(quote, { payer, ...deps }) {
     throw refuse("purchase_tx.decode", `the payment transaction could not be decoded (${clean(err.message, 160)}); nothing was signed`);
   }
   const facts = await inspectPurchaseTx(tx, { agent: payer, allowSystem: false, requireAgentFeePayer: false }, { rpc });
+  const sim = await simulateOrder(tx, facts, { payer, max, rpc });
+  return { ...sim, contract_call: false, prepared: { chain: "solana", tx, blockhash: facts.blockhash, facts } };
+}
+
+/** Simulate the unsigned Solana payment and hold what it moves to the quoted total. Throws Refused. */
+async function simulateOrder(tx, facts, { payer, max, rpc }) {
   const sim = await simulatePurchaseTx(tx, facts, { agent: payer }, { rpc });
   const problems = [];
   if (sim.usdc_out <= 0n) problems.push({ rule: "purchase_tx.no_payment", limit: null, observed: null, message: "in simulation the transaction moves no USDC out of the wallet, so it would not pay for the order" });
@@ -268,7 +274,7 @@ export async function checkOrderPayment(quote, { payer, ...deps }) {
   // SOL beyond the network fee: at most the rent of one new token account (the payee's USDC account), never a payment in SOL.
   if (sim.lamports_out > TOKEN_ACCOUNT_RENT) problems.push({ rule: "purchase_tx.other_asset_leaves", limit: TOKEN_ACCOUNT_RENT.toString(), observed: sim.lamports_out.toString(), message: `in simulation the transaction takes ${sim.lamports_out} lamports of SOL beyond the network fee; only USDC may pay for an order` });
   if (problems.length) throw new Refused(problems);
-  return { ...sim, contract_call: false, prepared: { chain: "solana", tx, blockhash: facts.blockhash } };
+  return sim;
 }
 
 /** A Base order's gas limit: the simulated gas used x 1.3, at most SIM_GAS (the simulation's own cap). */
@@ -305,13 +311,9 @@ export async function executeOrder(quote, check, { usd, payer, ...deps }) {
       // on a contract someone else chose.
       receipt = await (deps.signAndSend ?? signAndSend)(c, { to: check.prepared.to, data: check.prepared.data, gas: orderGasLimit(check.gas_used) }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain: quote.chain });
     } catch (err) {
-      if (!(err instanceof Pending)) release(entry, err instanceof Rejected ? "rejected; never landed" : "failed before broadcast", { error: clean(err.shortMessage || err.message, 300) });
-      throw err;
+      throw await sendFailed(entry, err, c);
     }
-    if (receipt.status !== "success") {
-      release(entry, "reverted onchain", { tx: receipt.transactionHash });
-      throw new Error(`the payment reverted: ${explorerTx(quote.chain, receipt.transactionHash)}`);
-    }
+    if (receipt.status !== "success") throw await revertFailed(entry, receipt, c, { chain: quote.chain, what: "the payment" });
     record({ id: entry.id, status: "confirmed", tx: receipt.transactionHash });
     return { tx: receipt.transactionHash, explorer: explorerTx(quote.chain, receipt.transactionHash) };
   }
@@ -320,6 +322,9 @@ export async function executeOrder(quote, check, { usd, payer, ...deps }) {
   try {
     // Its blockhash cannot be replaced (Crossmint may already have signed it): an expired one is a new quote, not a re-sign.
     if (!(await blockhashValid(check.prepared.blockhash, rpc))) throw refuse("quote_expired", "the order's payment transaction expired before it could be signed; run the order again for a new quote (nothing was signed)");
+    // Simulated once more, still unsigned: the first time was before the owner's approval, and a refusal after signing would leave the
+    // spend counted, because this wallet's signature would then be outside this machine.
+    await simulateOrder(check.prepared.tx, check.prepared.facts, { payer, max: quote.price.total_base_units, rpc });
     const expires_by_height = await expiryCeiling(rpc); // read after the check above, so it is never too low
     built = { ...(await signWithAgent(check.prepared.tx, deps.signer)), expires_by_height };
   } catch (err) {

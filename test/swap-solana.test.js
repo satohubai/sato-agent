@@ -42,7 +42,9 @@ freshHome();
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
 const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
 const { entries, spentLast24h } = await import("../src/ledger.js");
-const { Pending, Refused, Rejected } = await import("../src/errors.js");
+const { Pending, Refused } = await import("../src/errors.js");
+const { SOLANA_GENESIS } = await import("../src/reconcile.js");
+(await import("../src/wallet.js")).initWallet(); // proof is only looked for in a folder that has a sealed wallet
 const { USDC_MINT, TOKEN_2022_PROGRAM } = await import("../src/solana.js");
 const S = await import("../src/swap/solana.js");
 
@@ -140,6 +142,7 @@ function fakeRpc(fx, o = {}) {
         return { value: [next === "none" ? null : next] };
       },
     }),
+    getGenesisHash: () => ({ send: async () => SOLANA_GENESIS }),
     getTransaction: () => ({
       send: async () => {
         if (o.txThrows) throw new Error("not indexed yet");
@@ -1636,18 +1639,23 @@ test("execute: a verification failure (the simulation delivers too little) stops
   assert.equal(entries().length, before);
 });
 
-test("execute: the RPC's own preflight refusing it is Rejected, and the spend is given back", async () => {
-  policyAllow();
+test("execute: the RPC's own preflight refusing the signed swap is not proof: Pending, still counted; found in a block, it is confirmed", async () => {
+  policyAllow("50", "10000");
+  const refused = () => Object.assign(new Error("Transaction simulation failed"), { context: { __code: -32002 } });
   const before = entries().length;
-  const { plan, deps } = await setup(USDC_SOL, { sendThrows: Object.assign(new Error("Transaction simulation failed"), { context: { __code: -32002 } }) });
-  await assert.rejects(S.executeSolanaSwap(plan, deps), Rejected);
-  const rows = entries().slice(before);
-  assert.deepEqual(rows.map((r) => r.status), ["submitted", "signed", "failed"]);
-  assert.match(rows[2].reason, /preflight/);
+  const spentBefore = spentLast24h().usd;
+  const { plan, rig, deps } = await setup(USDC_SOL, { sendThrows: refused(), statuses: Array(10).fill("none") });
+  await assert.rejects(S.executeSolanaSwap(plan, deps), (e) => e instanceof Pending && /not proof.*sato-agent reconcile/s.test(e.message));
+  assert.equal(rig.sent.length, 1, "sent once");
+  assert.deepEqual(entries().slice(before).map((r) => r.status), ["submitted", "signed"]);
+  assert.equal(spentLast24h().usd - spentBefore, 25);
+  const there = await setup(USDC_SOL, { sendThrows: refused() });
+  await S.executeSolanaSwap(there.plan, there.deps);
+  assert.equal(entries().at(-1).status, "confirmed");
 });
 
 test("execute: any other broadcast error is Pending and stays counted (do not retry, do not re-sign)", async () => {
-  policyAllow();
+  policyAllow("50", "10000");
   const before = entries().length;
   const { plan, rig, deps } = await setup(USDC_SOL, { sendThrows: new Error("Solana RPC timed out after 20000 ms") });
   const sentBefore = spentLast24h().usd;
@@ -1665,9 +1673,17 @@ test("execute: a flaky status read continues; an onchain error gives the spend b
   assert.ok(done.tx);
 
   const before = entries().length;
-  const reverted = await setup(USDC_SOL, { statuses: [{ confirmationStatus: "confirmed", err: { InstructionError: [2, { Custom: 6001 }] } }] });
-  await assert.rejects(S.executeSolanaSwap(reverted.plan, reverted.deps), /failed onchain/);
+  const err = { InstructionError: [2, { Custom: 6001 }] };
+  const reverted = await setup(USDC_SOL, { statuses: [{ confirmationStatus: "confirmed", err }, { confirmationStatus: "confirmed", err }, { confirmationStatus: "finalized", err }] });
+  await assert.rejects(S.executeSolanaSwap(reverted.plan, reverted.deps), (e) => /failed onchain/.test(e.message) && !(e instanceof Pending));
   assert.deepEqual(entries().slice(before).map((r) => r.status), ["submitted", "signed", "failed"]);
+  // An error that never gets final while the command waits proves nothing; one that turns into a success is a success.
+  const open = await setup(USDC_SOL, { statuses: Array(40).fill({ confirmationStatus: "confirmed", err }) });
+  await assert.rejects(S.executeSolanaSwap(open.plan, open.deps), (e) => e instanceof Pending && /failed onchain.*not final yet/s.test(e.message));
+  assert.equal(entries().at(-1).status, "signed");
+  const forked = await setup(USDC_SOL, { statuses: [{ confirmationStatus: "confirmed", err }, { confirmationStatus: "finalized", err: null }] });
+  await S.executeSolanaSwap(forked.plan, forked.deps);
+  assert.equal(entries().at(-1).status, "confirmed");
 
   const slow = await setup(USDC_SOL, { statuses: Array(5).fill("none") });
   slow.deps.maxPolls = 5;

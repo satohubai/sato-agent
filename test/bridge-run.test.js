@@ -6,10 +6,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { encodeAbiParameters, encodeEventTopics, getAddress } from "viem";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce, writeOldPolicy } from "./helpers.js";
-import { fakeChain, topicAddr, transferLog } from "./swap-evm-helpers.js";
+import { fakeChain, sealAs, topicAddr, transferLog } from "./swap-evm-helpers.js";
 
 freshHome();
-const { initWallet, addresses } = await import("../src/wallet.js");
+const { addresses } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt, bridgesEnabled, isLegacyBridgesOff, loadPolicy } = await import("../src/policy.js");
 const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
 const { paths } = await import("../src/store.js");
@@ -18,12 +18,13 @@ const { PriceUnavailable } = await import("../src/price.js");
 const { NATIVE_PLACEHOLDER, evmChain } = await import("../src/chains.js");
 const { entries, actions, spentLast24h, record, VALUE_KINDS } = await import("../src/ledger.js");
 const B = await import("../src/bridge/run.js");
+const { reconcile } = await import("../src/reconcile.js");
 
-initWallet();
 const { DLN_SOURCE } = B;
 const USDC_BASE = evmChain("base").stables.USDC.address;
 const USDC_ARB = evmChain("arbitrum").stables.USDC.address;
 const MAKER = getAddress("0x121cdcc80987a28ed4a8f8b1e1b733936d9113eb"); // the maker of the real order in the receipt fixture
+await sealAs(MAKER);
 const FIX_FEE = 10n ** 15n; // 0.001 ETH, as measured on Base
 const ORDER_ID = "0xbe37408a454f92f13f34219a03316bcc0fed84183c89d8507c027c716ccb1c62";
 const HINT_ID = "0x45c4d355d84d42f716d4d94af9b83b02cead4ed556330da3ec486bb3064fa981";
@@ -114,7 +115,7 @@ function world(o = {}) {
   const logOrder = o.logOrder ?? true;
   const orderReceipt = { status: o.orderStatus ?? "success", logs: logOrder ? [createdOrderLog({ give, take })] : [], spends: native ? undefined : give };
   const receipts = o.receipts ?? (native ? [orderReceipt] : ["success", orderReceipt]);
-  const { c, state } = fakeChain({ address: MAKER, allowance: o.allowance ?? 0n, receipts, chainKey: chain === "base" ? undefined : chain });
+  const { c, state } = fakeChain({ address: MAKER, allowance: o.allowance ?? 0n, receipts, chainKey: chain === "base" ? undefined : chain, ...(o.chainOpts ?? {}) });
   const nativeOut = native ? give + fee : fee;
   const deps = {
     c,
@@ -416,11 +417,35 @@ test("an order whose outcome is unknown stays counted and is pending (exit 4), w
   assert.equal(w.state.sent.length, 2, "no reset after an unknown outcome");
 });
 
-test("a node that refuses the order before it lands releases the reservation", async () => {
-  const w = world({ receipts: ["success", "reject", "success"] });
+test("a node that refuses the signed order: the spend stays counted and pending, and the approval is left for it", async () => {
+  const w = world({ receipts: ["success", "reject"] });
   const { prepared } = await B.runBridge(req(), {}, w.deps);
-  await assert.rejects(prepared.execute(), /refused|insufficient/);
-  assert.equal(actions().filter((a) => a.kind === "bridge").at(-1).status, "failed");
+  const before = spentLast24h().usd;
+  await assert.rejects(prepared.execute(), (e) => e instanceof Pending && /refused.*not proof.*sato-agent reconcile/s.test(e.message));
+  assert.equal(actions().filter((a) => a.kind === "bridge").at(-1).status, "pending");
+  assert.ok(spentLast24h().usd > before);
+  assert.equal(w.state.sent.length, 2, "nothing is sent again");
+  // Refused, and in a block all the same: the bridge goes on.
+  const there = world({ receipts: ["success", "reject"], chainOpts: { landed: true } });
+  await (await B.runBridge(req(), {}, there.deps)).prepared.execute();
+  assert.equal(actions().filter((a) => a.kind === "bridge").at(-1).status, "sent");
+});
+
+test("a revert whose block is not final yet, of the approval or of the order: held; `reconcile` gives it back once it is final", async () => {
+  for (const receipts of [["revert"], ["success", "revert", "success"]]) {
+    const w = world({ receipts, chainOpts: { finalized: 99n } });
+    const { prepared } = await B.runBridge(req(), {}, w.deps);
+    const before = spentLast24h().usd;
+    await assert.rejects(prepared.execute(), (e) => e instanceof Pending && /reverted.*not final yet/s.test(e.message));
+    assert.ok(spentLast24h().usd > before, "still counted");
+    assert.equal(w.state.sent.length, receipts.length);
+    const { id } = actions().filter((a) => a.kind === "bridge").at(-1);
+    const at = w.c.pub.getBlock;
+    w.c.pub.getBlock = async (q) => ({ ...(await at(q)), ...(q.blockTag ? { number: 1000n } : {}) });
+    const done = (await reconcile({ evm: () => w.c.pub })).spends.find((s) => s.id === id);
+    assert.equal(done.status, "failed", done.reason);
+    assert.equal(spentLast24h().usd, before);
+  }
 });
 
 test("the coin as the amount: value is the fee plus the amount, no approval, and the order id falls back to Sato Hub's hint, labelled", async () => {

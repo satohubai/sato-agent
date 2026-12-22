@@ -2,10 +2,12 @@
 // hours (rolling) is computed from it, so a restart does not reset the limit.
 //
 // A spend is RESERVED (status "submitted") under the spend lock, before anything
-// is signed. After that it only leaves the total if it provably never went out:
-// "failed" is written only when nothing was signed or broadcast (a refused
-// simulation, a payment that could not be created) or when the chain says the
-// transaction reverted. Anything signed whose fate is unclear stays counted.
+// is signed. After that it only leaves the total if it provably moved no money:
+// "failed" is written only when no signed bytes left this process (a refused
+// simulation, a payment that could not be created) or when src/reconcile.js finds
+// proof that it can never land (a revert in a final block, its nonce used by
+// another final transaction, ...). A node's refusal is not proof: the node has the
+// signed bytes. Anything signed whose fate is unclear stays counted.
 //
 // An unreadable line stops all spending until the owner looks: deleting the
 // ledger would reset the limits, so it must never be the easy fix. Since v0.6.0
@@ -133,7 +135,7 @@ export function explorerFor(a) {
   return explorerTx(isKnownChain(a.chain) ? a.chain : DEFAULT_EVM_CHAIN, tx);
 }
 
-/** Take a reservation back out. Only for spends that provably never went out. */
+/** Take a reservation back out. Only when no signed bytes left this process, or with proof from src/reconcile.js. */
 export function release(entry, reason, extra = {}) {
   return record({ id: entry.id, status: "failed", reason, ...extra });
 }

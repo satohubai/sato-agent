@@ -6,14 +6,16 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce } from "./helpers.js";
-import { FIXTURES, SENDER, fakeChain, passes, recordedSimulation, replay, satoResponse, topicAddr, transferLog } from "./swap-evm-helpers.js";
+import { FIXTURES, SENDER, fakeChain, passes, recordedSimulation, replay, satoResponse, sealAs, topicAddr, transferLog } from "./swap-evm-helpers.js";
 
 freshHome();
 const evm = await import("../src/swap/evm.js");
 const { Refused, Pending } = await import("../src/errors.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
 const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
-const { actions, entries, spentLast24h } = await import("../src/ledger.js");
+const { actions, entries, record, spentLast24h } = await import("../src/ledger.js");
+const { reconcile } = await import("../src/reconcile.js");
+await sealAs(SENDER);
 const { decodeFunctionData, encodeFunctionData, erc20Abi } = await import("viem");
 
 const {
@@ -690,11 +692,31 @@ test("approval reverts: the reservation is given back, no swap is attempted", as
   const before = reserved();
   const plan = await planFor("usdc-to-eth");
   const { c, state } = fakeChain({ address: SENDER, receipts: ["revert"] });
-  await assert.rejects(executeBaseSwap(plan, { c }), /the approval reverted/);
+  await assert.rejects(executeBaseSwap(plan, { c }), (e) => /the approval reverted/.test(e.message) && !(e instanceof Pending));
   assert.equal(state.sent.length, 1);
   assert.equal(lastSwap().status, "failed");
-  assert.equal(lastSwap().reason, "approval reverted onchain");
+  assert.equal(lastSwap().proof, "receipt_reverted");
   assert.equal(reserved(), before);
+});
+
+test("a revert whose block is not final yet, of the approval or of the swap: held; final, it is given back", async () => {
+  for (const [receipts, sent] of [[["revert"], 1], [["success", "revert", "success"], 3]]) {
+    const before = reserved();
+    const { c, state } = fakeChain({ address: SENDER, receipts, finalized: 99n });
+    const err = await executeBaseSwap(await planFor("usdc-to-eth"), { c }).catch((e) => e);
+    assert.ok(err instanceof Pending, err?.message);
+    assert.match(err.message, /reverted.*not final yet.*sato-agent reconcile/s);
+    assert.equal(state.sent.length, sent, "our own approval is set back to 0 all the same");
+    assert.ok(reserved() > before, "still counted");
+    const { id } = lastSwap();
+    assert.ok(!entries().some((e) => e.id === id && e.status === "failed"));
+    // The block becomes final: `reconcile` finds the proof.
+    const later = c.pub.getBlock;
+    c.pub.getBlock = async (q) => ({ ...(await later(q)), ...(q.blockTag ? { number: 1000n } : {}) });
+    const done = (await reconcile({ evm: () => c.pub })).spends.find((s) => s.id === id);
+    assert.equal(done.status, "failed", done.reason);
+    assert.equal(reserved(), before);
+  }
 });
 
 test("approval succeeds, swap reverts: reservation given back, the approval is set back to 0 and the ledger says so", async () => {
@@ -708,7 +730,7 @@ test("approval succeeds, swap reverts: reservation given back, the approval is s
   assert.equal(state.allowance, 0n);
   const row = lastSwap();
   assert.equal(row.status, "failed");
-  assert.equal(row.reason, "reverted onchain");
+  assert.equal(row.proof, "receipt_reverted");
   assert.equal(row.allowance, "reset");
   assert.ok(row.approve_tx, "the approval that landed is on record");
   assert.equal(reserved(), before);
@@ -736,14 +758,29 @@ test("after an approval, a failed swap always resets it, even when a stale read 
   assert.equal(lastSwap().allowance, "reset");
 });
 
-test("swap rejected by the node after an approval: given back, approval reset", async () => {
+test("swap refused by the node after an approval: held and the approval left for it, unless another final transaction has its nonce", async () => {
   const before = reserved();
-  const plan = await planFor("usdc-to-eth");
-  const { c, state } = fakeChain({ address: SENDER, receipts: ["success", "reject", "success"] });
-  await assert.rejects(executeBaseSwap(plan, { c }), /the node refused/);
-  assert.equal(state.allowance, 0n);
-  assert.equal(lastSwap().status, "failed");
-  assert.equal(reserved(), before);
+  const { c, state } = fakeChain({ address: SENDER, receipts: ["success", "reject"] });
+  await assert.rejects(executeBaseSwap(await planFor("usdc-to-eth"), { c }), (e) => e instanceof Pending && /the node refused.*not proof.*sato-agent reconcile/s.test(e.message));
+  assert.equal(state.sent.length, 2, "nothing is sent again, and no reset: the swap may still use the approval");
+  assert.equal(lastSwap().status, "signed");
+  assert.ok(reserved() > before, "still counted");
+  // Refused, and in a block all the same: an ordinary swap from here on.
+  const there = fakeChain({ address: SENDER, receipts: ["success", "reject"], landed: true });
+  const mid = reserved();
+  await executeBaseSwap(await planFor("usdc-to-eth"), { c: there.c });
+  assert.equal(lastSwap().status, "confirmed");
+  assert.ok(reserved() > mid);
+  // The swap takes nonce 2 here, and an earlier transaction of this wallet, final by now, has it too: proof.
+  const other = `0x${"ab".repeat(32)}`;
+  const { id } = record({ kind: "register", status: "sent", chain: "base", tx: other, tx_nonce: 2 });
+  assert.ok(id);
+  const last = reserved();
+  const taken = fakeChain({ address: SENDER, receipts: ["success", "reject", "success"], others: { [other]: 2 } });
+  await assert.rejects(executeBaseSwap(await planFor("usdc-to-eth"), { c: taken.c }), (e) => !(e instanceof Pending) && /can never land/.test(e.message) && /set back to 0/.test(e.message));
+  assert.equal(taken.state.allowance, 0n);
+  assert.deepEqual([lastSwap().status, lastSwap().proof], ["failed", "nonce_used_by_another"]);
+  assert.equal(reserved(), last);
 });
 
 test("approval succeeds, swap fails, and the reset fails too: the ledger records the open allowance", async () => {
@@ -861,9 +898,11 @@ test("--json after a signed approval: never 'nothing was signed', the next step 
   assert.match(reverted.sato_agent.error.message, /may still spend up to 100000000 base units of USDC/);
   assert.equal(reverted.sato_agent.next.action, "allowance_open");
   assert.doesNotMatch(JSON.stringify(reverted), /The swap was not signed/);
-  // Refused by the node, the reset failed: the warning is not lost either.
-  const rejected = await stopped(["success", "reject", "revert"]);
-  assert.match(rejected.sato_agent.error.message, /may still spend up to 100000000 base units of USDC/);
+  // Refused by the node, after it was handed the signed swap: not proof, so it is like any other unknown outcome.
+  const rejected = await stopped(["success", "reject"]);
+  assert.deepEqual([rejected.sato_agent.result, rejected.sato_agent.next.action], ["unknown", "check_outcome"]);
+  assert.match(rejected.sato_agent.error.message, /already signed the USDC approval/);
+  assert.doesNotMatch(JSON.stringify(rejected), NOTHING_HAPPENED);
   // Unknown: the swap may still use the approval. It says so, and the next step only looks.
   const unknown = await stopped(["success", "nonce"]);
   assert.deepEqual([unknown.sato_agent.result, unknown.sato_agent.next.action], ["unknown", "check_outcome"]);

@@ -111,7 +111,7 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | `check "<install command>" [--cluster mainnet-beta\|devnet] [--skip-check]` | First, Solana build receipts for the npm packages in the command (see below). Then Sato Check: does an install take a key, does the key leave, can it move funds on its own |
 | `recommend "<goal>"` | A stack for a build goal from Sato Hub's index |
 | `status` | Limits, spend in the last 24 hours, limit changes, recent spends. Also the wallet line (`wallet: <EVM address> (Base, BNB Chain, Arbitrum, Polygon) · Solana <address>`, with "(restored from a backup <time>)" if so), `⛔ FROZEN (<rule>): ...` or `⏸ spending paused until <time>` (with its cause and how the owner can end it now) when either applies, `pause ended early: <time>, with the owner's approval (code <c>)` after an `unpause`, `⚠ RAISE PENDING` for each raise that waits, "backup: shown N times, last <time>" or "never shown", and the latest 5 approvals used (each as "<time> code <c>, N s after it was asked"), so the owner can spot an approval they never gave. When a spend has no known outcome, a `not finished:` line gives how many, their dollar total and the command to run. |
-| `reconcile` | Looks up what became of each unfinished spend (a run that was cut off, a dropped connection) and records what the chain or Hyperliquid proves. It only reads: it signs, sends, retries and cancels nothing, and uses no key. It stops after 2 minutes. See "Unfinished spends" below. |
+| `reconcile` | Looks up what became of each unfinished spend (a run that was cut off, a dropped connection) and records what the chain or Hyperliquid proves. It only reads: it signs, sends, retries and cancels nothing, and uses no key. At most 20 seconds for each spend and 2 minutes in all. See "Unfinished spends" below. |
 
 Add `--json` to any command for machine-readable output, errors included. See "JSON mode" below.
 
@@ -422,7 +422,21 @@ The kit writes a spend to its ledger before it sends it. If the run is cut off o
 - **It can never go through:** resolved, recorded as failed, and taken out of the 24-hour total. This needs proof from the chain: the transaction failed in a final block; another final transaction of this wallet used its nonce; on Solana, it is past its last valid block and two different RPCs with enough history have no record of it; or, for a paid request, the token contract says the authorization was never used and a final block is past its expiry. For a perp order, Hyperliquid's own order status decides.
 - **Anything else:** left unfinished, with the reason. This changes nothing in the 24-hour total. No answer, an error, or one provider's "not found" is not proof.
 
-A run takes at most about 2 minutes and starts with the oldest spend. What it found by then is saved, and it says how many spends it did not look at.
+A run takes at most about 2 minutes, and at most 20 seconds for one spend. It starts with the spends still in the 24-hour total. A chain whose RPC does not answer is not asked again in the same run. What it found is saved, and it says how many spends it did not look at, why, and whether running it again helps.
+
+### When a node refuses a payment, or it fails onchain
+
+Once a signed payment has been handed to a node, nothing but the proof above takes it out of the 24-hour total. A refusal ("nonce too low", "insufficient funds", a failed preflight) is not proof: the node has the signed transaction and can still pass it on. So the command ends with exit 4 (outcome unknown, do not retry), and the spend stays counted until `reconcile` finds proof or it is 24 hours old.
+
+Most ordinary refusals never get that far. The kit simulates a payment on Solana, an order or a swap before it signs, and on EVM chains it also checks that the wallet can cover the network fee. A payment that fails there was never signed and is given back at once. (On Base and Arbitrum, the part of the fee that pays for data on Ethereum is not in that check.)
+
+After signing, the kit looks for proof for a few seconds before it gives up:
+
+- **EVM, refused by the node:** it looks for about 6 seconds in case the payment landed all the same. Otherwise the spend is held until another transaction of this wallet with the same nonce, one in this ledger, is final.
+- **EVM, reverted:** held until the block is final. Where the chain is within seconds of that, the command waits up to about 12 seconds; otherwise run `reconcile` later. An approval the kit made for the payment is set back to 0 either way. After a refusal it is left alone, because the payment may still need it.
+- **Solana, failed onchain:** held until the failure is final. The command waits up to about 24 seconds for that.
+- **Solana, refused by the RPC after signing:** held until the transaction has expired and two different RPCs have no record of it. With just the public RPC that cannot be proven, and the spend counts for its full 24 hours: set `SATO_AGENT_SOLANA_RPC`.
+- **Perps:** an order Hyperliquid does not know is not recorded as never placed until it has expired by Hyperliquid's own time, not this computer's.
 
 On Solana, set `SATO_AGENT_SOLANA_RPC` to a second provider so that "never landed" can be proven. What the two-RPC rule does and does not do:
 

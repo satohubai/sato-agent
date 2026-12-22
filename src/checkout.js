@@ -268,12 +268,12 @@ export async function prepareSolanaPayTransfer(req, deps = {}) {
   const intent = { cmd: "checkout", kind: "solana-pay-transfer", chain: "solana", to: req.recipient, token: req.token, amount: req.amount, references: req.references, memo: req.memo };
   const signerOf = async () => deps.signer ?? (await createKeyPairSignerFromBytes(solanaSecret()));
   const buildAndSimulate = async () => {
-    const signer = await signerOf();
     const { value: blockhash } = await withTimeout(r.getLatestBlockhash({ commitment: "confirmed" }).send());
-    const built = await buildTransfer(req, signer, blockhash);
-    const sim = await withTimeout(r.simulateTransaction(built.wire, { encoding: "base64", commitment: "confirmed" }).send());
+    // Simulated BEFORE it is signed: the RPC sees the same transaction without a signature, so one that fails here can never land.
+    const wire = await unsignedTransferWire(req, deps.signer?.address ?? addresses().solana, blockhash);
+    const sim = await withTimeout(r.simulateTransaction(wire, { encoding: "base64", sigVerify: false, commitment: "confirmed" }).send());
     if (sim.value.err) throw new Error(`simulation failed: ${JSON.stringify(sim.value.err, (_k, v) => (typeof v === "bigint" ? v.toString() : v)).slice(0, 200)}`);
-    return built;
+    return buildTransfer(req, await signerOf(), blockhash);
   };
   return {
     usd,
@@ -372,6 +372,8 @@ export async function prepareSolanaPayTransaction(link, deps = {}) {
       let built;
       try {
         if (!(await blockhashValid(facts.blockhash, r))) throw refuse("checkout_expired", "the merchant's transaction expired before it was signed; ask for the payment again (nothing was signed)");
+        // Simulated once more, still unsigned: a refusal after signing would leave the spend counted.
+        await simulatePurchaseTx(tx, facts, { agent }, { rpc: r });
         const expires_by_height = await expiryCeiling(r); // read after the check above, so it is never too low
         built = { ...(await signWithAgent(tx, d.signer)), expires_by_height };
       } catch (err) {

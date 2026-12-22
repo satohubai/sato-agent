@@ -26,7 +26,7 @@
 import { encodeFunctionData, erc20Abi, getAddress, parseEventLogs, zeroAddress } from "viem";
 import { evaluate, loadPolicy, allowedChains } from "../policy.js";
 import { actions, record, release, reserve, spentLast24h } from "../ledger.js";
-import { NeedsApproval, Pending, Refused, Rejected, afterSigning } from "../errors.js";
+import { NeedsApproval, Pending, Refused, afterSigning } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { oraclePrice, PriceUnavailable } from "../price.js";
 import { NATIVE_PLACEHOLDER, debridgeChainIdOf, dlnSourceOf, evmChain, explorerTx, getChain, isEvm, isKnownChain, labelOf, isKnownDlnTaker, lockName, orList, stablesOf } from "../chains.js";
@@ -35,7 +35,7 @@ import { verifyHubSignature } from "../hub-signature.js";
 import { addresses } from "../wallet.js";
 import { roundUsd, unitsToUsd } from "../amount.js";
 import { clean, satoPausedMessage } from "../text.js";
-import { assertClientChain, clients, signAndSend } from "../base.js";
+import { assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
 import { withLock } from "../store.js";
 import { userAgent } from "../version.js";
 import { MAX_AGE_MS, SATO_FEE_RECIPIENT, assetDeltas, decimalToUnits, defaultSimulate, exactGasLimit, simGasSwap, swapGasLimit, unitsToDecimal } from "../swap/evm.js";
@@ -853,15 +853,12 @@ async function executeLocked(plan, deps) {
         approveTx = hash;
         record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_tx: hash, ...at });
       }, { chain });
-    } catch (err) {
+    } catch (thrown) {
+      const err = await sendFailed(entry, thrown, c);
       if (err instanceof Pending) pendingRow("approve", err);
-      else release(entry, err instanceof Rejected ? "approval rejected; never landed" : "failed before broadcast", { error: errText(err) });
       throw err;
     }
-    if (r.status !== "success") {
-      release(entry, "approval reverted onchain", { tx: r.transactionHash });
-      throw new Error(`the approval reverted: ${explorerOf(r.transactionHash)}`);
-    }
+    if (r.status !== "success") throw await revertFailed(entry, r, c, { chain, what: "the approval" });
     approvedHere = true;
     if (Number.isInteger(r.sentNonce)) nextNonce = r.sentNonce + 1;
     record({ id: entry.id, status: "approved", step: "approve", approve_tx: r.transactionHash });
@@ -879,19 +876,18 @@ async function executeLocked(plan, deps) {
     const orderTx = { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value };
     const orderGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, orderTx, swapGasLimit({ chain, simulation: { gas_used: plan.simulation.gas_used } }), { deps, what: "bridge order" }) } : {};
     receipt = await signAndSend(c, { ...orderTx, ...afterApproval, ...orderGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "order", tx: hash, ...at }), { chain });
-  } catch (err) {
+  } catch (thrown) {
+    const err = await sendFailed(entry, thrown, c);
     if (err instanceof Pending) {
       pendingRow("order", err);
       // may still land: stays counted, allowance untouched
       throw approvedHere ? signedApproval(err, { rest: "The bridge order's outcome is not known.", note: "The approval was left as it is, because the order may still use it." }) : err;
     }
-    release(entry, err instanceof Rejected ? "rejected; never landed" : "failed before broadcast", { error: errText(err) });
     throw approvedHere ? withNote(err, await resetAllowance({ force: true }), err instanceof Refused ? "The bridge order was not signed." : "The bridge order did not go through.") : err;
   }
   if (nextNonce !== undefined) nextNonce += 1;
   if (receipt.status !== "success") {
-    release(entry, "reverted onchain", { tx: receipt.transactionHash });
-    const err = new Error(`transaction reverted: ${explorerOf(receipt.transactionHash)}`);
+    const err = await revertFailed(entry, receipt, c, { chain });
     throw approvedHere ? withNote(err, await resetAllowance({ force: true }), "The bridge order was signed and reverted onchain.") : err;
   }
 

@@ -90,17 +90,16 @@ const holdsNow = (now = Date.now()) =>
     .filter((j) => j.in_authority && j.state === "held")
     .map((j) => ({ job_id: j.job_id, age_hours: j.created_at ? Math.floor((now - Date.parse(j.created_at)) / HOUR) : null, usd: j.terms?.usd ?? null, amount_units: j.terms?.amount_units ?? null, asset: j.terms?.asset ?? null, chain: j.terms?.chain ?? null, to: j.terms?.payee ?? null, kind: j.terms?.operation ?? null, references: j.references }));
 
-async function holds(args) {
-  if (!args.length) {
-    const list = holdsNow();
-    const off = authorityMode() === "on" ? "" : " The spending authority is not deciding (SATO_AGENT_AUTHORITY is not on); unfinished spends are shown by `sato-agent status`.";
-    const text = list.length
-      ? [`${list.length} held spend(s): sent or possibly sent, outcome not recorded. Each counts against the 24-hour limit of the spending authority.`, ...list.map((h) => clean(`  ${h.job_id}  ${h.kind} on ${h.chain}  ${h.usd === null ? `${h.amount_units ?? "?"} units (no price)` : `$${h.usd}`}  ${h.age_hours}h old`, 300)), "To stop counting one, the owner runs: sato-agent holds clear <job-id>"].join("\n")
-      : `No held spends.${off}`;
-    return out(text, { holds: list, authority: authorityMode() });
-  }
-  if (args[0] !== "clear" || args.length !== 2) throw new UsageError("use `sato-agent holds` or `sato-agent holds clear <job-id>`");
-  const id = args[1];
+function listHolds() {
+  const list = holdsNow();
+  const off = authorityMode() === "on" ? "" : " The spending authority is not deciding (SATO_AGENT_AUTHORITY is not on); unfinished spends are shown by `sato-agent status`.";
+  const text = list.length
+    ? [`${list.length} held spend(s): sent or possibly sent, outcome not recorded. Each counts against the 24-hour limit of the spending authority.`, ...list.map((h) => clean(`  ${h.job_id}  ${h.kind} on ${h.chain}  ${h.usd === null ? `${h.amount_units ?? "?"} units (no price)` : `$${h.usd}`}  ${h.age_hours}h old`, 300)), "To stop counting one, the owner runs: sato-agent holds clear <job-id>"].join("\n")
+    : `No held spends.${off}`;
+  return out(text, { holds: list, authority: authorityMode() });
+}
+
+async function clearHeld(id) {
   const hold = holdsNow().find((h) => h.job_id === id);
   if (!hold) throw new PlainError(`no held spend has the job id ${clean(id, 110)}. See \`sato-agent holds\`.`);
   const amount = hold.usd === null ? `${hold.amount_units ?? "an unknown number of"} units (no price)` : `$${hold.usd}`;
@@ -126,10 +125,15 @@ export async function main(command, args) {
       const list = all.slice(-limit).reverse();
       return out(list.length ? list.map(line).join("\n") : "No jobs on record.", { jobs: list, total: all.length });
     }
-    case "holds":
-      return holds(args);
+    case "holds": {
+      const [sub, id] = args;
+      if (sub === undefined) return listHolds();
+      if (sub === "clear" && args.length === 2) return clearHeld(id);
+      throw new UsageError("use `sato-agent holds` or `sato-agent holds clear <job-id>`");
+    }
     case "authority": {
-      if (args[0] !== "shadow-report" || args.length !== 1) throw new UsageError("use `sato-agent authority shadow-report`");
+      const [sub] = args;
+      if (!(sub === "shadow-report" && args.length === 1)) throw new UsageError("use `sato-agent authority shadow-report`");
       const trimmed = trimShadow();
       const report = shadowReport();
       const text = [`Shadow log: ${report.lines} lines, ${report.agree} agree, ${report.disagree} disagree, ${report.not_compared} not compared.`, ...Object.entries(report.by_command).map(([k, v]) => clean(`  ${k}: ${v.agree} agree, ${v.disagree} disagree, ${v.not_compared} not compared`, 200)), ...Object.entries(report.disagreements_by_rule).map(([k, v]) => clean(`  rule ${k}: ${v.ledger_only} refused by the ledger only, ${v.authority_only} by the authority only`, 200))].join("\n");

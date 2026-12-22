@@ -364,6 +364,10 @@ test("a dashed flag at the end of a quoted text stops the command: it was meant 
 // rc2 (giftcard buy) and passport-onchain (passport set-wallet).
 const HONOURS = ["send", "pay", "swap", "bridge", "buy", "checkout", "order", "giftcard buy", "passport set-wallet"];
 const READS = {
+  job: ["none"],
+  jobs: [],
+  holds: [],
+  "authority shadow-report": [],
   help: [],
   address: [],
   balance: [],
@@ -412,6 +416,7 @@ const READS = {
   backup: [],
 };
 const REFUSES = {
+  "holds clear": ["none"],
   init: [],
   "init --import": [],
   restore: ["--stdin"],
@@ -452,7 +457,7 @@ function commandsInSource() {
     const cmd = block.slice(0, block.indexOf('"'));
     const subs = new Set([...block.matchAll(/\b(?:sub|rest\[0\]) [!=]== "([a-z-]+)"/g)].map((m) => m[1]));
     if (cmd === "research") RESEARCH_TOPICS.forEach((t) => subs.add(t)); // its topics are in src/research/index.js, not in the branch
-    if (!subs.size || ["policy", "settings", "bridge"].includes(cmd)) found.set(cmd, block);
+    if (!subs.size || ["policy", "settings", "bridge", "holds"].includes(cmd)) found.set(cmd, block);
     for (const s of subs) found.set(`${cmd} ${s}`, block);
   }
   return found;

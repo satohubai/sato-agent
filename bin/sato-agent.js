@@ -256,7 +256,6 @@ async function main() {
   if (!load) throw new UsageError(`unknown command ${shownWord(cmd)}. Run \`sato-agent help\`.`);
   if (takesJob && !flags["dry-run"]) {
     job = startJob({ supplied: flags["job-id"], digest: requestDigest(positionals, flags) });
-    machine?.set({ job_id: job.id });
     if (job.supplied && (await existingJob())) return;
   }
   return (await load()).main(cmd, positionals.slice(1));
@@ -280,9 +279,11 @@ async function existingJob() {
   return true;
 }
 
-/** Without --json: name the job once something is on record under it (or the caller named it). */
+/** Name the job once something is on record under it (or the caller named it): with --json as `job_id`, else on stderr. */
 function announceJob() {
-  if (!flags.json && job && (job.supplied || wroteRow())) errLine(`Job: ${job.id}`);
+  if (!job || !(job.supplied || wroteRow())) return;
+  if (machine) machine.set({ job_id: job.id });
+  else errLine(`Job: ${job.id}`);
 }
 
 /** A refusal made before the reservation, for the shadow log (the ledger's own refusals are logged where it decides). */

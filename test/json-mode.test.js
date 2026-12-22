@@ -173,6 +173,11 @@ const CASES = {
   doctor: { run: ["doctor"], exit: 0, bad: ["doctor", "--nope"] },
   help: { run: ["help"], exit: 0, bad: ["help", "--nope"] },
   overview: { run: ["overview"], exit: 0, bad: ["overview", "--nope"] },
+  job: { run: ["job", "none"], exit: 1, bad: ["job"] },
+  jobs: { run: ["jobs"], exit: 0, bad: ["jobs", "--limit", "0"] },
+  holds: { run: ["holds"], exit: 0, bad: ["holds", "nope"] },
+  "holds clear": { run: ["holds", "clear", "none"], exit: 1, bad: ["holds", "clear"] },
+  "authority shadow-report": { run: ["authority", "shadow-report"], exit: 0, bad: ["authority", "shadow-report", "--nope"] },
 };
 
 /** The commands bin/sato-agent.js really has: each `case` of main(), and the subcommands its body names. */

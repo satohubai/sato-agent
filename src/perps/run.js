@@ -1047,7 +1047,7 @@ export function perpsCloseLines(r) {
 export async function perpsOrders(deps = {}) {
   const network = deps.network ?? perpsNetwork();
   const now = deps.now ?? Date.now();
-  const user = sealedWallet()?.evm;
+  const user = deps.user ?? sealedWallet()?.evm; // `overview` passes the sealed address it has read, so no lock is taken
   if (!user) throw new PlainError("this folder has no sealed wallet: run `sato-agent init` first");
   const hl = deps.hl ?? hlClient({ network });
   let open = null;
@@ -1085,7 +1085,7 @@ export function perpsOrdersLines(r) {
 /** Open positions as Hyperliquid reports them. Writes nothing. */
 export async function perpsPositions(deps = {}) {
   const network = deps.network ?? perpsNetwork();
-  const user = sealedWallet()?.evm;
+  const user = deps.user ?? sealedWallet()?.evm; // `overview` passes the sealed address it has read, so no lock is taken
   if (!user) throw new PlainError("this folder has no sealed wallet: run `sato-agent init` first");
   const hl = deps.hl ?? hlClient({ network });
   const a = await readAccount(hl, user);

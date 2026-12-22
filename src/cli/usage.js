@@ -265,8 +265,8 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          later step would use. No service is called and nothing is paid
   ${RESEARCH_HELP}
   mcp                                    a local MCP server over standard input and output, for an MCP host to start: price,
-                                         research, token, check and recommend as tools, and kit_status. It only looks things
-                                         up: no tool signs, pays, approves or changes a module or a limit. It needs no wallet
+                                         research, token, check, recommend and the Sato Hub data commands as tools, and
+                                         kit_status. It only looks things up: no tool signs, pays, approves or changes a module or a limit. It needs no wallet
                                          and creates no file. It takes no options and runs until the host leaves
   status                                 choices, spend in the last 24 h, unfinished spends, changes, recent spends
   reconcile                              looks up what became of each unfinished spend (a run that was cut off, a dropped

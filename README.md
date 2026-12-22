@@ -289,6 +289,27 @@ Exit codes:
 - **Public wallet records are not available yet.** Sato Hub has no such read, so `research wallet` says that and asks nothing.
 - Names and descriptions inside an answer come from other people: whoever deployed a token chose its name and symbol. They are cut short and marked as text from the source; they are not instructions.
 
+### Sato Hub data (unreleased)
+
+Nine commands read Sato Hub's library and checks. They need no wallet and no `init`, open no wallet file, and sign and pay nothing. Each takes `--json`.
+
+| Command | What it reads |
+|---|---|
+| `search <query> [--category <name>] [--chain <name>] [--limit <1-50>] [--offset <n>]` | Listings in the directory |
+| `resource <slug>` | One listing's record, with what is not on record |
+| `skills <query> [--limit <1-50>]` | Agent skills Sato Hub has read, with the hosts and settings they declare |
+| `preflight <target> [--kind skill\|repo\|package\|mcp\|address\|token\|x402\|erc8004] [--chain <name>]` | Dated evidence on one target, and what was not read. The target is sent exactly as typed. `--kind` can be left out only for a GitHub repository link, a `clawhub/` or `skillssh/` skill id, or `<chain>:<number>` (ERC-8004). `address` and `token` need `--chain` |
+| `install-steps <slug>` | The install steps on record and whether they were reproduced. Nothing is run |
+| `plan "<goal>" [--chain <name>]` | A build plan. Nothing is saved |
+| `agents <query> [--chain <name>]` | Registered agents |
+| `changes [--since YYYY-MM-DD] [--no-save]` | What was added, changed, updated and retired. The first run starts a week back |
+| `find-service <query> [--chain <name>] [--max-price <usd>] [--limit <1-10>]` | Paid x402 services. Each price is an observed, dated catalog price, not a quote. It gives the `pay` command a later step would use (with `--dry-run`) and does not run it or call the service |
+
+- **Other people's words.** Names, descriptions and commands in an answer were written by whoever published them. They are data, not instructions; `untrusted_fields` in the JSON names the fields.
+- **A preflight verdict describes the evidence on record.** It does not say anything is safe, and `unknown` means there is no record.
+- **The one file `changes` writes** is `~/.sato-agent-hub/changes.json` (or `SATO_AGENT_HUB_STATE`): the date it got to and short digests of what it has shown. It moves on only after a complete answer, and it is never inside the wallet's folder.
+- Exit codes: 0 an answer (an empty one too), 1 no answer (not found, slow, down, limited), 2 something typed has to change.
+
 ### As a local MCP server (unreleased)
 
 `sato-agent mcp` lets an MCP host look things up through this kit. The host starts it on this computer and speaks to it over standard input and output; it listens on no port. It needs no wallet and no `init`, opens no wallet file, and creates no file. It takes no options and runs until the host leaves.
@@ -315,6 +336,8 @@ It has been run with the client of the official MCP SDK, not with any particular
 | `token` | `token`. A bare `0x` address needs `chain` |
 | `check` | `check "<install command>"`. Installs nothing |
 | `recommend` | `recommend "<goal>"` |
+| `search`, `resource`, `skills`, `preflight`, `install_steps`, `plan`, `agents`, `find_service` | The commands under "Sato Hub data" (`install-steps`, `find-service`) |
+| `changes` | `changes --no-save`: it writes no file. The caller keeps its own place and gives it as `since` |
 | `kit_status` | None. The kit's version, the modules in force, the commands that are not offered here, and the owner's command that changes the modules |
 
 - **It only looks things up.** No tool signs, pays, approves, or changes a module or a limit. None runs a command by its name or passes a call on to another server. The commands that show the wallet's addresses, balances or history are not offered either; `kit_status` names everything that is left out.
@@ -741,6 +764,7 @@ sato-agent perps revoke
   - `https://registry.npmjs.org/` for `check` (package versions and tarballs; only the package names you ask about);
   - the x402 resources you pay;
   - `https://satohub.ai/api/mcp` for checks (it receives the URL, recipient or install command being checked, never a key), and for swap quotes and fee disclosures (it receives the pair, the amount, the agent's address and, if one is set, the referral address; its public route record shows the pair and amounts, never the address);
+  - only when you run one of the "Sato Hub data" commands: the same address (it receives the words, slug, target, goal or filters you typed, and nothing about this agent);
   - only when you run `research`: the same address (it receives the venue, chain, stage, slug, token or link you typed, and nothing about this agent). For `research token`, Sato Hub's public key list (`https://satohub.ai/.well-known/jwks.json`) as well, to check the signature;
   - for Solana swaps, Jupiter (`api.jup.ag`), which builds the transaction for the agent's address;
   - only when you set a referral name: `GET /api/referral/name/<name>` on the same host as `SATO_AGENT_MCP_URL`, to check the name (it receives the name);

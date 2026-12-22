@@ -105,6 +105,15 @@ const GOOD = {
   token: [{ token: TOKEN, chain: "base" }, ["token", "--json", "--chain=base", "--", TOKEN], ["onchain_agent_resolve_token", "onchain_agent_preflight"]],
   check: [{ install_command: "npx -y mock-none@1.0.0" }, ["check", "--json", "--", "npx -y mock-none@1.0.0"], ["onchain_agent_check_install"]],
   recommend: [{ goal: "a bot that reads prices", chain: "base" }, ["recommend", "--json", "--chain=base", "--", "a bot that reads prices"], ["onchain_agent_recommend_stack"]],
+  search: [{ query: "wallet" }, ["search", "--json", "--", "wallet"], ["onchain_agent_search_resources"]],
+  resource: [{ slug: "alpha-wallet" }, ["resource", "--json", "--", "alpha-wallet"], ["onchain_agent_get_resource"]],
+  skills: [{ query: "balances" }, ["skills", "--json", "--", "balances"], ["onchain_agent_search_skills"]],
+  preflight: [{ target: "https://github.com/a/b" }, ["preflight", "--json", "--", "https://github.com/a/b"], ["onchain_agent_preflight"]],
+  install_steps: [{ slug: "alpha-wallet" }, ["install-steps", "--json", "--", "alpha-wallet"], ["onchain_agent_get_deploy_spec"]],
+  plan: [{ goal: "an agent that pays for data" }, ["plan", "--json", "--", "an agent that pays for data"], ["onchain_agent_build_plan"]],
+  agents: [{ query: "trading" }, ["agents", "--json", "--", "trading"], ["onchain_agent_search_agents"]],
+  changes: [{ since: "2026-12-15" }, ["changes", "--json", "--no-save", "--since=2026-12-15"], ["onchain_agent_get_changes"]],
+  find_service: [{ query: "price data" }, ["find-service", "--json", "--", "price data"], ["onchain_agent_find_x402_service"]],
 };
 /** The fields the inputs above leave out. */
 const MORE = {
@@ -112,6 +121,12 @@ const MORE = {
   research_economy: [{ venue: "erc8004", chain: "Base", stage: "registered" }],
   research_contracts: [{ chain: "base", kind: "deployment", protocol: "uniswap", contract: "v4_pool_manager" }],
   check: [{ install_command: "npx -y mock-none@1.0.0", cluster: "devnet" }],
+  search: [{ query: "wallet", category: "Wallets", chain: "base", count: 2, offset: 2 }],
+  skills: [{ query: "balances", count: 2 }],
+  preflight: [{ target: "0x00000000000000000000000000000000000000bb", kind: "address", chain: "base" }],
+  plan: [{ goal: "an agent that pays for data", chain: "base" }],
+  agents: [{ query: "trading", chain: "base" }],
+  find_service: [{ query: "price data", chain: "base", max_price: "0.05", count: 2 }],
 };
 const BOUND = TOOLS.filter((t) => t.command);
 const toolNamed = (name) => TOOLS.find((t) => t.name === name);
@@ -135,6 +150,15 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     ["token", "token", LOOKS],
     ["check", "check", LOOKS],
     ["recommend", "recommend", LOOKS],
+    ["search", "search", LOOKS],
+    ["resource", "resource", LOOKS],
+    ["skills", "skills", LOOKS],
+    ["preflight", "preflight", LOOKS],
+    ["install_steps", "install-steps", LOOKS],
+    ["plan", "plan", LOOKS],
+    ["agents", "agents", LOOKS],
+    ["changes", "changes", LOOKS],
+    ["find_service", "find-service", LOOKS],
   ]);
   for (const t of BOUND) {
     const row = COMMANDS.find((c) => c.name === t.command.join(" "));
@@ -142,7 +166,9 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     assert.equal(findCommand(t.command), row, t.name);
     assert.equal(row.kind, "read", `${t.name}: its command does more than read`);
     assert.equal(row.dry, "same", `${t.name}: its command is not one that spends nothing with or without --dry-run`);
-    assert.equal(row.writes, undefined, `${t.name}: its command can write`);
+    // `changes` saves its place when typed; the tool is pinned to --no-save, so it writes nothing.
+    if (row.name === "changes") assert.deepEqual(t.fixed, ["--no-save"]);
+    else assert.deepEqual([row.writes, t.fixed], [undefined, []], `${t.name}: its command can write`);
     assert.deepEqual(modulesFor(t.command).map((n) => n.module), [], t.name);
     assert.ok(Number.isInteger(t.timeoutMs) && t.timeoutMs > 0, `${t.name}: a run has a time limit (0 would be none)`);
   }
@@ -219,7 +245,7 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
     assert.deepEqual(s.lines("asked").slice(seenAsked).map((l) => l.split(" ")[0]), asked, name);
     // The answer is the command's own document, as it is printed when the same line is typed.
     const typed = spawnSync(process.execPath, [BIN, ...line], { encoding: "utf8", env: s.env });
-    const when = /"(read_at|asked_at|checked_at|as_of)":"[^"]*"/g;
+    const when = /"(read_at|asked_at|checked_at|as_of|fetched_at)":"[^"]*"/g;
     assert.deepEqual(JSON.stringify(d).replace(when, ""), JSON.stringify(JSON.parse(typed.stdout)).replace(when, ""), name);
   }
   for (const [name, [input]] of Object.entries(MORE)) assert.notEqual((await s.call(name, input)).sato_agent.result, "usage_error", `${name}: its command knows every option`);
@@ -353,7 +379,8 @@ test("whatever a caller writes, it is the value of its own option or the one wor
     for (const value of ["a --dry-run", "a=b", "--to=x", "--", "a\n--approve", "$(id)", "a;b", "'\"`"]) {
       const line = commandLine(tool, { ...GOOD[tool.name][0], [field]: value });
       const names = Object.values(tool.options).filter((o) => o !== WORD);
-      const { values, positionals } = parseArgs({ args: line, options: { json: { type: "boolean" }, ...Object.fromEntries(names.map((n) => [n, { type: "string" }])) }, allowPositionals: true });
+      const pinned = tool.fixed.map((flag) => [flag.slice(2), { type: "boolean" }]); // flags every run of the tool gets
+      const { values, positionals } = parseArgs({ args: line, options: { json: { type: "boolean" }, ...Object.fromEntries([...pinned, ...names.map((n) => [n, { type: "string" }])]) }, allowPositionals: true });
       const option = tool.options[field];
       assert.equal(option === WORD ? positionals.at(-1) : values[option], value, `${tool.name}.${field} ${value}`);
       assert.deepEqual(positionals.slice(0, tool.command.length), tool.command);

@@ -367,6 +367,8 @@ export async function registerAgent({ name, description, image, services = [], x
   const policy = loadPolicy();
   if (policy && !Array.isArray(policy.chains)) throw new Error("choose which chain(s) this agent works on first: `sato-agent policy set --chains <" + CHAINS_USAGE + ">`");
   if (policy && !allowedChains(policy).includes(chain)) throw new Error(`this agent is set to work on ${allowedChains(policy).join(" and ")} only; ERC-8004 registration is on ${ch.label}`);
+  /** The command that writes the registration file of an agent whose first step landed. */
+  const finishWith = (id) => `sato-agent register --resume ${id} --name ... --description ...${pp.another && pp.passport ? ` --passport ${pp.passport}` : ""}`;
   let agentId;
   let r1; // step one's receipt (a fresh registration only)
   if (resume !== undefined) {
@@ -392,16 +394,34 @@ export async function registerAgent({ name, description, image, services = [], x
     r1 = await signAndSend(
       c,
       { to: registry, data: registerData },
-      (hash) => record({ kind: "register_sent", status: "signed", chain, usd: 0, tx: hash }),
+      (hash) => {
+        try {
+          record({ kind: "register_sent", status: "signed", chain, usd: 0, tx: hash });
+        } catch (err) {
+          throw new Error(`the registration was not sent: it could not be recorded in this computer's ledger first (${err.shortMessage || err.message}). Nothing was sent, so no agent was registered and no gas was spent.`);
+        }
+      },
       { counted: false, chain },
     );
-    if (r1.status !== "success") throw new Error(`register reverted: ${explorer(chain, r1.transactionHash)}`);
-    const ev = parseEventLogs({ abi: identityRegistryAbi, logs: r1.logs, eventName: "Registered" }).find(
-      (l) => l.address.toLowerCase() === registry.toLowerCase(),
-    );
-    if (!ev) throw new Error(`no Registered event in ${explorer(chain, r1.transactionHash)}`);
+    const landed = explorer(chain, r1.transactionHash);
+    if (r1.status !== "success") throw new Error(`register reverted: ${landed}`);
+    // From here on the registration is paid for and onchain, so whatever fails says that, and never leads to a second one.
+    const confirmed = (message) => afterSigning(new Error(message), { step: "the registration transaction", rest: "It is confirmed onchain.", verify: ["history", "--since", "24h"] });
+    const notAgain = "Do not run a plain `register` again: it could register a second agent and cost gas again.";
+    let ev;
+    try {
+      ev = parseEventLogs({ abi: identityRegistryAbi, logs: r1.logs, eventName: "Registered" }).find((l) => l.address.toLowerCase() === registry.toLowerCase());
+    } catch {
+      // logs that cannot be read: the same as no event
+    }
+    if (!ev) throw confirmed(`the registration transaction is confirmed onchain (${landed}), but the new agent id could not be read from it (no Registered event), so its registration file was not written. ${notAgain} Look up the agent id at that link, then finish with: ${finishWith("<agent id>")}`);
     agentId = ev.args.agentId;
-    record({ kind: "register", status: "registered", chain, usd: 0, agent_id: agentId.toString(), tx: r1.transactionHash });
+    try {
+      record({ kind: "register", status: "registered", chain, usd: 0, agent_id: agentId.toString(), tx: r1.transactionHash });
+    } catch (err) {
+      // Stop here: step two would sign one more transaction, and that could not be recorded either.
+      throw confirmed(`registered as agent ${agentId}, and that is confirmed onchain (${landed}), but it could not be recorded in this computer's ledger (${err.shortMessage || err.message}), so its registration file was not written. ${notAgain} Once the ledger can be written, finish with: ${finishWith(agentId)}`);
+    }
   }
 
   const full = registrationUri({ agentId, name, description, image, services, x402Support, chain, passport: pp.passport });
@@ -459,7 +479,7 @@ export async function registerAgent({ name, description, image, services = [], x
       const e = new Error(`registered as agent ${agentId}, and its registration file is confirmed onchain (${written}), but that could not be fully recorded in this computer's ledger (${err.shortMessage || err.message}), so \`history\` and \`proof\` may not show it. Nothing is left to finish: do not register again and do not resume.`);
       throw afterSigning(e, { step: "the transaction that writes the registration file", rest: "It is confirmed onchain.", verify: ["history", "--since", "24h"] });
     }
-    const finish = `sato-agent register --resume ${agentId} --name ... --description ...${pp.another && pp.passport ? ` --passport ${pp.passport}` : ""}`;
+    const finish = finishWith(agentId);
     // Signed and handed to an RPC: it can still land. Step two has no ledger line to say so, so the error does.
     if (err instanceof Pending) throw unknownOutcome(new Error(`registered as agent ${agentId}; writing its registration file was signed but is not confirmed (${err.message}). Only if it did not go through, finish with: ${finish}`));
     throw new Error(`registered as agent ${agentId}, but writing its registration file failed (${err.shortMessage || err.message}). Finish with: ${finish}`);

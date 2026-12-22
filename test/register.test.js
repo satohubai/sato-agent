@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { chmodSync } from "node:fs";
 import test from "node:test";
 import { encodeAbiParameters, encodeEventTopics, keccak256 } from "viem";
-import { freshHome, jsonOf, raisesInForce } from "./helpers.js";
+import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce } from "./helpers.js";
 
 freshHome();
 const { initWallet, addresses } = await import("../src/wallet.js");
@@ -15,18 +15,24 @@ const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here
 const { registerAgent, IDENTITY_REGISTRY, identityRegistryAbi } = await import("../src/base.js");
 
 const { paths } = await import("../src/store.js");
+const { entries, record } = await import("../src/ledger.js");
+const { textOf } = await import("../src/errors.js");
+const { findCommand } = await import("../src/commands.js");
 
 const me = initWallet().base;
 setPolicy({ chains: "base", perTx: "1", perDay: "2" });
 
+/** The registry's event for the new agent, 99046. */
+const registeredLog = () => ({
+  address: IDENTITY_REGISTRY,
+  topics: encodeEventTopics({ abi: identityRegistryAbi, eventName: "Registered", args: { agentId: 99046n, owner: me } }),
+  data: encodeAbiParameters([{ type: "string" }], ["data:application/json;base64,e30="]),
+});
+
 /** A client whose node answers step two's check with a revert `staleCalls` times, then catches up. */
 function staleClient({ staleCalls }) {
   const state = { sent: [], calls: 0, slept: 0 };
-  const registered = {
-    address: IDENTITY_REGISTRY,
-    topics: encodeEventTopics({ abi: identityRegistryAbi, eventName: "Registered", args: { agentId: 99046n, owner: me } }),
-    data: encodeAbiParameters([{ type: "string" }], ["data:application/json;base64,e30="]),
-  };
+  const registered = registeredLog();
   const c = {
     account: { address: me },
     sleep: async () => {
@@ -137,6 +143,120 @@ test("step two is confirmed and the ledger cannot be written: the error says it 
     assert.deepEqual(doc.next.args, ["history", "--since", "24h", "--json"]);
     assert.equal(state.sent.length, resume === undefined ? 2 : 1, "nothing is sent again");
   }
+});
+
+/** A fresh home and a client that signs as its wallet. */
+function freshClient() {
+  freshHome();
+  initWallet();
+  setPolicy({ chains: "base", perTx: "1", perDay: "2" });
+  const { c, state } = staleClient({ staleCalls: 0 });
+  state.owner = addresses().base;
+  c.account.address = state.owner;
+  return { c, state };
+}
+
+/** What the CLI prints for `err` without `--json`. */
+const printed = (err) => textOf(err, err.message, { command: findCommand(["register"]) });
+
+/** `registerAgent`'s error, with a ledger that no line can be added to from the moment `c[on][at]` is called. */
+async function errorWithBrokenLedger({ c }, on, at, opts = {}) {
+  const real = c[on][at];
+  let refused = null;
+  c[on][at] = async (q) => {
+    chmodSync(paths.ledger(), 0o400); // the disk refuses the next line
+    try {
+      record({ kind: "check", status: "probe" });
+    } catch (e) {
+      refused = e.code;
+    }
+    return real(q);
+  };
+  try {
+    const err = await registerAgent({ name: "Sato Base Agent", description: "test", ...opts }, c).catch((e) => e);
+    assert.equal(refused, "EACCES", "the ledger really could not be written");
+    return err;
+  } finally {
+    chmodSync(paths.ledger(), 0o600);
+    c[on][at] = real;
+  }
+}
+
+test("step one is confirmed and the ledger cannot be written: the error names the agent, the transaction and the --resume that finishes it, and step two is not started", async () => {
+  const OWN = "sato:agt:exmpexmpexmp";
+  for (const opts of [{}, { again: true }, { again: true, passport: OWN }]) {
+    const { c, state } = freshClient();
+    const err = await errorWithBrokenLedger({ c }, "pub", "waitForTransactionReceipt", opts);
+    const [sent] = entries().filter((e) => e.kind === "register_sent");
+    assert.ok(!entries().some((e) => e.kind === "register"), "the write that was meant to fail did fail");
+    assert.equal(state.sent.length, 1, "step two was not signed");
+    assert.equal(state.calls, 0, "nor simulated");
+    const resume = `sato-agent register --resume 99046 --name ... --description ...${opts.passport ? ` --passport ${OWN}` : ""}`;
+    assert.match(err.message, /^registered as agent 99046, and that is confirmed onchain \(https:\/\/basescan\.org\/tx\/0x[0-9a-f]{64}\), but it could not be recorded in this computer's ledger \(EACCES/);
+    const doc = jsonOf(["register"], err).sato_agent;
+    assert.deepEqual([doc.result, doc.exit_code], ["error", 1], "as for a confirmed step two");
+    assert.deepEqual(doc.next.args, ["history", "--since", "24h", "--json"]);
+    for (const text of [printed(err), doc.error.message]) {
+      assert.ok(text.includes(sent.tx), text);
+      assert.ok(text.includes(`finish with: ${resume}\n`), text);
+      assert.match(text, /Do not run a plain `register` again/);
+      assert.match(text, /This run had already signed the registration transaction\./);
+      assert.doesNotMatch(text, NOTHING_HAPPENED);
+      assert.doesNotMatch(text, /not confirmed|may have gone through/);
+    }
+    if (opts.again) continue;
+    // The ledger can be written again: a plain register is refused, and the command from the text finishes it.
+    await assert.rejects(registerAgent({ name: "Sato Base Agent", description: "test" }, c), /sent but never confirmed.*--resume/s);
+    assert.equal(state.sent.length, 1, "no second registration");
+    state.pendingLogs = { [sent.tx]: [registeredLog()] };
+    const r = await registerAgent({ name: "Sato Base Agent", description: "test", resume: 99046 }, c);
+    assert.equal(r.agent_id, "99046");
+    assert.equal(entries().find((e) => e.kind === "register")?.tx, sent.tx, "recorded with step one's transaction");
+  }
+});
+
+test("step one is confirmed but its Registered event cannot be read: the error says it is confirmed, keeps the link, and never leads to a plain rerun", async () => {
+  for (const logs of [[], undefined]) {
+    const { c, state } = freshClient();
+    c.pub.waitForTransactionReceipt = async ({ hash }) => ({ transactionHash: hash, status: "success", logs });
+    const err = await registerAgent({ name: "Sato Base Agent", description: "test" }, c).catch((e) => e);
+    const [sent] = entries().filter((e) => e.kind === "register_sent");
+    assert.equal(state.sent.length, 1, "step two was not signed");
+    const doc = jsonOf(["register"], err).sato_agent;
+    assert.deepEqual([doc.result, doc.exit_code], ["error", 1]);
+    assert.deepEqual(doc.next.args, ["history", "--since", "24h", "--json"]);
+    for (const text of [printed(err), doc.error.message]) {
+      assert.ok(text.startsWith(`the registration transaction is confirmed onchain (https://basescan.org/tx/${sent.tx}), but the new agent id could not be read from it`), text);
+      assert.match(text, /Do not run a plain `register` again/);
+      assert.match(text, /finish with: sato-agent register --resume <agent id> --name \.\.\. --description \.\.\.\n/);
+      assert.doesNotMatch(text, NOTHING_HAPPENED);
+    }
+  }
+});
+
+test("step one cannot be recorded before it is sent: it is not sent, and the error says so", async () => {
+  const { c, state } = freshClient();
+  let broadcast = 0;
+  c.pub.sendRawTransaction = async () => {
+    broadcast++;
+  };
+  const err = await errorWithBrokenLedger({ c }, "wallet", "signTransaction");
+  assert.ok(!entries().some((e) => e.kind === "register_sent"), "the write that was meant to fail did fail");
+  assert.equal(broadcast, 0, "the signed bytes never left this computer");
+  assert.equal(state.sent.length, 1, "and nothing else was prepared");
+  const doc = jsonOf(["register"], err).sato_agent;
+  assert.deepEqual([doc.result, doc.exit_code], ["error", 1]);
+  for (const text of [printed(err), doc.error.message]) {
+    assert.match(text, /^the registration was not sent: it could not be recorded in this computer's ledger first \(EACCES.*Nothing was sent, so no agent was registered and no gas was spent\./s);
+    assert.doesNotMatch(text, /already signed|may have gone through/);
+  }
+});
+
+test("a reverted step one is told as that, and step two is not started", async () => {
+  const { c, state } = freshClient();
+  c.pub.waitForTransactionReceipt = async ({ hash }) => ({ transactionHash: hash, status: "reverted", logs: [] });
+  await assert.rejects(registerAgent({ name: "Sato Base Agent", description: "test" }, c), /^Error: register reverted: https:\/\/basescan\.org\/tx\/0x[0-9a-f]{64}$/);
+  assert.equal(state.sent.length, 1);
 });
 
 test("a --resume that finishes step two records the registration, so proof and a later register see it (Polygon, 2026-10-15)", async () => {

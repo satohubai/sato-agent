@@ -26,7 +26,7 @@ async function sendWebhook(event, channel, { env, fetchImpl, timeoutMs, now }) {
       signal: AbortSignal.timeout(timeoutMs),
       headers: {
         "content-type": "application/json",
-        "user-agent": userAgent(env),
+        "user-agent": userAgent(),
         "x-sato-event-id": event.id,
         "x-sato-timestamp": timestamp,
         "x-sato-signature": signature(env[ENV.secret], timestamp, text),
@@ -47,7 +47,7 @@ async function sendTelegram(event, channel, { env, fetchImpl, timeoutMs }) {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
-      headers: { "content-type": "application/json", "user-agent": userAgent(env) },
+      headers: { "content-type": "application/json", "user-agent": userAgent() },
       body: JSON.stringify({ chat_id: channel.chat_id, text: eventText(event), link_preview_options: { is_disabled: true } }),
     });
     let answer = null;

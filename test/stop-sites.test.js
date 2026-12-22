@@ -75,6 +75,8 @@ const GUARDED = [
 const HUB_ASK = "a question to Sato Hub: nothing signed goes with it";
 const MADE_BY_MAKE_SIGNER = "the signer comes from makeSigner (src/referral-names.js), whose `sign` has the guard";
 const ELSEWHERE = [
+  ["src/notify/channels.js", 'method: "POST",', "an alert to the owner's own webhook: no wallet signature, nothing moves, and it must go out while the kit is stopped"],
+  ["src/notify/channels.js", 'method: "POST",', "an alert to the owner's own Telegram chat: no wallet signature, nothing moves, and it must go out while the kit is stopped"],
   ["src/signers/adapter.js", 'export const METHODS = Object.freeze({ tx: "signTx", send: "sendTx", typed: "signTypedData", message: "signMessage" });', "the interface's method names; each adapter's own operation has the guard"],
   ["src/signers/external-evm.js", 'const [canTx, canSend, canTyped, canMessage] = ["signTransaction", "sendTransaction", "signTypedData", "signMessage"].map((n) => typeof wallet[n] === "function");', "only asks which methods the wallet has"],
   ["src/signers/external-svm.js", 'const [canTx, canSend, canMessage] = ["signTransaction", "signAndSendTransaction", "signMessage"].map((n) => typeof signer[n] === "function");', "only asks which methods the signer has"],

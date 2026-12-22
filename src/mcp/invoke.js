@@ -15,7 +15,7 @@ import { COMMANDS } from "../commands.js";
 import { UsageError, refusalsOf } from "../errors.js";
 import { grantProblem, moduleState } from "../grants.js";
 import { machineMode } from "../machine.js";
-import { AUTOMATION_NOTE, COMMAND_MODULES, KIT_MODULES, modulesFor } from "../modules.js";
+import { COMMAND_MODULES, KIT_MODULES, modulesFor } from "../modules.js";
 import { keyMaterial } from "../research/typed.js";
 import { VERSION } from "../version.js";
 import { STATUS_TOOL, TOOLS, WORD } from "./tools.js";
@@ -258,7 +258,7 @@ async function status(tools, now) {
         ? "Which modules the owner chose cannot be told: the file that holds the choice, or its seal, is missing, damaged or was changed outside the kit. Tell the owner. Commands that pay, trade or sign are refused until it is settled."
         : chosen === null
           ? "No modules were chosen, so the command line has all of them."
-          : (chosen.includes("automation") ? AUTOMATION_NOTE : null),
+          : null,
       change: { by: "owner", command: "sato-agent policy set --modules <list>", message: "Only the owner runs it, never an AI by itself. Adding a module waits 24 hours; removing one works at once." },
     },
     tools: now.map((t) => t.name),

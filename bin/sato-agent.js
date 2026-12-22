@@ -18,6 +18,7 @@ import { grantProblem } from "../src/grants.js";
 import { modulesFor } from "../src/modules.js";
 import { hideRpc } from "../src/rpc-redact.js";
 import { HUB_FLAGS } from "../src/hub/flags.js";
+import { AUTO_FLAGS, AUTO_OPTIONS } from "../src/automation/flags.js";
 import { begin, errLine, kindLabel, scrub, scrubWith } from "../src/cli/io.js";
 
 /**
@@ -35,6 +36,7 @@ const LOADERS = [
   [["doctor"], () => import("../src/cli/doctor.js")],
   [["address", "balance", "history", "proof", "status", "reconcile"], () => import("../src/cli/look.js")],
   [["overview"], () => import("../src/overview/cli.js")],
+  [["auto"], () => import("../src/automation/cli.js")],
   [["init", "backup", "restore", "repair", "unpause", "policy"], () => import("../src/cli/owner.js")],
   [["settings", "referral"], () => import("../src/cli/settings.js")],
   [["swap", "bridge"], () => import("../src/cli/trading.js")],
@@ -147,6 +149,7 @@ try {
       size: { type: "string" },
       leverage: { type: "string" },
       ...Object.fromEntries(RESEARCH_FLAGS.map((flag) => [flag, { type: "string" }])),
+      ...AUTO_OPTIONS,
     },
   }));
 } catch (err) {
@@ -195,7 +198,7 @@ for (const flag of ["from-decimals", "to-decimals"]) {
 for (const flag of ["collect", "give-up"]) if (flags[flag] && !["pay", "buy"].includes(cmd)) usageExit(`--${flag} is for \`pay\` only (and \`buy\` with an x402 link)`);
 if (flags.collect && flags["give-up"]) usageExit("--collect and --give-up are two different things: use one");
 for (const flag of RESEARCH_FLAGS) if (cmd !== "research" && flags[flag] !== undefined) usageExit(`--${flag} is for \`research\` only`);
-for (const [flag, takers] of Object.entries(HUB_FLAGS)) if (!takers.includes(cmd) && flags[flag] !== undefined) usageExit(`--${flag} is for \`${takers.join("`, `")}\` only`);
+for (const [flag, takers] of Object.entries({ ...HUB_FLAGS, ...AUTO_FLAGS })) if (!takers.includes(cmd) && flags[flag] !== undefined) usageExit(`--${flag} is for \`${takers.join("`, `")}\` only`);
 // JSON mode (src/machine.js): the commands hand their fields to `machine`, which writes ONE document when the run ends. Whatever else
 // would have been printed on standard output goes to stderr, so standard output holds that document and nothing more.
 const startedAt = Date.now();

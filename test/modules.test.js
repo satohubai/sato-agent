@@ -235,7 +235,7 @@ test("help shows what is there, and says what was left out and why; the --json l
     assert.ok(["trading", "identity"].includes(module));
     assert.equal(listed.includes(command), false, command);
   }
-  assert.match(kit(["help"], { home: agent("automation") }).stdout, /The automation module has nothing to run yet/);
+  assert.match(kit(["help"], { home: agent("automation") }).stdout, /auto run-due/);
 });
 
 // ---------- narrowing and widening ----------

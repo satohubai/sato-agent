@@ -4,7 +4,7 @@
 // 3 refused (nothing signed), 4 signed but unconfirmed (do NOT retry),
 // 5 needs the owner's approval (nothing spent).
 
-import { parseArgs } from "node:util";
+import { format, parseArgs } from "node:util";
 import { basename, resolve } from "node:path";
 import { isAddress as isEvmAddress } from "viem";
 import { createHash } from "node:crypto";
@@ -13,7 +13,7 @@ import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, defaultStable, evmChain, evmC
 import { RAISE_DELAY_MS, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX, allowedChains, bridgesEnabled, cancelPending, endPause, evaluate, evmChainFor, isLegacyBridgesOff, isLegacySwapsOff, loadPolicy, pendingRaises, perpsOn, purchasesAsk, setPolicy, swapsEnabled, unpausePlan } from "../src/policy.js";
 import { PERPS_HELP, perpsEnable, perpsEnableLines, perpsRevoke, perpsRevokeLines, perpsStatus, perpsStatusLines } from "../src/perps/setup.js";
 import { perpsClose, perpsCloseExitCode, perpsCloseLines, perpsOpen, perpsOpenLines, perpsOrders, perpsOrdersLines, perpsPositions, perpsPositionsLines } from "../src/perps/run.js";
-import { DamagedFile, NeedsApproval, Pending, PlainError, Refused, UsageError } from "../src/errors.js";
+import { DamagedFile, NeedsApproval, Pending, PlainError, Refused, UsageError, refusalsOf } from "../src/errors.js";
 import { helpDocument, machineMode, wantsJson } from "../src/machine.js";
 import { PERP_OUTCOMES, VALUE_KINDS, actions, perpOrders, read, record, recordCheckEvent, spentLast24h } from "../src/ledger.js";
 import { PAUSE_ENDED, UNPAUSE_HINT, inspect, integrityRefusals, lastLedgerRepair, pauseCauseText, repair } from "../src/integrity.js";
@@ -377,12 +377,25 @@ try {
 
 /** An argument no command takes: the sentence on stderr, exit 2, and with --json the document too (src/machine.js). */
 function usageExit(message) {
-  console.error(`usage error: ${message}\nRun \`sato-agent help\`.`);
-  if (wantsJson(process.argv.slice(2))) {
-    const words = positionals ?? process.argv.slice(2).filter((a) => !a.startsWith("-"));
-    machineMode({ words, version: VERSION, write: (text) => process.stdout.write(text), typed: process.argv.slice(2) }).fail(new UsageError(message), { text: message });
+  const text = `usage error: ${message}\nRun \`sato-agent help\`.`;
+  if (!wantsJson(process.argv.slice(2))) {
+    console.error(text);
+    process.exit(2);
   }
+  outliveReader();
+  const words = positionals ?? process.argv.slice(2).filter((a) => !a.startsWith("-"));
+  const mode = machineMode({ words, version: VERSION, write: (t) => process.stdout.write(t), typed: process.argv.slice(2) });
+  console.error(mode.clean(text));
+  mode.fail(new UsageError(message), { text: message });
   process.exit(2);
+}
+
+/**
+ * JSON mode: whoever started this run may have stopped reading (a host's timeout, `| head`). What was signed is signed: a document or
+ * a line that can no longer be written changes neither the run nor its exit code, and prints no stack trace.
+ */
+function outliveReader() {
+  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
 }
 
 const [cmd = "help"] = positionals;
@@ -400,7 +413,9 @@ const machine = flags.json
   ? machineMode({ words: positionals, version: VERSION, write: (text) => process.stdout.write(text), dryRun: Boolean(flags["dry-run"]), restore: Boolean(flags.import), secrets: [flags.approve], typed: process.argv.slice(2) })
   : null;
 if (machine) {
-  console.log = console.info = console.debug = (...args) => console.error(...args);
+  outliveReader();
+  const toStderr = console.error.bind(console);
+  console.log = console.info = console.debug = console.warn = console.error = (...args) => toStderr(machine.clean(format(...args)));
   process.on("exit", (code) => {
     process.exitCode = machine.atExit(code);
   });
@@ -1682,8 +1697,9 @@ async function main(command = cmd, args = positionals.slice(1)) {
         if (r.dry_run) return out(`${r.card.join("\n")}\nDRY RUN: nothing was paid and no payment was signed (the kit did sign in to Bitrefill: a sign-in message, not a payment). Bitrefill holds an unpaid invoice for the price above; it expires on its own.`, r);
         // A payment is signed from here on: whatever happens below ends as exit 4 ("do not buy again"), never exit 1.
         const notYet = `Paid, not delivered yet — do not buy again; check with \`giftcard status ${r.invoice_id}\`.`;
-        const verify = ["giftcard", "status", String(r.invoice_id)];
-        machine?.set({ invoice_id: r.invoice_id }, { code: "paid_not_delivered", message: notYet, verify });
+        // --json names the chain that paid: with two gift card chains, `giftcard status` works only when it is told which.
+        const look = ["giftcard", "status", String(r.invoice_id), "--chain", r.chain];
+        machine?.set({ invoice_id: r.invoice_id }, { code: "paid_not_delivered", message: `Paid, not delivered yet. Do not buy again; check with \`${look.join(" ")}\`.`, verify: look });
         try {
           const p = r.payment;
           const paid = p.settled ? `Paid ${p.usd} USDC on ${labelOf(r.chain)} to Bitrefill.\n  ${p.explorer}` : `Signed a payment of ${p.usd} USDC on ${labelOf(r.chain)} to Bitrefill (HTTP ${p.status}), with no settlement receipt yet. It stays counted against the limits.${p.explorer ? `\n  Check: ${p.explorer}` : ""}`;
@@ -1700,7 +1716,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
               : st?.state === "delivered"
                 ? `${notYet} Bitrefill says it is delivered but sent no code yet.`
                 : notYet;
-          if (flags.json) return out("", { invoice_id: r.invoice_id, chain: r.chain, product: r.product, value: r.value, price_usdc: r.price_usdc, payment: { ...p, body: undefined }, delivery: { state: st?.state, invoice_status: st?.invoice_status, delivery_status: st?.delivery_status }, codes_file: r.codes_path, ...(r.codes_save_error ? { codes_save_error: r.codes_save_error } : {}), ...(delivered ? { secret_codes: st.codes } : {}) }, delivered ? { code: "code_not_saved", message: deliveryText } : {});
+          if (flags.json) return out("", { invoice_id: r.invoice_id, chain: r.chain, product: r.product, value: r.value, price_usdc: r.price_usdc, payment: { ...p, body: undefined }, delivery: { state: st?.state, invoice_status: st?.invoice_status, delivery_status: st?.delivery_status }, codes_file: r.codes_path, ...(r.codes_save_error ? { codes_save_error: r.codes_save_error } : {}), ...(delivered ? { secret_codes: st.codes } : {}) }, delivered ? { code: "code_not_saved", message: deliveryText.replace(`giftcard status ${r.invoice_id}`, look.join(" ")) } : {});
           // The code is the last line of the output, and the only place it is printed.
           console.log([...r.card, paid, deliveryText, ...(delivered ? [codesLine(st.codes)] : [])].join("\n"));
         } catch (err) {
@@ -1821,8 +1837,7 @@ const errLine = (text) => {
   } catch {
     /* no settings to scrub with */
   }
-  if (machine) t = machine.withoutCodes(t);
-  console.error(t);
+  console.error(t); // with --json also without approval codes and typed keys (see where `machine` is made)
 };
 
 /** JSON mode: a spend this run wrote to the ledger that has no definite end there, in words; null when there is none. Reads only. */
@@ -1847,7 +1862,7 @@ function failJson(err, { kitUpdate = null, text, code } = {}) {
       return t; // no settings to scrub with
     }
   };
-  if (err instanceof Refused) return machine.fail(err, { extra: { refused: err.refusals, ...(kitUpdate ? { kit_update: kitUpdate } : {}) }, scrub });
+  if (err instanceof Refused) return machine.fail(err, { extra: { refused: refusalsOf(err), ...(kitUpdate ? { kit_update: kitUpdate } : {}) }, scrub });
   if (err instanceof Pending) return machine.fail(err, { text: err.message, extra: { pending: err.details, message: err.message, ...(err.result ? { result: err.result } : {}) }, scrub });
   if (err instanceof NeedsApproval) {
     // The one-time code works for whoever holds it, so it stays out of JSON: the owner's text output is the one place that prints it.
@@ -1879,7 +1894,7 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch((err) => {
   }
   if (err instanceof PlainError) {
     const text = err.message.split("\n").map((l) => clean(l, 600)).join("\n"); // its own sentences, one cleaned line each (some quote Sato Hub)
-    errLine(text);
+    errLine(machine ? (err.says ?? text) : text); // `says`: the document's own sentence, where the text invites another try
     if (machine) failJson(err, { text });
     process.exit(1);
   }

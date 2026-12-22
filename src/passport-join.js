@@ -344,7 +344,8 @@ async function postJson(path, payload, deps, { what }) {
     });
     text = await res.text();
   } catch {
-    throw unknownOutcome(new PlainError(`Couldn't reach Sato Hub, or its answer did not arrive, so nothing was saved here. ${what}`));
+    // `what` says to run the command again; with --json the owner decides that, so the document's sentence leaves it out.
+    throw unknownOutcome(new PlainError(`Couldn't reach Sato Hub, or its answer did not arrive, so nothing was saved here. ${what}`), "Sato Hub's answer did not arrive, so nothing was saved here. The request may have been taken.");
   }
   return { status: res.status, body: parse(text), retryAfter: res.headers?.get?.("retry-after") ?? null };
 }
@@ -493,7 +494,7 @@ function refusal(res, { saved = "Nothing was saved." } = {}) {
   if (steps.length) lines.push("Next:", ...steps.map((s) => `  - ${s}`));
   lines.push(saved);
   const err = Object.assign(new PlainError(lines.join("\n")), { code, status: res.status });
-  return res.status >= 500 && !code ? unknownOutcome(err) : err; // a server that broke while answering may have taken the request
+  return res.status >= 500 && !code ? unknownOutcome(err, "Sato Hub had a problem on its side while it answered, so the request may have been taken.") : err; // a server that broke while answering may have taken the request
 }
 
 // ---------------------------------------------------------------- what is saved (settings.json, mode 600)

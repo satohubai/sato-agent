@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recoverTypedDataAddress } from "viem";
-import { freshHome, raisesTakeEffect, writeOldPolicy } from "./helpers.js";
+import { NOTHING_HAPPENED, freshHome, jsonOf, raisesTakeEffect, writeOldPolicy } from "./helpers.js";
 import { JWKS, signHub } from "./purchase-helpers.js";
 
 freshHome();
@@ -80,6 +80,8 @@ function makeWorld(o = {}) {
       const [name, until] = a.agentName.split(" valid_until ");
       w.agents = [...w.agents.filter((x) => x.name !== name), { name, address: a.agentAddress.toLowerCase(), validUntil: Number(until) }];
     }
+    if (a.type === "updateLeverage" && w.leverageMode === "err") return answer({ status: "err", response: "Leverage refused for the test." });
+    if (a.type === "updateLeverage" && w.leverageMode === "lost") throw new TypeError("fetch failed");
     if (a.type === "cancel") {
       w.openOrders = w.openOrders.filter((x) => !a.cancels.some((c) => c.o === x.oid));
       return answer({ status: "ok", response: { type: "cancel", data: { statuses: a.cancels.map(() => "success") } } });
@@ -769,6 +771,60 @@ test("close-all with three markets: one pending, one refused, one filled: every 
   const bin = readFileSync(new URL("../bin/sato-agent.js", import.meta.url), "utf8");
   assert.match(bin, /instanceof Pending\) return machine\.fail\([^\n]*result: err\.result/);
   assert.match(bin, /instanceof Pending\) \{[\s\S]{0,300}err\.lines\.join/);
+});
+
+test("--json after a signed leverage update or signed cancels: never 'nothing was signed', and the next step reads the positions", async () => {
+  const looks = (doc) => assert.deepEqual([doc.sato_agent.next.action, doc.sato_agent.next.args], ["check_outcome", ["perps", "positions", "--json"]]);
+  const { w } = await ready();
+  w.leverageMode = "err";
+  const refused = jsonOf(["perps", "open"], await perpsOpen(BUY, {}, w.deps).catch((e) => e));
+  assert.deepEqual([refused.sato_agent.result, refused.sato_agent.error.code], ["refused", "hl_refused"]);
+  assert.doesNotMatch(JSON.stringify(refused), NOTHING_HAPPENED);
+  assert.match(refused.sato_agent.error.message, /already signed the leverage update.*No order was signed/s);
+  looks(refused);
+  // Its answer was lost: the leverage may have changed. Not told to try again.
+  w.leverageMode = "lost";
+  const lost = await perpsOpen(BUY, {}, w.deps).catch((e) => e);
+  assert.match(lost.message, /then try again\.$/, "the text output keeps its sentence");
+  const doc = jsonOf(["perps", "open"], lost);
+  assert.equal(doc.sato_agent.result, "unknown");
+  assert.doesNotMatch(JSON.stringify(doc), /try again/i);
+  looks(doc);
+  // The order after a leverage update that went through: a refusal here is part way too.
+  w.leverageMode = null;
+  const send = w.hl.send.bind(w.hl);
+  const no = () => Promise.reject(new Refused([{ rule: "hl_action_not_allowed", message: "refused for the test", limit: null, observed: null }]));
+  const order = await perpsOpen(BUY, {}, { ...w.deps, hl: { ...w.hl, send: (a) => (a.action.type === "order" ? no() : send(a)) } }).catch((e) => e);
+  assert.ok(order instanceof Refused, order.message);
+  assert.match(jsonOf(["perps", "open"], order).sato_agent.error.message, /already signed the leverage update/);
+  // close-all: the first 50 cancels were signed, the next batch is refused.
+  const many = await ready();
+  many.w.openOrders = Array.from({ length: 51 }, (_, i) => ({ coin: "BTC", oid: i + 1, side: "B", limitPx: "1", sz: "1" }));
+  const go = many.w.hl.send.bind(many.w.hl);
+  let batches = 0;
+  const half = await perpsClose({ all: true }, { ...many.w.deps, hl: { ...many.w.hl, send: (a) => (a.action.type === "cancel" && batches++ ? no() : go(a)) } }).catch((e) => e);
+  assert.ok(half instanceof Refused, half.message);
+  const part = jsonOf(["perps", "close-all"], half);
+  assert.match(part.sato_agent.error.message, /already signed cancels of open orders/);
+  looks(part);
+});
+
+test("--json: a perps close whose outcome is unknown says to look at the positions, then that the close may be repeated", async () => {
+  const { w } = await ready();
+  w.positions = [{ coin: "BTC", szi: "0.002", positionValue: "96.4", leverage: { type: "isolated", value: 2 } }];
+  w.orderMode = "unknown";
+  const e = await perpsClose({ market: "BTC" }, w.deps).catch((x) => x);
+  assert.ok(e instanceof Pending);
+  const { next, result } = jsonOf(["perps", "close"], e).sato_agent;
+  assert.equal(result, "unknown");
+  assert.deepEqual(next.args, ["perps", "positions", "--json"]);
+  assert.match(next.message, /positions first.*still open.*may be run again.*reduce-only/);
+  assert.doesNotMatch(next.message, /Do not send it again/);
+  // An open keeps the rule.
+  w.positions = [];
+  const { w: w2 } = await ready();
+  w2.orderMode = "unknown";
+  assert.match(jsonOf(["perps", "open"], await perpsOpen(BUY, {}, w2.deps).catch((x) => x)).sato_agent.next.message, /Do not send it again/);
 });
 
 test("a close where a target did not fill is never exit 0: all_closed false for rejected, refused and not sent; true only when all filled", async () => {

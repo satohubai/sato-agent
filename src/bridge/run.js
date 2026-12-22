@@ -26,7 +26,7 @@
 import { encodeFunctionData, erc20Abi, getAddress, parseEventLogs, zeroAddress } from "viem";
 import { evaluate, loadPolicy, allowedChains } from "../policy.js";
 import { actions, record, release, reserve, spentLast24h } from "../ledger.js";
-import { NeedsApproval, Pending, Refused, Rejected } from "../errors.js";
+import { NeedsApproval, Pending, Refused, Rejected, afterSigning } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { oraclePrice, PriceUnavailable } from "../price.js";
 import { NATIVE_PLACEHOLDER, debridgeChainIdOf, dlnSourceOf, evmChain, explorerTx, getChain, isEvm, isKnownChain, labelOf, isKnownDlnTaker, lockName, orList, stablesOf } from "../chains.js";
@@ -823,10 +823,14 @@ async function executeLocked(plan, deps) {
       return { state: "left_open", amount: left, error: errText(err) };
     }
   };
-  const withNote = (err, a) => {
-    if (a?.state === "reset") err.message += `\nThe ${plan.tokenIn.symbol} approval granted for this bridge was set back to 0 (${explorerOf(a.tx)}).`;
-    else if (a?.state === "left_open") err.message += `\nThe ${plan.tokenIn.symbol} approval granted for this bridge could not be set back to 0 (${a.error}). deBridge's DlnSource (${DLN_SOURCE}) may still spend up to ${a.amount === null ? plan.giveAmount : a.amount} base units of ${plan.tokenIn.symbol}; the owner can reset it with an approve(DlnSource, 0) transaction.`;
-    return err;
+  /** For an error thrown after our approval was signed: what became of the order (`rest`) and of the allowance, for --json. */
+  const signedApproval = (err, more) => afterSigning(err, { step: `the ${plan.tokenIn.symbol} approval for this bridge`, verify: ["bridge", "status"], ...more });
+  const withNote = (err, a, rest) => {
+    let note = "";
+    if (a?.state === "reset") note = `The ${plan.tokenIn.symbol} approval granted for this bridge was set back to 0 (${explorerOf(a.tx)}).`;
+    else if (a?.state === "left_open") note = `The ${plan.tokenIn.symbol} approval granted for this bridge could not be set back to 0 (${a.error}). deBridge's DlnSource (${DLN_SOURCE}) may still spend up to ${a.amount === null ? plan.giveAmount : a.amount} base units of ${plan.tokenIn.symbol}; the owner can reset it with an approve(DlnSource, 0) transaction.`;
+    if (note) err.message += `\n${note}`;
+    return signedApproval(err, { rest, note, open: a?.state === "left_open" });
   };
   const pendingRow = (step, err) => record({ id: entry.id, status: "pending", step, reason: "outcome unknown", tx: err.details?.tx ?? undefined });
 
@@ -867,7 +871,7 @@ async function executeLocked(plan, deps) {
   if (clock() - plan.verified_at_ms > maxAge) {
     release(entry, "plan expired before the order was signed", { plan_verified_at: plan.verified_at });
     const expired = new Refused([refusal("plan_expired", "the checked bridge became more than two minutes old while the approval was going through, so the order was not signed; plan it again", "120s", plan.verified_at)]);
-    throw approvedHere ? withNote(expired, await resetAllowance({ force: true })) : expired;
+    throw approvedHere ? withNote(expired, await resetAllowance({ force: true }), "The bridge order was not signed.") : expired;
   }
   const afterApproval = nextNonce !== undefined ? { nonce: nextNonce, gas: swapGasLimit({ chain, simulation: { gas_used: plan.simulation.gas_used } }) } : {};
   let receipt;
@@ -878,16 +882,17 @@ async function executeLocked(plan, deps) {
   } catch (err) {
     if (err instanceof Pending) {
       pendingRow("order", err);
-      throw err; // may still land: stays counted, allowance untouched
+      // may still land: stays counted, allowance untouched
+      throw approvedHere ? signedApproval(err, { rest: "The bridge order's outcome is not known.", note: "The approval was left as it is, because the order may still use it." }) : err;
     }
     release(entry, err instanceof Rejected ? "rejected; never landed" : "failed before broadcast", { error: errText(err) });
-    throw approvedHere ? withNote(err, await resetAllowance({ force: true })) : err;
+    throw approvedHere ? withNote(err, await resetAllowance({ force: true }), err instanceof Refused ? "The bridge order was not signed." : "The bridge order did not go through.") : err;
   }
   if (nextNonce !== undefined) nextNonce += 1;
   if (receipt.status !== "success") {
     release(entry, "reverted onchain", { tx: receipt.transactionHash });
     const err = new Error(`transaction reverted: ${explorerOf(receipt.transactionHash)}`);
-    throw approvedHere ? withNote(err, await resetAllowance({ force: true })) : err;
+    throw approvedHere ? withNote(err, await resetAllowance({ force: true }), "The bridge order was signed and reverted onchain.") : err;
   }
 
   // --- sent: the order exists on the source chain and waits for a solver. Its id comes from the receipt.

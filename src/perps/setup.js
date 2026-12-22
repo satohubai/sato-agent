@@ -34,7 +34,7 @@ import { commitPerps, inspect, perpsFile, sealedWallet, sha256 } from "../integr
 import { PERPS_SET_COMMAND, fold, loadPolicy, perpsOn, perpsRefusals, setPolicy } from "../policy.js";
 import { evmAccount, loadWallet } from "../wallet.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
-import { NeedsApproval, PlainError, Refused, unknownOutcome } from "../errors.js";
+import { NeedsApproval, PlainError, Refused, afterSigning, unknownOutcome } from "../errors.js";
 import { LockTimeout, withLock } from "../store.js";
 import { clean } from "../text.js";
 
@@ -250,12 +250,16 @@ async function extraAgents(hl, user) {
 const venueOk = (answer) => answer && typeof answer === "object" && answer.status === "ok";
 const venueWords = (answer) => clean(typeof answer?.response === "string" ? answer.response : JSON.stringify(answer ?? null), 300);
 
-/** Send a main-key action; an answer that may have landed says to run the same command again (it checks Hyperliquid first). */
+/**
+ * Send a main-key action; an answer that may have landed says to run the same command again (it checks Hyperliquid first). With
+ * --json that is the owner's decision, so the document's sentence leaves it out.
+ */
 async function sendMain(hl, main, action, extra = {}) {
   try {
     return await hl.send({ account: main, role: "main", action, ...extra });
   } catch (e) {
-    if (e instanceof HlUnknownOutcome) throw unknownOutcome(new PlainError(`Hyperliquid did not answer (${clean(e.message, 200)}). The ${action.type} may have landed. Nothing else was signed. Run the same perps command again: it reads Hyperliquid first.`));
+    const unknown = `Hyperliquid did not answer (${clean(e?.message, 200)}). The ${action.type} may have landed.`;
+    if (e instanceof HlUnknownOutcome) throw unknownOutcome(new PlainError(`${unknown} Nothing else was signed. Run the same perps command again: it reads Hyperliquid first.`), unknown);
     throw e;
   }
 }
@@ -299,10 +303,13 @@ async function ownerYes(intent, card, ctx) {
  */
 /** `perps enable` holds the "perps" lock for the whole command, so two runs never interleave their read-modify-writes of perps.json. */
 export async function perpsEnable(opts = {}) {
-  return withLock(() => enableLocked(opts), { name: "perps" });
+  const signed = []; // what this run signed and Hyperliquid answered: --json never says "nothing was signed" after that
+  return withLock(() => enableLocked(opts, signed), { name: "perps" }).catch((e) => {
+    throw signed.length ? afterSigning(e, { step: signed.join(" and "), rest: "No later step was signed.", verify: ["perps", "status"] }) : e;
+  });
 }
 
-async function enableLocked({ approve = null, keyDays, network = perpsNetwork(), hl = null, now = Date.now() } = {}) {
+async function enableLocked({ approve = null, keyDays, network = perpsNetwork(), hl = null, now = Date.now() } = {}, signed = []) {
   checkNow(now);
   if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "perps on Hyperliquid mainnet are switched off in this kit build; nothing was stored or signed", "testnet only", "mainnet");
   hl ??= hlClient({ network });
@@ -340,6 +347,7 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
     const intent = { cmd: "perps enable", step: "builder_fee", wallet: main.address, network, builder: HL_BUILDER_ADDRESS, max_fee_rate: HL_BUILDER_MAX_FEE_RATE };
     await ownerYes(intent, ["Perps on Hyperliquid, step 2 of 3: Sato Hub's builder fee.", perpFeeSentence(), `On yes, the kit approves exactly ${HL_BUILDER_MAX_FEE_RATE} for that address, never a higher cap, and reads it back from Hyperliquid.`], ctx);
     const answer = await sendMain(hl, main, { type: "approveBuilderFee", maxFeeRate: HL_BUILDER_MAX_FEE_RATE, builder: HL_BUILDER_ADDRESS, nonce: nextNonce() });
+    signed.push("the builder fee approval");
     if (!venueOk(answer)) throw refuse("hl_refused", `Hyperliquid refused the builder-fee approval: ${venueWords(answer)}. Nothing else was signed.`);
     const readBack = await readMaxBuilderFee(hl, main.address);
     if (readBack !== HL_BUILDER_TENTHS_BPS) throw refuse("builder_fee_not_confirmed", `Hyperliquid reads the approved builder fee as ${tenthsBpsToPercent(readBack)}, not ${HL_BUILDER_MAX_FEE_RATE}. Setup stops here; nothing else was signed.`, HL_BUILDER_MAX_FEE_RATE, tenthsBpsToPercent(readBack));
@@ -380,6 +388,7 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
     // Sealed before it is approved: a crash after this leaves a key the next run checks on Hyperliquid, never one approved and lost.
     writeState(state, { status: "trading_key_created", network, address, valid_until: validUntil }, now);
     const answer = await approveSealedAgent(hl, main, network, now);
+    signed.push("the trading key approval");
     if (!venueOk(answer)) throw refuse("hl_refused", `Hyperliquid refused the trading-key approval: ${venueWords(answer)}. The key stays unapproved and is retired on the next \`perps enable\`.`);
     agents = await extraAgents(hl, main.address);
     if (!listed(address)) throw new PlainError(`Hyperliquid answered ok but does not list the new trading key ${address} yet. Run \`perps enable\` again in a minute: it checks the list first.`);

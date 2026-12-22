@@ -210,6 +210,20 @@ test("CLI: a gift card paid but not delivered exits 4 and says not to buy again 
   assert.equal(cli(h, ["giftcard", "buy", "amazon-us", "--value", "25", "--wait", "999"]).status, 2);
 });
 
+test("CLI --json: with two gift card chains, the one next step after an undelivered gift card names the chain, and works", () => {
+  const h = setup("gc-two", ["--chains", B.GIFT_CHAINS.join(","), "--purchases", "auto"]);
+  const world = { SATO_TEST_BITREFILL: JSON.stringify({ delivered: 1e9 }) };
+  const r = cli(h, ["giftcard", "buy", "amazon-us", "--value", "25", "--wait", "0", "--chain", "base", "--json"], world);
+  assert.equal(r.status, 4, r.stderr);
+  const { next, error } = JSON.parse(r.stdout).sato_agent;
+  assert.deepEqual(next.args, ["giftcard", "status", INVOICE, "--chain", "base", "--json"]);
+  assert.match(error.message, new RegExp(`giftcard status ${INVOICE} --chain base`));
+  const look = cli(h, next.args, world);
+  assert.equal(look.status, 0, look.stdout + look.stderr);
+  assert.equal(JSON.parse(look.stdout).sato_agent.ok, true);
+  assert.notEqual(cli(h, ["giftcard", "status", INVOICE, "--json"], world).status, 0, "without --chain it stops: this bot has two");
+});
+
 test("CLI: --approval ask with --purchases auto still asks before a checkout, a deposit payment or a gift card", () => {
   const h = setup("strict", ["--approval", "ask", "--purchases", "auto"]);
   assert.match(cli(h, ["policy", "show"]).stdout, /purchases: +ask the owner first \(because approval is ask/);

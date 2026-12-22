@@ -5,6 +5,19 @@ import { join } from "node:path";
 import { RAISE_DELAY_MS, fold } from "../src/policy.js";
 import { commitPolicy, policyFileText } from "../src/integrity.js";
 import { paths, readJson } from "../src/store.js";
+import * as errors from "../src/errors.js";
+import { machineMode } from "../src/machine.js";
+
+/** The `--json` document for an error thrown inside the command `words`, as the CLI's failJson makes it, without a CLI around it. */
+export function jsonOf(words, err, more = {}) {
+  let text = "";
+  const m = machineMode({ words, version: "0", write: (t) => (text += t) });
+  m.fail(err, { text: err.shortMessage || err.message, ...(err.refusals ? { extra: { refused: errors.refusalsOf?.(err) ?? err.refusals } } : {}), ...more });
+  return JSON.parse(text);
+}
+
+/** The words a document may use only when nothing left this computer. */
+export const NOTHING_HAPPENED = /nothing was (signed|spent|sent)|may be run again/i;
 
 /**
  * A day passes for the raises queued in this home: policy.json is written with every pending raise in force, and sealed. For

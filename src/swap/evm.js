@@ -57,7 +57,7 @@
 // broadcast error) stays counted and throws Pending: do not retry.
 
 import { decodeFunctionData, encodeFunctionData, erc20Abi, getAddress, isAddress, parseEventLogs, toHex } from "viem";
-import { Pending, Refused, Rejected } from "../errors.js";
+import { Pending, Refused, Rejected, afterSigning } from "../errors.js";
 import { assertClientChain, clients, signAndSend } from "../base.js";
 import { DEFAULT_EVM_CHAIN, NATIVE_PLACEHOLDER, defaultStable, evmChain, explorerTx, isStableSymbol, isWrappedBtcId, kyberApiBase, lockName, majorTokens, orList, stableByAddress, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal, wrappedBtcSymbols } from "../chains.js";
 import { loadPolicy } from "../policy.js";
@@ -1668,10 +1668,14 @@ async function executeLocked(plan, deps) {
       return { state: "left_open", amount: left, error: errText(err) };
     }
   };
-  const withNote = (err, a) => {
-    if (a?.state === "reset") err.message += `\nThe ${plan.from} approval granted for this swap was set back to 0 (${explorerOf(a.tx)}).`;
-    else if (a?.state === "left_open") err.message += `\nThe ${plan.from} approval granted for this swap could not be set back to 0 (${a.error}). The pinned KyberSwap router may still spend up to ${a.amount === null ? plan.amount_in : a.amount} base units of ${plan.from}; the owner can reset it with an approve(router, 0) transaction.`;
-    return err;
+  /** For an error thrown after our approval was signed: what became of the swap (`rest`) and of the allowance, for --json. */
+  const signedApproval = (err, more) => afterSigning(err, { step: `the ${plan.from} approval for this swap`, verify: ["history", "--since", "24h"], ...more });
+  const withNote = (err, a, rest) => {
+    let note = "";
+    if (a?.state === "reset") note = `The ${plan.from} approval granted for this swap was set back to 0 (${explorerOf(a.tx)}).`;
+    else if (a?.state === "left_open") note = `The ${plan.from} approval granted for this swap could not be set back to 0 (${a.error}). The pinned KyberSwap router may still spend up to ${a.amount === null ? plan.amount_in : a.amount} base units of ${plan.from}; the owner can reset it with an approve(router, 0) transaction.`;
+    if (note) err.message += `\n${note}`;
+    return signedApproval(err, { rest, note, open: a?.state === "left_open" });
   };
 
   // --- approval (exact amount, pinned router, only when the allowance is short)
@@ -1712,7 +1716,7 @@ async function executeLocked(plan, deps) {
   if (ageNow - plan.verified_at_ms > maxAge) {
     release(entry, "plan expired before the swap was signed", { plan_verified_at: plan.verified_at });
     const expired = new Refused([refusal("plan_expired", "the checked plan became more than two minutes old while the approval was going through, so the swap was not signed; plan it again", "120s", plan.verified_at)]);
-    throw approvedHere ? withNote(expired, await resetAllowance({ force: true })) : expired;
+    throw approvedHere ? withNote(expired, await resetAllowance({ force: true }), "The swap was not signed.") : expired;
   }
   // Right after our own approval, the swap takes the next nonce and the gas our simulation measured,
   // so nothing depends on a node that may not have seen the approval yet.
@@ -1723,15 +1727,16 @@ async function executeLocked(plan, deps) {
     const swapGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, swapTx, swapGasLimit(plan), { deps, what: "swap" }) } : {};
     receipt = await signAndSend(c, { ...swapTx, ...afterApproval, ...swapGas }, (hash) => record({ id: entry.id, status: "signed", step: "swap", tx: hash }), { chain });
   } catch (err) {
-    if (err instanceof Pending) throw err; // may still land: stays counted, allowance untouched
+    // may still land: stays counted, allowance untouched
+    if (err instanceof Pending) throw approvedHere ? signedApproval(err, { rest: "The swap's outcome is not known.", note: "The approval was left as it is, because the swap may still use it." }) : err;
     release(entry, err instanceof Rejected ? "rejected; never landed" : "failed before broadcast", { error: errText(err) });
-    throw approvedHere ? withNote(err, await resetAllowance({ force: true })) : err;
+    throw approvedHere ? withNote(err, await resetAllowance({ force: true }), err instanceof Refused ? "The swap was not signed." : "The swap did not go through.") : err;
   }
   if (nextNonce !== undefined) nextNonce += 1; // the swap used it, whatever its outcome
   if (receipt.status !== "success") {
     release(entry, "reverted onchain", { tx: receipt.transactionHash });
     const err = new Error(`transaction reverted: ${explorerOf(receipt.transactionHash)}`);
-    throw approvedHere ? withNote(err, await resetAllowance({ force: true })) : err;
+    throw approvedHere ? withNote(err, await resetAllowance({ force: true }), "The swap was signed and reverted onchain.") : err;
   }
 
   // --- the receipt: what actually arrived

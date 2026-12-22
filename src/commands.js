@@ -8,16 +8,20 @@
 //        recovery  the wallet's keys: never part of machine-readable output
 // exits  the exit codes the command can end with
 // verify the read-only command that shows what happened when the outcome is unknown (none: tell the owner)
+// saved  in its place, a command that shows only what this computer saved: it cannot settle a lost answer
+// look   how to use `verify`, for a command that needs its own words
 
-const HISTORY = ["history", "--since", "24h"];
+export const HISTORY = ["history", "--since", "24h"];
 const SPEND_EXITS = [0, 1, 2, 3, 4, 5];
+const CLOSE = "Look at the positions first. If a position is still open, the close may be run again: it is reduce-only, so it cannot open or flip a position.";
+const ENABLE = "This command only looks: it reads the fee approval from Hyperliquid and shows the trading key only as saved here. Tell the owner what it shows. `perps enable` reads Hyperliquid before it signs and asks the owner again for a step that is missing; run it only when the owner says so.";
 
 export const COMMANDS = Object.freeze([
   { name: "init", kind: "local", exits: [0, 1, 2, 3], summary: "create this agent's wallet, or show the one that is here" },
   { name: "backup", kind: "recovery", exits: [0, 1, 2, 3], summary: "in JSON mode only the addresses; the keys are printed only as text, for the owner" },
   { name: "restore", kind: "recovery", exits: [0, 1, 2, 3], summary: "put a wallet back from the owner's backup, read from standard input" },
   { name: "repair", kind: "owner", exits: [0, 1, 2, 3], summary: "rebuild a frozen folder's seal; only when the owner asks" },
-  { name: "unpause", kind: "owner", exits: [0, 1, 2, 3, 5], summary: "end a 24-hour pause early, with the owner's approval" },
+  { name: "unpause", kind: "owner", exits: [0, 1, 2, 3, 5], verify: ["status"], summary: "end a 24-hour pause early, with the owner's approval" },
   { name: "address", kind: "read", exits: [0, 1, 2, 3], summary: "the wallet's addresses on the owner's chains" },
   { name: "balance", kind: "read", exits: [0, 1, 2, 3], summary: "balances on the owner's chains" },
   { name: "policy show", kind: "read", bare: true, exits: [0, 1, 2, 3], summary: "the owner's choices and limits" },
@@ -31,7 +35,7 @@ export const COMMANDS = Object.freeze([
   { name: "price", kind: "read", exits: [0, 1, 2, 3], summary: "one price estimate; needs no wallet and signs nothing" },
   { name: "token", kind: "read", exits: [0, 1, 2, 3], summary: "what the chain and Sato Hub say about a token" },
   { name: "register", kind: "spend", exits: SPEND_EXITS, verify: HISTORY, summary: "register in the ERC-8004 registry (gas only)" },
-  { name: "join", kind: "spend", exits: SPEND_EXITS, summary: "make this agent's Sato Passport public (a signed message, no gas)" },
+  { name: "join", kind: "spend", exits: SPEND_EXITS, saved: ["passport", "status"], summary: "make this agent's Sato Passport public (a signed message, no gas)" },
   { name: "passport status", kind: "read", exits: [0, 1, 2, 3], summary: "the saved passport id" },
   { name: "passport pending", kind: "read", exits: [0, 1, 2, 3], summary: "what is waiting to take effect on the passport" },
   { name: "passport keep", kind: "spend", exits: SPEND_EXITS, verify: ["passport", "pending"], summary: "cancel a wallet removal that is waiting" },
@@ -45,9 +49,9 @@ export const COMMANDS = Object.freeze([
   { name: "proof", kind: "read", exits: [0, 1, 2, 3], summary: "a shareable card of confirmed actions" },
   { name: "status", kind: "read", exits: [0, 1, 2, 3], summary: "choices, spend in the last 24 hours, pauses, recent spends" },
   { name: "settings show", kind: "read", bare: true, exits: [0, 1, 2, 3], summary: "the shipping address, referral address and passport id saved here" },
-  { name: "settings set", kind: "local", exits: [0, 1, 2, 3, 5], summary: "save a shipping address or a referral address" },
-  { name: "referral create", kind: "spend", exits: SPEND_EXITS, verify: ["referral", "show"], summary: "make this agent's own referral name (a signed message)" },
-  { name: "referral set-payout", kind: "spend", exits: SPEND_EXITS, verify: ["referral", "show"], summary: "change where referral payouts go (a signed message)" },
+  { name: "settings set", kind: "local", exits: [0, 1, 2, 3, 5], verify: ["settings", "show"], summary: "save a shipping address or a referral address" },
+  { name: "referral create", kind: "spend", exits: SPEND_EXITS, saved: ["referral", "show"], summary: "make this agent's own referral name (a signed message)" },
+  { name: "referral set-payout", kind: "spend", exits: SPEND_EXITS, saved: ["referral", "show"], summary: "change where referral payouts go (a signed message)" },
   { name: "referral show", kind: "read", exits: [0, 1, 2, 3], summary: "the referral names saved here" },
   { name: "referral share-text", kind: "read", exits: [0, 1, 2, 3], summary: "text the owner can share" },
   { name: "referral offer", kind: "local", exits: [0, 1, 2, 3], summary: "the one-time offer to share this agent, if it is due" },
@@ -60,12 +64,12 @@ export const COMMANDS = Object.freeze([
   { name: "giftcard status", kind: "read", exits: [0, 1, 2, 3], summary: "a gift card's delivery, by invoice id" },
   { name: "order", kind: "spend", exits: SPEND_EXITS, verify: ["orders"], summary: "order an Amazon product in USDC" },
   { name: "orders", kind: "read", exits: [0, 1, 2, 3], summary: "the orders placed here" },
-  { name: "perps enable", kind: "spend", exits: SPEND_EXITS, verify: ["perps", "status"], summary: "approve the trading key and the fee on Hyperliquid" },
+  { name: "perps enable", kind: "spend", exits: SPEND_EXITS, verify: ["perps", "status"], look: ENABLE, summary: "approve the trading key and the fee on Hyperliquid" },
   { name: "perps status", kind: "read", exits: [0, 1, 2, 3], summary: "whether perps are ready, step by step" },
   { name: "perps revoke", kind: "spend", exits: SPEND_EXITS, verify: ["perps", "status"], summary: "take the trading key and the fee approval back" },
   { name: "perps open", kind: "spend", exits: SPEND_EXITS, verify: ["perps", "orders"], summary: "open a perp position" },
-  { name: "perps close", kind: "spend", exits: SPEND_EXITS, verify: ["perps", "orders"], summary: "close one market's position (reduce-only)" },
-  { name: "perps close-all", kind: "spend", exits: SPEND_EXITS, verify: ["perps", "orders"], summary: "close every position (reduce-only)" },
+  { name: "perps close", kind: "spend", exits: SPEND_EXITS, verify: ["perps", "positions"], look: CLOSE, summary: "close one market's position (reduce-only)" },
+  { name: "perps close-all", kind: "spend", exits: SPEND_EXITS, verify: ["perps", "positions"], look: CLOSE, summary: "close every position (reduce-only)" },
   { name: "perps orders", kind: "read", exits: [0, 1, 2, 3], summary: "open orders, and orders whose outcome was unknown" },
   { name: "perps positions", kind: "read", exits: [0, 1, 2, 3], summary: "open positions" },
   { name: "doctor", kind: "read", exits: [0, 1, 2, 3], summary: "health check, no network call" },

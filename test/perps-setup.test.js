@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recoverTypedDataAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { freshHome } from "./helpers.js";
+import { NOTHING_HAPPENED, freshHome, jsonOf } from "./helpers.js";
 
 freshHome();
 const { setPolicy, RAISE_DELAY_MS } = await import("../src/policy.js");
@@ -233,6 +233,43 @@ test("the fee read back must equal f = 50, or setup stops before any trading key
   for (const rate of ["0.06%", "0.1%", "0.04%", "1%"]) {
     assert.equal(await rule(() => signAction({ account: main, role: "main", network: "testnet", action: { type: "approveBuilderFee", maxFeeRate: rate, builder: HL_BUILDER_ADDRESS, nonce: 1 } })), "builder_fee_mismatch");
   }
+});
+
+test("--json for enable: after the fee approval is signed no answer says nothing was, and a lost answer has its own next step", async () => {
+  const words = ["perps", "enable"];
+  newHome();
+  const wrongFee = jsonOf(words, await enableAll(fakeHl({ feeAfterApprove: 40 })).catch((e) => e));
+  assert.equal(wrongFee.sato_agent.error.code, "builder_fee_not_confirmed");
+  assert.doesNotMatch(JSON.stringify(wrongFee), NOTHING_HAPPENED);
+  assert.match(wrongFee.sato_agent.error.message, /already signed the builder fee approval/);
+  assert.deepEqual(wrongFee.sato_agent.next.args, ["perps", "status", "--json"]);
+  // The fee is approved, then the same run asks for step 3: it did sign something.
+  newHome();
+  const w = fakeHl();
+  let approve = null;
+  let asked;
+  for (let i = 0; i < 3; i++) {
+    asked = await perpsEnable({ network: "testnet", hl: w.hl, keyDays: "30", approve }).catch((e) => e);
+    approve = asked.approval.code;
+  }
+  assert.equal(asked.intent.step, "trading_key");
+  const step3 = jsonOf(words, asked).sato_agent;
+  assert.deepEqual([step3.result, step3.next.by], ["needs_approval", "owner"]);
+  assert.match(step3.error.message, /already signed the builder fee approval/);
+  assert.doesNotMatch(step3.error.message, /spent nothing|nothing was/i);
+  // Its answer is lost: no "run the same command again" next to a step that says to look.
+  newHome();
+  const gone = fakeHl();
+  approve = null;
+  for (let i = 0; i < 2; i++) approve = (await perpsEnable({ network: "testnet", hl: gone.hl, keyDays: "30", approve }).catch((e) => e)).approval.code;
+  gone.down.add("exchange");
+  const lost = await perpsEnable({ network: "testnet", hl: gone.hl, keyDays: "30", approve }).catch((e) => e);
+  assert.match(lost.message, /Run the same perps command again: it reads Hyperliquid first\.$/, "the text output keeps its sentence");
+  const doc = jsonOf(words, lost).sato_agent;
+  assert.equal(doc.result, "unknown");
+  assert.doesNotMatch(doc.error.message, /again/i);
+  assert.deepEqual(doc.next.args, ["perps", "status", "--json"]);
+  assert.match(doc.next.message, /only when the owner says so/);
 });
 
 test("the trading key: --key-days is required, 1 to 180 days in ms; an expired key is retired (erased) and never reused", async () => {

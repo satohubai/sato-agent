@@ -9,7 +9,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { freshHome, raisesInForce } from "./helpers.js";
+import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce } from "./helpers.js";
 import { SENDER, fakeChain, load, passes, satoResponseFrom, topicAddr, transferLog } from "./swap-evm-helpers.js";
 
 freshHome();
@@ -482,6 +482,17 @@ test("Arbitrum: a node that will not estimate is a refusal and nothing is signed
   assert.ok(isReset(swapFails.state.sent[1].data));
   const row = actions().filter((e) => e.kind === "swap").at(-1);
   assert.deepEqual([row.status, row.reason], ["failed", "failed before broadcast"], "the reservation was released: nothing went out, so it no longer counts against the limits");
+  // --json: the approval was signed. Neither the document nor the refusal in it says "nothing was signed", and the next step looks.
+  const estimates = { gas_estimate_failed: swapFails.error, gas_estimate_too_high: (await arbitrumRun({ estimate: (args) => (args.data.startsWith(APPROVE_SELECTOR) ? 120_000n : 50_000_000n) })).error };
+  for (const [code, error] of Object.entries(estimates)) {
+    const doc = jsonOf(["swap"], error);
+    assert.equal(doc.sato_agent.error.code, code);
+    assert.doesNotMatch(JSON.stringify(doc), NOTHING_HAPPENED);
+    assert.match(doc.sato_agent.error.message, /already signed the \S+ approval/);
+    assert.equal(doc.sato_agent.next.action, "check_outcome");
+  }
+  // The approval itself could not be estimated: nothing had been signed, and the refusal keeps its own words.
+  assert.match(jsonOf(["swap"], flaky.error).refused[0].message, /nothing was signed/i);
 });
 
 test("Arbitrum: an estimate above the chain's ceiling (10M) is refused, not signed; exactly the ceiling is allowed", async () => {

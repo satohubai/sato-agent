@@ -12,9 +12,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { COMMANDS, findCommand } from "../src/commands.js";
+import * as errors from "../src/errors.js";
 import { NeedsApproval, Pending, PlainError, Refused, UsageError, errorShape, unknownOutcome } from "../src/errors.js";
 import { machineMode, wantsJson } from "../src/machine.js";
-import { codeAsked } from "./helpers.js";
+import { NOTHING_HAPPENED, codeAsked, jsonOf } from "./helpers.js";
 
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const SOURCE = readFileSync(BIN, "utf8");
@@ -214,7 +215,8 @@ test("the code that was asked for works, is in no document, and a wrong one is n
   assert.match(text.stderr, /--approve [0-9a-f]{8} /);
   const wrong = cli(dir, [...send, "--approve", "deadbeef", "--json"]);
   const said = machine(wrong, { dir });
-  assert.deepEqual([wrong.status, said.sato_agent.error.code, said.sato_agent.next.by], [1, "approval_not_accepted", "owner"]);
+  // A code this folder does not know may be one that was used: the store cannot tell.
+  assert.deepEqual([wrong.status, said.sato_agent.error.code, said.sato_agent.next.by], [1, "approval_may_be_used", "agent"]);
   assert.ok(!(wrong.stdout + wrong.stderr).includes("deadbeef"), "the code that was typed is not repeated");
   // The right one, for another amount: refused, and still not printed.
   const other = cli(dir, ["send", "--chain", "base", "--to", DEAD, "--amount", "2", "--skip-check", "--approve", code, "--json"]);
@@ -222,8 +224,152 @@ test("the code that was asked for works, is in no document, and a wrong one is n
   assert.ok(!(other.stdout + other.stderr).includes(code));
   // The right one, for what was asked: accepted (the run then stops because there is no network), and not printed.
   const right = cli(dir, [...send, "--approve", code, "--json"]);
-  assert.notEqual(machine(right, { dir }).sato_agent.error.code, "approval_not_accepted");
+  assert.doesNotMatch(machine(right, { dir }).sato_agent.error.code, /^approval_/);
   assert.ok(!(right.stdout + right.stderr).includes(code));
+  // The host timed out and runs the very same command again: the first run may have sent. Look; never "nothing was spent".
+  const again = cli(dir, [...send, "--approve", code, "--json"]);
+  const m = machine(again, { dir }).sato_agent;
+  assert.deepEqual([again.status, m.result, m.error.code, m.next.by, m.next.action, m.next.args], [1, "unknown", "approval_may_be_used", "agent", "check_outcome", ["history", "--since", "24h", "--json"]]);
+  assert.doesNotMatch(again.stdout, NOTHING_HAPPENED);
+  assert.match(m.next.message, /Do not ask the owner for a new code yet/);
+});
+
+const SEND = ["send", "--chain", "base", "--to", DEAD, "--amount", "1", "--skip-check"];
+/** A bot that was just asked to approve `words`. `edit` changes the stored request before the code is given. */
+function asked(words, edit = null) {
+  const dir = newDir();
+  for (const args of [["init"], ["policy", "set", "--chains", "base", "--per-tx", "5", "--per-day", "50", "--approval", "ask"]]) assert.equal(cli(dir, args).status, 0);
+  assert.equal(cli(dir, words).status, 5, words.join(" "));
+  const code = codeAsked(dir);
+  if (edit) {
+    const file = join(dir, "approvals.json");
+    const all = JSON.parse(readFileSync(file, "utf8"));
+    edit(all, code);
+    writeFileSync(file, JSON.stringify(all, null, 2));
+  }
+  return { dir, run: (more, typed = words) => cli(dir, [...typed, "--approve", code, "--json"], more) };
+}
+
+test("a code that was used, or that is no longer there: look at the outcome, never 'nothing was spent', never a new code first", () => {
+  const history = ["history", "--since", "24h", "--json"];
+  for (const [words, args] of [[SEND, history], [["register", "--name", "Test Bot", "--description", "test"], history], [["checkout", "--chain", "base", "--to", DEAD, "--amount", "1"], history], [["join"], ["passport", "status", "--json"]]]) {
+    for (const edit of [(all, code) => (all[code].used = true), (all, code) => delete all[code]]) {
+      const bot = asked(words, edit);
+      const r = bot.run();
+      const m = machine(r, { dir: bot.dir }).sato_agent;
+      assert.deepEqual([r.status, m.result, m.error.code, m.next.by, m.next.action, m.next.args], [1, "unknown", "approval_may_be_used", "agent", "check_outcome", args], words[0]);
+      assert.doesNotMatch(r.stdout, NOTHING_HAPPENED);
+      if (words[0] === "join") assert.match(m.next.message, /only what was saved on this computer/);
+      assert.equal(cli(bot.dir, m.next.args).status, 0, "the one next step works");
+    }
+  }
+});
+
+test("a refusal that ends by itself: run again later, but with a one-time code look first (an earlier run may have used it)", () => {
+  const refused = (words, secrets) => direct(words, (m) => m.fail(new Refused([{ rule: "plan_expired", limit: null, observed: null, message: "x" }]), { extra: { refused: [{ rule: "plan_expired" }] } }), { secrets }).sato_agent.next;
+  const swap = ["swap", "--chain", "base"];
+  assert.deepEqual([refused(swap, [undefined]).action, refused(swap, [undefined]).args], ["run_again_later", null]);
+  const look = refused(swap, ["deadbeef"]);
+  assert.deepEqual([look.by, look.action, look.args], ["agent", "check_outcome", ["history", "--since", "24h", "--json"]]);
+  assert.doesNotMatch(look.message, NOTHING_HAPPENED);
+});
+
+test("a code given too early: wait, then the same code after the owner's yes; no new code", () => {
+  const r = asked(SEND).run({ env: { SATO_TEST_APPROVAL_WAIT: "1" } });
+  const m = machine(r).sato_agent;
+  assert.deepEqual([r.status, m.result, m.error.code, m.next.by, m.next.action], [1, "error", "approval_too_early", "owner", "wait_for_owner"]);
+  assert.match(m.next.message, /Wait until 10 s after it was asked for.*owner has said yes.*same code/s);
+  assert.match(m.next.message, /Do not ask for a new code/);
+});
+
+test("a code that ran out unused, or that was given for something else: the owner is asked again", () => {
+  const past = (all, code) => Object.assign(all[code], { created_at: Date.now() - 86_400_000, expires_at: Date.now() - 1000 });
+  for (const r of [asked(SEND, past).run(), asked(SEND).run({}, SEND.map((a) => (a === "1" ? "2" : a)))]) {
+    const m = machine(r).sato_agent;
+    assert.deepEqual([r.status, m.result, m.error.code, m.next.by, m.next.action], [1, "error", "approval_not_accepted", "owner", "approve_or_decline"]);
+  }
+});
+
+test("a damaged file: the document names it, and the owner decides", () => {
+  const dir = newDir();
+  assert.equal(cli(dir, ["init"]).status, 0);
+  writeFileSync(join(dir, "settings.json"), "{ broken");
+  const r = cli(dir, ["settings", "show", "--json"]);
+  const m = machine(r, { dir }).sato_agent;
+  assert.deepEqual([r.status, m.result, m.error.code, m.next.by, m.next.action], [1, "error", "file_damaged", "owner", "decide_repair"]);
+  assert.match(m.error.message, /settings\.json could not be read as JSON/);
+});
+
+test("something key-shaped typed as any argument is on neither output in JSON mode", () => {
+  const hex = "c4d1a9".repeat(10) + "77be"; // made up, like the two below: no wallet has them
+  const shapes = [`0x${hex}`, hex, hex.toUpperCase(), "5Kd3".repeat(22), `${"aB3d".repeat(21)}aB==`];
+  const chunks = (k) => Array.from({ length: k.replace(/^0x/, "").length - 11 }, (_, i) => k.replace(/^0x/, "").slice(i, i + 12).toLowerCase());
+  const results = new Set();
+  let shown = 0;
+  for (const key of shapes) {
+    for (const args of [["send", "--chain", "base", "--to", key, "--amount", "1", "--skip-check"], ["send", "--chain", key, "--to", DEAD, "--amount", "1", "--skip-check"], ["swap", "--chain", "base", "--from", key, "--to", "ETH", "--amount", "1", "--skip-check"], ["register", "--name", key, "--description", "test"], ["register", "--name", "Test Bot", "--description", key], ["pay", `https://example.invalid/${key}`, "--chain", "base", "--skip-check"], ["settings", "set", "--ship-name", key], ["policy", "set", "--chains", key], ["address", key], ["address", `--${key}`], [key]]) {
+      const r = cli(home, [...args, "--json"]);
+      const doc = machine(r);
+      results.add(doc.sato_agent.result);
+      const all = (r.stdout + r.stderr).toLowerCase();
+      for (const c of chunks(key)) assert.ok(!all.includes(c), `${args[0]} repeats what was typed (exit ${r.status})`);
+      if (doc.needs_approval) {
+        shown++;
+        assert.match(JSON.stringify(doc.needs_approval.intent), /\[left out\]/);
+      }
+    }
+  }
+  for (const result of ["error", "needs_approval", "usage_error"]) assert.ok(results.has(result), `${result} was tried`);
+  assert.ok(shown > 0);
+  // A refusal repeats what it observed: as typed, without its 0x, in lower case or cut short. None of it is in the document.
+  for (const key of shapes) {
+    const bare = key.replace(/^0x/, "");
+    const refusals = [key, bare, bare.toLowerCase(), bare.slice(0, 20), [`to ${bare.slice(0, 12)}…`]].map((observed) => ({ rule: "allow_recipients", limit: null, observed, message: `${observed} is not on the allowlist` }));
+    const text = JSON.stringify(direct(["send"], (m) => m.fail(new Refused(refusals), { extra: { refused: refusals } }), { typed: ["send", "--to", key, "--json"] })).toLowerCase();
+    assert.equal(text.split("[left out]").length - 1, refusals.length * 2);
+    for (const c of chunks(key)) assert.ok(!text.includes(c), "a refusal repeats what was typed");
+  }
+  // What is not typed stays: an order id or a transaction hash has the same shape as a key.
+  const doc = direct(["history"], (m) => (m.set({ actions: [{ tx: `0x${hex}` }] }), m.finish(0)), { typed: ["history", "--json"] });
+  assert.equal(doc.actions[0].tx, `0x${hex}`);
+  const order = `0x${hex}`;
+  assert.equal(direct(["bridge", "status"], (m) => (m.set({ order_id: order }), m.finish(0)), { typed: ["bridge", "status", order, "--json"] }).order_id, order);
+});
+
+test("a reader that closes standard output changes neither the exit code nor stderr", () => {
+  const errFile = join(mkdtempSync(join(tmpdir(), "sato-agent-pipe-")), "err");
+  // A real pipe whose reader is gone before the kit writes. PIPESTATUS is the kit's own exit code.
+  const piped = (args) => {
+    const r = spawnSync("/bin/bash", ["-c", '"$0" "$@" 2> "$SATO_ERR" | exec 0<&-; echo "${PIPESTATUS[0]}"', process.execPath, "--import=./test/approval-preload.js", `--import=${stub("no-network.mjs")}`, BIN, ...args], {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, SATO_AGENT_HOME: home, SATO_ERR: errFile },
+    });
+    return [Number(r.stdout.trim()), readFileSync(errFile, "utf8")];
+  };
+  const over = SEND.map((a) => (a === "1" ? "20" : a));
+  for (const [args, exit] of [[["address"], 0], [["help"], 0], [["settings", "nope"], 2], [["address", "--nope"], 2], [over, 3], [SEND, 5]]) {
+    const [status, stderr] = piped([...args, "--json"]);
+    assert.equal(status, exit, `${args.join(" ")}: ${stderr}`);
+    assert.doesNotMatch(stderr, /EPIPE|^\s+at /m);
+  }
+});
+
+test("without --json, a command and an error print what they printed before --json changed, with the same exit code", () => {
+  // Copied from the output of 0ed40ec, the commit before JSON mode was rebuilt.
+  const dir = newDir();
+  const same = (args, exit, stdout, stderr) => {
+    const r = cli(dir, args);
+    assert.deepEqual([r.status, r.stdout, r.stderr], [exit, stdout, stderr], args.join(" "));
+  };
+  assert.equal(cli(dir, ["init"]).status, 0);
+  same(["policy", "cancel"], 0, "No raise is pending.\n", "");
+  same(["referral", "share-text"], 1, "", "Run referral create first.\n");
+  same(SEND, 3, "", "REFUSED limits_not_set: no spending limits are set yet: the owner runs `sato-agent policy set --chains <base|bnb|arbitrum|polygon|solana|base,bnb,arbitrum,polygon,solana> --per-tx <usd|none> --per-day <usd|none>`\n");
+  same(["address", "--nope"], 2, "", "usage error: Unknown option '--nope'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--nope\"\nRun `sato-agent help`.\n");
+  assert.equal(cli(dir, ["policy", "set", "--chains", "base", "--per-tx", "5", "--per-day", "50", "--approval", "ask"]).status, 0);
+  same([...SEND, "--approve", "deadbeef"], 1, "", "error: approval deadbeef not found (it may have been used already or expired)\n");
+  same(SEND.map((a) => (a === "1" ? "20" : a)), 3, "", "REFUSED max_usd_per_tx: over the per-transaction limit of $5\n");
 });
 
 test("an unknown outcome is `unknown`, and the next step only looks", () => {
@@ -235,7 +381,14 @@ test("an unknown outcome is `unknown`, and the next step only looks", () => {
   assert.match(doc.sato_agent.next.message, /Do not send it again/);
   // A signed request that got no answer (exit 1 before this slice, and still): not told as a failure.
   const lost = cli(home, ["referral", "create", "--chain", "base", "--json"]);
-  assert.deepEqual([lost.status, machine(lost).sato_agent.result], [1, "unknown"]);
+  const m = machine(lost).sato_agent;
+  // `referral show` reads only this computer, so no command settles it: the owner is told, and nothing says "try again".
+  assert.deepEqual([lost.status, m.result, m.next.action, m.next.args], [1, "unknown", "tell_owner", null]);
+  assert.match(m.next.message, /`referral show` reads only what is saved on this computer/);
+  assert.doesNotMatch(lost.stdout + lost.stderr, /try again/i);
+  const joined = asked(["join"]).run();
+  assert.deepEqual([joined.status, machine(joined).sato_agent.result], [1, "unknown"], joined.stdout);
+  assert.doesNotMatch(joined.stdout + joined.stderr, /run (`join`|the command) again|try again/i);
 });
 
 test("denied, asked and failed swaps keep the fields and exit codes they had", () => {
@@ -381,4 +534,43 @@ test("what an error becomes: known or not, and who acts", () => {
     return of(["send"], new Refused(refused), { extra: { refused } }).next;
   };
   assert.deepEqual([refusal("plan_expired").by, refusal("plan_expired", "max_usd_per_tx").by, refusal("max_usd_per_tx").by, refusal("spending_paused").action, refusal("wallet_tampered").action, refusal("token_unreadable").action], ["agent", "owner", "owner", "wait_or_decide", "decide_repair", "read_refusal"]);
+});
+
+test("a refusal after something was signed: it says what was signed, the next step looks, and an open allowance goes to the owner", () => {
+  const stopped = (state) => errors.afterSigning(new Refused([{ rule: "plan_expired", message: "stopped; nothing was signed" }]), { step: "the approval", rest: "The send was not signed.", verify: ["history", "--since", "24h"], ...state });
+  const closed = jsonOf(["send"], stopped({ note: "It was set back to 0." }));
+  assert.deepEqual([closed.sato_agent.result, closed.sato_agent.exit_code, closed.sato_agent.error.code, closed.sato_agent.next.by, closed.sato_agent.next.action, closed.sato_agent.next.args], ["refused", 3, "plan_expired", "agent", "check_outcome", ["history", "--since", "24h", "--json"]]);
+  assert.match(closed.sato_agent.error.message, /already signed the approval\. The send was not signed\. It was set back to 0\./);
+  assert.doesNotMatch(JSON.stringify(closed), NOTHING_HAPPENED);
+  const open = jsonOf(["send"], stopped({ note: "The router may still spend up to 5.", open: true }));
+  assert.deepEqual([open.sato_agent.next.by, open.sato_agent.next.action, open.sato_agent.next.args], ["owner", "allowance_open", null]);
+  assert.match(open.sato_agent.error.message, /may still spend up to 5/);
+  assert.doesNotMatch(JSON.stringify(open), NOTHING_HAPPENED);
+  // The text of the error, which the CLI prints without --json, is not touched.
+  assert.equal(stopped({}).message, "REFUSED plan_expired: stopped; nothing was signed");
+  // A swap or a bridge that went through and left its approval open says so too.
+  const done = (fields, more) => direct(["swap"], (m) => (m.set({ warnings: ["w"], ...fields }, more), m.finish(0))).sato_agent;
+  assert.deepEqual([done({ allowance: "left_open" }).result, done({ allowance: "left_open" }).next.by, done({ allowance: "left_open" }).next.action], ["ok", "owner", "allowance_open"]);
+  assert.match(done({ allowance: "left_open" }, { next: { by: "agent", action: "check_delivery", args: ["bridge", "status", "--json"], message: "Look." } }).next.message, /^Look\. .*still open/);
+  assert.equal(done({ allowance: "reset" }).next, null);
+});
+
+test("every command that can sign: an unknown outcome or a used code leads to a read, or to the owner, and never says nothing happened", () => {
+  for (const { name } of COMMANDS.filter((c) => c.kind === "spend")) {
+    for (const err of [unknownOutcome(new PlainError("no answer")), new Error("approval aaaaaaaa not found (it may have been used already or expired)"), new Error("approval aaaaaaaa was already used")]) {
+      const { result, next } = jsonOf(name.split(" "), err).sato_agent;
+      assert.equal(result, "unknown", name);
+      if (!/^perps close/.test(name)) assert.doesNotMatch(next.message, NOTHING_HAPPENED, name);
+      if (next.args) assert.equal(findCommand(next.args.filter((a) => !a.startsWith("-"))).kind, "read", name);
+      if (/^(referral|join)/.test(name)) assert.match(next.message, /on this computer|Tell the owner/, name);
+    }
+  }
+});
+
+test("perps close that did not close everything: positions first, then the close may be repeated", () => {
+  for (const words of [["perps", "close"], ["perps", "close-all"]]) {
+    const { next } = direct(words, (m) => (m.set({}, { code: "not_all_closed", message: "Not everything was closed." }), m.finish(1))).sato_agent;
+    assert.deepEqual(next.args, ["perps", "positions", "--json"]);
+    assert.match(next.message, /positions first.*may be run again.*reduce-only/);
+  }
 });

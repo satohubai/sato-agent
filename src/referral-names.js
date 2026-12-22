@@ -225,6 +225,12 @@ export async function lookupReferralName(name, deps = {}) {
 }
 
 /**
+ * Sent, and perhaps taken. The text invites another try, as it always has; with --json the outcome is `unknown` and its sentence
+ * leaves that out, because the next step there says to tell the owner first.
+ */
+const maybeTaken = (what) => unknownOutcome(new PlainError(`${what} Try again.`), `${what.replace(/nothing was saved\.$/, "nothing was saved on this computer.")} Sato Hub may have taken the signed request.`);
+
+/**
  * POST a signed request. Returns Sato Hub's JSON body for a 200/201 { ok: true, name }; throws PlainError with Sato Hub's own
  * message for a refusal, and for no answer. Nothing is saved by this function.
  */
@@ -240,11 +246,11 @@ async function postSigned(payload, deps) {
     });
     text = await res.text();
   } catch {
-    throw unknownOutcome(new PlainError("Couldn't reach Sato Hub; nothing was saved. Try again.")); // the signed request may have arrived
+    throw maybeTaken("Couldn't reach Sato Hub; nothing was saved."); // the signed request may have arrived
   }
   const body = parse(text);
   if ((res.status === 200 || res.status === 201) && body?.ok === true) return { status: res.status, body };
-  if (res.status === 200 || res.status === 201) throw unknownOutcome(new PlainError("Sato Hub's answer was not understood; nothing was saved. Try again."));
+  if (res.status === 200 || res.status === 201) throw maybeTaken("Sato Hub's answer was not understood; nothing was saved.");
   const refused = new PlainError(`${refusalSentence(res.status, body)}\nNothing was saved.`);
   throw res.status >= 500 ? unknownOutcome(refused) : refused;
 }
@@ -290,7 +296,7 @@ export async function createReferralName({ chain: requested, payout }, deps = {}
   const signature = await signer.sign(message);
   const { status, body } = await postSigned({ action: "create", signer: signer.address, payout: payoutAddress, issued_at: issuedAt, signature }, deps);
   const name = normalizeReferralName(body.name);
-  if (!name) throw new PlainError("Sato Hub's answer did not carry a usable name; nothing was saved. Try again.");
+  if (!name) throw maybeTaken("Sato Hub's answer did not carry a usable name; nothing was saved.");
   const created = body.created === true || status === 201;
   const before = ownReferral();
   // A repeat create does not change the payout at Sato Hub (contract section 3): keep what this computer already knew about it.
@@ -321,7 +327,7 @@ export async function setReferralPayout(address, deps = {}) {
   const message = referralMessage({ action: "set_payout", name: own.name, signer: signer.address, payout, issuedAt });
   const signature = await signer.sign(message);
   const { body } = await postSigned({ action: "set_payout", name: own.name, signer: signer.address, payout, issued_at: issuedAt, signature }, deps);
-  if (normalizeReferralName(body.name) !== own.name) throw new PlainError("Sato Hub's answer named a different referral name; nothing was saved. Try again.");
+  if (normalizeReferralName(body.name) !== own.name) throw maybeTaken("Sato Hub's answer named a different referral name; nothing was saved.");
   const payoutChain = body.payout_chain === "base" || body.payout_chain === "solana" ? body.payout_chain : chainOfAddress(payout);
   const previous = own.payout;
   patchSettings((s) => ({ ...s, referral_payout: payout, referral_last_signed_at: issuedAt, referral_payout_changed_at: issuedAt }));

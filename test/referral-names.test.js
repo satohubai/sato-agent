@@ -512,6 +512,14 @@ test("CLI: create errors print Sato Hub's message, exit 1, and save nothing", as
   assert.equal(r2.status, 1);
   assert.equal(r2.stderr.trim(), "Couldn't reach Sato Hub; nothing was saved. Try again.");
   assert.equal(existsSync(b2.file("settings.json")), false);
+  // --json: the request was signed and sent, so it may have been taken. No "Try again", and no command here can settle it.
+  for (const [who, args] of [[b2, ["create", "--chain", "base"]], [b1, ["create", "--chain", "base"]]]) {
+    const lost = await who.run(["referral", ...args, "--json"]);
+    const m = JSON.parse(lost.stdout).sato_agent;
+    assert.deepEqual([lost.status, m.result, m.next.action, m.next.args], [1, "unknown", "tell_owner", null]);
+    assert.doesNotMatch(lost.stdout + lost.stderr, /try again/i);
+    assert.match(m.next.message, /`referral show` reads only what is saved on this computer/);
+  }
   // no wallet yet
   const b3 = bot(origin);
   const r3 = await b3.run(["referral", "create", "--chain", "base"]);

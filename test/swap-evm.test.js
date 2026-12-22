@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
-import { freshHome, raisesInForce } from "./helpers.js";
+import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce } from "./helpers.js";
 import { FIXTURES, SENDER, fakeChain, passes, recordedSimulation, replay, satoResponse, topicAddr, transferLog } from "./swap-evm-helpers.js";
 
 freshHome();
@@ -839,6 +839,39 @@ test("a plan that ages out before an ETH sale is signed is refused with nothing 
   assert.deepEqual(await rules(executeBaseSwap(plan, { c, clock: agingClock(1) })), ["plan_expired"]);
   assert.equal(state.sent.length, 0);
   assert.equal(reserved(), before);
+});
+
+test("--json after a signed approval: never 'nothing was signed', the next step looks, and an approval still open goes to the owner", async () => {
+  const stopped = async (receipts, clock) => {
+    const { c } = fakeChain({ address: SENDER, receipts });
+    const err = await executeBaseSwap(await planFor("usdc-to-eth"), { c, ...(clock ? { clock } : {}) }).catch((e) => e);
+    return jsonOf(["swap"], err);
+  };
+  const reset = await stopped(["success", "success"], agingClock(1));
+  assert.deepEqual([reset.sato_agent.result, reset.sato_agent.error.code], ["refused", "plan_expired"]);
+  assert.doesNotMatch(JSON.stringify(reset), NOTHING_HAPPENED);
+  assert.match(reset.sato_agent.error.message, /already signed the USDC approval.*The swap was not signed\. The USDC approval granted for this swap was set back to 0/s);
+  assert.deepEqual([reset.sato_agent.next.action, reset.sato_agent.next.args], ["check_outcome", ["history", "--since", "24h", "--json"]]);
+  const open = await stopped(["success", "revert"], agingClock(1));
+  assert.doesNotMatch(JSON.stringify(open), NOTHING_HAPPENED);
+  assert.match(open.sato_agent.error.message, /may still spend up to 100000000 base units of USDC/);
+  assert.deepEqual([open.sato_agent.next.by, open.sato_agent.next.action, open.sato_agent.next.args], ["owner", "allowance_open", null]);
+  // The swap itself reverted, and the reset failed too: a plain error whose short sentence would lose the warning.
+  const reverted = await stopped(["success", "revert", "revert"]);
+  assert.match(reverted.sato_agent.error.message, /may still spend up to 100000000 base units of USDC/);
+  assert.equal(reverted.sato_agent.next.action, "allowance_open");
+  assert.doesNotMatch(JSON.stringify(reverted), /The swap was not signed/);
+  // Refused by the node, the reset failed: the warning is not lost either.
+  const rejected = await stopped(["success", "reject", "revert"]);
+  assert.match(rejected.sato_agent.error.message, /may still spend up to 100000000 base units of USDC/);
+  // Unknown: the swap may still use the approval. It says so, and the next step only looks.
+  const unknown = await stopped(["success", "nonce"]);
+  assert.deepEqual([unknown.sato_agent.result, unknown.sato_agent.next.action], ["unknown", "check_outcome"]);
+  assert.match(unknown.sato_agent.error.message, /already signed the USDC approval/);
+  // Nothing signed at all: the refusal may be run again, as before.
+  const { c } = fakeChain({ address: SENDER });
+  const early = jsonOf(["swap"], await executeBaseSwap(await planFor("eth-to-usdc"), { c, clock: agingClock(1) }).catch((e) => e));
+  assert.equal(early.sato_agent.next.action, "run_again_later");
 });
 
 test("an allowance that was already there is not reset when the plan expires", async () => {

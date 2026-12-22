@@ -42,7 +42,7 @@ import { verifyHubSignature } from "../hub-signature.js";
 import { MCP_URL } from "../satohub.js";
 import { userAgent, userAgentOverride } from "../version.js";
 import { LockTimeout, withLock } from "../store.js";
-import { NeedsApproval, Pending, PlainError, Refused } from "../errors.js";
+import { NeedsApproval, Pending, PlainError, Refused, afterSigning, unknownOutcome } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { clean } from "../text.js";
 
@@ -537,6 +537,9 @@ const pendingError = (orders, result, lines) => {
   return Object.assign(err, { result, lines });
 };
 
+/** For an error thrown after `perps open` signed its leverage update: --json never says that nothing was signed. */
+const leverageSigned = (err) => afterSigning(err, { step: "the leverage update", rest: "No order was signed.", verify: ["perps", "positions"] });
+
 // ---------------------------------------------------------------- perps open
 
 /**
@@ -672,14 +675,19 @@ async function openLocked(req, opts, deps) {
     levAnswer = await hl.send({ account: trading, role: "trading", action: { type: "updateLeverage", asset: market.asset, isCross: false, leverage: req.leverage }, nonce: levNonce, expiresAfter: levNonce + PERP_EXPIRES_MS });
   } catch (e) {
     recordPerp({ id: reserved.id, status: "released", reason: `leverage not set: ${e instanceof Refused ? e.refusals.map((r) => r.rule).join(",") : clean(e?.message, 120)}` });
-    if (e instanceof Refused) throw e;
-    throw new PlainError(`Hyperliquid did not confirm the leverage update (${clean(e?.message, 200)}). No order was sent. Run \`perps positions\` to see the account, then try again.`);
+    if (e instanceof Refused) throw e; // the closed list refused it: nothing was signed
+    // The update was signed. With no answer it may have been taken: --json says `unknown`, and its next step is to look at the positions.
+    const unconfirmed = `Hyperliquid did not confirm the leverage update (${clean(e?.message, 200)}). No order was sent.`;
+    const err = new PlainError(`${unconfirmed} Run \`perps positions\` to see the account, then try again.`);
+    throw leverageSigned(e instanceof HlUnknownOutcome ? unknownOutcome(err, unconfirmed) : err);
   }
   if (levAnswer?.status !== "ok") {
     recordPerp({ id: reserved.id, status: "released", reason: "leverage refused by Hyperliquid" });
-    throw refuse("hl_refused", `Hyperliquid refused isolated ${req.leverage}x on ${coin}: ${clean(typeof levAnswer?.response === "string" ? levAnswer.response : JSON.stringify(levAnswer ?? null), 300)}. No order was sent.`);
+    throw leverageSigned(refuse("hl_refused", `Hyperliquid refused isolated ${req.leverage}x on ${coin}: ${clean(typeof levAnswer?.response === "string" ? levAnswer.response : JSON.stringify(levAnswer ?? null), 300)}. No order was sent.`));
   }
-  const done = await placeOrder({ hl, signer: { account: trading, role: "trading" }, user, reserved, network });
+  const done = await placeOrder({ hl, signer: { account: trading, role: "trading" }, user, reserved, network }).catch((e) => {
+    throw leverageSigned(e);
+  });
 
   // 8. Report to Sato Hub (a failure is a note) and return.
   const receipt = await report(verified.route_id, done, notes, deps);
@@ -855,7 +863,7 @@ async function closeLocked({ market, all, flagBand }, deps) {
         const sts = a?.status === "ok" ? (a.response?.data?.statuses ?? []) : [];
         batch.forEach((c, j) => canceled.push({ market: c.coin, oid: c.o, result: sts[j] === "success" ? "canceled" : clean(typeof sts[j] === "string" ? sts[j] : JSON.stringify(sts[j]?.error ?? a?.response ?? null), 120) }));
       } catch (e) {
-        if (e instanceof Refused) throw e;
+        if (e instanceof Refused) throw canceled.length ? afterSigning(e, { step: "cancels of open orders", rest: "No closing order was signed.", verify: ["perps", "positions"] }) : e;
         batch.forEach((c) => canceled.push({ market: c.coin, oid: c.o, result: `not confirmed (${clean(e?.message, 80)})` }));
       }
     }

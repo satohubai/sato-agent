@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { encodeAbiParameters, encodeEventTopics, getAddress } from "viem";
-import { freshHome, raisesInForce, writeOldPolicy } from "./helpers.js";
+import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce, writeOldPolicy } from "./helpers.js";
 import { fakeChain, topicAddr, transferLog } from "./swap-evm-helpers.js";
 
 freshHome();
@@ -571,6 +571,18 @@ test("the plan goes stale after two minutes, before and after the approval", asy
   assert.equal(err.refusals[0].rule, "plan_expired");
   assert.equal(w2.state.sent.length, 2, "approve, then approve(0)");
   assert.equal(BigInt(`0x${w2.state.sent[1].data.slice(-64)}`), 0n);
+  // --json: the approval was signed, so it never says otherwise, and the next step only looks.
+  const doc = jsonOf(["bridge"], err);
+  assert.doesNotMatch(JSON.stringify(doc), NOTHING_HAPPENED);
+  assert.match(doc.sato_agent.error.message, /already signed the USDC approval.*The bridge order was not signed\..*set back to 0/s);
+  assert.deepEqual([doc.sato_agent.next.action, doc.sato_agent.next.args], ["check_outcome", ["bridge", "status", "--json"]]);
+  // The reset failed: the owner is told what may still be spent.
+  const w3 = world({ signedAt: 5_000_000, receipts: ["success", { status: "revert", logs: [] }] });
+  let t3 = 5_000_000;
+  const { prepared: p3 } = await B.runBridge(req(), {}, { ...w3.deps, now: t3, clock: () => ((t3 += 100_000), t3) });
+  const open = jsonOf(["bridge"], await p3.execute().catch((e) => e));
+  assert.match(open.sato_agent.error.message, /may still spend up to \d+ base units of USDC/);
+  assert.deepEqual([open.sato_agent.next.by, open.sato_agent.next.action], ["owner", "allowance_open"]);
 });
 
 test("which asset arrives: the destination's first stablecoin; the same coin for a coin; a different coin must be named", async () => {

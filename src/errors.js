@@ -44,8 +44,32 @@ export class DamagedFile extends Error {
 /** A broadcast the node definitely refused: it never entered the mempool. */
 export class Rejected extends Error {}
 
-/** Mark an error as "the other side may have taken this": `--json` then says `unknown`, not `error`. The text and the exit code stay. */
-export const unknownOutcome = (err) => Object.assign(err, { outcome: "unknown" });
+/**
+ * Mark an error as "the other side may have taken this": `--json` then says `unknown`, not `error`. The text and the exit code stay.
+ * `says`: the sentence of the document, for an error whose text invites another try (the document's `next` is the one that speaks of that).
+ */
+export const unknownOutcome = (err, says = null) => Object.assign(err, { outcome: "unknown" }, says ? { says } : {});
+
+/**
+ * Mark an error thrown after this run had already signed something, so that `--json` never says "nothing was signed" about it. The
+ * error's own text is not touched.
+ *   step    what was signed, with its article ("the USDC approval for this swap")
+ *   rest    one sentence: what was not signed, or what became of it
+ *   note    one sentence on what the signed step left behind (an allowance), when there is something to say
+ *   open    true when an allowance is still open: the next step is the owner's
+ *   verify  the read-only command that shows what happened
+ */
+export function afterSigning(err, { step, rest, note = "", open = false, verify = null }) {
+  if (err && typeof err === "object") err.signed ??= { step, rest, note: clean(note, 800), open, verify };
+  return err;
+}
+
+/** The refusals as `--json` lists them. After a signed step, a line that says "nothing was signed" says what was not signed instead. */
+export function refusalsOf(err) {
+  if (!err.signed) return err.refusals;
+  const rest = err.signed.rest.replace(/\.$/, "").replace(/^./, (c) => c.toLowerCase());
+  return err.refusals.map((r) => ({ ...r, message: String(r.message).replace(/nothing was signed/gi, rest) }));
+}
 
 /** Approval mode: nothing was spent; the owner must approve this exact intent. CLI exit code 5. */
 export class NeedsApproval extends Error {
@@ -68,9 +92,9 @@ export const EXIT_CODES = Object.freeze({
   0: "done, or the answer to a question",
   1: "it did not finish; `sato_agent.result` says whether the outcome is known",
   2: "the command was typed wrong; nothing ran",
-  3: "refused; nothing was signed",
+  3: "refused; what was asked for was not done (`sato_agent.error` says when a step before it was signed)",
   4: "signed or paid, and the outcome is not known yet; do not send it again",
-  5: "the owner must approve first; nothing was spent",
+  5: "the owner must approve first; what was asked for was not done",
 });
 
 const CODE = /^[a-z0-9_.-]{1,64}$/;
@@ -84,7 +108,10 @@ export function errorCode(err) {
   // By its words too: a few commands pass on only the message.
   if (err instanceof DamagedFile || / could not be read as JSON, so it may be damaged\. /.test(text)) return "file_damaged";
   if (err?.name === "TimeoutError" || err?.name === "AbortError" || TIMED_OUT.test(text)) return "timeout";
-  if (/^\s*approval \S+ (not found|was |expired|carries )/.test(text)) return "approval_not_accepted";
+  // The store drops a used code after a while and an expired one too, so a code it does not know may be one that was used.
+  if (/^\s*approval .*( not found \(| was already used)/s.test(text)) return "approval_may_be_used";
+  if (/^\s*approval .* was asked for /s.test(text)) return "approval_too_early";
+  if (/^\s*approval .* (expired|was given for|carries )/s.test(text)) return "approval_not_accepted";
   return NO_ANSWER.test(text) ? "unreachable" : "error";
 }
 
@@ -92,11 +119,20 @@ export function errorCode(err) {
  * The one error shape of `--json` (src/machine.js puts it under `sato_agent`): the result word, the exit code the CLI ends with and
  * `{ code, message }`. `text` is the cleaned sentence the CLI also prints on stderr. A refusal and an approval carry no sentence of
  * their own here: `refused` and `needs_approval` hold the details, and a refusal's sentence can name an owner's choice.
+ *
+ * It speaks for this run only: an earlier run of the same command is not known here. What this run signed before it stopped
+ * (`afterSigning`) is always said, with the allowance it left.
  */
 export function errorShape(err, text) {
+  const signed = err?.signed ?? null;
+  const already = signed ? `This run had already signed ${signed.step}.` : "";
+  const said = signed ? [already, signed.rest, signed.note].filter(Boolean).join(" ") : "";
+  /** `message`, then what was signed, unless it says so itself. */
+  const with_ = (message) => (signed ? [message, already, signed.note && !String(message).includes(signed.note) ? signed.note : ""].filter(Boolean).join("\n") : message);
   if (err instanceof UsageError) return { result: "usage_error", exit: 2, code: "usage", message: text };
-  if (err instanceof Refused) return { result: "refused", exit: 3, code: clean(err.refusals[0]?.rule ?? "refused", 60), message: "Refused. Nothing was signed. `refused` lists every reason." };
-  if (err instanceof Pending) return { result: "unknown", exit: 4, code: err.details?.sent === false ? "signed_not_sent" : "not_confirmed", message: text };
-  if (err instanceof NeedsApproval) return { result: "needs_approval", exit: 5, code: "needs_approval", message: "The owner must approve this exact request first. Nothing was spent." };
-  return { result: err?.outcome === "unknown" ? "unknown" : "error", exit: 1, code: errorCode(err), message: text };
+  if (err instanceof Refused) return { result: "refused", exit: 3, code: clean(err.refusals[0]?.rule ?? "refused", 60), message: signed ? `Refused part way. ${said} \`refused\` lists every reason.` : "Refused. This run did not sign what was asked for. `refused` lists every reason.", signed };
+  if (err instanceof Pending) return { result: "unknown", exit: 4, code: err.details?.sent === false ? "signed_not_sent" : "not_confirmed", message: with_(text), signed };
+  if (err instanceof NeedsApproval) return { result: "needs_approval", exit: 5, code: "needs_approval", message: signed ? `The owner must approve this exact request first. ${already}` : "The owner must approve this exact request first. This run spent nothing.", signed };
+  const code = errorCode(err);
+  return { result: err?.outcome === "unknown" || code === "approval_may_be_used" ? "unknown" : "error", exit: 1, code, message: with_(err?.says ?? text), signed };
 }

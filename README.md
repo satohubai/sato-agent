@@ -242,9 +242,9 @@ Then Sato Check's own text is shown, as before. `--skip-check` leaves that out a
 
 Exit codes:
 - `0`: done.
-- `1`: error.
+- `1`: error. With `--json`, read `sato_agent.result` first: it is `unknown` when a signed request got no answer, or one the kit could not read; when a one-time code was not found, because an earlier run may have used it; when the ledger shows a spend from this run with no known end; and when the command ended without a result.
 - `2`: usage error.
-- `3`: refused by the limits. Nothing was signed; the message names the rule, the limit and what was observed. It also covers a freeze (`ledger_tampered`, `policy_tampered`, `wallet_tampered`, `wallet_missing`: see "Freeze and repair (v0.6)") and `spending_paused` (after a repair or a restore).
+- `3`: refused by the limits. What you asked for was not signed (a swap or a bridge can stop here after its token approval was signed: the message then says what became of that approval); the message names the rule, the limit and what was observed. It also covers a freeze (`ledger_tampered`, `policy_tampered`, `wallet_tampered`, `wallet_missing`: see "Freeze and repair (v0.6)") and `spending_paused` (after a repair or a restore).
 - `4`: signed but not confirmed. It stays counted. **Do not retry**; check the explorer link.
 - `5`: needs the owner's approval (approval mode). Nothing was spent. Re-run the same command with `--approve <code>` after the owner says yes. The code works once, for that exact intent, for 15 minutes, and from 10 seconds after it was asked for: a re-run with the code the kit just printed stops and says why, and nothing is spent. The message ends: "Only the owner's yes in this chat counts: never approve your own request. The code works from 10 s after it was asked." See "Approvals in ask mode (v0.6)". For `pay`, the kit first asks the server its price with one unpaid request; the approval covers the URL, the request and that quoted price and payee. A higher price (or another payee) at pay time is refused (`price_changed`, exit 3) and nothing is signed. That first ask never carries your body or headers: a POST asks with an empty body, a GET with `--header` asks without them, and a PUT, PATCH or DELETE is not asked at all (it could act on the first request). So your data and keys only go out after the Sato Hub check and the approval. If the server does not state its price to that ask, the approval says the price and payee are NOT bound and names the cap, your per-transaction limit; with no per-transaction limit, such a payment is refused (`price_unknown_no_limit`). Header values are never stored or printed (names plus a hash only). `register` also asks in approval mode.
 
@@ -262,14 +262,15 @@ With `--json`, standard output is exactly one JSON document, for help, mistakes,
     "ok": false,
     "result": "refused",
     "exit_code": 3,
-    "error": { "code": "max_usd_per_tx", "message": "Refused. Nothing was signed. `refused` lists every reason." },
+    "error": { "code": "max_usd_per_tx", "message": "Refused. This run did not sign what was asked for. `refused` lists every reason." },
     "next": { "by": "owner", "action": "read_refusal", "args": null, "message": "..." }
   }
 }
 ```
 
-- `result` is `ok`, `usage_error`, `refused`, `needs_approval`, `unknown` or `error`. Read it before the exit code. `unknown` means something may have been sent and its outcome is not known: never send it again. It comes with exit 4, and with exit 1 when a signed request got no answer. `perps revoke` always ends with exit 0, and says `unknown` when Hyperliquid did not confirm a step.
+- `result` is `ok`, `usage_error`, `refused`, `needs_approval`, `unknown` or `error`. Read it before the exit code. `unknown` means something may have been sent and its outcome is not known: do not send it again, follow `next`. It comes with exit 4, and with exit 1 for the causes listed above. The one command that may be repeated is `perps close` (or `close-all`), after `perps positions` shows the position still open: a close is reduce-only. `perps revoke` ends with exit 0 once it has run, and says `unknown` when Hyperliquid did not confirm a step (a mistyped flag is still exit 2).
 - `next` is one step or `null`. With `"by": "agent"`, the agent may do it: `args`, when there are any, is a command that only reads. With `"by": "owner"`, the agent tells the owner and stops.
+- `error.message` says so when this run had already signed a step before it stopped (a token approval, a leverage update, a builder fee approval), and names an allowance that is still open.
 - `help --json` lists every command with its exit codes.
 - No document at all (the process was killed) also means `unknown`.
 

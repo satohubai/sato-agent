@@ -401,6 +401,21 @@ test("a revert gives the reservation back and sets the approval back to 0", asyn
   assert.equal(BigInt(`0x${w.state.sent[2].data.slice(-64)}`), 0n);
 });
 
+test("a node that will not estimate the order's gas after the approval was signed: the refusal says the approval was signed, not that nothing was", async () => {
+  const w = world({ chain: "arbitrum", chainOut: "base", receipts: ["success", "success"], deps: { estimateRetryMs: 0 } });
+  w.c.pub.estimateGas = async (tx) => {
+    if (tx.data.startsWith("0x095ea7b3")) return 120_000n;
+    throw new Error("execution reverted");
+  };
+  const { prepared } = await B.runBridge(req({ chain: "arbitrum", toChain: "base" }), {}, w.deps);
+  const err = await prepared.execute().catch((e) => e);
+  assert.ok(err instanceof Refused, err?.stack);
+  assert.equal(err.refusals[0].rule, "gas_estimate_failed");
+  assert.equal(w.state.sent.length, 2, "the approval, then its reset; never the order");
+  assert.match(err.message, /the approval was signed, the bridge order was not/);
+  assert.doesNotMatch(err.message, /nothing was signed/);
+});
+
 test("an order whose outcome is unknown stays counted and is pending (exit 4), with the approval left alone", async () => {
   const w = world({ receipts: ["success", "nonce"] });
   const { prepared } = await B.runBridge(req(), {}, w.deps);

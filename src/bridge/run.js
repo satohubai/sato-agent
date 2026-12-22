@@ -877,7 +877,7 @@ async function executeLocked(plan, deps) {
   let receipt;
   try {
     const orderTx = { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value };
-    const orderGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, orderTx, swapGasLimit({ chain, simulation: { gas_used: plan.simulation.gas_used } }), { deps, what: "bridge order" }) } : {};
+    const orderGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, orderTx, swapGasLimit({ chain, simulation: { gas_used: plan.simulation.gas_used } }), { deps, what: "bridge order", ...(approvedHere ? { unsigned: "the approval was signed, the bridge order was not" } : {}) }) } : {};
     receipt = await signAndSend(c, { ...orderTx, ...afterApproval, ...orderGas }, (hash) => record({ id: entry.id, status: "signed", step: "order", tx: hash }), { chain });
   } catch (err) {
     if (err instanceof Pending) {

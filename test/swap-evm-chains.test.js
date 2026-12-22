@@ -490,8 +490,12 @@ test("Arbitrum: a node that will not estimate is a refusal and nothing is signed
     assert.doesNotMatch(JSON.stringify(doc), NOTHING_HAPPENED);
     assert.match(doc.sato_agent.error.message, /already signed the \S+ approval/);
     assert.equal(doc.sato_agent.next.action, "check_outcome");
+    // The refusal's own sentence, which is what the CLI prints without --json.
+    assert.match(error.message, /the approval was signed, the swap was not/);
+    assert.doesNotMatch(error.message, NOTHING_HAPPENED);
   }
   // The approval itself could not be estimated: nothing had been signed, and the refusal keeps its own words.
+  assert.match(flaky.error.message, /so nothing was signed/);
   assert.match(jsonOf(["swap"], flaky.error).refused[0].message, /nothing was signed/i);
 });
 

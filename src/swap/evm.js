@@ -225,9 +225,10 @@ export function swapGasLimit(plan) {
  * posting the data to Ethereum). There it is max(`floor`, eth_estimateGas for this exact transaction): the simulation-based
  * limit can be short, the node's own estimate covers the L1 part. A node that will not estimate it (tried a few times: a
  * load-balanced node right after our approval can still answer from before it) is a refusal, and nothing is signed. On any other
- * chain the floor is returned unchanged, and nothing is asked of the node.
+ * chain the floor is returned unchanged, and nothing is asked of the node. `unsigned`: how the refusal says what was not signed, for a
+ * run that had already signed its approval.
  */
-export async function exactGasLimit(c, chain, tx, floor, { deps = {}, what = "transaction" } = {}) {
+export async function exactGasLimit(c, chain, tx, floor, { deps = {}, what = "transaction", unsigned = "nothing was signed" } = {}) {
   const spec = evmChain(chain);
   if (!spec.simulation.exactGasEstimate) return floor;
   const wait = deps.estimateRetryMs ?? 700;
@@ -237,7 +238,7 @@ export async function exactGasLimit(c, chain, tx, floor, { deps = {}, what = "tr
       const est = BigInt(await c.pub.estimateGas({ account: c.account, to: tx.to, data: tx.data, ...(tx.value ? { value: BigInt(tx.value) } : {}) }));
       // An estimate is a node's word: one above the chain's ceiling is refused, not signed (a hostile node could otherwise name any limit).
       if (est > spec.simulation.maxGas) {
-        throw new Refused([refusal("gas_estimate_too_high", `the node estimates ${est} gas for this ${what} on ${spec.label}, above the ${spec.simulation.maxGas} this kit ever signs a transaction with; nothing was signed`, spec.simulation.maxGas.toString(), est.toString())]);
+        throw new Refused([refusal("gas_estimate_too_high", `the node estimates ${est} gas for this ${what} on ${spec.label}, above the ${spec.simulation.maxGas} this kit ever signs a transaction with; ${unsigned}`, spec.simulation.maxGas.toString(), est.toString())]);
       }
       return est > floor ? est : floor;
     } catch (err) {
@@ -246,7 +247,7 @@ export async function exactGasLimit(c, chain, tx, floor, { deps = {}, what = "tr
       if (attempt < 2) await new Promise((r) => setTimeout(r, wait));
     }
   }
-  throw new Refused([refusal("gas_estimate_failed", `the node would not estimate the gas for this ${what} on ${spec.label} (${errText(last).slice(0, 160)}); the gas there includes the cost of posting the data to Ethereum, which the kit's simulation cannot see, so nothing was signed`)]);
+  throw new Refused([refusal("gas_estimate_failed", `the node would not estimate the gas for this ${what} on ${spec.label} (${errText(last).slice(0, 160)}); the gas there includes the cost of posting the data to Ethereum, which the kit's simulation cannot see, so ${unsigned}`)]);
 }
 
 /** How long Sato's signature, and a verified plan, stay usable. Prices move; the plan is rebuilt after this. */
@@ -1724,7 +1725,7 @@ async function executeLocked(plan, deps) {
   let receipt;
   try {
     const swapTx = { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value };
-    const swapGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, swapTx, swapGasLimit(plan), { deps, what: "swap" }) } : {};
+    const swapGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, swapTx, swapGasLimit(plan), { deps, what: "swap", ...(approvedHere ? { unsigned: "the approval was signed, the swap was not" } : {}) }) } : {};
     receipt = await signAndSend(c, { ...swapTx, ...afterApproval, ...swapGas }, (hash) => record({ id: entry.id, status: "signed", step: "swap", tx: hash }), { chain });
   } catch (err) {
     // may still land: stays counted, allowance untouched

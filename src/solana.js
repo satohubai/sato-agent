@@ -156,8 +156,8 @@ export const toUnits = usdcUnits;
 
 /**
  * Dry run of a USDC send: recipient checks, then the same build + simulation a
- * real send runs. Nothing is reserved or sent (the transaction is signed in
- * memory only so the RPC can simulate it, then discarded).
+ * real send runs. Nothing is reserved, signed or sent: the RPC simulates the
+ * unsigned transaction.
  */
 export async function dryRunSendUsdc({ to, amount }, r = rpc()) {
   const units = toUnits(amount);

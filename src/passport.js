@@ -80,19 +80,19 @@ export function resolvePassport(input) {
 }
 
 /**
- * What one `register` call writes. Same as `resolvePassport`, except for ANOTHER agent from the same wallet: a `--again` registration (not a
- * `--resume`, which is the same agent), or a `--resume` of an agent registered after the wallet's first one on that chain (`laterAgent`,
- * which is such a `--again` registration being finished). The saved passport belongs to the first agent, so it is NOT applied to the
- * other one, and a passport is used only when it is given on this very command. A passport given for another agent is for that one
- * file: it is never saved, and the saved one is never replaced or dropped by it.
+ * What one `register` call writes. Same as `resolvePassport`, except for ANOTHER agent from the same wallet: the command says so (`--again`,
+ * also with `--resume`: the ledger may not know that agent yet), or it is a `--resume` of an agent registered after the wallet's first one
+ * on that chain (`laterAgent`). The saved passport belongs to the first agent, so it is NOT applied to the other one, and a passport is
+ * used only when it is given on this very command. A passport given for another agent is for that one file: it is never saved, and the
+ * saved one is never replaced or dropped by it.
  *   passport     the id the registration file carries, or null
  *   save         true when this call should write `passport` into settings.json (never for another agent)
  *   skippedSaved the saved id that was left out because this is another agent, else null (the caller says so, in one line)
  *   another      true when this is another agent
  */
-export function resolveForRegister(input, { again = false, resume, laterAgent = false } = {}) {
+export function resolveForRegister(input, { again = false, laterAgent = false } = {}) {
   const r = resolvePassport(input);
-  const another = (again && resume === undefined) || laterAgent;
+  const another = again || laterAgent;
   if (!another) return { passport: r.passport, save: r.explicit, skippedSaved: null, another: false };
   if (input === undefined) return { passport: null, save: false, skippedSaved: savedPassport(), another: true };
   return { passport: r.passport, save: false, skippedSaved: null, another: true };

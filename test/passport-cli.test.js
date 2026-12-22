@@ -27,7 +27,7 @@ test("setup: a wallet and an owner who wants to approve every spend (register as
 
 test("help documents --passport on register and says what it is", () => {
   const h = run("help").stdout;
-  assert.match(h, /\[--x402-support\] \[--passport <sato:agt:id\|none>\] \[--again \| --resume <agent id>\] \[--chain base\|bnb\|arbitrum\|polygon\]\n\s+register in the ERC-8004 registry on this agent's EVM chain/);
+  assert.match(h, /\[--x402-support\] \[--passport <sato:agt:id\|none>\] \[--again\] \[--resume <agent id>\] \[--chain base\|bnb\|arbitrum\|polygon\]\n\s+register in the ERC-8004 registry on this agent's EVM chain/);
   assert.match(h, /--passport adds a services entry to the registration\s+file that links it to this agent's Sato Passport/);
   assert.match(h, /the agent's own\s+declaration, not checked here and not a verification/);
 });
@@ -96,13 +96,35 @@ test("--again: another agent never takes the saved passport in the intent; only 
   assert.equal("passport" in intentOf("--resume", "77"), false);
   assert.equal(intentOf("--resume", "77", "--passport", ID2).passport, ID2);
   assert.equal(intentOf("--resume", "4242").passport, ID);
-  assert.equal(intentOf("--resume", "76", "--again").passport, ID, "--resume decides");
+  // --resume with --again: the command states that this is another agent, so the owner is asked about a file without the saved passport.
+  for (const id of ["76", "77", "4242"]) {
+    const both = intentOf("--resume", id, "--again");
+    assert.equal("passport" in both, false, id);
+    assert.deepEqual([both.resume, both.again], [id, true]);
+    assert.equal(intentOf("--resume", id, "--again", "--passport", ID2).passport, ID2);
+  }
   // Asking changed nothing that is saved.
   assert.equal(JSON.parse(readFileSync(join(home, "settings.json"), "utf8")).passport, ID);
 });
 
-test("help says that another agent (--again) never takes the saved passport", () => {
-  assert.match(run("help").stdout, /Another agent \(--again\) never takes\s+the saved one: it gets a passport only from its own --passport/);
+test("a code for --resume is no use for --resume --again, nor the other way round: the two write different files", () => {
+  const plain = ["--resume", "4242"];
+  const again = [...plain, "--again"];
+  for (const [asked, others] of [[plain, [again]], [again, [plain, [...again, "--passport", ID2], ["--again"]]]]) {
+    assert.equal(run(...REG, ...asked, "--json").status, 5);
+    const code = codeAsked();
+    for (const other of others) {
+      const r = run(...REG, ...other, "--approve", code);
+      assert.equal(r.status, 1, other.join(" "));
+      assert.match(r.stderr, /different intent/);
+    }
+  }
+});
+
+test("help says that another agent (--again) never takes the saved passport, and what --resume with --again does", () => {
+  const h = run("help").stdout;
+  assert.match(h, /Another agent \(--again\) never takes\s+the saved one: it gets a passport only from its own --passport/);
+  assert.match(h, /--resume <agent id>\s+finishes or rewrites the file of an agent that is registered already, and registers\s+none; add --again when it is another agent\./);
 });
 
 test("settings show prints the saved passport link, and says it is the agent's own declaration; with none saved it says nothing about it", () => {

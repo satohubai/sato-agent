@@ -239,6 +239,19 @@ test("register: one registration per chain — a Base id does not stop Arbitrum'
   setPolicy({ chains: "arbitrum,base,bnb,polygon,solana" });
 });
 
+test("register on another chain than Base: the --resume command an error prints names the chain, so it cannot act on the wrong one", async () => {
+  // Step one is confirmed, and the new id cannot be read from it.
+  const unread = registryClient("polygon");
+  unread.c.pub.waitForTransactionReceipt = async ({ hash }) => ({ transactionHash: hash, status: "success", logs: [] });
+  await assert.rejects(base.registerAgent({ name: "x", description: "y", chain: "polygon", again: true }, unread.c), /finish with: sato-agent register --resume <agent id> --again --name \.\.\. --description \.\.\. --chain polygon$/);
+  // Step two fails.
+  const failing = registryClient("bnb");
+  failing.c.pub.call = async () => {
+    throw new Error("Execution reverted for an unknown reason.");
+  };
+  await assert.rejects(base.registerAgent({ name: "x", description: "y", chain: "bnb" }, failing.c), /Finish with: sato-agent register --resume 770 --name \.\.\. --description \.\.\. --chain bnb$/);
+});
+
 // ------------------------------------------------------------------ gift cards: the sign-in and the payment are for one of Bitrefill's chains
 
 test("gift cards: the chain a command runs on", async () => {

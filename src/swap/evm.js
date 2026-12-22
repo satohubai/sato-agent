@@ -1638,8 +1638,20 @@ async function executeLocked(plan, deps) {
   const reader = (token = plan.token_in.address) => readAllowance({ token, owner: plan.taker, spender: router, deps, getClient: () => c });
 
   /**
-   * Put an allowance WE granted back to 0. Never throws: the ledger row says what happened.
-   * `force`: the swap did not use it, so it is reset without reading it first (a stale read
+   * A note on a row that is signed already, so it counts. A ledger that cannot be written must not hide what is thrown or returned
+   * next: that the outcome is unknown, or that an approval is still open.
+   */
+  const noted = (fields) => {
+    try {
+      record({ id: entry.id, ...fields });
+    } catch {
+      // the caller says it instead
+    }
+  };
+
+  /**
+   * Put an allowance WE granted back to 0. Never throws: the answer says what happened, and so does the ledger row when it can be
+   * written. `force`: the swap did not use it, so it is reset without reading it first (a stale read
    * says 0 and would leave the approval open).
    */
   const resetAllowance = async ({ force = false } = {}) => {
@@ -1663,10 +1675,10 @@ async function executeLocked(plan, deps) {
         { counted: false, chain },
       );
       if (r.status !== "success") throw new Error(`the reset reverted: ${explorerOf(r.transactionHash)}`);
-      record({ id: entry.id, allowance: "reset", allowance_tx: r.transactionHash, allowance_spender: router });
+      noted({ allowance: "reset", allowance_tx: r.transactionHash, allowance_spender: router }); // it landed: 0, whatever the ledger does
       return { state: "reset", tx: r.transactionHash };
     } catch (err) {
-      record({ id: entry.id, allowance: "left_open", allowance_left_units: left === null ? null : left.toString(), allowance_spender: router, allowance_token: plan.token_in.address, allowance_error: errText(err) });
+      noted({ allowance: "left_open", allowance_left_units: left === null ? null : left.toString(), allowance_spender: router, allowance_token: plan.token_in.address, allowance_error: errText(err) });
       return { state: "left_open", amount: left, error: errText(err) };
     }
   };
@@ -1746,11 +1758,7 @@ async function executeLocked(plan, deps) {
       if (!approvedHere) throw err;
       // may still land: stays counted, allowance untouched
       const note = approvalLeftOpen(approval);
-      try {
-        record({ id: entry.id, allowance: "left_open", allowance_left_units: plan.amount_in.toString(), allowance_spender: router, allowance_token: approval.token, allowance_reason: "the swap may still use it" });
-      } catch {
-        // The row is `signed` already, so it counts. A ledger that cannot be written must not hide that the outcome is unknown.
-      }
+      noted({ allowance: "left_open", allowance_left_units: plan.amount_in.toString(), allowance_spender: router, allowance_token: approval.token, allowance_reason: "the swap may still use it" });
       err.message += `\n${note}`;
       throw signedApproval(err, { rest: "The swap's outcome is not known.", note });
     }

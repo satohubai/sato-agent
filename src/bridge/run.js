@@ -798,7 +798,19 @@ async function executeLocked(plan, deps) {
   let nextNonce;
   const reader = () => readAllowance({ plan, deps, getClient: () => c });
 
-  /** Put an allowance WE granted back to 0. Never throws: the ledger row says what happened. */
+  /**
+   * A note on a row that is signed already, so it counts. A ledger that cannot be written must not hide what is thrown or returned
+   * next: that the outcome is unknown, or that an approval is still open.
+   */
+  const noted = (fields) => {
+    try {
+      record({ id: entry.id, ...fields });
+    } catch {
+      // the caller says it instead
+    }
+  };
+
+  /** Put an allowance WE granted back to 0. Never throws: the answer says what happened, and so does the ledger row when it can be written. */
   const resetAllowance = async ({ force = false } = {}) => {
     let left = null;
     try {
@@ -816,10 +828,10 @@ async function executeLocked(plan, deps) {
         { counted: false, chain },
       );
       if (r.status !== "success") throw new Error(`the reset reverted: ${explorerOf(r.transactionHash)}`);
-      record({ id: entry.id, allowance: "reset", allowance_tx: r.transactionHash, allowance_spender: DLN_SOURCE });
+      noted({ allowance: "reset", allowance_tx: r.transactionHash, allowance_spender: DLN_SOURCE }); // it landed: 0, whatever the ledger does
       return { state: "reset", tx: r.transactionHash };
     } catch (err) {
-      record({ id: entry.id, allowance: "left_open", allowance_left_units: left === null ? null : left.toString(), allowance_spender: DLN_SOURCE, allowance_token: plan.tokenIn.address, allowance_error: errText(err) });
+      noted({ allowance: "left_open", allowance_left_units: left === null ? null : left.toString(), allowance_spender: DLN_SOURCE, allowance_token: plan.tokenIn.address, allowance_error: errText(err) });
       return { state: "left_open", amount: left, error: errText(err) };
     }
   };
@@ -834,14 +846,6 @@ async function executeLocked(plan, deps) {
       if (err.shortMessage) err.shortMessage += `\n${note}`; // the CLI prints this one, when an error has it
     }
     return signedApproval(err, { rest, note, open: a?.state === "left_open" });
-  };
-  /** A note on a row that is signed already, so it counts. A ledger that cannot be written must not hide that the outcome is unknown. */
-  const noted = (fields) => {
-    try {
-      record({ id: entry.id, ...fields });
-    } catch {
-      // the caller goes on to throw the Pending
-    }
   };
   const pendingRow = (step, err) => noted({ status: "pending", step, reason: "outcome unknown", tx: err.details?.tx ?? undefined });
 

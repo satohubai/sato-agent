@@ -7,11 +7,13 @@
 // really ends with. A run that ends without either (a crash, an unsettled promise) still gets a document from the exit hook, with the
 // result `unknown`. A run that is killed prints nothing: the README says to read that as unknown too.
 //
-// What never goes in it: a private key, and an owner's one-time approval code (a host that keeps JSON would keep a code that works).
+// What never goes in it: a private key, an owner's one-time approval code (a host that keeps JSON would keep a code that works), and the
+// address of the owner's own RPC beyond its host (src/rpc-redact.js).
 // The wallet's backup and restore do not use the general path at all: only the fields listed in RECOVERY_FIELDS leave them.
 
 import { COMMANDS, HISTORY, findCommand, isDryRun, onlyLooks } from "./commands.js";
 import { EXIT_CODES, errorShape } from "./errors.js";
+import { hideRpc } from "./rpc-redact.js";
 
 export const SCHEMA = 1;
 
@@ -152,8 +154,8 @@ export function machineMode({ words = [], version, write, dryRun: asked = false,
     return t;
   };
 
-  /** What may leave this run, on either output: no approval code, and nothing key-shaped that was typed. */
-  const clean = (text) => withoutTyped(withoutCodes(text), typedKeys);
+  /** What may leave this run, on either output: no RPC address of the owner's, no approval code, and nothing key-shaped that was typed. */
+  const clean = (text) => withoutTyped(withoutCodes(hideRpc(text)), typedKeys);
 
   function document(shape, { scrub = (t) => t } = {}) {
     const allowed = command?.kind === "recovery" ? RECOVERY_FIELDS[command.name] : null;
@@ -168,7 +170,7 @@ export function machineMode({ words = [], version, write, dryRun: asked = false,
       next = next ? { ...next, message: `${next.message} ${open.message}` } : open;
     }
     // An order id has the shape of a key. `bridge status` answers with one only when it is this bot's own order.
-    const field = command?.name === "bridge status" && !failed ? withoutCodes : clean;
+    const field = command?.name === "bridge status" && !failed ? (text) => withoutCodes(hideRpc(text)) : clean;
     const doc = {
       ...mapStrings(own, (s) => field(scrub(s))),
       sato_agent: {

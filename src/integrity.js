@@ -26,6 +26,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { parsePrivate, paths, withLockSync, writePrivate } from "./store.js";
 import { policyShapeProblems, queuedFromNothing, raisesBetween } from "./policy.js";
 import { PlainError } from "./errors.js";
+import { hideRpcInRow } from "./rpc-redact.js";
 
 export const ZERO_HASH = "0".repeat(64);
 export const INTEGRITY_SCHEMA = "sato-agent.integrity/v1";
@@ -373,7 +374,8 @@ function writeSeal(seal) {
 /** Append one chained line. Returns its text and the ledger's new line count. */
 function appendRaw(row, L) {
   const prev = L.raw.length ? sha256(L.raw[L.raw.length - 1]) : ZERO_HASH;
-  const text = serialize({ ...row, prev });
+  // An error's text can hold the address of the owner's RPC, with its key (src/rpc-redact.js). It is taken out before the line is written and hashed.
+  const text = serialize({ ...hideRpcInRow(row), prev });
   // A line left cut off is closed first, so this one can still be read (the chain is broken there either way).
   fs.appendFileSync(paths.ledger(), `${L.cut ? "\n" : ""}${text}\n`, { mode: 0o600 });
   return { text, lines: L.raw.length + 1 };

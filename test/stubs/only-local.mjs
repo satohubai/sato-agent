@@ -39,6 +39,8 @@ function hyperliquid(path, body) {
 }
 
 globalThis.fetch = async (input, init) => {
+  // Not an address at all: the real fetch says so without sending anything, in the words the kit would meet.
+  if (!(input instanceof Request) && !URL.canParse(String(input))) return realFetch(input, init);
   const url = new URL(input instanceof Request ? input.url : String(input));
   const hl = url.origin === HL ? JSON.parse(init.body) : null;
   if (process.env.SATO_TEST_FETCH_LOG) appendFileSync(process.env.SATO_TEST_FETCH_LOG, `${url.href} ${hl?.action?.type ?? hl?.type ?? ""}`.trim() + "\n");

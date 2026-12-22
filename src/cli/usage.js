@@ -252,6 +252,10 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          up: no tool signs, pays, approves or changes a module or a limit. It needs no wallet
                                          and creates no file. It takes no options and runs until the host leaves
   status                                 choices, spend in the last 24 h, unfinished spends, changes, recent spends
+  overview [--chain <chain>]             one view: balances on your chains, limits used and left, unfinished spends,
+                                         open approvals, bridges, purchases and uncollected paid requests from the ledger, and
+                                         perps when enabled. It only looks: it opens no wallet file, signs and writes nothing,
+                                         and asks no seller. A USD value only where the kit has a price feed, else unknown
   reconcile                              looks up what became of each unfinished spend (a run that was cut off, a dropped
                                          connection) and records what the chain proves. It reads only: it signs, sends,
                                          retries and cancels nothing. What it cannot prove it leaves as it was, which

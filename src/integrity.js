@@ -296,12 +296,20 @@ function problemsNow() {
   }
   const w = walletProblem(wallet, expected);
   if (w) problems.unshift(w);
-  // A repair or a restore that could not see the wallet's last 24 hours pauses spending; a later line never shortens a pause,
-  // except the owner's approved `unpause` line, which ends the pause it was shown (up to that time) and nothing later.
+  const { pausedUntil, pauseAt } = pauseIn(L.rows);
+  return { problems, adoptable, sealed: integ !== null && integ !== UNREADABLE, wallet: sealedWallet, expected, pausedUntil, pauseAt, pauseCause: pauseCauseOf(L.rows[pauseAt]), policyText, L, integ, walletNow: wallet };
+}
+
+/**
+ * The pause these ledger lines put spending under: a repair or a restore that could not see the wallet's last 24 hours pauses it; a
+ * later line never shortens a pause, except the owner's approved `unpause` line, which ends the pause it was shown (up to that time)
+ * and nothing later.
+ */
+function pauseIn(rows) {
   let pausedUntil = null;
   let pauseAt = -1;
-  const pinned = lastLedgerRepair(L.rows);
-  L.rows.forEach((r, i) => {
+  const pinned = lastLedgerRepair(rows);
+  rows.forEach((r, i) => {
     if ((r?.kind === "integrity" || r?.kind === "wallet") && typeof r.paused_until === "string") {
       const t = Date.parse(r.paused_until);
       if (Number.isFinite(t) && (pausedUntil === null || t > pausedUntil)) [pausedUntil, pauseAt] = [t, i];
@@ -311,7 +319,40 @@ function problemsNow() {
       if (pausedUntil !== null && Number.isFinite(t) && pausedUntil <= t) [pausedUntil, pauseAt] = [null, -1];
     }
   });
-  return { problems, adoptable, sealed: integ !== null && integ !== UNREADABLE, wallet: sealedWallet, expected, pausedUntil, pauseAt, pauseCause: pauseCauseOf(L.rows[pauseAt]), policyText, L, integ, walletNow: wallet };
+  return { pausedUntil, pauseAt };
+}
+
+/**
+ * What `overview` shows of the seal: the wallet it names, the ledger and policy.json held against it, and the pause. It opens no wallet
+ * file (so it does not check that file; `status` does), takes no lock, seals nothing and writes nothing. Read without the lock, so it
+ * reads again when the seal changed under it. Never the check before a spend: that is reserve().
+ */
+export function peekSeal({ now = Date.now() } = {}) {
+  for (let left = 3; ; left--) {
+    const before = readText(paths.integrity());
+    const L = ledgerLines();
+    const policyText = readText(paths.policy());
+    if (left > 1 && readText(paths.integrity()) !== before) continue;
+    const integ = before === null ? null : readJsonOr(paths.integrity());
+    const sealed = integ !== null && integ !== UNREADABLE;
+    const problems = [];
+    if (integ === UNREADABLE) problems.push(ledgerProblem("the seal file (integrity.json) cannot be read"));
+    else if (sealed) {
+      const verify = verifyLedger(L, integ.ledger);
+      if (verify) problems.push(ledgerProblem(verify));
+      const digest = policyText === null ? null : sha256(policyText);
+      const want = integ.policy_sha256 ?? null;
+      if (digest !== want) problems.push(policyProblem(policyText === null ? "is missing" : want === null ? "appeared outside the kit" : "was changed outside the kit"));
+    }
+    const { pausedUntil, pauseAt } = pauseIn(L.rows);
+    return {
+      problems,
+      sealed,
+      wallet: sealed ? (integ.wallet ?? null) : null,
+      paused_until: pausedUntil !== null && now < pausedUntil ? new Date(pausedUntil).toISOString() : null,
+      pause_cause: pausedUntil !== null && now < pausedUntil ? pauseCauseOf(L.rows[pauseAt]) : null,
+    };
+  }
 }
 
 /** The ledger status of the line the owner's approved `unpause` writes: it ends the pause in force when it was written. */

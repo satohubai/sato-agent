@@ -44,6 +44,7 @@ import { clean, cleanBody, cleanStrings, kitUpdateLine } from "../src/text.js";
 import { recordSwapOutcome } from "../src/last-outcome.js";
 import { kitUpdateShown, lastKitUpdate, markKitUpdateShown } from "../src/kit-update.js";
 import { doctorReport, doctorLines } from "../src/doctor.js";
+import { dryRunRefusal } from "../src/dry-run.js";
 
 // The chains a command takes, as `a|b` in its usage line: from the registry's feature flags (src/chains.js).
 const CHAIN_ALL = pipeList(chainKeys());
@@ -267,7 +268,7 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
   proof                                  a shareable card: this agent's wallet, onchain id and every action with its tx link
 ${PERPS_HELP}
 
-Add --dry-run to send, pay, swap, bridge, order or checkout to run every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.
+--dry-run works only on send, pay, swap, bridge, buy, checkout, order, giftcard buy and passport set-wallet: it runs every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. Perps have no dry run: perps open, close, close-all, enable and revoke refuse the flag (exit 2), as does every other command that signs, spends, saves or registers something. Read-only commands ignore it. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.
 
 Add --json for machine-readable output. Files: ${home()} (SATO_AGENT_HOME to move).
 Exit codes: 3 refused (nothing signed) · 4 signed but not confirmed (do NOT retry) · 5 needs the owner's approval (nothing spent).
@@ -360,6 +361,13 @@ try {
   }));
 } catch (err) {
   console.error(`usage error: ${err.message}\nRun \`sato-agent help\`.`);
+  process.exit(2);
+}
+
+// A command with no dry run refuses --dry-run here, before a file is read or a request made (src/dry-run.js, an allow list).
+const noDryRun = dryRunRefusal(positionals, flags);
+if (noDryRun) {
+  console.error(`usage: ${clean(noDryRun, 500)}`);
   process.exit(2);
 }
 

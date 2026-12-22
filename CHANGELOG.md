@@ -2,6 +2,17 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
+## Unreleased
+
+**`--dry-run` on a command that has no dry run is now refused (exit 2). Before, the command ran for real.**
+
+- **What happened.** Every command accepted `--dry-run`, but only some did anything with it. In v0.6.5, v0.6.6 and v0.6.7 the perps commands ignored it: `perps open … --dry-run` signed and sent a real leveraged order, and `perps close --dry-run` and `perps close-all --dry-run` really closed positions. BOT.md told agents to use `--dry-run` whenever the owner wants to see a spend first, without saying that perps had none.
+- **Who was affected.** Agents with perps enabled that ran a perps command with `--dry-run`: `perps open` with `--approval auto` (with `--approval ask` it stopped for the owner's code, and placed the order when run again with that code), and `perps close` and `perps close-all` in either approval mode, because closing never asks for a code. `perps revoke --dry-run` really revoked, and `perps enable --dry-run` really ran its steps, each still behind the owner's code. To check an agent: `perps positions` shows what is open now, `perps orders` the kit's orders of the last 24 hours, and Hyperliquid's own trade history for the wallet shows everything older (`history` does not list perps).
+- **Other commands that ignored it, in every earlier version that has them:** `register`, `join`, `passport keep`, `cancel-claim`, `issue-claim` and `prove`, `referral create`, `set-payout`, `offer` and `decline`, `policy set` and `cancel`, `settings set`, `init`, `restore`, `repair`, `unpause` and `backup --reveal`. Those that need the owner's code still asked for it.
+- **Now.** These commands refuse the flag before anything is read, sent, saved or signed, and say so. So does `passport pending`, which only reads but signs its request. The commands with a dry run are on a list in the kit (`src/dry-run.js`); a command that is not on it refuses.
+- **The commands with a dry run are unchanged:** `send`, `pay`, `swap`, `bridge`, `buy`, `checkout`, `order`, `giftcard buy` (it still signs in to Bitrefill, as documented) and `passport set-wallet`. Read-only commands still ignore the flag.
+- **A `--dry-run` that was not read as the flag stops the command too:** `—dry-run` (a chat app joins the two hyphens), `dry-run`, or `--dry-run` after a bare `--`. Before, those were ignored and `send` or `swap` ran for real.
+
 ## v0.6.7 (2026-12-21)
 
 **A plain update line when Sato Hub's signed swap answer says a newer kit is needed.** Sato Hub can add an additive `kit_update` field (`min_version`, `reason`, and more it may add) to its signed swap answer. Only after the answer's signature is verified (Base, BNB Chain, Arbitrum, Polygon and Solana swaps), and only when this kit's own version is below `min_version`, the kit prints one line: the version you run, the version the route needs, Sato Hub's reason (cleaned and cut short), and the install line for that version. A link is shown only when it is an https link on satohub.ai or github.com/satohubai. If a later check stops the swap the line is still shown (stderr; `--json` adds `kit_update` next to `refused`). It is information only: no check before signing, limit, approval, fee rule or pause depends on it, and the kit never updates itself. An unsigned or unverified answer never prints it; a malformed `kit_update` and any unknown field are ignored.

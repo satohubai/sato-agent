@@ -54,7 +54,7 @@ New with `reconcile`:
 
 **`sato-agent mcp`: a local MCP server for looking things up.** An MCP host starts it and speaks to it over standard input and output (README, "As a local MCP server"). Its tools are `price`, the `research` commands, `token`, `check`, `recommend` and `kit_status`. No tool signs, pays, approves, or changes a module or a limit, and none runs a command by its name. It needs no wallet, opens no wallet file and creates no file.
 
-- The owner's modules are read again at every call: a tool the choice no longer allows is refused on the next call, even when the host still lists it.
+- The owner's modules are read again at every call. None of today's tools depends on a module the owner can remove. A tool that does is refused on the next call after its module is removed, even when the host still lists it.
 - An answer is the command's own `--json` document. A failure is an MCP tool error with the kit's code and next step.
 - New dependency: `@modelcontextprotocol/sdk` 1.32.3, pinned exactly, with the packages it needs. None has an install script, and no other command loads it.
 

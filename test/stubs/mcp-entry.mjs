@@ -23,6 +23,18 @@ switch (argv.at(-1)) {
     console.error(["a", "secret", "on", "stderr"].join("-"));
     process.exitCode = 1;
     break;
+  case "a refusal that repeats a key":
+  case "an answer with an error that repeats a key": {
+    const hex = "e5".repeat(32); // assembled here: nothing key-shaped is in a file
+    const words = `the server said 0x${hex}`;
+    const d = JSON.parse(answer(command));
+    if (argv.at(-1).startsWith("a refusal")) d.sato_agent = { ...d.sato_agent, ok: false, result: "refused", exit_code: 3, error: { code: "refused", message: words } };
+    console.log(JSON.stringify({ ...d, refused: [{ rule: "x", message: words }], receipts: [{ error: words, sha256: hex, evidence: { tx: `0x${hex}`, error: words } }], some_error: words }));
+    break;
+  }
+  case "an option it does not have":
+    console.log(JSON.stringify({ sato_agent: { ...JSON.parse(answer(command)).sato_agent, ok: false, result: "usage_error", exit_code: 2, error: { code: "usage", message: "try it with --skip-check" } }, message: "--chain is not known" }));
+    break;
   case "another command":
     console.log(answer("send"));
     break;

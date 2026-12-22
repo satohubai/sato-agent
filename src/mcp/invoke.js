@@ -83,7 +83,10 @@ export async function inputProblem(tool, input) {
     if (!value.trim()) return `\`${name}\` is empty`;
     if (DASH_FIRST.test(value)) return `\`${name}\` starts with a dash, so it could be read as an option`;
     if (CONTROL.test(value)) return `\`${name}\` has a control character in it`;
-    if (keyMaterial(value.replace(CHECKSUM, " checksum ")) === "key") return `\`${name}\` has something in it with the shape of a private key or a transaction hash. It was not sent anywhere`;
+    const material = keyMaterial(value.replace(CHECKSUM, " checksum ")); // "parts" is what any sentence has; hasPhrase looks closer
+    if (material === "key") return `\`${name}\` has something in it with the shape of a private key or a transaction hash. It was not sent anywhere`;
+    // Some characters stand for many ("\uFDFA" for 18). Over its limit keyMaterial does not look for a key, so that is not let through.
+    if (material === "long") return `\`${name}\` has characters that each stand for several others, and is too long to check once they are written out. Write it in plain letters. It was not sent anywhere`;
     if (await hasPhrase(value)) return `\`${name}\` has twelve or more words in a row that a recovery phrase is made of. It was not sent anywhere`;
   }
   return tool.check?.(input) ?? null;
@@ -184,15 +187,38 @@ export function createInvoker({ tools = TOOLS, entry = ENTRY, timeoutMs = null, 
 
 /** Something with the shape of a private key: 64 hex characters, or 64 bytes in base58 or base64. A transaction hash has it too. */
 const KEY_SHAPED = /(?<![0-9a-z])(?:0x)?[0-9a-f]{64}(?![0-9a-z])|(?<![0-9a-z])[1-9A-HJ-NP-Za-km-z]{80,90}(?![0-9a-z])|[A-Za-z0-9+/]{86}==/gi;
+/** The fields that hold the words of a failure: `message`, `error`, `sato_hub_check_error`. */
+const FAILURE_WORDS = /^message$|error$/;
+
+/** A plain value with `f` over every string in it; `f` is also given the name of the field the string is in. */
+function mapText(value, f, name = "") {
+  if (typeof value === "string") return f(value, name);
+  if (Array.isArray(value)) return value.map((v) => mapText(v, f, name));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapText(v, f, k)]));
+  return value;
+}
+
 /**
- * A failure without anything key-shaped in its words. The kit has already taken out what was typed; this is for the words of someone
- * else's server, which an error can repeat. The evidence beside them (a build's checksum, for one) stays as it is.
+ * A document without anything key-shaped in the words of a failure, however deep they are: a check that went well can hold a build that
+ * could not be read. The kit has already taken out what was typed; this is for the words of someone else's server, which an error can
+ * repeat. The evidence beside them (a build's checksum, for one) stays as it is.
  */
-function withoutKeys(document) {
-  const cut = (text) => (typeof text === "string" ? text.replace(KEY_SHAPED, "[left out]") : text);
-  if (document.sato_agent.error) document.sato_agent.error.message = cut(document.sato_agent.error.message);
-  for (const k of Object.keys(document)) if (/^message$|error$/.test(k)) document[k] = cut(document[k]);
-  return document;
+const withoutKeys = (document) => mapText(document, (text, name) => (FAILURE_WORDS.test(name) ? text.replace(KEY_SHAPED, "[left out]") : text));
+
+const AN_OPTION = /(?<![\w-])--[a-z][a-z-]*/g;
+/**
+ * The command would not take an input that fits the schema (a token it does not know, two chains that are the same). It speaks of its
+ * options, which a host cannot type: each is given the name of the tool's own field. A sentence with an option this tool does not have is
+ * not passed on. The code stays the kit's.
+ */
+function forHost(document, tool) {
+  const fields = new Map(Object.entries(tool.options).filter(([, option]) => option !== WORD).map(([field, option]) => [`--${option}`, field]));
+  const plain = mapText(document, (text, name) => {
+    const said = text.replace(AN_OPTION, (option) => (!fields.has(option) ? option : FAILURE_WORDS.test(name) ? `\`${fields.get(option)}\`` : fields.get(option)));
+    return FAILURE_WORDS.test(name) && said.search(AN_OPTION) !== -1 ? "The command does not take this input." : said;
+  });
+  plain.sato_agent.next = FIX;
+  return plain;
 }
 
 /** The command's document, or null when what was printed is not one of this command's. */
@@ -200,7 +226,8 @@ function documentOf(stdout, tool) {
   try {
     const d = JSON.parse(stdout);
     if (typeof d?.sato_agent?.ok !== "boolean" || d.sato_agent.command !== tool.command.join(" ")) return null;
-    return d.sato_agent.ok ? d : withoutKeys(d);
+    const document = withoutKeys(d);
+    return d.sato_agent.result === "usage_error" ? forHost(document, tool) : document;
   } catch {
     return null;
   }

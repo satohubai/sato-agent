@@ -144,6 +144,7 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     assert.equal(row.dry, "same", `${t.name}: its command is not one that spends nothing with or without --dry-run`);
     assert.equal(row.writes, undefined, `${t.name}: its command can write`);
     assert.deepEqual(modulesFor(t.command).map((n) => n.module), [], t.name);
+    assert.ok(Number.isInteger(t.timeoutMs) && t.timeoutMs > 0, `${t.name}: a run has a time limit (0 would be none)`);
   }
   assert.deepEqual(TOOLS.filter((t) => !t.command).map((t) => t.name), [STATUS_TOOL], "one tool runs no command");
   // Every research command has its tool, so a new one is a decision and not an oversight.
@@ -357,6 +358,17 @@ test("a private key or a recovery phrase in a text field is refused before anyth
       assert.ok(!JSON.stringify(d).includes(value));
     }
   }
+  // One character that is written out as 18: under the tool's own limit as typed, past the limit of the key check once written out.
+  const padding = "\ufdfa".repeat(230);
+  for (const value of [`${padding} ${key}`, `${key} ${padding}`, `${padding} ${phrase}`, padding]) {
+    for (const [name, field] of [["recommend", "goal"], ["check", "install_command"]]) {
+      const d = await invoker.call(name, { [field]: value });
+      assert.deepEqual([d.sato_agent.error.code, d.sato_agent.next.action], ["usage", "fix_input"]);
+      assert.match(d.sato_agent.error.message, /too long to check once they are written out.*not sent anywhere/);
+      assert.ok(![key, phrase, padding].some((secret) => JSON.stringify(d).includes(secret)));
+    }
+  }
+  assert.equal(await inputProblem(toolNamed("recommend"), { goal: `an agent \ufdfa` }), null, "one such character is fine");
   const image = `docker run ghcr.io/x/y@sha256:${"ab".repeat(32)}`;
   assert.equal(await inputProblem(toolNamed("check"), { install_command: image }), null);
   assert.equal(await inputProblem(toolNamed("recommend"), { goal: "an agent that can pay for data and then write a short report about the price of a token every day" }), null);
@@ -456,6 +468,50 @@ test("a failure keeps the kit's code and next step, and shows no private RPC add
   assert.ok(!s.stderr().includes(part) && !s.stderr().includes(key));
 });
 
+test("something key-shaped is left out of the words of a failure at any depth, and the evidence beside them stays", async (t) => {
+  const s = await connect(t, { serve: {} });
+  const hex = "e5".repeat(32);
+  const said = "the server said [left out]";
+  for (const goal of ["a refusal that repeats a key", "an answer with an error that repeats a key"]) {
+    const d = await s.call("recommend", { goal });
+    assert.equal(d.sato_agent.error?.message, goal.startsWith("a refusal") ? said : undefined);
+    assert.deepEqual([d.refused, d.receipts, d.some_error], [[{ rule: "x", message: said }], [{ error: said, sha256: hex, evidence: { tx: `0x${hex}`, error: said } }], said], goal);
+  }
+});
+
+test("an input that fits the schema and that the command would not take: the kit's code, the tool's own field names, and no option", async (t) => {
+  const s = await connect(t);
+  const other = "0x00000000000000000000000000000000000000bb";
+  for (const [name, input, says] of [
+    ["price", { from: other, to: "USDC", amount: "1" }, /`from_decimals`/],
+    ["price", { from: "USDC", to: other, amount: "1" }, /`to_decimals`/],
+    ["price", { from: "USDC", to: "USDC", amount: "1" }, /`from` and `to` are the same token/],
+    ["price", { from: "nothing-known", to: "ETH", amount: "1" }, /`from`/],
+    ["research_token", { token: "not a token" }, /the token is not valid/],
+    ["research_trend", { venue: "...", stage: "registered" }, /`venue` is not valid/],
+    ["research_contracts", { chain: "base", contract: "a b" }, /`contract` is not valid/],
+    ["research_compare", { venue: "x402", stage: "answers_402", chains: "Base,Base" }, /`chains` takes two different chains/],
+  ]) {
+    const ran = s.lines("run").length;
+    const d = await s.call(name, input);
+    assert.equal(s.lines("run").length, ran + 1, `${name}: the command itself said no`);
+    assert.deepEqual([d.sato_agent.result, d.sato_agent.error.code, d.sato_agent.exit_code, d.sato_agent.next.action, d.sato_agent.next.args], ["usage_error", typedCode(s, ran), 2, "fix_input", null], name);
+    assert.match(d.sato_agent.error.message, says, name);
+    assert.doesNotMatch(JSON.stringify(d), /(?<![\w-])--[a-z]|fix_command/, name);
+  }
+  assert.deepEqual((await s.call("price", { from: other, to: "USDC", amount: "1" })).needed, ["from_decimals"]);
+
+  const stub = await connect(t, { serve: {} });
+  const d = await stub.call("recommend", { goal: "an option it does not have" });
+  assert.deepEqual([d.sato_agent.error, d.message], [{ code: "usage", message: "The command does not take this input." }, "`chain` is not known"]);
+});
+
+/** The error code the kit itself gives for the run a server made as number `n`, typed again. */
+function typedCode(s, n) {
+  const typed = spawnSync(process.execPath, [BIN, ...JSON.parse(s.lines("run")[n])], { encoding: "utf8", env: { ...s.env, SATO_TEST_RUN_LOG: join(dir, "typed.log") } });
+  return JSON.parse(typed.stdout).sato_agent.error.code;
+}
+
 test("too slow, too much, no result, another command's result: each is an error of its own, and none of the output is shown", async (t) => {
   const s = await connect(t, { serve: { timeoutMs: 3000, maxBytes: 100_000 } });
   for (const [goal, code] of [["hang", "timeout"], ["flood", "answer_too_large"], ["no document", "no_result"], ["another command", "no_result"]]) {
@@ -547,6 +603,28 @@ for (const [how, leave] of [["closes its end", (s) => s.child.stdin.end()], ["is
     await until("the command is gone", () => !alive(pid));
   });
 }
+
+test("a message under the size limit is answered; one over it ends the server and the command it was running, and nothing of it is repeated", async (t) => {
+  const p = place();
+  const s = raw(t, [SERVE], p);
+  await s.hello();
+  const MiB = 1024 * 1024;
+  s.send({ id: 1, method: "tools/call", params: { name: "recommend", arguments: { goal: "z".repeat(MiB - 1000) } } });
+  await until("an answer", () => s.out.text.includes('"id":1'));
+  assert.match(s.out.text, /is longer than 1000 characters/);
+  s.send({ id: 2, method: "tools/call", params: { name: "recommend", arguments: { goal: "hang" } } });
+  await until("the run began", () => p.lines("entry").length === 1);
+  const pid = Number(p.lines("entry")[0].split(" ")[0]);
+  const before = s.out.text;
+  s.child.stdin.on("error", () => {}); // it may be gone before all of it is written
+  s.send({ id: 3, method: "tools/call", params: { name: "recommend", arguments: { goal: "z".repeat(MiB) } } });
+  await until("the server is gone", () => s.out.code !== undefined);
+  assert.equal(s.out.code, 0);
+  await until("the command is gone", () => !alive(pid));
+  assert.equal(s.out.text, before, "no answer to it, and none to the call that was running");
+  assert.equal(p.lines("entry").length, 1);
+  assert.equal(s.out.err, "sato-agent mcp: a message from the client could not be handled\n");
+});
 
 // ---------- the command ----------
 

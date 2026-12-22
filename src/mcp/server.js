@@ -14,7 +14,10 @@ import { INSTRUCTIONS } from "./tools.js";
 export const SERVER_NAME = "sato-agent";
 /** As in the library's server. The whole answer is in `structuredContent`; the text repeats it for a client that shows only text. */
 export const TEXT_MAX_CHARS = 20_000;
-/** The longest message read from the client. The longest input any tool takes is a few KB. */
+/**
+ * The longest message read from the client. The longest input any tool takes is a few KB. At a longer one the
+ * SDK's transport closes, and the server ends as it does when the client leaves.
+ */
 const MAX_MESSAGE_BYTES = 1024 * 1024;
 
 export function textOf(document) {

@@ -30,6 +30,7 @@ export const COMMAND_MODULES = Object.freeze({
   init: UPKEEP,
   backup: LOOKS, // the addresses and an explanation; the keys are the form below
   restore: UPKEEP,
+  "keys migrate": UPKEEP,
   repair: UPKEEP,
   unpause: UPKEEP,
   stop: LOWERS,
@@ -123,6 +124,7 @@ const SHIPS = (flags) => Boolean(flags.stdin) || Object.keys(flags).some((f) => 
 export const FORMS = Object.freeze([
   { command: "init", name: "init --import", needs: UPKEEP, on: (f) => Boolean(f.import) },
   { command: "backup", name: "backup --reveal", needs: "payments", on: (f) => Boolean(f.reveal), usage: "backup --reveal", does: "print the wallet's private keys once, for the owner" },
+  { command: "backup", name: "backup --to", needs: "payments", on: (f) => f.to !== undefined, usage: "backup --to <file>", does: "write the wallet's private keys to a file, printing none" },
   { command: "order", name: "order --available", needs: "payments", on: (f) => Boolean(f.available) },
   // Sending to another address pays someone. `bridge` reads no --to today, and with trading alone one is refused instead of ignored.
   { command: "bridge", name: "bridge --to", needs: "payments", on: (f) => f.to !== undefined },

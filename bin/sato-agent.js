@@ -12,7 +12,7 @@ import { VERSION } from "../src/version.js";
 import { clean, kitUpdateLine } from "../src/text.js";
 import { recordSwapOutcome } from "../src/last-outcome.js";
 import { kitUpdateShown, lastKitUpdate } from "../src/kit-update.js";
-import { commandLineRefusal, shownWord } from "../src/dry-run.js";
+import { KEY_SHAPED, commandLineProblem, shownWord } from "../src/dry-run.js";
 import { RESEARCH_FLAGS } from "../src/research/index.js";
 import { grantProblem } from "../src/grants.js";
 import { modulesFor } from "../src/modules.js";
@@ -37,7 +37,7 @@ const LOADERS = [
   [["address", "balance", "history", "proof", "status", "reconcile"], () => import("../src/cli/look.js")],
   [["job", "jobs", "holds", "authority"], () => import("../src/cli/jobs.js")],
   [["overview"], () => import("../src/overview/cli.js")],
-  [["init", "backup", "restore", "repair", "unpause", "policy"], () => import("../src/cli/owner.js")],
+  [["init", "backup", "restore", "repair", "unpause", "policy", "keys"], () => import("../src/cli/owner.js")],
   [["settings", "referral"], () => import("../src/cli/settings.js")],
   [["swap", "bridge"], () => import("../src/cli/trading.js")],
   [["perps"], () => import("../src/cli/perps.js")],
@@ -155,11 +155,13 @@ try {
     },
   }));
 } catch (err) {
-  usageExit(err.message);
+  // parseArgs repeats an unknown option as it was typed; a key pasted behind two dashes is not repeated on either output.
+  const message = KEY_SHAPED.test(err.message) ? "One of the options that were typed is not known. It is not repeated here: it could be a key" : err.message;
+  usageExit(message, undefined, { ERR_PARSE_ARGS_UNKNOWN_OPTION: "unknown_option", ERR_PARSE_ARGS_INVALID_OPTION_VALUE: "invalid_option_value" }[err.code]);
 }
 
 /** A command line that must not run: the sentence on stderr (`text`), exit 2, and with --json the document too (src/machine.js). */
-function usageExit(message, text) {
+function usageExit(message, text, code) {
   // `research` repeats nothing that was typed: an unknown option can be a mistyped value.
   if (message.startsWith("Unknown option") && process.argv.slice(2).includes("research")) message = "One of the options that were typed is not known. It is not repeated here, and nothing was requested";
   text ??= `usage error: ${message}\nRun \`sato-agent help\`.`;
@@ -171,7 +173,7 @@ function usageExit(message, text) {
   const words = positionals ?? process.argv.slice(2).filter((a) => !a.startsWith("-"));
   const mode = machineMode({ words, version: VERSION, write: (t) => process.stdout.write(t), restore: Boolean(flags?.import), typed: process.argv.slice(2) });
   console.error(mode.clean(text));
-  mode.fail(new UsageError(message), { text: message });
+  mode.fail(new UsageError(message, code), { text: message });
   process.exit(2);
 }
 
@@ -185,30 +187,31 @@ function outliveReader() {
 
 // Refused here, before a file is read or a request made (src/dry-run.js): --dry-run on a command with no dry run, a word nobody reads,
 // and --market on `perps close-all`.
-const refusal = commandLineRefusal(positionals, flags, tokens);
-if (refusal) usageExit(clean(refusal, 500), `usage: ${clean(refusal, 500)}`);
-
 const [cmd = "help"] = positionals;
+const load = LOADERS.find(([commands]) => commands.includes(cmd))?.[1];
+const problem = commandLineProblem(positionals, flags, tokens);
+if (problem) usageExit(clean(problem.message, 500), `usage: ${clean(problem.message, 500)}`, load ? problem.code : "unknown_command");
+
 // parseArgs knows one list of flags for every command. These two are `price`'s alone, and any other command must refuse them, as it
 // refuses a flag that does not exist: `swap` reads a token's decimals from the chain, so a number given to it would be ignored.
 for (const flag of ["from-decimals", "to-decimals"]) {
   if (cmd !== "price" && flags[flag] !== undefined) {
-    usageExit(`--${flag} is for \`price\` only`);
+    usageExit(`--${flag} is for \`price\` only`, undefined, "unsupported_flag");
   }
 }
 // These two speak of an earlier `pay`. A command that ignored them would sign a new payment instead.
-for (const flag of ["collect", "give-up"]) if (flags[flag] && !["pay", "buy"].includes(cmd)) usageExit(`--${flag} is for \`pay\` only (and \`buy\` with an x402 link)`);
+for (const flag of ["collect", "give-up"]) if (flags[flag] && !["pay", "buy"].includes(cmd)) usageExit(`--${flag} is for \`pay\` only (and \`buy\` with an x402 link)`, undefined, "unsupported_flag");
 if (flags.collect && flags["give-up"]) usageExit("--collect and --give-up are two different things: use one");
-if (flags.open && cmd !== "jobs") usageExit("--open is for `jobs` only");
-for (const flag of RESEARCH_FLAGS) if (cmd !== "research" && flags[flag] !== undefined) usageExit(`--${flag} is for \`research\` only`);
-for (const [flag, takers] of Object.entries(HUB_FLAGS)) if (!takers.includes(cmd) && flags[flag] !== undefined) usageExit(`--${flag} is for \`${takers.join("`, `")}\` only`);
+if (flags.open && cmd !== "jobs") usageExit("--open is for `jobs` only", undefined, "unsupported_flag");
+for (const flag of RESEARCH_FLAGS) if (cmd !== "research" && flags[flag] !== undefined) usageExit(`--${flag} is for \`research\` only`, undefined, "unsupported_flag");
+for (const [flag, takers] of Object.entries(HUB_FLAGS)) if (!takers.includes(cmd) && flags[flag] !== undefined) usageExit(`--${flag} is for \`${takers.join("`, `")}\` only`, undefined, "unsupported_flag");
 // JSON mode (src/machine.js): the commands hand their fields to `machine`, which writes ONE document when the run ends. Whatever else
 // would have been printed on standard output goes to stderr, so standard output holds that document and nothing more.
 const startedAt = Date.now();
 const typed = findCommand(positionals, { restore: Boolean(flags.import) });
 // The job of this run (src/jobs.js): every spending command has one. `--collect` and `--give-up` speak of an earlier payment.
 const takesJob = JOB_COMMANDS.includes(typed?.name) && !flags.collect && !flags["give-up"];
-if (flags["job-id"] !== undefined && !takesJob) usageExit(`--job-id is for a spend: ${JOB_COMMANDS.join(", ")}`);
+if (flags["job-id"] !== undefined && !takesJob) usageExit(`--job-id is for a spend: ${JOB_COMMANDS.join(", ")}`, undefined, "unsupported_flag");
 if (flags["job-id"] !== undefined && !validJobId(flags["job-id"])) usageExit("--job-id is 1 to 100 letters, digits, dots, underscores, colons or hyphens, starting with a letter or digit");
 let job = null;
 // The modules the owner chose (src/modules.js), asked before anything else is opened: a command outside them ends in main(), having read
@@ -251,9 +254,8 @@ async function main() {
   if (notGranted) throw notGranted;
   if (stoppedAtStart) throw stoppedAtStart;
   if (stoppedDryRun) errLine("The kit is stopped in this folder. This dry run signs no payment; without --dry-run the same command is refused until the owner runs `sato-agent resume`.");
-  const load = LOADERS.find(([commands]) => commands.includes(cmd))?.[1];
   if (!READS_NOTHING.includes(cmd)) scrubWith((await import("../src/settings.js")).scrubAddress);
-  if (!load) throw new UsageError(`unknown command ${shownWord(cmd)}. Run \`sato-agent help\`.`);
+  if (!load) throw new UsageError(`unknown command ${shownWord(cmd)}. Run \`sato-agent help\`.`, "unknown_command");
   if (takesJob && !flags["dry-run"]) {
     job = startJob({ supplied: flags["job-id"], digest: requestDigest(positionals, flags) });
     if (job.supplied && (await existingJob())) return;

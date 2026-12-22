@@ -232,7 +232,9 @@ test("doctor: version, pause, chains, the last swap note and perps; changes no r
   // The wallet's secrets (read here only to prove they are absent) and the fixture key never appear, in text or JSON.
   const wallet = readFileSync(join(home, "wallet.json"), "utf8");
   const secrets = [FAKE_KEY, FAKE_KEY.slice(2)];
-  for (const m of wallet.matchAll(/"([^"]{40,})"/g)) secrets.push(m[1]);
+  // The two addresses are not secrets: doctor shows them.
+  const { evm, solana } = JSON.parse(wallet);
+  for (const m of wallet.matchAll(/"([^"]{40,})"/g)) if (m[1] !== evm.address && m[1] !== solana.address) secrets.push(m[1]);
   assert.ok(secrets.length > 2, "the fixture wallet has secret material to look for");
   const json = JSON.stringify(r);
   for (const s of secrets) {

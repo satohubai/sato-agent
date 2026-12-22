@@ -2,7 +2,7 @@
 
 **Turn a Grok Bot into an onchain agent.** A Grok Bot already has its own always-on computer. Sato Agent gives it a wallet there (Base, BNB Chain, Arbitrum, Polygon and Solana), lets it trade tokens, buy gift cards and (once switched on) Amazon orders, pay checkouts and APIs (x402), register an onchain identity (ERC-8004), and send stablecoins, all inside spending limits its owner sets. Sato Hub checks tools, payments and recipients before the agent acts.
 
-It works on any always-on machine with Node 20.18+, not only Grok Bot.
+It works on any always-on machine with Node 20.18+, not only Grok Bot. Tested on Node 20.19 and 22: a normal install works and prints one engine warning for an unused tool inside a dependency; `npm install --engine-strict` needs Node 22.12 or newer.
 
 ## Quickstart (Grok Bot)
 
@@ -10,7 +10,7 @@ Tell your Bot:
 
 > Read https://github.com/satohubai/sato-agent/blob/main/BOT.md and follow the setup. NAME = bot, CHAIN = several.
 
-That sets up **Sato Bot**: one Bot on every chain you choose. It asks which chains, installs the kit, creates its wallet, asks you for your limits (they cover all its chains together), and asks you to fund it on each chain. You fund it with what you are willing to let it spend: fund it like a spending account (see "What the limits protect against"). It then offers to show you a backup of the wallet, once: save it outside Grok, in a password manager. If someone shared this bot with you, tell the Bot their referral name (like `sunny-otter`) when it asks: they get 30% of Sato Hub's swap fee on your agent's swaps, at no cost to you. See "Referral share" below.
+That sets up **Sato Bot**: one Bot on every chain you choose. It asks which chains, installs the kit, creates its wallet, asks you for your limits (they cover all its chains together), and asks you to fund it on each chain. You fund it with what you are willing to let it spend: fund it like a spending account (see "What the limits protect against"). It then offers a backup of the wallet, once: it writes it to a file (`backup --to <file>`), and you copy that file off the computer yourself. If someone shared this bot with you, tell the Bot their referral name (like `sunny-otter`) when it asks: they get 30% of Sato Hub's swap fee on your agent's swaps, at no cost to you. See "Referral share" below.
 
 Prefer one chain per Bot? Use one of the chain Bots instead (for example `NAME = base, CHAIN = base`): one chain and one wallet for each Bot.
 
@@ -66,7 +66,7 @@ sato-agent policy set --chains <base|bnb|arbitrum|polygon|solana, or a comma-sep
 # Optional: ask first; let a `no` check stop a spend; if the check can't run, refuse (or allow): the owner's choice, required with the gate on.
 sato-agent policy set --approval ask --check-gate no --on-check-unavailable refuse
 sato-agent balance
-sato-agent backup                                   # explains the backup and prints no key; `backup --reveal` prints the keys once: keep them outside this computer
+sato-agent backup --to ~/sato-backup.txt            # writes the backup to a file and prints no key: copy the file off this computer
 # x402, USDC on Base, then on Solana.
 sato-agent pay https://some-x402-api.example/data --chain base
 sato-agent pay https://some-x402-api.example/data --chain solana
@@ -86,8 +86,9 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | Command | What it does |
 |---|---|
 | `init` | Creates the agent's EVM key (one address on Base, BNB Chain, Arbitrum and Polygon) and Solana key in its folder (`~/.sato-agent/`, or `SATO_AGENT_HOME`). Never replaces an existing one. |
-| `backup [--reveal]` | Without `--reveal`, prints an explanation and no key. With `--reveal`, prints once per run the EVM address (the same on Base, BNB Chain, Arbitrum and Polygon), the EVM private key (0x hex: MetaMask "Import account"), the Solana address and the Solana private key (base58 of 64 bytes: Phantom or Solflare "Import private key"), with a warning: anyone who sees the keys can take everything in the wallet; they now also sit in the chat history; save them outside Grok (a password manager) and delete the message if the chat app allows it; never paste them into a website, a form or another bot. Every showing is recorded in the ledger (`kind: wallet`, `status: backup_shown`), and `status` shows "backup: shown N times, last <time>" or "never shown". The keys are never in `--json` output (unreleased): `backup --json` gives the two addresses and `keys_in_json: false`; `backup --reveal --json` is refused (exit 3, `backup_keys_not_in_json`), nothing is shown or recorded, and the refusal's `command` is the text command to run instead. See "Backup and restore (v0.6)". |
-| `restore` / `init --import` | Puts a wallet back from the owner's backup. The backup is read on **standard input**, never on the command line: `sato-agent restore <<'BACKUP'`, the pasted lines, then `BACKUP`. It accepts the four lines `backup --reveal` printed, or just the two private keys. The same wallet into its own folder (its wallet file was lost): the file is put back and the history carries on. Into a new folder (for example after a Grok Reset wiped `~/.sato-agent`): the wallet comes in and spending is paused for 24 hours (`spending_paused`), because the kit cannot see what the wallet spent before; the owner then sets limits again. A folder that holds or held a different wallet never takes another one (refused: use a new NAME), and a wallet another bot folder on this computer already uses is refused. It never prints a key; it prints the restored addresses. Every restore is in the ledger. |
+| `backup [--to <file> \| --reveal]` | Without a flag, explains the backup and prints no key. `--to <file>` writes the backup to a new file (mode 600) and prints the path and the two addresses; it refuses a path that already exists or is inside a git repository. `--reveal` prints the keys on screen, only to a person at a terminal. Every backup is recorded in the ledger and `status` counts it. See "Backup and restore". |
+| `restore [--from <file>]` / `init --import` | Puts a wallet back from the owner's backup. The backup is read from a file (`restore --from <file>`) or on **standard input** (`sato-agent restore <<'BACKUP'`, the pasted lines, then `BACKUP`), never from the command line. It accepts the file `backup --to` wrote, the lines `backup --reveal` printed, or just the two private keys. The same wallet into its own folder (its wallet file was lost): the file is put back and the history carries on. Into a new folder (for example after a Grok Reset wiped `~/.sato-agent`): the wallet comes in and spending is paused for 24 hours (`spending_paused`), because the kit cannot see what the wallet spent before; the owner then sets limits again. A folder that holds or held a different wallet never takes another one (refused: use a new NAME), and a wallet another bot folder on this computer already uses is refused. It never prints a key; it prints the restored addresses. Every restore is in the ledger. |
+| `keys migrate --to keychain\|file` | Moves the wallet's two private keys into the operating system's keychain (preview) or back into `wallet.json`. Same addresses, no key printed. See "Where the keys are kept". |
 | `repair` | Only when the owner asks, after a freeze (see "Freeze and repair (v0.6)"). Keeps every file it finds, puts back the limits from the last recorded change when the ledger still matches, otherwise removes the limits so the owner sets them again, and pauses spending for 24 hours when the spend record could be missing lines. Never accepts a different, missing or unreadable wallet. It prints what was wrong and what it did. |
 | `unpause [--approve <code>]` | Ends a 24-hour pause (after the upgrade that sealed a pre-v0.6 folder, a repair or a restore) now, with the owner's approval (see "Ending a pause early"). Without `--approve` it changes nothing: it prints the plan and stops with exit 5 and a one-time code; the same command with `--approve <code>` ends the pause. Never while frozen; never resets the 24-hour total. |
 | `stop` | Ends every new spend from this folder at once, also what was already previewed or approved. No approval, no network (see "Stopping the kit"). Unreleased. |
@@ -372,11 +373,12 @@ With `--json`, standard output is exactly one JSON document, for help, mistakes,
 - `next` is one step or `null`. With `"by": "agent"`, the agent may do it: `args`, when there are any, is a command that only reads. With `"by": "owner"`, the agent tells the owner and stops.
 - `error.message` says so when this run had already signed a step before it stopped (a token approval, a leverage update, a builder fee approval), and names an allowance that is still open.
 - `help --json` lists every command with its exit codes.
+- A command typed wrong (`result` `usage_error`, exit 2, nothing ran) also has two fields at the top: `"ok": false` and `"error": { "code", "message", "hint" }`. `error.code` is `unknown_command`, `unknown_option`, `invalid_option_value`, `extra_argument`, `unsupported_flag` (an option this command does not take, such as `--dry-run` where there is no dry run), `mistyped_flag` (a `--dry-run` that was not read as one) or `usage`. `sato_agent.error.code` stays `usage` for all of them. A known option that a command simply does not read is not reported.
 - No document at all (the process was killed) also means `unknown`.
 
 Left out of JSON, because only the owner acts on them:
 - **Approval codes.** `needs_approval.code` is `null` and `code_withheld` is `true`. Run the same command without `--json` to print the request and its one-time code for the owner.
-- **The wallet's keys.** `backup --reveal --json` is refused; without `--json` it prints them for the owner. `backup` and `restore` give only addresses and times in JSON, and their error sentences go to standard error.
+- **The wallet's keys.** `backup --reveal --json` is refused; without `--json` it prints them to a person at a terminal. `backup --to <file> --json` gives the path and the addresses. `backup` and `restore` give only addresses and times in JSON, and their error sentences go to standard error.
 - **`repair`, `unpause`, `resume` and `policy set`** report what they did. When they stop, `next` is the owner's.
 
 Dependencies are locked by `npm-shrinkwrap.json` (every transitive version), and none has an install script. They are pinned exactly and never updated on their own: a fix in a dependency (viem, @solana/kit, the @x402 packages, the MCP SDK) reaches this kit in a new release of it, after it has been tested here, not before.
@@ -397,7 +399,7 @@ Every limit change is written to the ledger and shown in `status`; a raise is sh
 - A deleted, cut-short or edited ledger, a `policy.json` changed outside `policy set`, and a swapped or missing wallet file: spending is frozen until the owner asks for `repair`.
 - In `ask` mode, the agent's own mistakes: it stops and waits for the owner's yes before it spends.
 
-**They do not protect against** someone who takes full control of the computer the agent runs on. Such a program can read the key from `wallet.json` and sign without this kit, or recompute the ledger's hashes (they use no secret, because any key would sit on the same computer) and rewrite a record that looks consistent. A hijacked agent is the same case: ask mode is a check against mistakes and an agent that follows its rules, not a barrier against a hijacked one, because there is no channel in a Grok chat that only the owner can use. Everything the owner types and everything the kit prints passes through the agent. An approval the owner gives outside the chat (on a satohub.ai page while signed in, checked by the kit with Sato Hub) is planned, not built.
+**They do not protect against** someone who takes full control of the computer the agent runs on. Such a program can read the key (from `wallet.json`, or from the keychain) and sign without this kit, or recompute the ledger's hashes (they use no secret, because any key would sit on the same computer) and rewrite a record that looks consistent. A hijacked agent is the same case: ask mode is a check against mistakes and an agent that follows its rules, not a barrier against a hijacked one, because there is no channel in a Grok chat that only the owner can use. Everything the owner types and everything the kit prints passes through the agent. An approval the owner gives outside the chat (on a satohub.ai page while signed in, checked by the kit with Sato Hub) is planned, not built.
 
 **Fund it like a spending account:** only what you are willing to lose. The hard bound is what you fund the wallet with. Use a wallet dedicated to the agent, never your main wallet.
 
@@ -423,7 +425,7 @@ Next (planned, not built): a MetaMask signer option, and a policy-enforced signe
 
 **What they don't do**
 - The limits are enforced by this program, on the same computer that holds the key. **The agent itself can ask to loosen any choice** with `policy set`: raise a limit, add a recipient or chain, loosen the check gate, or switch "ask" to "auto". Since v0.6.0 that is queued for 24 hours, announced and shown in `status`, and the owner can cancel it. It is not blocked: if nobody cancels it, it takes effect. In approval mode the agent could also type the approval code itself, although a code works only from 10 seconds after it was asked for.
-- A program with full control of the computer can read the key from `wallet.json` and sign without this kit, or write its own code that uses the key. Editing the ledger, `policy.json` or the wallet file by hand freezes spending, but a program that recomputes every hash in the ledger can rewrite a record that looks consistent.
+- A program with full control of the computer can read the key (from `wallet.json`, or from the keychain) and sign without this kit, or write its own code that uses the key. Editing the ledger, `policy.json` or the wallet file by hand freezes spending, but a program that recomputes every hash in the ledger can rewrite a record that looks consistent.
 - So the limits stop mistakes, runaway loops, and an agent that follows its rules. They don't stop a compromised agent, or a prompt injection it obeys.
 - **The hard bound is what you fund the wallet with.** Fund it like a spending account. Use a wallet dedicated to the agent, never your main wallet, and fund it with what you're willing to lose.
 - On Grok Bot, every Bot in your account shares one computer, so every one of your Bots can read the key file.
@@ -441,7 +443,7 @@ sato-agent policy set --modules payments
 |---|---|
 | `research` | `price`, `research ...`, `mcp`. Always on. `price` and `research` open none of the agent's files; `mcp` reads which modules the owner chose. |
 | `trading` | `swap`, `bridge`, `perps enable`, `perps open`, `settings set --referrer <name\|address>` |
-| `payments` | `send`, `pay`, `buy`, `checkout`, `giftcard search`, `giftcard detail`, `giftcard buy`, `order`, the shipping address in `settings set`, `backup --reveal` |
+| `payments` | `send`, `pay`, `buy`, `checkout`, `giftcard search`, `giftcard detail`, `giftcard buy`, `order`, the shipping address in `settings set`, `backup --reveal`, `backup --to` |
 | `identity` | `register`, `join`, `passport keep`, `passport issue-claim`, `passport prove`, `passport set-wallet`, `referral create`, `referral set-payout`, `referral offer` |
 | `automation` | Can be chosen, but no command belongs to it yet. |
 
@@ -470,25 +472,43 @@ A change that lets the agent do more is queued and takes effect 24 hours after i
 
 ## Backup and restore (v0.6)
 
+The wallet needs its two private keys to sign. A backup is a copy of them; the risk is sending that copy to someone else.
+
 ```
 # An explanation; prints no key.
 sato-agent backup
-# Prints the keys, once per run, and records the showing.
+# Writes the backup to a new file; prints the path and the addresses, no key. Then copy the file off this computer.
+sato-agent backup --to ~/sato-backup.txt
+# At your own terminal only: prints the keys on screen.
 sato-agent backup --reveal
-# The backup comes on standard input, never on the command line.
+# The backup comes from a file or on standard input, never on the command line.
+sato-agent restore --from ~/sato-backup.txt
 sato-agent restore <<'BACKUP'
 <the lines you saved>
 BACKUP
 ```
 
-- **`backup --reveal`** prints the EVM address (the same on Base, BNB Chain, Arbitrum and Polygon), the EVM private key (0x hex: MetaMask "Import account"), the Solana address and the Solana private key (base58 of 64 bytes: Phantom or Solflare "Import private key"), then a warning: anyone who sees the keys can take everything; they now also sit in the chat history; save them outside Grok (a password manager) and delete the message if the chat app allows it; never paste them into a website, a form or another bot.
-- **Text only, never `--json` (unreleased).** A host that reads JSON output may store and replay it, so the keys are printed only as text, for the owner to read. `backup --reveal --json` is refused (exit 3, `backup_keys_not_in_json`): nothing is shown or recorded. Run the same launcher again without `--json` instead; the refusal's `command` is that command in full (the absolute path of the kit that is running, then `backup --reveal`, with the folder's `SATO_AGENT_HOME` in front when one is set). `backup --json` gives the two addresses and `keys_in_json: false`.
-- **Every showing is recorded** in the ledger (`kind: wallet`, `status: backup_shown`), and `status` shows "backup: shown N times, last <time>" or "never shown". BOT.md has the agent offer a backup once, right after funding, and show it again only if the owner asks.
-- **`restore`** (also `init --import`) accepts the four lines `backup --reveal` printed, or just the two private keys.
+- **`backup --to <file>`** writes the EVM address (the same on Base, BNB Chain, Arbitrum and Polygon), the EVM private key (0x hex: MetaMask "Import account"), the Solana address and the Solana private key (base58 of 64 bytes: Phantom or Solflare "Import private key") to a file only its owner can read (mode 600). It never replaces a file, and refuses a path inside a git repository, where a commit could send the keys off the computer. What it prints holds no key, so an agent may run it; the agent's program can still open the file, so move it off the computer and delete it there.
+- **`backup --reveal`** prints the same on screen. It refuses (exit 3, `backup_reveal_needs_terminal`) when its output is not a terminal and when `sato-agent mcp` runs it, so it is for a person typing it. A program that gives its commands a terminal of their own would pass that check.
+- **Never in `--json`.** `backup --reveal --json` is refused (exit 3, `backup_keys_not_in_json`): nothing is shown or recorded, and the refusal's `command` is the command for the owner to run in their own terminal. `backup --json` gives the two addresses and `keys_in_json: false`.
+- **Every backup is recorded** in the ledger (`kind: wallet`, `status: backup_written` or `backup_shown`), and `status` shows "backup: written to a file N times, last <time>", "shown N times", or "never shown". BOT.md has the agent offer a backup once, right after funding, and write one again only if the owner asks.
+- **`restore`** (also `init --import`) accepts the file `backup --to` wrote, the lines `backup --reveal` printed, or just the two private keys.
   - The same wallet into its own folder (its wallet file was lost): the file is put back and the history carries on.
   - Into a new folder (for example after a Grok Reset wiped `~/.sato-agent`): the wallet comes in and spending is paused for 24 hours (rule `spending_paused`), because the kit cannot see what the wallet spent before. The owner then sets limits again. The owner can end the pause early with `unpause` (see "Ending a pause early"); the limits set here still take effect 24 hours after they were set.
   - A folder whose seal or ledger names a different wallet refuses it, so use a new NAME. A wallet that another bot folder on this computer already uses is refused too.
   - It never prints a key. It prints the restored addresses, and the bot tells the owner "I restored your wallet <addresses> from your backup". Those must be the addresses the owner funded. Every restore is in the ledger.
+
+## Where the keys are kept
+
+`status` and `doctor` show `key_store` and the two addresses.
+
+- **`file`** (the default, on every platform): the keys are in `wallet.json` (mode 600) in the agent folder (mode 700). An agent that runs from a scheduled job, over SSH or in a container can sign with it at any time.
+- **`keychain`** (preview: it has not yet been run against the real `security` or `secret-tool` on a real machine): the keys are one entry in the operating system's keychain: macOS through the `security` tool, Linux through `secret-tool` when it is installed. `wallet.json` keeps the addresses and the entry's name. A program running as the same user can ask the keychain for the entry too, so this is not a barrier against such a program.
+- **The keychain is opt-in, and it must be unlocked for the agent to sign.** Choose it with `keys migrate --to keychain`, or with `SATO_AGENT_KEYSTORE=keychain` at `init`. Before any key goes in, a throwaway entry is written, read back and deleted; if any step differs from what the kit expects, it refuses with the tool's exit code and nothing is moved. The tool is run from its system path only (`/usr/bin/security`; `/usr/bin/secret-tool`, else `/bin/secret-tool`), never looked up on `PATH`.
+- **`overview`** reads `keystore.json`, a note with no secret that a keychain wallet leaves in the folder, so that it opens no wallet file.
+- **An existing wallet stays where it is.** An update moves nothing. `keys migrate --to keychain` or `--to file` moves it: the new copy is made and read back, the addresses derived from it are compared with the sealed ones, and only then is the old copy removed. If it is cut off, run it again. Removing a copy does not wipe the old bytes from the disk.
+- **If the keychain cannot be read** (locked, for example in a scheduled job or an SSH session, or the entry is gone), spending is refused with the reason. The kit does not look anywhere else for the keys. Unlock the keychain, or `restore` with your backup.
+- A copy of the agent folder on the same computer names the same keychain entry; the folder alone, moved to another computer, holds no keys.
 
 ## Freeze and repair (v0.6)
 
@@ -760,7 +780,8 @@ sato-agent perps revoke
 
 ## Files, network and privacy
 
-- `wallet.json` (mode 600): the keys. Printed only by `backup --reveal`, never sent anywhere.
+- `keystore.json`: present only for a keychain wallet; it says so and holds nothing else.
+- `wallet.json` (mode 600): the addresses, and the keys when `key_store` is `file`; with `key_store: keychain` the keys are one entry in the operating system's keychain (service `sato-agent`) and the file names it. The keys are printed only by `backup --reveal`, written to a file only by `backup --to`, and the kit does not send them anywhere.
 - `policy.json`: the owner's choices, with any raise that is waiting. `ledger.jsonl`: every spend, limit change, skipped check, approval, backup shown and restore, hash-chained (each line carries the SHA-256 of the line before). `integrity.json`: the seal: the wallet's two addresses, the SHA-256 of `policy.json` and the ledger's head (see "Freeze and repair (v0.6)"). `policy.json.tampered-<time>`: a `policy.json` that was changed outside `policy set`, kept by `repair`. `approvals.json`: pending approval codes.
 - `settings.json` (mode 600): the shipping address for Amazon orders, the referral name or address if one is set, and this bot's own referral name, payout address, signing chain and offer state, and the Sato Passport id if `register --passport` was given one or `join` made one (a public id; it is written into the registration file onchain), with the join's slug, profile link and time. The claim code `join` prints is never written there or anywhere else. `bitrefill-session.json` (mode 600): Bitrefill's sign-in token and its expiry. `giftcards/` (mode 700, files 600): delivered gift card codes. `x402-unfinished/` (mode 700, files 600): signed x402 payments whose answer has not arrived (see "Paid, but no answer"). `local-hmac.key` (mode 600): a random key made once, used to bind a top-up's number into an approval without writing it down, and to know an x402 request again that was already paid for (see "Paid, but no answer").
 - They live in `~/.sato-agent/` by default. With the Grok Bot launchers from BOT.md, each Bot's files live in `~/.sato-agent/<NAME>/`.

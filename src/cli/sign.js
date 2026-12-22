@@ -6,6 +6,7 @@ import { consumeApproval, requestApproval } from "../approvals.js";
 import { NeedsApproval, PlainError, Refused, UsageError } from "../errors.js";
 import { inspect, unsealedWallet } from "../integrity.js";
 import { noteSpend } from "../jobs.js";
+import { KeystoreError } from "../keystore/index.js";
 import { recordCheckEvent, spentLast24h } from "../ledger.js";
 import { evaluate, loadPolicy } from "../policy.js";
 import { purchaseGate } from "../purchase.js";
@@ -55,7 +56,8 @@ export function walletRefusals({ evm = true, solana = false } = {}) {
       const derived = solanaSignerAddress(solanaSecret());
       if (derived !== sealed.solana) return refuse(derived, `the Solana key in wallet.json belongs to ${derived}, not to ${sealed.solana}, the wallet this folder was sealed with. Nothing was signed. Tell the owner.`);
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof KeystoreError) throw err; // the keys are in the keychain and it could not be read: not a tampered folder
     return refuse("unreadable key", "a key in wallet.json cannot be read, so it cannot be shown to be this folder's wallet. Nothing was signed. Tell the owner.");
   }
   return [];

@@ -31,7 +31,7 @@ function cli(dir, args, { env = {}, preload = ["no-network.mjs"], input = "" } =
     cwd: fileURLToPath(new URL("..", import.meta.url)),
     encoding: "utf8",
     input,
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, SATO_AGENT_HOME: dir, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/unreachable", SATO_AGENT_BASE_RPC: "http://127.0.0.1:9", SATO_AGENT_SOLANA_RPC: "http://127.0.0.1:9", ...env },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, SATO_AGENT_HOME: dir, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/unreachable", SATO_AGENT_BASE_RPC: "http://127.0.0.1:9", SATO_AGENT_SOLANA_RPC: "http://127.0.0.1:9", ...(args.includes("--reveal") ? { SATO_TEST_TTY: "1" } : {}), ...env },
   });
 }
 
@@ -97,6 +97,7 @@ const CASES = {
   init: { run: ["init"], exit: 0, bad: ["init", "--chain"] },
   backup: { run: ["backup"], exit: 0, bad: ["backup", "--reveal=yes"] },
   restore: { run: ["restore"], exit: 1, bad: ["restore", "--nope"] },
+  "keys migrate": { run: ["keys", "migrate", "--to", "file"], exit: 0, bad: ["keys", "migrate", "--nope"] },
   repair: { run: ["repair"], exit: 0, bad: ["repair", "--nope"] },
   unpause: { run: ["unpause"], exit: 0, bad: ["unpause", "--nope"] },
   stop: { run: ["stop"], exit: 0, bad: ["stop", "now"], own: "stopped" }, // in a folder of its own: it would stop every case after it

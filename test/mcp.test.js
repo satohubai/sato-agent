@@ -24,6 +24,7 @@ const { TEXT_MAX_CHARS, textOf } = await import("../src/mcp/server.js");
 const { VERSION } = await import("../src/version.js");
 const { initWallet } = await import("../src/wallet.js");
 const { setPolicy } = await import("../src/policy.js");
+const { commitRules } = await import("../src/automation/store.js");
 
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const BIN = at("../bin/sato-agent.js");
@@ -115,7 +116,13 @@ const GOOD = {
   changes: [{ since: "2026-12-15" }, ["changes", "--json", "--no-save", "--since=2026-12-15"], ["onchain_agent_get_changes"]],
   find_service: [{ query: "price data" }, ["find-service", "--json", "--", "price data"], ["onchain_agent_find_x402_service"]],
   overview: [{ chain: "base" }, ["overview", "--json", "--chain=base"], []],
+  auto_list: [{}, ["auto", "list", "--json"], []],
+  auto_show: [{ id: "r00000001" }, ["auto", "show", "--json", "--", "r00000001"], []],
+  auto_runs: [{}, ["auto", "runs", "--json"], []],
+  auto_next: [{}, ["auto", "next", "--json"], []],
 };
+/** The one rule `auto_show` is asked about. Paused, so nothing in the answers moves with the clock. */
+const RULE = { id: "r00000001", type: "recurring", name: null, action: { do: "balance", args: {} }, schedule: "every 1h", missed: "skip", max_failures: 3, caps: { max_usd_per_run: null, max_usd_per_day: null, max_runs: null, expires: null }, created_at: "2026-01-01T00:00:00.000Z", expires_at: null, enabled: true, paused: true, disabled_reason: null, pending: null };
 /** The fields the inputs above leave out. */
 const MORE = {
   price: [{ from: TOKEN, to: "0x00000000000000000000000000000000000000bb", amount: "1", chain: "base", from_decimals: 18, to_decimals: 0 }],
@@ -161,6 +168,10 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     ["changes", "changes", LOOKS],
     ["find_service", "find-service", LOOKS],
     ["overview", "overview", LOOKS],
+    ["auto_list", "auto list", LOOKS],
+    ["auto_show", "auto show", LOOKS],
+    ["auto_runs", "auto runs", LOOKS],
+    ["auto_next", "auto next", LOOKS],
   ]);
   for (const t of BOUND) {
     const row = COMMANDS.find((c) => c.name === t.command.join(" "));
@@ -224,6 +235,7 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   const home = freshHome();
   initWallet();
   setPolicy({ chains: "base", perTx: "5", perDay: "20", modules: "research" });
+  commitRules(() => [RULE], { status: "added", rule: RULE.id });
   const before = snapshot(home);
   const s = await connect(t, { home });
 
@@ -495,6 +507,8 @@ test("a failure keeps the kit's code and next step, and shows no private RPC add
   const part = ["my", "private", "part"].join("-");
   const s = await connect(t, { home, world: { down: true }, env: { SATO_AGENT_BASE_RPC: `https://user:${part}@rpc.example.com/v2/${part}` } });
   for (const [name, [input]] of Object.entries(GOOD)) {
+    // The automation reads ask no network, so none can fail that way.
+    if (name.startsWith("auto_")) continue;
     const d = await s.call(name, input);
     if (name === "overview") {
       // It prints what it could read: a chain that does not answer is `unread`, not a failed run.

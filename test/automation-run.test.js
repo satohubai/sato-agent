@@ -1,0 +1,245 @@
+// The runner (src/automation/runner.js) with a clock and a command runner given by the test: caps, missed runs, interrupted runs,
+// stop, failures, price bounds and rebalancing. Nothing is started and no network is asked.
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { freshHome } from "./helpers.js";
+
+freshHome();
+const { initWallet } = await import("../src/wallet.js");
+const { buildRule } = await import("../src/automation/rules.js");
+const { rebalanceLegs, runDue } = await import("../src/automation/runner.js");
+const { commitRules, readRules, readState, runLines, runs } = await import("../src/automation/store.js");
+const { setStop } = await import("../src/stop.js");
+
+initWallet();
+
+const T0 = Date.parse("2027-01-01T00:00:00Z");
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const SEND = { do: "send", chain: "base", to: "0x1111111111111111111111111111111111111111", amount: "10", asset: "USDC" };
+
+let n = 0;
+/** Keep exactly this rule. */
+function only(type, flags, extra = {}) {
+  const id = `r${String(++n).padStart(8, "0")}`;
+  const def = buildRule(type, flags);
+  const rule = { id, ...def, created_at: new Date(T0).toISOString(), expires_at: null, enabled: true, paused: false, disabled_reason: null, pending: null, ...extra };
+  commitRules(() => [rule], { status: "test", rule: id }, { fromNothing: true });
+  return rule;
+}
+const rule = () => readRules().rules[0];
+const mine = (id) => runs(runLines()).filter((r) => r.rule === id);
+const states = (id) => mine(id).map((r) => r.state);
+
+/** A command runner that records what it is asked and answers as told. */
+function fake({ dry, real, price, balance } = {}) {
+  const calls = [];
+  return {
+    calls,
+    spent: () => calls.filter((c) => !c.dryRun && c.words[0] !== "balance"),
+    price: async () => (typeof price === "function" ? price() : (price ?? 2500)),
+    mid: async () => 2500,
+    run: async (command, { dryRun = false } = {}) => {
+      calls.push({ words: command.words, args: command.args, positionals: command.positionals, dryRun });
+      if (command.words[0] === "balance") return { exit: 0, doc: balance, timedOut: false };
+      if (dryRun) return dry?.(command) ?? { exit: 0, doc: { dry_run: true, usd: 10, sato_fee: { bps: 15 } }, timedOut: false };
+      return real?.(command) ?? { exit: 0, doc: { status: "confirmed", hash: "0xabc" }, timedOut: false };
+    },
+  };
+}
+const tick = (io, at) => runDue({ io, clock: () => at });
+
+test("a recurring rule runs on its schedule under its own id, and the same time never runs twice", async () => {
+  const r = only("recurring", { ...SEND, schedule: "every 1h" });
+  const io = fake();
+  const first = await tick(io, T0);
+  assert.deepEqual(first.runs.map((x) => [x.id, x.state]), [[`auto:${r.id}:2027-01-01T00:00:00.000Z`, "ok"]]);
+  assert.deepEqual(io.spent()[0].args, ["--chain=base", `--to=${SEND.to}`, "--amount=10", "--asset=USDC"]);
+  assert.deepEqual((await tick(io, T0 + 60_000)).runs, []);
+  assert.equal(io.spent().length, 1);
+});
+
+test("the rule's daily cap: three buys of 10 under a cap of 25 run twice and the third is refused before the command", async () => {
+  const r = only("recurring", { ...SEND, schedule: "every 1h", "max-usd-per-day": "25" });
+  const io = fake();
+  for (let i = 0; i < 3; i++) await tick(io, T0 + i * HOUR);
+  assert.deepEqual(states(r.id), ["ok", "ok", "capped"]);
+  assert.equal(io.spent().length, 2, "the command ran twice");
+  assert.equal(mine(r.id)[0].usd, 10.015, "the declared amount plus the fee the command reports");
+  assert.match(mine(r.id)[2].message, /over its cap of \$25/);
+  assert.equal(rule().enabled, true, "a cap is not a failure");
+  assert.equal((await tick(io, T0 + 25 * HOUR)).runs[0].state, "ok", "a day later there is room again");
+});
+
+test("the rule's per-run cap, and a USD cap with an amount nobody can price, refuse before the command", async () => {
+  only("recurring", { ...SEND, schedule: "every 1h", "max-usd-per-run": "5" });
+  const io = fake();
+  assert.equal((await tick(io, T0)).runs[0].state, "capped");
+  only("recurring", { ...SEND, schedule: "every 1h", "max-usd-per-run": "50" });
+  const blind = fake({ dry: () => ({ exit: 0, doc: { dry_run: true, usd: null, unpriced: true }, timedOut: false }) });
+  const run = (await tick(blind, T0)).runs[0];
+  assert.deepEqual([run.state, /not known/.test(run.message)], ["refused", true]);
+  assert.equal(io.spent().length + blind.spent().length, 0);
+});
+
+test("max_runs switches the rule off after its last run, and an expired rule does not run", async () => {
+  const r = only("recurring", { ...SEND, schedule: "every 1h", "max-runs": "2" });
+  const io = fake();
+  for (let i = 0; i < 4; i++) await tick(io, T0 + i * HOUR);
+  assert.equal(io.spent().length, 2);
+  assert.deepEqual([rule().enabled, rule().disabled_reason], [false, "done: 2 runs made"]);
+  only("recurring", { ...SEND, schedule: "every 1h" }, { expires_at: new Date(T0 + HOUR).toISOString() });
+  await tick(io, T0 + HOUR);
+  assert.deepEqual([io.spent().length, rule().disabled_reason], [2, "expired"]);
+  assert.ok(r);
+});
+
+test("after three days down nothing is made up by default: every missed time is recorded and none runs", async () => {
+  const r = only("recurring", { ...SEND, schedule: "daily at 09:00" });
+  const io = fake();
+  const back = T0 + 3 * DAY + 14 * HOUR;
+  await tick(io, back);
+  await tick(io, back + 60_000);
+  assert.equal(io.spent().length, 0);
+  assert.deepEqual(mine(r.id).map((x) => [x.state, x.count]), [["missed", 4]]);
+  await tick(io, T0 + 4 * DAY + 9 * HOUR + 60_000);
+  assert.equal(io.spent().length, 1, "the next time on the schedule runs as usual");
+});
+
+test("with --missed run_one one missed run is made up, once, and never a burst", async () => {
+  const r = only("recurring", { ...SEND, schedule: "daily at 09:00", missed: "run_one" });
+  const io = fake();
+  const back = T0 + 3 * DAY + 14 * HOUR;
+  for (let i = 0; i < 3; i++) await tick(io, back + i * 60_000);
+  assert.equal(io.spent().length, 1);
+  assert.deepEqual(mine(r.id).map((x) => [x.state, x.count ?? null]), [["missed", 3], ["ok", null]]);
+  assert.equal(mine(r.id)[1].id, `auto:${r.id}:2027-01-04T09:00:00.000Z`);
+});
+
+test("a run that ended without saying what it did is unknown, counts against the caps and is not repeated", async () => {
+  const r = only("recurring", { ...SEND, schedule: "every 1h", "max-usd-per-day": "15" });
+  const io = fake({ real: () => ({ exit: 4, doc: null, timedOut: false }) });
+  await tick(io, T0);
+  await tick(io, T0 + 60_000);
+  assert.deepEqual(states(r.id), ["unknown"]);
+  await tick(io, T0 + HOUR);
+  assert.deepEqual(states(r.id), ["unknown", "capped"]);
+  assert.equal(io.spent().length, 1);
+});
+
+test("a run cut off before its end was recorded shows as unknown and its time never runs again", async () => {
+  const r = only("recurring", { ...SEND, schedule: "every 1h" });
+  const io = fake({ real: () => { throw new Error("the process died here"); } });
+  await assert.rejects(tick(io, T0), /died/);
+  assert.deepEqual(states(r.id), ["unknown"]);
+  const again = fake();
+  await tick(again, T0 + 60_000);
+  assert.equal(again.calls.length, 0);
+});
+
+test("a dry run that needs approval or is refused means the command itself is never started", async () => {
+  only("recurring", { ...SEND, schedule: "every 1h" });
+  const asks = fake({ dry: () => ({ exit: 0, doc: { dry_run: true, would_need_approval: true }, timedOut: false }) });
+  assert.equal((await tick(asks, T0)).runs[0].state, "needs_approval");
+  only("recurring", { ...SEND, schedule: "every 1h" });
+  const no = fake({ dry: () => ({ exit: 3, doc: { refused: [{ rule: "daily_limit" }] }, timedOut: false }) });
+  assert.deepEqual((await tick(no, T0)).runs.map((x) => [x.state, x.rules]), [["refused", ["daily_limit"]]]);
+  assert.equal(asks.spent().length + no.spent().length, 0);
+});
+
+test("a rule that fails three times in a row switches itself off and says why; one success resets the count", async () => {
+  const r = only("recurring", { ...SEND, schedule: "every 1h" });
+  let ok = false;
+  const io = fake({ real: () => (ok ? { exit: 0, doc: {}, timedOut: false } : { exit: 1, doc: { sato_agent: { error: { message: "the node said no" } } }, timedOut: false }) });
+  await tick(io, T0);
+  await tick(io, T0 + HOUR);
+  ok = true;
+  await tick(io, T0 + 2 * HOUR);
+  assert.equal(readState().rules[r.id].failures, 0);
+  ok = false;
+  for (let i = 3; i < 8; i++) await tick(io, T0 + i * HOUR);
+  assert.equal(io.spent().length, 6);
+  assert.equal(rule().enabled, false);
+  assert.match(rule().disabled_reason, /3 failures in a row.*the node said no/);
+});
+
+test("a price condition does not fire on the wrong side or with no independent price", async () => {
+  const r = only("when", { do: "status", price: "ETH", below: "2000" });
+  const io = fake({ price: 2100 });
+  await tick(io, T0);
+  const blind = fake({ price: () => { throw new Error("the feed is stale"); } });
+  await tick(blind, T0 + 60_000);
+  assert.equal(io.calls.length + blind.calls.length, 0);
+  assert.equal(readState().rules[r.id].last_check.met, null);
+  const met = fake({ price: 1999 });
+  await tick(met, T0 + 120_000);
+  await tick(met, T0 + 180_000);
+  assert.equal(met.calls.length, 1, "once");
+  assert.match(rule().disabled_reason, /ran once/);
+});
+
+test("a repeating condition waits out its cooldown", async () => {
+  only("when", { do: "status", price: "ETH", above: "2000", repeat: true, cooldown: "2h" });
+  const io = fake({ price: 2500 });
+  for (const at of [T0, T0 + HOUR, T0 + 2 * HOUR]) await tick(io, at);
+  assert.equal(io.calls.length, 2);
+});
+
+test("a limit order whose price bound fails at execution does not swap, stays on, and fills when the bound is met", async () => {
+  const r = only("limit", { chain: "base", from: "USDC", to: "ETH", amount: "10", "max-price": "2000" });
+  let good = false;
+  const bound = () => (good ? null : { exit: 3, doc: { refused: [{ rule: "price_bound" }] }, timedOut: false });
+  const io = fake({ price: 1900, dry: bound });
+  for (let i = 0; i < 4; i++) await tick(io, T0 + i * 2 * HOUR);
+  assert.equal(io.spent().length, 0);
+  assert.equal(rule().enabled, true, "the market not meeting the bound is not a failure");
+  // The dry run passes and the quote has moved by the time of the real one.
+  const moved = fake({ price: 1900, real: () => ({ exit: 3, doc: { refused: [{ rule: "price_bound" }] }, timedOut: false }) });
+  await tick(moved, T0 + 10 * HOUR);
+  assert.equal(mine(r.id).at(-1).state, "refused");
+  assert.equal(rule().enabled, true);
+  good = true;
+  const filled = fake({ price: 1900 });
+  await tick(filled, T0 + 12 * HOUR);
+  assert.deepEqual(filled.spent()[0].args.filter((a) => a.startsWith("--min-out")), ["--min-out=0.005"]);
+  assert.match(rule().disabled_reason, /ran once/);
+});
+
+test("a rebalance inside its drift threshold swaps nothing; outside it, sells come first and the number of swaps is capped", async () => {
+  only("rebalance", { chain: "base", weights: "USDC=50,ETH=50", schedule: "every 1d", drift: "5" });
+  const even = fake({ price: 2500, balance: { base: { usdc: "100", eth: "0.0408" } } });
+  const quiet = await tick(even, T0);
+  assert.deepEqual(quiet.runs.map((x) => [x.state, x.message]), [["ok", "Within the drift threshold: nothing to do."]]);
+  assert.equal(even.spent().length, 0);
+
+  const r = only("rebalance", { chain: "base", weights: "USDC=50,ETH=50", schedule: "every 1d" });
+  const off = fake({ price: 2500, balance: { base: { usdc: "20", eth: "0.0808" } } });
+  await tick(off, T0);
+  assert.deepEqual(off.spent().map((c) => c.args), [["--chain=base", "--from=ETH", "--to=USDC", "--amount=0.036"]]);
+  assert.equal(mine(r.id).length, 1);
+
+  const three = { rebalance: { chain: "base", weights: { USDC: 20, ETH: 80 }, drift_pct: 5, max_swaps: 1, keep_gas_usd: 0 } };
+  const plan = await rebalanceLegs(three, { io: fake({ price: 2500, balance: { base: { usdc: "100", eth: "0" } } }) });
+  assert.deepEqual(plan.legs, [{ chain: "base", from: "USDC", to: "ETH", amount: "80" }]);
+  const unread = await rebalanceLegs(three, { io: fake({ balance: { base: { error: "no answer" } } }) });
+  assert.match(unread.unread, /could not be read/);
+});
+
+test("the dry run says what would run and writes nothing", async () => {
+  const r = only("recurring", { ...SEND, schedule: "every 1h" });
+  const io = fake();
+  const seen = await runDue({ io, clock: () => T0, dry: true });
+  assert.deepEqual(seen.due.map((d) => [d.rule, d.would]), [[r.id, "run"]]);
+  assert.deepEqual([io.calls.length, mine(r.id).length, readState().rules[r.id]], [0, 0, undefined]);
+});
+
+// Last: the stop stays on in this folder.
+test("when the kit is stopped nothing runs", async () => {
+  only("recurring", { ...SEND, schedule: "every 1h" });
+  setStop();
+  const io = fake();
+  const out = await tick(io, T0);
+  assert.ok(out.stopped);
+  assert.deepEqual([out.runs, io.calls.length], [[], 0]);
+});

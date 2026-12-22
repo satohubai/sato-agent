@@ -16,7 +16,7 @@ import { Refused } from "../errors.js";
 import { checkCondition } from "./conditions.js";
 import { ACTIONS, applyChanges, commandOf, commandText, oracleOf, spends } from "./rules.js";
 import { between, parseSchedule } from "./schedule.js";
-import { commitRules, logRun, readRules, readState, runLines, runs, saveState, TAMPERED } from "./store.js";
+import { clearOwnLeftover, commitRules, logRun, readRules, readState, runLines, runs, saveState, TAMPERED } from "./store.js";
 
 /** How late a scheduled run may start and still count as on time. */
 export const GRACE_MS = 15 * 60_000;
@@ -79,7 +79,8 @@ const takesJobId = (command) => Boolean(findCommand(command.words)?.job_id);
 const withJobId = (command, id) => (takesJobId(command) ? { ...command, args: [...command.args, `--job-id=${id}`] } : command);
 
 const errorOf = (r) => clean(r.doc?.sato_agent?.error?.message ?? r.doc?.error?.message ?? "", 400);
-const rulesOf = (r) => (Array.isArray(r.doc?.refusals) ? r.doc.refusals.map((x) => x?.rule).filter(Boolean) : []);
+// A refusal's --json document lists every reason under `refused`.
+const refusalsOf = (r) => (Array.isArray(r.doc?.refused) ? r.doc.refused : []);
 
 /** How a run ended, from what the command answered. A spend with no readable answer is unknown, never failed. */
 export function outcomeOf(r, spending) {
@@ -88,8 +89,10 @@ export function outcomeOf(r, spending) {
   if (r.exit === 4) return { state: "unknown", message: errorOf(r) || "The outcome is not known: see `sato-agent history`." };
   if (r.exit === 5) return { state: "needs_approval", message: "This run would need the owner's approval, so it did not run. Automation asks for none." };
   if (r.exit === 3) {
-    const rules = rulesOf(r);
-    return { state: "refused", rules, message: errorOf(r) || rules.join(", ") || "refused" };
+    const reasons = refusalsOf(r);
+    const rules = reasons.map((x) => x?.rule).filter(Boolean);
+    const why = clean(reasons.map((x) => x?.message).filter(Boolean).join("; "), 400);
+    return { state: "refused", rules, message: why || errorOf(r) || rules.join(", ") || "refused" };
   }
   if (spending && !r.doc) return { state: "unknown", message: "The command ended without an answer. What it did is not known: see `sato-agent history`." };
   return { state: "error", message: errorOf(r) || `the command ended with exit ${r.exit}` };
@@ -339,6 +342,7 @@ export async function runDue({ io = realIo(), clock = Date.now, dry = false } = 
   if (dry) return { stopped: false, busy: false, due: await dryRun(read.rules, { io, now: clock() }) };
   if (!read.rules.some((r) => r.enabled && !r.paused)) return { stopped: false, busy: false, runs: [] };
   try {
+    clearOwnLeftover("automation-run");
     return await withLock(
       async () => {
         const done = [];

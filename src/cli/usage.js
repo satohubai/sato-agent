@@ -284,9 +284,18 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          key; holds the ledger lock briefly; changes no record
   history [--since 24h|7d|30d|all]       every action, one row each, with its explorer link
   proof                                  a shareable card: this agent's wallet, onchain id and every action with its tx link
+  auto add <recurring|when|limit|stop|rebalance> ... [--name <n>] [--dry-run]
+                                         a rule the owner approves once; it then runs kit commands on a schedule or a
+                                         condition, inside the wallet's limits, with no further approval (docs/automation.md)
+  auto list | show <id> | runs [<id>] | next
+                                         the rules, one rule, what ran, and what runs next. They only look
+  auto pause <id> | remove <id|all>      no approval
+  auto resume <id> | set <id> ...        the owner's approval; a wider cap also waits 24 hours, a narrower one applies at once
+  auto run-due [--dry-run]               runs what is due and ends (safe to call from cron)
+  auto daemon                            looks once a minute until it is ended; one per folder
 ${PERPS_HELP}
 
---dry-run works only on send, pay, swap, bridge, buy, checkout, order, giftcard buy and passport set-wallet: it runs every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. Perps have no dry run: perps open, close, close-all, enable and revoke refuse the flag (exit 2), as does every other command that signs, spends, saves or registers something. Read-only commands ignore it, and so do two that can write a little with or without it: giftcard search, detail and status (sign in to Bitrefill when needed) and bridge status (updates its own ledger row). A command that acts also refuses a word it does not know (exit 2): it may be a mistyped --dry-run. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.
+--dry-run works only on send, pay, swap, bridge, buy, checkout, order, giftcard buy, passport set-wallet, auto add and auto run-due: it runs every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. Perps have no dry run: perps open, close, close-all, enable and revoke refuse the flag (exit 2), as does every other command that signs, spends, saves or registers something. Read-only commands ignore it, and so do two that can write a little with or without it: giftcard search, detail and status (sign in to Bitrefill when needed) and bridge status (updates its own ledger row). A command that acts also refuses a word it does not know (exit 2): it may be a mistyped --dry-run. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.
 
 Add --json for machine-readable output. Files: ${home()} (SATO_AGENT_HOME to move).
 Exit codes: 3 refused (nothing signed) · 4 signed but not confirmed (do NOT retry) · 5 needs the owner's approval (nothing spent).

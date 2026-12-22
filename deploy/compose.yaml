@@ -45,6 +45,15 @@ services:
     profiles: ["mcp"]
     stdin_open: true
 
+  # The owner's automation rules (docs/automation.md): looks at them once a minute. Run one per volume.
+  #   docker compose -f deploy/compose.yaml --profile auto up -d auto
+  auto:
+    <<: *kit
+    command: ["auto", "daemon"]
+    profiles: ["auto"]
+    restart: unless-stopped
+    stop_grace_period: 10m
+
 volumes:
   sato-data:
     # One volume is one wallet. A second agent on this machine takes another name.

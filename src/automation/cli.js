@@ -15,7 +15,7 @@ import { clean } from "../text.js";
 import { ACTIONS, applyChanges, buildRule, changesOf, commandText, describe, expiryAt, shownUrl, spends, TYPES } from "./rules.js";
 import { countedRuns, dueTimes, runDue } from "./runner.js";
 import { next, parseSchedule } from "./schedule.js";
-import { commitRules, dropState, readRules, readState, runLines, runs, saveState, TAMPERED } from "./store.js";
+import { clearOwnLeftover, commitRules, dropState, readRules, readState, runLines, runs, saveState, TAMPERED } from "./store.js";
 
 const MAX_RULES = 100;
 const TICK_MS = 60_000;
@@ -24,8 +24,9 @@ const iso = (ms) => new Date(ms).toISOString();
 /** Is a run in progress right now? Its `started` line is not an interrupted one. */
 function running() {
   try {
-    process.kill(Number(readFileSync(paths.lock("automation-run"), "utf8").split(" ")[0]), 0);
-    return true;
+    const pid = Number(readFileSync(paths.lock("automation-run"), "utf8").split(" ")[0]);
+    process.kill(pid, 0);
+    return pid !== process.pid; // a leftover that happens to carry our own number
   } catch (err) {
     return err.code === "EPERM";
   }
@@ -206,6 +207,7 @@ async function daemon() {
     wake();
   };
   try {
+    clearOwnLeftover("automation-daemon");
     return await withLock(
       async () => {
         process.on("SIGINT", end);

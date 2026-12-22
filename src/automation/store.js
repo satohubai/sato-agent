@@ -118,3 +118,15 @@ export function runs(lines = runLines(), { running = null } = {}) {
   for (const l of lines) by.set(l.id, { ...by.get(l.id), ...l });
   return [...by.values()].map((r) => (r.state === "started" && !running?.has(r.id) ? { ...r, state: "unknown", message: "The run was interrupted before its end was recorded. It is not repeated. `sato-agent history` shows what the wallet did." } : r));
 }
+
+/**
+ * A lock left by a process that had this process's own number: usual after a container restarts, where the new process gets
+ * the old one's pid and would otherwise wait for itself. Only called before this process takes the lock.
+ */
+export function clearOwnLeftover(name) {
+  try {
+    if (Number(fs.readFileSync(paths.lock(name), "utf8").split(" ")[0]) === process.pid) fs.unlinkSync(paths.lock(name));
+  } catch {
+    /* no lock */
+  }
+}

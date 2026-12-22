@@ -112,9 +112,21 @@ export function next(spec, after, anchor = 0) {
   let day = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()) - DAY_MS;
   for (let i = 0; i < 366 * 5; i++, day += DAY_MS) {
     if (!matches(spec, new Date(day))) continue;
-    const times = spec.hour.flatMap((h) => spec.minute.map((m) => zonedToUtc(day + h * UNIT.h + m * UNIT.m, spec.tz))).sort((a, b) => a - b);
-    const found = times.find((at) => at > after);
-    if (found !== undefined) return found;
+    // With one offset for the days around this one there is no clock change to work out time by time (a `* * * * *` schedule
+    // has 1,440 times a day, and asking the zone about each one took seconds per call).
+    const offset = wall(day - DAY_MS, spec.tz) - (day - DAY_MS);
+    const steady = wall(day + 2 * DAY_MS, spec.tz) - (day + 2 * DAY_MS) === offset;
+    const toUtc = steady ? (local) => local - offset : (local) => zonedToUtc(local, spec.tz);
+    let found = null;
+    for (const h of spec.hour) {
+      for (const m of spec.minute) {
+        const at = toUtc(day + h * UNIT.h + m * UNIT.m);
+        if (at > after && (found === null || at < found)) found = at;
+        // In order when the offset is steady: the first one past `after` is the answer.
+        if (steady && found !== null) return found;
+      }
+    }
+    if (found !== null) return found;
   }
   return null;
 }

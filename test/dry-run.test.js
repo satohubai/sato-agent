@@ -362,7 +362,7 @@ test("a dashed flag at the end of a quoted text stops the command: it was meant 
 // That a dry run signs and pays nothing is held, command by command, by: send-asset-cli (send), x402-terms and owner-controls (pay),
 // token-cli and swap-run (swap), bridge-run (bridge), checkout and the last tests here (checkout, buy), order-cli (order),
 // rc2 (giftcard buy) and passport-onchain (passport set-wallet).
-const HONOURS = ["send", "pay", "swap", "bridge", "buy", "checkout", "order", "giftcard buy", "passport set-wallet"];
+const HONOURS = ["send", "pay", "swap", "bridge", "buy", "checkout", "order", "giftcard buy", "passport set-wallet", "auto add", "auto run-due"];
 const READS = {
   help: [],
   address: [],
@@ -409,6 +409,10 @@ const READS = {
   "perps status": [],
   "perps orders": [],
   "perps positions": [],
+  "auto list": [],
+  "auto show": ["r00000001"],
+  "auto next": [],
+  "auto runs": [],
   backup: [],
 };
 const REFUSES = {
@@ -441,6 +445,11 @@ const REFUSES = {
   "perps open": OPEN.slice(2),
   "perps close": CLOSE.slice(2),
   "perps close-all": [],
+  "auto pause": ["r00000001"],
+  "auto resume": ["r00000001"],
+  "auto set": ["r00000001", "--max-runs", "1"],
+  "auto remove": ["r00000001"],
+  "auto daemon": [],
 };
 
 /** Every command and subcommand bin/sato-agent.js has a branch for, read from its source; a group's bare name is left out unless it runs. */

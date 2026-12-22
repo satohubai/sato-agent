@@ -4,6 +4,8 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 ## Unreleased
 
+**Automation: `auto`.** A rule the owner approves once runs kit commands on a schedule or a condition (recurring, when, limit, stop, rebalance), inside the wallet's limits and its own caps, with no further approval. See docs/automation.md. `swap` also takes `--min-out`: the swap is refused unless the least it can pay out is at least that.
+
 **`pay --collect`: ask again for an x402 answer that was lost or failed, without paying twice.** The same command with `--collect` sends the payment that is already signed and signs nothing new. It never runs by itself (README, "Paid, but no answer").
 
 - The payment and the delivery are shown as two facts, in `pay`, `history` and `reconcile`. In `--json` they are `payment` (`not_signed`, `unknown`, `settled`, `not_settled`) with `payment_basis`, and `delivery` (`awaiting`, `delivered`, `failed`, `unknown`, or null when nothing is due). The fields that were there keep their names and meaning.

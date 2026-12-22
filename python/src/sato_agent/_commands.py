@@ -60,6 +60,17 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('status', 'read', (0, 1, 2, 3,), 'choices, spend in the last 24 hours, unfinished spends, pauses, recent spends'),
     ('overview', 'read', (0, 1, 2, 3,), 'one view of balances, limits, unfinished spends, open commitments and perps'),
     ('reconcile', 'local', (0, 1, 2, 3,), 'look up what became of unfinished spends and record it; signs and sends nothing'),
+    ('auto add', 'owner', (0, 1, 2, 3, 5,), "create a rule that runs a command on a schedule or a condition, with the owner's approval"),
+    ('auto list', 'read', (0, 1, 2, 3,), 'the automation rules and how each stands'),
+    ('auto show', 'read', (0, 1, 2, 3,), 'one rule, its caps and its last runs'),
+    ('auto next', 'read', (0, 1, 2, 3,), 'what will run when'),
+    ('auto runs', 'read', (0, 1, 2, 3,), 'what the rules have run, missed or been refused'),
+    ('auto pause', 'local', (0, 1, 2, 3,), 'stop a rule from running until it is resumed; needs no approval'),
+    ('auto resume', 'owner', (0, 1, 2, 3, 5,), "let a paused or switched-off rule run again, with the owner's approval"),
+    ('auto set', 'owner', (0, 1, 2, 3, 5,), "change a rule's caps; anything that lets it do more needs approval and waits 24 hours"),
+    ('auto remove', 'local', (0, 1, 2, 3,), 'remove a rule, or all of them; needs no approval'),
+    ('auto run-due', 'local', (0, 1, 2, 3,), 'run the rules that are due, once, and exit'),
+    ('auto daemon', 'local', (0, 1, 2, 3,), 'keep running what is due, once a minute, until it is stopped'),
     ('settings show', 'read', (0, 1, 2, 3,), 'the shipping address, referral address and passport id saved here'),
     ('settings set', 'local', (0, 1, 2, 3, 5,), 'save a shipping address or a referral address'),
     ('referral create', 'spend', (0, 1, 2, 3, 4, 5,), "make this agent's own referral name (a signed message)"),
@@ -298,6 +309,46 @@ class CommandMethods:
     def reconcile(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`reconcile` (local): look up what became of unfinished spends and record it; signs and sends nothing"""
         return self.run('reconcile', *args, timeout=timeout)
+
+    def auto_add(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`auto add` (owner): create a rule that runs a command on a schedule or a condition, with the owner's approval"""
+        return self.run('auto add', *args, timeout=timeout)
+
+    def auto_list(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`auto list` (read): the automation rules and how each stands"""
+        return self.run('auto list', *args, timeout=timeout)
+
+    def auto_show(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`auto show` (read): one rule, its caps and its last runs"""
+        return self.run('auto show', *args, timeout=timeout)
+
+    def auto_next(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`auto next` (read): what will run when"""
+        return self.run('auto next', *args, timeout=timeout)
+
+    def auto_runs(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`auto runs` (read): what the rules have run, missed or been refused"""
+        return self.run('auto runs', *args, timeout=timeout)
+
+    def auto_pause(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`auto pause` (local): stop a rule from running until it is resumed; needs no approval"""
+        return self.run('auto pause', *args, timeout=timeout)
+
+    def auto_resume(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`auto resume` (owner): let a paused or switched-off rule run again, with the owner's approval"""
+        return self.run('auto resume', *args, timeout=timeout)
+
+    def auto_set(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`auto set` (owner): change a rule's caps; anything that lets it do more needs approval and waits 24 hours"""
+        return self.run('auto set', *args, timeout=timeout)
+
+    def auto_remove(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`auto remove` (local): remove a rule, or all of them; needs no approval"""
+        return self.run('auto remove', *args, timeout=timeout)
+
+    def auto_run_due(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`auto run-due` (local): run the rules that are due, once, and exit"""
+        return self.run('auto run-due', *args, timeout=timeout)
 
     def settings_show(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`settings show` (read): the shipping address, referral address and passport id saved here"""

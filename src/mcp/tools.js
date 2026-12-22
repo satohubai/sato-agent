@@ -240,6 +240,25 @@ export const TOOLS = Object.freeze([
     },
     timeoutMs: 120_000,
   }),
+  tool("auto_list", "auto list", {
+    title: "Automation rules",
+    description: `The automation rules the owner approved: what each runs, how it stands, what it has used and when it next runs. It only looks: it creates, changes and runs nothing.`,
+  }),
+  tool("auto_show", "auto show", {
+    title: "One automation rule",
+    description: "One rule in plain words, with its caps, any change still waiting and its last runs. It only looks.",
+    fields: { id: [WORD, text(20, "The rule's id, as auto_list shows it.", { pattern: "^r[0-9a-f]{8}$" })] },
+    required: ["id"],
+  }),
+  tool("auto_runs", "auto runs", {
+    title: "Automation run log",
+    description: "What the rules have run, missed or been refused, newest last (the last 50). A run marked unknown was interrupted and is not repeated. It only looks.",
+    fields: { id: [WORD, text(20, "Only one rule's runs.", { pattern: "^r[0-9a-f]{8}$" })] },
+  }),
+  tool("auto_next", "auto next", {
+    title: "What runs next",
+    description: "The rules that are on and when each next runs, or the condition it waits for. It only looks.",
+  }),
 ]);
 
 /** What a host is told when it connects. */

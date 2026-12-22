@@ -23,11 +23,11 @@ def test_the_generated_file_is_up_to_date(real_cli):
     assert done.returncode == 0, done.stderr
 
 
-def test_every_command_has_a_method_except_the_two_that_cannot_be_driven():
+def test_every_command_has_a_method_except_those_that_cannot_be_driven():
     missing = [
         name for name, *_ in COMMANDS if not hasattr(CommandMethods, name.replace(" ", "_").replace("-", "_"))
     ]
-    assert missing == ["restore", "mcp"]
+    assert missing == ["restore", "mcp", "auto daemon"]
 
 
 def test_the_real_kit_answers_status(real_cli):

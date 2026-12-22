@@ -2,6 +2,7 @@
 // policy, and it never seals an older folder.
 
 import fs from "node:fs";
+import { validJobId } from "../jobs.js";
 import { kindRefusal } from "../modules.js";
 import { bridgesEnabled, fold, policyShapeProblems, swapsEnabled } from "../policy.js";
 import { lastLedgerRepair, ledgerLines, peekIntegrity } from "../integrity.js";
@@ -152,6 +153,21 @@ export function readKitFolder({ now = Date.now() } = {}) {
   } catch (err) {
     if (err.code !== "ENOENT") frozen.push({ rule: "policy_unreadable", limit: null, observed: null, message: "the limits file (policy.json) cannot be read" });
   }
-  return { grant: grantFromPolicy(policy, now), ...jobsFromRows(rows), paused_until: integrity.paused ? integrity.paused_until : null, frozen };
+  const found = jobsFromRows(rows);
+  return { grant: grantFromPolicy(policy, now), ...found, jobs: keepIds(found.jobs, rows), paused_until: integrity.paused ? integrity.paused_until : null, frozen };
+}
+
+/**
+ * An imported job keeps the job id on its ledger line when that id names one reservation, so `job`, `holds` and `holds clear`
+ * know it by the id the caller has. Anything else stays `ledger:<row id>`.
+ */
+function keepIds(jobs, rows) {
+  const idOfRow = new Map(rows.filter((r) => r?.status === "submitted" && validJobId(r.job_id)).map((r) => [`ledger:${r.id}`, r.job_id]));
+  const uses = new Map();
+  for (const id of idOfRow.values()) uses.set(id, (uses.get(id) ?? 0) + 1);
+  return jobs.map((job) => {
+    const own = idOfRow.get(job.job_id);
+    return uses.get(own) === 1 ? { ...job, job_id: own } : job;
+  });
 }
 

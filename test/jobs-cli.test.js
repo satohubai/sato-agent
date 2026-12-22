@@ -177,6 +177,14 @@ test("on: killed after submission and before recording: held, not sent again; a 
   assert.equal(report.disagree, 1, JSON.stringify(report));
 });
 
+test("a send made with the switch off keeps its job id when the authority takes over the history", async () => {
+  const home = await agent([], { authority: "" });
+  assert.equal((await run(home, send("2", "--job-id", "old-1"), { authority: "" })).status, 0);
+  assert.equal((await run(home, send("1", "--job-id", "new-1"))).status, 0);
+  const list = json(await run(home, ["jobs", "--json"])).jobs;
+  assert.deepEqual(list.map((j) => [j.job_id, j.in_authority, j.state]), [["new-1", true, "settled"], ["old-1", true, "settled"]]);
+});
+
 test("on: the stop refuses", async () => {
   const home = await agent();
   const before = sent.length;

@@ -31,7 +31,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export function record(entry) {
   const line = { id: entry.id ?? randomUUID(), ts: new Date().toISOString(), ...entry };
   // SATO_AGENT_AUTHORITY=on: a send's job follows its row, and "signed" is refused here if the authority will not dispatch it.
-  if (entry.id !== undefined) mirrorRow(line);
+  if (entry.id !== undefined) {
+    try {
+      mirrorRow(line);
+    } catch (err) {
+      // It throws only for a "signed" line, before anything is broadcast: that signature never leaves, so the spend is given back.
+      // Written here because a path that records "signed" outside its own try (Solana) would otherwise leave it counted.
+      record({ id: entry.id, status: "failed", reason: "the spending authority did not let it be sent" });
+      throw err;
+    }
+  }
   appendRow(line);
   return line;
 }
@@ -145,7 +154,8 @@ export async function reserve(policy, spend, also = null) {
       const theirs = decides ? authorizeSend({ spend, policyText: s.policyText, ledgerRefusals: refusals, rows: ledger.rows, now }) : null;
       for (const r of theirs?.refusals ?? []) if (!refusals.some((x) => x.rule === r.rule)) refusals.push(r);
       if (refusals.length) throw new Refused(refusals);
-      const row = record({ status: "submitted", ...spend, ...jobFields() });
+      // A library caller has no job of its own: its row carries the authority's job id, so the two stay one job.
+      const row = record({ status: "submitted", ...spend, ...(theirs ? { job_id: theirs.job_id } : {}), ...jobFields() });
       noteRow(row.id);
       if (theirs) trackSend(row.id, theirs.job_id);
       return row;

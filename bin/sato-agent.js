@@ -211,6 +211,8 @@ const startedAt = Date.now();
 const typed = findCommand(positionals, { restore: Boolean(flags.import) });
 // The job of this run (src/jobs.js): every spending command has one. `--collect` and `--give-up` speak of an earlier payment.
 const takesJob = JOB_COMMANDS.includes(typed?.name) && !flags.collect && !flags["give-up"];
+// The output of these ends in something that is copied or piped (a paid answer, a gift card code): their job line goes to stderr.
+const endsInData = ["pay", "buy", "giftcard buy"].includes(typed?.name);
 if (flags["job-id"] !== undefined && !takesJob) usageExit(`--job-id is for a spend: ${JOB_COMMANDS.join(", ")}`, undefined, "unsupported_flag");
 if (flags["job-id"] !== undefined && !validJobId(flags["job-id"])) usageExit("--job-id is 1 to 100 letters, digits, dots, underscores, colons or hyphens, starting with a letter or digit");
 let job = null;
@@ -345,7 +347,7 @@ function failJson(err, { kitUpdate = null, text, code } = {}) {
 }
 
 main().then(() => {
-  announceJob(process.exitCode ? errLine : (text) => console.log(text));
+  announceJob(process.exitCode || endsInData ? errLine : (text) => console.log(text));
   machine?.finish(process.exitCode ?? 0);
 }).catch(async (err) => {
   announceJob();

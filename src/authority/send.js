@@ -9,7 +9,7 @@
 
 import fs from "node:fs";
 import { Refused } from "../errors.js";
-import { currentJob, newJobId } from "../jobs.js";
+import { currentJob, newJobId, validJobId } from "../jobs.js";
 import { checkAgainstGrant } from "./check.js";
 import { normalizeGrant, unitsUsed } from "./grants.js";
 import { createAuthority } from "./index.js";
@@ -155,7 +155,7 @@ const disagreement = (spend, now, oldRules, newRules) =>
  * side the job is reserved. An authority that cannot be read refuses.
  */
 export function authorizeSend({ spend, policyText, ledgerRefusals, rows, now = Date.now() }) {
-  const job_id = currentJob()?.id ?? newJobId();
+  const job_id = currentJob()?.id ?? (validJobId(spend.job_id) ? spend.job_id : newJobId());
   const rules = (list) => [...new Set(list.map((r) => r.rule))];
   try {
     const authority = createAuthority({ now: () => now });

@@ -236,7 +236,8 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   setPolicy({ chains: "base", perTx: "5", perDay: "20" });
   // One spend on record, in the ledger and in the spending authority, so the job tools have something to read.
   await reserve(loadPolicy(), { kind: "send", chain: "base", asset: "USDC", usd: 1, to: "0x00000000000000000000000000000000000000bb", job_id: "job_one" });
-  assert.equal(createAuthority().importFromLedger().ok, true);
+  createAuthority().importFromLedger(); // not ok when the suite runs with the authority on: the reservation then wrote it
+  assert.ok(createAuthority().jobs().some((j) => j.job_id === "job_one"));
   setPolicy({ modules: "research" });
   const before = snapshot(home);
   const s = await connect(t, { home });

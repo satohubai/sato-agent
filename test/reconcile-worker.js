@@ -21,8 +21,8 @@ if (process.argv[2] === "spend") {
     getTransactionReceipt: async ({ hash }) => ({ transactionHash: hash, from, status: "reverted", blockNumber: 5n, blockHash: FINAL }),
     getBlock: async ({ blockNumber }) => ({ number: blockNumber ?? 100n, hash: FINAL, timestamp: 1n }),
   });
-  let settled = 0;
+  let resolved = 0;
   const until = Date.now() + 60_000;
-  while (settled < 100 && Date.now() < until) settled += (await reconcile({ evm })).settled;
-  process.exit(settled === 100 && read().rows.filter((r) => r.reconciled && r.id.startsWith("worker-")).length === 100 ? 0 : 1);
+  while (resolved < 100 && Date.now() < until) resolved += (await reconcile({ evm })).resolved;
+  process.exit(resolved === 100 && read().rows.filter((r) => r.reconciled && r.id.startsWith("worker-")).length === 100 ? 0 : 1);
 }

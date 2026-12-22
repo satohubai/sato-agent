@@ -110,6 +110,7 @@ test("Solana Pay transfer request: a token account as recipient is refused; a go
   assert.equal(row.usd, 3);
   assert.equal(row.checkout, "solana_pay");
   assert.equal(row.request, "transfer");
+  assert.equal(entries().find((e) => e.id === row.id && e.status === "signed").expires_by_height, 1000, "for `reconcile`: the last valid height of the blockhash it was built with");
   // Over the per-transaction limit: refused before anything is built.
   await assert.rejects(prepareSolanaPayTransfer(parseSolanaPay(`solana:${merchant}?amount=60&spl-token=${USDC_MINT}`), { rpc }), refused("max_usd_per_tx"));
 });
@@ -189,6 +190,8 @@ test("Solana Pay transaction request: a plain USDC payment is simulated, carded 
   assert.equal(rpc.calls[0].cfg.replaceRecentBlockhash, false, "the merchant's blockhash is never replaced");
   const r = await p.execute();
   assert.match(r.explorer, /solscan/);
+  const signed = entries().filter((e) => e.status === "signed").at(-1);
+  assert.deepEqual([signed.tx, signed.payer_signature, signed.agent_pays_fee, signed.expires_by_height], [r.tx, r.tx, true, 900 + 151], "for `reconcile`: the id is this wallet's own signature, and our RPC's height plus 151");
   // Taking more than it shows elsewhere: a second token leaving the wallet is refused.
   const bonk = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
   const extra = { pre: [{ accountIndex: keys.length - 1, mint: bonk, owner: agent, uiTokenAmount: { amount: "10" } }], post: [{ accountIndex: keys.length - 1, mint: bonk, owner: agent, uiTokenAmount: { amount: "0" } }] };

@@ -23,6 +23,7 @@ import {
   decompileTransactionMessage,
   fetchAddressesForLookupTables,
   getAddressDecoder,
+  getBase58Decoder,
   getBase58Encoder,
   getBase64EncodedWireTransaction,
   getCompiledTransactionMessageDecoder,
@@ -289,9 +290,15 @@ export async function blockhashValid(blockhash, rpc) {
   return (await withTimeout(rpc.isBlockhashValid(blockhash, { commitment: "confirmed" }).send())).value === true;
 }
 
-/** Add the agent's signature (keeping any already present). Throws unless the result is fully signed. */
+/**
+ * Add the agent's signature (keeping any already present). Throws unless the result is fully signed. `signature` is the transaction's id:
+ * the FEE PAYER's signature. When that is not the agent, the fee payer can sign the same message again and land it under another id, so
+ * the agent's own signature and who pays the fee are returned too, for the ledger.
+ */
 export async function signWithAgent(tx, signer) {
   const s = signer ?? (await createKeyPairSignerFromBytes(solanaSecret()));
   const signed = await signTransaction([s.keyPair], tx);
-  return { wire: getBase64EncodedWireTransaction(signed), signature: getSignatureFromTransaction(signed) };
+  const signature = getSignatureFromTransaction(signed);
+  const payer_signature = getBase58Decoder().decode(signed.signatures[s.address]);
+  return { wire: getBase64EncodedWireTransaction(signed), signature, payer_signature, agent_pays_fee: payer_signature === signature };
 }

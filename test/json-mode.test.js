@@ -432,6 +432,23 @@ test("a spend that breaks after it was written to the ledger is unknown; one the
   assert.match(m.error.message, /status "signed"/);
 });
 
+test("a folder with an unfinished spend: `status` names reconcile without a command to run, and `reconcile` never sends the agent in a circle", () => {
+  const dir = newDir();
+  for (const args of [["init"], ["policy", "set", "--chains", "base", "--per-tx", "5", "--per-day", "50"]]) assert.equal(cli(dir, args).status, 0);
+  const ledger = JSON.stringify(new URL("../src/ledger.js", import.meta.url).href);
+  const cut = spawnSync(process.execPath, ["--input-type=module", "-e", `import { record } from ${ledger}; record({ kind: "send", status: "submitted", chain: "base", usd: 2 });`], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, SATO_AGENT_HOME: dir } });
+  assert.equal(cut.status, 0, cut.stderr);
+  const status = machine(cli(dir, ["status", "--json"]), { dir, exits: [0], command: "status" });
+  assert.equal(status.unfinished.count, 1);
+  const { next } = status.sato_agent;
+  assert.deepEqual([next.by, next.action, next.args], ["agent", "reconcile", null], "it writes the ledger, so it is named in words, never as `args`");
+  assert.match(next.message, /`sato-agent reconcile`.*signs and sends nothing/);
+  const held = machine(cli(dir, ["reconcile", "--json"]), { dir, exits: [0], command: "reconcile" });
+  assert.equal(held.sato_agent.next, null, "nothing the agent can do moves it forward");
+  assert.deepEqual([held.checked, held.resolved, held.unfinished.count], [1, 0, 1]);
+  assert.match(held.spends[0].reason, /nothing to look up/);
+});
+
 test("what a command or a library prints on its own goes to stderr", () => {
   const noisy = inline('globalThis.fetch = async () => { console.log("noise one"); console.info("noise two"); console.debug("noise three"); throw new TypeError("fetch failed"); };');
   const r = spawnSync(process.execPath, [noisy, BIN, "recommend", "a payment agent", "--json"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, SATO_AGENT_HOME: home, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x" } });

@@ -183,8 +183,9 @@ export async function sendUsdc({ to, amount, checkout }, r = rpc()) {
  * poll. A preflight refusal releases the reservation (it never went out); anything unclear stays counted (Pending,
  * exit 4: do NOT retry). Returns { tx, explorer } once confirmed.
  */
-export async function broadcastAndConfirm(entry, { wire, signature, expires_by_height = null }, r = rpc(), { sleep = (ms) => new Promise((res) => setTimeout(res, ms)), pollMs = 1500, maxPolls = 40 } = {}) {
-  record({ id: entry.id, status: "signed", tx: signature, ...(expires_by_height ? { expires_by_height } : {}) });
+export async function broadcastAndConfirm(entry, { wire, signature, expires_by_height = null, payer_signature = null, agent_pays_fee = null }, r = rpc(), { sleep = (ms) => new Promise((res) => setTimeout(res, ms)), pollMs = 1500, maxPolls = 40 } = {}) {
+  // The last two, for a transaction someone else built (signWithAgent, src/purchase-solana.js): `reconcile` needs them.
+  record({ id: entry.id, status: "signed", tx: signature, ...(expires_by_height ? { expires_by_height } : {}), ...(payer_signature ? { payer_signature } : {}), ...(typeof agent_pays_fee === "boolean" ? { agent_pays_fee } : {}) });
   try {
     await withTimeout(r.sendTransaction(wire, { encoding: "base64", preflightCommitment: "confirmed" }).send());
   } catch (err) {

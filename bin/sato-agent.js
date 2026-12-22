@@ -43,7 +43,7 @@ import { checkBuilds, renderReceipts } from "../src/build-check.js";
 import { normalizeCluster } from "../src/receipts.js";
 import { clean, cleanBody, cleanStrings, kitUpdateLine } from "../src/text.js";
 import { recordSwapOutcome } from "../src/last-outcome.js";
-import { RECONCILE_NEXT, reconcile, reconcileLines, unfinishedLine, unfinishedSummary, x402Facts, x402FactsText } from "../src/reconcile.js";
+import { RECONCILE_NEXT, reconcile, reconcileLines, reconcileNext,unfinishedLine, unfinishedSummary, x402Facts, x402FactsText } from "../src/reconcile.js";
 import { kitUpdateShown, lastKitUpdate, markKitUpdateShown } from "../src/kit-update.js";
 import { doctorReport, doctorLines } from "../src/doctor.js";
 import { PRICE_USAGE, previewPrice } from "../src/price-preview.js";
@@ -274,7 +274,9 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
   status                                 choices, spend in the last 24 h, unfinished spends, changes, recent spends
   reconcile                              looks up what became of each unfinished spend (a run that was cut off, a dropped
                                          connection) and records what the chain proves. It reads only: it signs, sends,
-                                         retries and cancels nothing. What it cannot prove keeps counting as before
+                                         retries and cancels nothing. What it cannot prove it leaves as it was, which
+                                         changes nothing in the 24-hour total. Oldest first; it stops after 2 minutes, keeps
+                                         what it found and says how many spends it did not look at
   doctor                                 health check: kit version, pause, chains, last swap note, perps. No network call;
                                          reads the wallet file only for its two addresses, as status does; never prints a
                                          key; holds the ledger lock briefly; changes no record
@@ -1466,8 +1468,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
     case "reconcile": {
       if (rest.length) throw new UsageError("reconcile");
       const res = await reconcile();
-      const left = res.unfinished.run !== null;
-      return out(reconcileLines(res).join("\n"), res, left ? { next: { by: "agent", action: "read_status", args: ["status", "--json"], message: "Some spends still have no proven outcome and keep counting as before; each `reason` says what is missing. Run `reconcile` again later. Do not send any of them again." } } : undefined);
+      return out(reconcileLines(res).join("\n"), res, { next: reconcileNext(res) });
     }
     case "settings": {
       if (rest[0] === "set") {

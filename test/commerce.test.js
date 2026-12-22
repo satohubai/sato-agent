@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { encodeAbiParameters, encodeFunctionData, erc20Abi, serializeTransaction, toEventSelector } from "viem";
-import { generateKeyPairSigner, address } from "@solana/kit";
+import { generateKeyPairSigner, address, getBase58Decoder, getBase64Encoder, getTransactionDecoder } from "@solana/kit";
 import { freshHome, raisesInForce } from "./helpers.js";
 import { JWKS, SHIP, SHIP_SECRETS, orderQuote, signHub } from "./purchase-helpers.js";
 import { ata, buildTx, fakeRpc, usdcSim, usdcTransferIx } from "./purchase-solana-helpers.js";
@@ -20,6 +20,7 @@ const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here
 const { Refused, NeedsApproval } = await import("../src/errors.js");
 const { USDC_BASE } = await import("../src/base.js");
 const { setShipTo, loadSettings } = await import("../src/settings.js");
+const { entries } = await import("../src/ledger.js");
 const C = await import("../src/commerce.js");
 const { decodeBaseTx, simulateBasePurchase } = await import("../src/purchase-evm.js");
 
@@ -199,6 +200,34 @@ test("Solana: Crossmint pays the fee and has signed; the agent is the only signa
   const sys = { programAddress: address("11111111111111111111111111111111"), accounts: [{ address: address(agentSol), role: 3 }, { address: address(merchant), role: 1 }], data: new Uint8Array([2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]) };
   const withSys = await buildTx({ feePayer: crossmint, instructions: [ix, sys] });
   await assert.rejects(C.checkOrderPayment({ ...quote, payment: { encoding: "base64", serialized_transaction: withSys.wire } }, { payer: agentSol, rpc: fakeRpc() }), refused("purchase_tx.program_allowlist"));
+});
+
+test("what a paid order records for `reconcile`: on Solana both signatures and who pays the fee, on Base the nonce", async () => {
+  const crossmint = await generateKeyPairSigner();
+  const merchant = (await generateKeyPairSigner()).address;
+  const agentAta = String(await ata(agentSol));
+  const merchantAta = String(await ata(merchant));
+  const pay = async (feePayer) => {
+    const { wire, keys } = await buildTx({ feePayer, instructions: [await usdcTransferIx(agentSol, merchant, 1_000_000)] });
+    const rpc = fakeRpc({ sim: () => usdcSim({ keys, agent: agentSol, agentAta, merchant, merchantAta, out: 1_000_000n, fee: feePayer === agentSol ? 5000n : 0n }) });
+    const quote = { chain: "solana", order_id: "ord_1", title: "Test item", expires_at: new Date(Date.now() + 600_000).toISOString(), price: { total_base_units: 1_000_000n }, payment: { encoding: "base64", serialized_transaction: wire } };
+    const check = await C.checkOrderPayment(quote, { payer: agentSol, rpc });
+    const r = await C.executeOrder(quote, check, { usd: 1, payer: agentSol, rpc, broadcast: { sleep: async () => {}, pollMs: 0 } });
+    const sent = getTransactionDecoder().decode(getBase64Encoder().encode(rpc.calls.find((c) => c.m === "send").wire));
+    const by = (who) => getBase58Decoder().decode(sent.signatures[who]);
+    return { r, by, row: entries().filter((e) => e.status === "signed").at(-1) };
+  };
+  const co = await pay(crossmint);
+  assert.deepEqual([co.row.tx, co.row.payer_signature, co.row.agent_pays_fee, co.row.expires_by_height], [co.by(crossmint.address), co.by(agentSol), false, 900 + 151]);
+  assert.notEqual(co.row.tx, co.row.payer_signature);
+  const own = await pay(agentSol);
+  assert.deepEqual([own.row.tx, own.row.payer_signature, own.row.agent_pays_fee, own.row.expires_by_height], [own.r.tx, own.r.tx, true, 900 + 151]);
+
+  const base = { chain: "base", order_id: "ord_2", title: "Test item", expires_at: new Date(Date.now() + 600_000).toISOString(), price: { total_base_units: 1_000_000n } };
+  const hash = `0x${"cd".repeat(32)}`;
+  await C.executeOrder(base, { payees: [MERCHANT], prepared: { to: MERCHANT, data: "0x" } }, { usd: 1, payer: agentBase, c: {}, signAndSend: async (_c, _tx, onSigned) => (onSigned(hash, { tx_nonce: 7 }), { status: "success", transactionHash: hash }) });
+  const signed = entries().filter((e) => e.status === "signed").at(-1);
+  assert.deepEqual([signed.tx, signed.tx_nonce], [hash, 7]);
 });
 
 // ---------------------------------------------------------------- the whole order

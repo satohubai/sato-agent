@@ -111,7 +111,7 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | `check "<install command>" [--cluster mainnet-beta\|devnet] [--skip-check]` | First, Solana build receipts for the npm packages in the command (see below). Then Sato Check: does an install take a key, does the key leave, can it move funds on its own |
 | `recommend "<goal>"` | A stack for a build goal from Sato Hub's index |
 | `status` | Limits, spend in the last 24 hours, limit changes, recent spends. Also the wallet line (`wallet: <EVM address> (Base, BNB Chain, Arbitrum, Polygon) · Solana <address>`, with "(restored from a backup <time>)" if so), `⛔ FROZEN (<rule>): ...` or `⏸ spending paused until <time>` (with its cause and how the owner can end it now) when either applies, `pause ended early: <time>, with the owner's approval (code <c>)` after an `unpause`, `⚠ RAISE PENDING` for each raise that waits, "backup: shown N times, last <time>" or "never shown", and the latest 5 approvals used (each as "<time> code <c>, N s after it was asked"), so the owner can spot an approval they never gave. When a spend has no known outcome, a `not finished:` line gives how many, their dollar total and the command to run. |
-| `reconcile` | Looks up what became of each unfinished spend (a run that was cut off, a dropped connection) and records what the chain or Hyperliquid proves. It only reads: it signs, sends, retries and cancels nothing, and uses no key. See "Unfinished spends" below. |
+| `reconcile` | Looks up what became of each unfinished spend (a run that was cut off, a dropped connection) and records what the chain or Hyperliquid proves. It only reads: it signs, sends, retries and cancels nothing, and uses no key. It stops after 2 minutes. See "Unfinished spends" below. |
 
 Add `--json` to any command for machine-readable output, errors included. See "JSON mode" below.
 
@@ -416,13 +416,21 @@ sato-agent bridge status                                                        
 
 ## Unfinished spends
 
-The kit writes a spend to its ledger before it sends it. If the run is cut off or the network drops, nobody knows whether the money moved. The spend stays counted in the 24-hour total, and `status` says so. `reconcile` looks up what happened:
+The kit writes a spend to its ledger before it sends it. If the run is cut off or the network drops, nobody knows whether the money moved. The spend counts in the 24-hour total like any other, and `status` lists it as not finished. `reconcile` looks up what happened:
 
-- **It went through:** recorded as confirmed. It keeps counting, as before.
-- **It can never go through:** recorded as failed, and it stops counting. This needs proof from the chain: the transaction failed in a final block; another final transaction of this wallet used its nonce; on Solana, it is past its last valid block and two different RPCs with enough history have no record of it; or, for a paid request, the token contract says the authorization was never used and a final block is past its expiry. For a perp order, Hyperliquid's own order status decides.
-- **Anything else:** left unfinished, with the reason. No answer, an error, or one provider's "not found" is not proof.
+- **It went through:** settled, recorded as confirmed. This changes nothing in the 24-hour total.
+- **It can never go through:** resolved, recorded as failed, and taken out of the 24-hour total. This needs proof from the chain: the transaction failed in a final block; another final transaction of this wallet used its nonce; on Solana, it is past its last valid block and two different RPCs with enough history have no record of it; or, for a paid request, the token contract says the authorization was never used and a final block is past its expiry. For a perp order, Hyperliquid's own order status decides.
+- **Anything else:** left unfinished, with the reason. This changes nothing in the 24-hour total. No answer, an error, or one provider's "not found" is not proof.
 
-On Solana, set `SATO_AGENT_SOLANA_RPC` to a second provider so that "never landed" can be proven. A spend made by an older version did not record everything this needs, so it can be shown to have gone through, but often not to have failed. For a paid request, `reconcile` and `history` show "payment settled" and "service delivered" separately: one can happen without the other.
+A run takes at most about 2 minutes and starts with the oldest spend. What it found by then is saved, and it says how many spends it did not look at.
+
+On Solana, set `SATO_AGENT_SOLANA_RPC` to a second provider so that "never landed" can be proven. What the two-RPC rule does and does not do:
+
+- It compares host names. Two names of one provider count as two, so choose a provider that is not behind the public RPC.
+- With two RPCs, a transaction that failed is recorded as failed when both say so, not when one does. With one, that RPC's word is enough.
+- When someone else pays the network fee (an Amazon order), that party can land the payment under another transaction id, so "not found" under the recorded id proves nothing: `reconcile` searches the wallet's own transactions for its signature. An order from a version that did not record this is left unfinished unless it is found.
+
+Any proof here is no better than the RPC you configured: an RPC that lies, on any chain, can make a spend look failed. Use one you trust. A spend made by an older version did not record everything this needs, so it can be shown to have gone through, but often not to have failed. For a paid request, `reconcile` and `history` show "payment settled" and "service delivered" separately: one can happen without the other.
 
 ## How swaps are checked
 

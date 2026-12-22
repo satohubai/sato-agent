@@ -20,7 +20,7 @@ const { defaultStable, evmChain } = await import("../src/chains.js");
 const { expiryCeiling } = await import("../src/solana.js");
 const { paths, withLock } = await import("../src/store.js");
 const { bridgeFacts, bridgeStatus, bridgeStatusLines } = await import("../src/bridge/run.js");
-const { SOLANA_GENESIS, SPEND_STATUS, reconcile, reconcileLines, unfinishedLine, unfinishedSpends, unfinishedSummary, x402Facts } = await import("../src/reconcile.js");
+const { RECONCILE_NEXT, RUN_MS, SOLANA_GENESIS, SPEND_STATUS, defaultSolana, reconcile, reconcileLines, reconcileNext,unfinishedLine, unfinishedSpends, unfinishedSummary, x402Facts } = await import("../src/reconcile.js");
 
 globalThis.fetch = async (url) => assert.fail(`a network request: ${url}`);
 initWallet();
@@ -304,7 +304,107 @@ const solRow = (kind = "send", over = {}) => open(kind, [{ status: "signed", tx:
 test("Solana: a signature the network knows settles it", async () => {
   for (const kind of ["send", "checkout", "order", "swap"]) await settles(solRow(kind), two({ status: { err: null, confirmationStatus: "finalized" } }), "confirmed", "signature_confirmed", 0);
   await settles(solRow("send", { expires_by_height: undefined }), two({ status: { err: null, confirmationStatus: "confirmed" } }, { status: new Error("down") }), "confirmed", "signature_confirmed", 0);
-  await settles(solRow(), two({ status: { err: { InstructionError: [0n, "Custom"] }, confirmationStatus: "finalized" } }, {}), "failed", "signature_failed", -3);
+});
+
+test("Solana: a finalized error settles it only when every configured RPC says so; one RPC alone is enough when it is the only one", async () => {
+  const failed = { status: { err: { InstructionError: [0n, "Custom"] }, confirmationStatus: "finalized" } };
+  const r = await settles(solRow(), two(failed), "failed", "signature_failed", -3);
+  assert.match(r.reason, /the payment did not move; the network fee was still paid/);
+  await settles(solRow(), { solana: () => [{ name: "one.example", r: sol(failed) }] }, "failed", "signature_failed", -3);
+  const id = solRow();
+  for (const [second, why, label] of [
+    [{ status: new Error("429") }, /one\.example says the transaction failed, and two\.example does not confirm it \(it gave no usable answer \(429\)\)/, "no answer"],
+    [{ genesis: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG" }, /not on Solana mainnet/, "another network"],
+    [{ height: EXPIRES }, /may still land/, "no such transaction yet"],
+    [{}, /it has no record of it/, "no record of it at all"],
+  ]) {
+    await holds(id, two(failed, second), why, label);
+    await holds(id, two(second, failed), /says the transaction failed/, `${label}, the other way round`);
+  }
+  closeAll();
+});
+
+test("Solana: the height is read before the lookup, so a transaction that lands in between is not missed", async () => {
+  // The chain passes the transaction's last height while the RPC looks it up. "Not found" then says nothing about what landed after.
+  const race = () => {
+    let looked = false;
+    const none = (v) => ({ send: async () => ((looked = true), v) });
+    return sol({ getBlockHeight: () => ({ send: async () => BigInt(looked ? EXPIRES + 1000 : EXPIRES) }), getSignatureStatuses: () => none({ value: [null] }), getSignaturesForAddress: () => none([]) });
+  };
+  const deps = { solana: () => [{ name: "one.example", r: race() }, { name: "two.example", r: race() }] };
+  for (const cut of [solRow, paid, coSigned]) {
+    await holds(cut(), deps, /may still land/);
+    closeAll();
+  }
+});
+
+// An id someone else can change is never proof by absence. A Solana transaction's id is its FEE PAYER's signature, and that party can sign
+// the same message again and land it under another id.
+const coSigned = (over = {}) => solRow("order", { payer_signature: sig(), agent_pays_fee: false, ...over });
+
+test("Solana: an order whose fee someone else pays is looked up by this wallet's own signature, whatever id it landed under", async () => {
+  const under = (id, over = {}) => ({ history: [{ signature: sig(), slot: EXPIRES - 20, others: [payerSig(id)], ...over }] });
+  let id = coSigned();
+  const other = under(id);
+  assert.notEqual(other.history[0].signature, entries().find((e) => e.id === id && e.tx).tx);
+  await settles(id, two(other), "confirmed", "signature_confirmed", 0);
+  assert.equal(entries().filter((e) => e.id === id).at(-1).tx, other.history[0].signature, "the id it landed under is recorded");
+  id = coSigned();
+  await settles(id, two(under(id), {}), "confirmed", "signature_confirmed", 0); // one RPC that shows it is enough: it keeps counting
+  id = coSigned();
+  await settles(id, two({ status: { err: null, confirmationStatus: "finalized" } }), "confirmed", "signature_confirmed", 0); // under the recorded id
+  id = coSigned();
+  const failed = await settles(id, two(under(id, { err: "Custom" })), "failed", "signature_failed", -3);
+  assert.match(failed.reason, /the payment did not move, and this wallet paid no network fee/);
+  await settles(coSigned(), two({ history: [{ signature: sig(), slot: EXPIRES - 20, others: [sig()] }] }), "failed", "expired_not_found", -3);
+  await settles(solRow("order", { payer_signature: sig(), agent_pays_fee: true }), two({}), "failed", "expired_not_found", -3); // the id is ours
+});
+
+test("an id someone else can change is never proof by absence, for any kind of spend", async () => {
+  const gone = two({});
+  for (const kind of ["send", "checkout", "order", "swap", "bridge"]) {
+    await holds(solRow(kind, { agent_pays_fee: false }), gone, /under another id/, `${kind}, without this wallet's signature`);
+    closeAll();
+  }
+  // An order from a version that did not record who pays the fee: only a "yes" counts.
+  const old = solRow("order");
+  await holds(old, gone, /under another id/, "an older version's order");
+  await holds(old, two({ status: { err: "Custom", confirmationStatus: "finalized" } }), /under another id/, "an older version's order, and an error");
+  await settles(old, two({ status: { err: null, confirmationStatus: "finalized" } }), "confirmed", "signature_confirmed", 0);
+  for (const over of [{ expires_by_height: undefined }, { payer_signature: undefined }]) {
+    await holds(coSigned(over), gone, /under another id/, JSON.stringify(Object.keys(over)));
+    closeAll();
+  }
+  for (const [deps, why] of [[two({}, { first: HISTORY_FROM + 1 }), /history does not reach back/], [two({}, { getSignaturesForAddress: () => send(null) }), /no usable answer/], [two({}, { height: EXPIRES + 10 }), /may still land/]]) {
+    await holds(coSigned(), deps, why);
+    closeAll();
+  }
+  // Two lines that name two signatures of this wallet.
+  const id = coSigned();
+  record({ id, status: "signed", payer_signature: sig() });
+  await holds(id, gone, /more than one transaction/);
+  closeAll();
+  // The kinds without such a line are the ones whose fee this kit pays itself, or checks that the wallet pays.
+  assert.match(src("checkout.js"), /requireAgentFeePayer: true/);
+  assert.match(src("swap/solana.js"), /"solana_swap\.fee_payer"/);
+});
+
+test("the Solana RPCs asked: the owner's and the public one, and one host twice is one", () => {
+  const was = process.env.SATO_AGENT_SOLANA_RPC;
+  const names = (url) => {
+    if (url === undefined) delete process.env.SATO_AGENT_SOLANA_RPC;
+    else process.env.SATO_AGENT_SOLANA_RPC = url;
+    return defaultSolana().map((p) => p.name);
+  };
+  try {
+    const [open] = names(undefined);
+    assert.equal(names(undefined).length, 1);
+    assert.deepEqual(names("https://rpc.example/key"), ["rpc.example", open]);
+    assert.deepEqual(names(`https://${open.toUpperCase()}/another/path?key=1`), [open], "the same host under another address");
+  } finally {
+    if (was === undefined) delete process.env.SATO_AGENT_SOLANA_RPC;
+    else process.env.SATO_AGENT_SOLANA_RPC = was;
+  }
 });
 
 test("Solana: not found, past its last valid block, on two RPCs with history", async () => {
@@ -445,6 +545,52 @@ test("a row that changed while it was looked up is left alone", async () => {
   closeAll();
 });
 
+test("a run has a time limit: oldest first, what was decided is saved, and the rest is counted as not looked at", async () => {
+  closeAll();
+  const [a, b, c] = [hash(), hash(), hash()];
+  const ids = [a, b, c].map((tx, i) => open("send", [{ status: "signed", tx, tx_nonce: 90 + i }]));
+  const done = evm({ [a]: { status: "success" }, [b]: { status: "success" }, [c]: { status: "success" } })("base");
+  const asked = [];
+  const slow = { evm: () => ({ ...done, getTransactionReceipt: (q) => (asked.push(q.hash), q.hash === b ? new Promise(() => {}) : done.getTransactionReceipt(q)) }) };
+  const t0 = Date.now();
+  const res = await reconcile({ ...slow, runMs: 150 });
+  assert.ok(Date.now() - t0 < 5_000, "it stops at the limit, not at the RPC's");
+  assert.deepEqual(asked, [a, b], "oldest first; the last one is not asked about");
+  assert.deepEqual(res.spends.map((s) => [s.id, s.status, s.looked_at]), [[ids[0], "confirmed", true], [ids[1], null, false], [ids[2], null, false]]);
+  assert.deepEqual([res.checked, res.resolved, res.settled, res.not_looked_at, res.unfinished.count], [1, 1, 1, 2, 2]);
+  assert.match(res.spends[1].reason, /time limit/);
+  assert.equal(entries().filter((e) => e.id === ids[0]).at(-1).status, "confirmed", "what was decided is saved");
+  assert.ok(reconcileLines(res).includes("2 were not looked at: the run stopped at its time limit. Run `sato-agent reconcile` again."));
+  assert.deepEqual([reconcileNext(res).by, reconcileNext(res).action, reconcileNext(res).args], ["agent", "reconcile", null], "running it again gets further");
+  // Out of time before the first one was decided: running it again at once could go round in circles, so no step is named.
+  const none = await reconcile({ ...slow, runMs: 0 });
+  assert.deepEqual([none.checked, none.resolved, none.not_looked_at], [0, 0, 2]);
+  assert.equal(reconcileNext(none), null);
+  const rest = await reconcile({ evm: () => done });
+  assert.deepEqual([rest.resolved, rest.not_looked_at], [2, 0]);
+  // Perps come last, and are counted the same way.
+  const order = perp();
+  recordPerp({ id: order, status: "signed", expires_after: 1 });
+  const late = await reconcile({ hl: () => assert.fail("no time left"), runMs: 0 });
+  assert.deepEqual([late.spends.map((s) => s.id), late.not_looked_at, late.checked], [[order], 1, 0]);
+  const stuck = await reconcile({ hl: () => ({ clearinghouseState: async () => ({ time: T0 }), orderStatus: () => new Promise(() => {}) }), runMs: 100 });
+  assert.equal(stuck.not_looked_at, 1, "a venue that never answers");
+  assert.ok(RUN_MS >= 60_000 && RUN_MS <= 300_000);
+  recordPerp({ id: order, status: "never_placed" });
+});
+
+test("the next step after `reconcile`: the owner's second Solana RPC when that is what is missing, else none", async () => {
+  const id = solRow();
+  const one = await reconcile({ solana: () => [{ name: "one.example", r: sol() }] });
+  assert.equal(only(one, id).status, null);
+  const next = reconcileNext(one);
+  assert.deepEqual([next.by, next.args], ["owner", null]);
+  assert.match(next.message, /SATO_AGENT_SOLANA_RPC/);
+  assert.equal(reconcileNext(await reconcile(two({}, { status: new Error("429") }))), null, "a second one is set already");
+  assert.equal(reconcileNext(await reconcile(two({}))), null, "nothing left");
+  assert.deepEqual([RECONCILE_NEXT.by, RECONCILE_NEXT.args], ["agent", null]);
+});
+
 test("ledgers from older versions still read, and a confirmed or failed row is never touched", async () => {
   const text = () => ledgerText();
   record({ kind: "send", status: "submitted", usd: 1, to: "0xabc" }).id; // v0.1: no chain, no hash
@@ -470,7 +616,7 @@ test("the summary: count, dollars, the part in the 24-hour total, no-price rows 
   const ledger = { bad: [], rows: [row("a", { usd: 0.1, ts: ts(1) }), row("b", { usd: 0.2, ts: ts(30) }), row("c", { usd: 0, unpriced: true, ts: ts(1) }), row("d", { usd: 9, ts: ts(1) }), { id: "d", status: "confirmed", ts: ts(1) }] };
   const u = unfinishedSummary(ledger);
   assert.deepEqual([u.count, u.usd, u.counted_24h_usd, u.unpriced, u.perps, u.run], [3, 0.3, 0.1, 1, 0, ["reconcile"]]);
-  assert.equal(unfinishedLine(u), "not finished: 3 unfinished spends, $0.3 in all ($0.1 of it in the 24-hour total), 1 with no price. Nobody has checked what became of them: run `sato-agent reconcile` (it only looks, and signs nothing)");
+  assert.equal(unfinishedLine(u), "not finished: 3 unfinished spends, $0.3 in all ($0.1 of it in the 24-hour total), 1 with no price. Their outcome is not known: run `sato-agent reconcile` to look it up (it signs and sends nothing)");
 });
 
 test("it needs no key, and has nothing to sign or send with", async () => {
@@ -538,10 +684,10 @@ test("status and reconcile, as text and as --json", async () => {
   const id = open("send", [], { usd: 2.5 }); // no hash recorded: held without any network call
   const paidId = open("x402", [{ status: "signed_unsettled", http_status: 200 }], { usd: 0.5 });
   const status = await run("status");
-  assert.match(status.stdout, /^not finished: 2 unfinished spends, \$3 in all \(\$3 of it in the 24-hour total\)\. Nobody has checked what became of them: run `sato-agent reconcile` \(it only looks, and signs nothing\)$/m);
+  assert.match(status.stdout, /^not finished: 2 unfinished spends, \$3 in all \(\$3 of it in the 24-hour total\)\. Their outcome is not known: run `sato-agent reconcile` to look it up \(it signs and sends nothing\)$/m);
   const doc = JSON.parse((await run("status", "--json")).stdout);
   assert.equal(doc.unfinished.count, 2);
-  assert.deepEqual(doc.sato_agent.next.args, ["reconcile", "--json"]);
+  assert.deepEqual([doc.sato_agent.next.by, doc.sato_agent.next.action, doc.sato_agent.next.args], ["agent", "reconcile", null], "`args` is only ever a command that reads (README, JSON mode)");
 
   const text = ledgerText();
   const r = await run("reconcile");
@@ -551,12 +697,12 @@ test("status and reconcile, as text and as --json", async () => {
     `${id.slice(0, 8)}  send  $2.5  Base: still unfinished. no transaction was recorded, so there is nothing to look up; that is not proof that nothing was sent\n` +
       `${paidId.slice(0, 8)}  x402  $0.5  Base: still unfinished. the authorization's nonce was not recorded (an older version of this kit signed it), so the chain cannot be asked about it\n` +
       `    payment settled: not known · service delivered: yes (HTTP 200)\n` +
-      `0 settled, 2 unfinished spends ($3) left. Nothing was signed or sent.\nWhat is left keeps counting as before. Do not send any of it again.\n`,
+      `0 resolved; 2 unfinished spends ($3) left. Nothing was signed or sent.\nWhat is left changes nothing in the 24-hour total. Do not send any of it again.\n`,
   );
   const j = JSON.parse((await run("reconcile", "--json")).stdout);
   assert.equal(j.sato_agent.ok, true);
-  assert.deepEqual(j.sato_agent.next.args, ["status", "--json"]);
-  assert.deepEqual([j.checked, j.settled, j.unfinished.count, j.spends.length], [2, 0, 2, 2]);
+  assert.equal(j.sato_agent.next, null, "no step of the agent's moves these forward");
+  assert.deepEqual([j.checked, j.resolved, j.settled, j.not_looked_at, j.unfinished.count, j.spends.length], [2, 0, 0, 0, 2, 2]);
   assert.deepEqual([j.spends[1].payment_settled, j.spends[1].service_delivered], [null, true]);
   assert.equal(ledgerText(), text);
   assert.match((await run("history")).stdout, /payment settled: not known · service delivered: yes \(HTTP 200\)/);
@@ -570,11 +716,12 @@ test("the lines for settled spends", async () => {
   const bad = open("send", [{ status: "signed", tx: b, tx_nonce: 2 }]);
   const res = await reconcile({ evm: evm({ [a]: { status: "success" }, [b]: { status: "reverted" } }) });
   assert.deepEqual(reconcileLines(res), [
-    `${ok.slice(0, 8)}  bridge  $3  Base: settled, left this wallet. confirmed on Base`,
+    `${ok.slice(0, 8)}  bridge  $3  Base: settled, the money left this wallet. confirmed on Base`,
     "    this is the source leg only; `sato-agent bridge status` shows whether it arrived",
-    `${bad.slice(0, 8)}  send  $3  Base: settled, did not go through. the transaction reverted on Base; no money moved`,
-    "2 settled (1 did not go through and no longer counts against the limits), none left. Nothing was signed or sent.",
+    `${bad.slice(0, 8)}  send  $3  Base: resolved, did not go through. the transaction reverted on Base; the payment did not move; the network fee was still paid`,
+    "2 resolved: 1 settled, 1 did not go through (not in the 24-hour total); none left. Nothing was signed or sent.",
   ]);
+  assert.deepEqual([res.resolved, res.settled], [2, 1], "a payment that failed is resolved, never settled");
 });
 
 // Last: it damages this folder's ledger.

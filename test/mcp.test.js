@@ -263,7 +263,7 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   // The policy and its seal say which modules are chosen, as for `help`. A failed lookup asks for a shipping address to keep out of its error.
   // kit_status looks in the two places a stop is kept (src/stop.js).
   // `overview` reads the limits, so it also asks whether policy.json is there, and keystore.json (no secret) to say where the key is kept.
-  assert.deepEqual(s.touched(), ["existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json"]);
+  assert.deepEqual(s.touched(), ["existsSync extensions.json", "existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json"]);
   assert.deepEqual(snapshot(home), before, "the folder is as it was");
   assert.deepEqual(s.lines("net").filter((l) => !/^fetch https:\/\/(satohub\.ai|registry\.npmjs\.org|api\.mainnet-beta\.solana\.com|[\w.-]*base[\w.-]*)\//.test(`${l}/`)), []);
 });

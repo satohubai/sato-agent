@@ -384,6 +384,9 @@ const READS = {
   agents: ["trading"],
   changes: ["--no-save"],
   "find-service": ["price data"],
+  add: ["a wallet"],
+  "ext list": [],
+  "ext show": ["nope"],
   "research market": [],
   "research token": [`0x${"00".repeat(18)}dead`],
   "research economy": ["--venue", "x402"],
@@ -424,6 +427,13 @@ const REFUSES = {
   "keys migrate": ["--to", "keychain"],
   repair: [],
   mcp: [], // it takes no option at all: an MCP host starts it
+  create: ["an agent"],
+  "ext add": ["x", "--command", "/bin/sh"],
+  "ext call": ["nope", "a-tool", "{}"],
+  "ext review": ["nope"],
+  "ext enable": ["nope"],
+  "ext disable": ["nope"],
+  "ext remove": ["nope"],
   reconcile: [], // signs nothing, but what it writes in the ledger can take a spend out of the 24-hour total
   unpause: [],
   stop: [],

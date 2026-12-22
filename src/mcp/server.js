@@ -7,6 +7,7 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { EXTENSION_INSTRUCTIONS, extensions } from "../extend/mcp.js";
 import { VERSION } from "../version.js";
 import { createInvoker } from "./invoke.js";
 import { INSTRUCTIONS } from "./tools.js";
@@ -46,9 +47,10 @@ const toResult = (document) => ({
 /** Serves until the client leaves or the process is told to stop. Then every command still running is killed. */
 export async function serve({ stdin = process.stdin, stdout = process.stdout, ...options } = {}) {
   const invoker = createInvoker(options);
-  const server = new Server({ name: SERVER_NAME, title: "Sato Agent", version: VERSION }, { capabilities: { tools: { listChanged: false } }, instructions: INSTRUCTIONS });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: (await invoker.offered()).map(toTool) }));
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => toResult(await invoker.call(params.name, params.arguments, { signal })));
+  const added = extensions(); // tools of the extensions the owner added (src/extend/mcp.js)
+  const server = new Server({ name: SERVER_NAME, title: "Sato Agent", version: VERSION }, { capabilities: { tools: { listChanged: false } }, instructions: `${INSTRUCTIONS}\n${EXTENSION_INSTRUCTIONS}` });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...(await invoker.offered()).map(toTool), ...(await added.tools())] }));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => toResult(added.handles(params.name) ? await added.call(params.name, params.arguments) : await invoker.call(params.name, params.arguments, { signal })));
   // What could not be read is not repeated.
   server.onerror = () => console.error("sato-agent mcp: a message from the client could not be handled");
 

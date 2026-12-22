@@ -51,6 +51,16 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('agents', 'read', (0, 1, 2,), 'search registered agents; needs no wallet'),
     ('changes', 'read', (0, 1, 2,), "what changed in Sato Hub's listings since the last run; keeps its place in its own file"),
     ('find-service', 'read', (0, 1, 2,), 'x402 services with their listed prices; calls and pays none'),
+    ('add', 'read', (0, 1, 2,), 'what Sato Hub lists for a need, and the command that would add it; changes nothing'),
+    ('create', 'local', (0, 1, 2,), 'write a starter project that only reads, in a new or empty folder'),
+    ('ext add', 'owner', (0, 1, 2, 3, 5,), 'add an MCP server as an extension, with the tools the owner selects and approves'),
+    ('ext list', 'read', (0, 1, 2,), 'the extensions added here'),
+    ('ext show', 'read', (0, 1, 2,), 'what one extension was granted'),
+    ('ext call', 'read', (0, 1, 2, 3,), 'call one granted tool; its answer is untrusted text'),
+    ('ext review', 'owner', (0, 1, 2, 3, 5,), "look at a changed extension again and, with the owner's approval, grant it"),
+    ('ext enable', 'owner', (0, 1, 2, 3, 5,), "turn an extension back on, with the owner's approval"),
+    ('ext disable', 'local', (0, 1, 2,), 'turn an extension off; needs no approval'),
+    ('ext remove', 'local', (0, 1, 2,), 'remove an extension and its grant; needs no approval'),
     ('research market', 'read', (0, 1, 2, 3,), 'agent-token listings and the ERC-8004 count, each with its gaps; needs no wallet'),
     ('research token', 'read', (0, 1, 2, 3,), "one token's market listing, dated; needs no wallet"),
     ('research economy', 'read', (0, 1, 2, 3,), 'agent venues by chain and stage; needs no wallet'),
@@ -271,6 +281,46 @@ class CommandMethods:
     def find_service(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`find-service` (read): x402 services with their listed prices; calls and pays none"""
         return self.run('find-service', *args, timeout=timeout)
+
+    def add(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`add` (read): what Sato Hub lists for a need, and the command that would add it; changes nothing"""
+        return self.run('add', *args, timeout=timeout)
+
+    def create(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`create` (local): write a starter project that only reads, in a new or empty folder"""
+        return self.run('create', *args, timeout=timeout)
+
+    def ext_add(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`ext add` (owner): add an MCP server as an extension, with the tools the owner selects and approves"""
+        return self.run('ext add', *args, timeout=timeout)
+
+    def ext_list(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`ext list` (read): the extensions added here"""
+        return self.run('ext list', *args, timeout=timeout)
+
+    def ext_show(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`ext show` (read): what one extension was granted"""
+        return self.run('ext show', *args, timeout=timeout)
+
+    def ext_call(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`ext call` (read): call one granted tool; its answer is untrusted text"""
+        return self.run('ext call', *args, timeout=timeout)
+
+    def ext_review(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`ext review` (owner): look at a changed extension again and, with the owner's approval, grant it"""
+        return self.run('ext review', *args, timeout=timeout)
+
+    def ext_enable(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`ext enable` (owner): turn an extension back on, with the owner's approval"""
+        return self.run('ext enable', *args, timeout=timeout)
+
+    def ext_disable(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`ext disable` (local): turn an extension off; needs no approval"""
+        return self.run('ext disable', *args, timeout=timeout)
+
+    def ext_remove(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`ext remove` (local): remove an extension and its grant; needs no approval"""
+        return self.run('ext remove', *args, timeout=timeout)
 
     def research_market(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`research market` (read): agent-token listings and the ERC-8004 count, each with its gaps; needs no wallet"""

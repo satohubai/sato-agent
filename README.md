@@ -58,17 +58,21 @@ alias sato-agent=~/.sato-agent-cli/node_modules/.bin/sato-agent
 # On Node older than 22.12, npm may also print "EBADENGINE" for commander@15: it is the command-line
 # helper of a Solana library, and the kit never loads it (test/setup-docs.test.js checks that).
 
-sato-agent init                                     # this agent's own wallet
+# This agent's own wallet.
+sato-agent init
 # The chains and both limits come from the owner; there are no defaults. "none" = no limit.
 sato-agent policy set --chains <base|bnb|arbitrum|polygon|solana, or a comma-separated list> --per-tx <owner's amount> --per-day <owner's amount>
-sato-agent policy set --approval ask --check-gate no --on-check-unavailable refuse   # optional: ask first; let a `no` check stop a spend; if the check can't run, refuse (or allow): the owner's choice, required with the gate on
+# Optional: ask first; let a `no` check stop a spend; if the check can't run, refuse (or allow): the owner's choice, required with the gate on.
+sato-agent policy set --approval ask --check-gate no --on-check-unavailable refuse
 sato-agent balance
 sato-agent backup                                   # explains the backup and prints no key; `backup --reveal` prints the keys once: keep them outside this computer
-sato-agent pay https://some-x402-api.example/data --chain base     # x402, USDC on Base
-sato-agent pay https://some-x402-api.example/data --chain solana   # x402, USDC on Solana
-sato-agent send --chain solana --to <address> --amount 5                # USDC
-sato-agent send --chain base --to <address> --amount all --asset ETH    # the coin, keeping a reserve for gas
-sato-agent send --chain base --to <address> --amount 100 --asset 0x…   # any token, by its contract address
+# x402, USDC on Base, then on Solana.
+sato-agent pay https://some-x402-api.example/data --chain base
+sato-agent pay https://some-x402-api.example/data --chain solana
+# Send USDC; the coin, keeping a reserve for gas; any token, by its contract address.
+sato-agent send --chain solana --to <address> --amount 5
+sato-agent send --chain base --to <address> --amount all --asset ETH
+sato-agent send --chain base --to <address> --amount 100 --asset 0x…
 sato-agent register --name "My agent" --description "What it does"
 sato-agent giftcard search amazon --country US                      # gift cards on Base, Arbitrum or Polygon: search (with the values on offer)
 sato-agent giftcard detail amazon_com-usa                           # the exact values it can be bought for
@@ -90,13 +94,13 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | `policy set --chains <base\|bnb\|arbitrum\|polygon\|solana, or a comma-separated list> --per-tx <usd\|none> --per-day <usd\|none>` | The owner's choices (per day = rolling 24 hours). **There are no defaults:** nothing is spent until chains and both limits are set. |
 | `policy set [--allow <addrs>\|any] [--approval ask\|auto] [--check-gate off\|no\|caution] [--on-check-unavailable allow\|refuse]` | Optional choices: a recipient allowlist; ask the owner before every spend; let a Sato Hub `no` (or `caution`) stop a spend; what to do when the check can't run (required, with no default, whenever `--check-gate` is `no` or `caution`: set both in one command). **Anything that loosens a choice is a raise: it is logged and takes effect 24 hours after it is asked for** (see "Raises wait 24 hours (v0.6)"); anything that tightens takes effect at once. |
 | `policy cancel` | Cancels every raise that is still pending (logged). Raises already in effect stay: tighten them with `policy set`. |
-| `pay <url> [--chain base\|arbitrum\|polygon\|solana] [--method --data --header]` | Pays an x402 resource in USDC on Base, Arbitrum, Polygon or Solana mainnet (not BNB Chain: refused with the reason), after the kit asks the server's price (one unpaid request) and Sato Hub reads its payment terms. Any other token or chain is refused before an approval is asked for. A server that does not ask for payment is not paid. `--dry-run` shows the quoted price, chain and payee. The chain is the owner's: an agent set to one chain pays there (`--chain` may be left out), an agent set to several chains must say `--chain`, and a `--chain` the owner did not choose is refused before anything is reserved. A JSON `--data` gets a JSON content-type |
+| `pay <url> [--chain base\|arbitrum\|polygon\|solana] [--method --data --header] [--dry-run]` | Pays an x402 resource in USDC on Base, Arbitrum, Polygon or Solana mainnet (not BNB Chain: refused with the reason), after the kit asks the server's price (one unpaid request) and Sato Hub reads its payment terms. Any other token or chain is refused before an approval is asked for. A server that does not ask for payment is not paid. `--dry-run` shows the quoted price, chain and payee. The chain is the owner's: an agent set to one chain pays there (`--chain` may be left out), an agent set to several chains must say `--chain`, and a `--chain` the owner did not choose is refused before anything is reserved. A JSON `--data` gets a JSON content-type |
 | `token <address\|mint\|link> [--chain base\|bnb\|arbitrum\|polygon\|solana]` | A token card: what the token is (read from the chain), its price and liquidity with source and date, and Sato Hub's evidence about it. A bare 0x address is on the agent's own EVM chain (an agent set to several EVM chains must say `--chain`). Links from DexScreener, GeckoTerminal, Birdeye, pump.fun, gmgn, Basescan, BscScan, Arbiscan, Polygonscan, Solscan, jup.ag, Uniswap, Aerodrome, Zora and Clanker are resolved by Sato Hub, then re-read from the chain. |
 | `price --from <symbol\|0xToken> --to <symbol\|0xToken> --amount <n> [--chain base] [--from-decimals <n>] [--to-decimals <n>] [--json]` | An estimate of what a swap on Base would give, from Sato Hub, before there is a wallet. It needs no `init`, reads none of this agent's files, writes nothing, and sends Sato Hub the chain, the two tokens and the amount (with a user agent, as every request does: the kit's name and version, or the one `SATO_AGENT_UA` sets), never an address of yours. It shows the estimated amount out, the source, the Sato Hub fee and how old the quote is ("not stated" where Sato Hub does not say). Nothing is signed or sent, and a real `swap` gets a new quote. The answer must carry Sato Hub's signature and be about what you asked, or no price is shown. A token the kit does not know by name is given by its contract address, with its decimals in `--from-decimals` or `--to-decimals`. Base only for now, and only where Sato Hub offers price previews; if it does not, the command says so. Exit codes: `0` a price; `1` no price (the reason is printed; it asks once and never retries by itself); `2` something to fix or add in the command, or a chain other than Base; `3` the answer was refused (`signature_unverified`, `answer_too_old`, `answer_dated_ahead`, `response_mismatch`). |
 | `swap --chain base\|bnb\|arbitrum\|polygon\|solana --from <asset> --to <asset> --amount <n\|all> [--slippage-bps <n>] [--no-referrer] [--dry-run]` | Buy or sell any token, with a main asset of the chain on one side (USDC, ETH or WETH on Base; USDT, USDC, BNB or WBNB on BNB Chain; USDC, USDT, ETH or WETH on Arbitrum; USDC, USDT, POL or WPOL on Polygon; USDC or SOL on Solana). An asset is a symbol for those majors, or a token's address, mint or link. `--amount all` sells a token's whole balance. On once the spending limits are set; `policy set --swaps off` turns it off. See "How swaps are checked" below. |
 | `bridge --chain base\|arbitrum\|polygon --to-chain <chain> --asset <USDC\|USDT\|ETH> --amount <n\|all> [--receive <asset>] [--approve <code>] [--dry-run]` / `bridge status [--id <id>]` | Moves the agent's own funds from one of its chains to another through deBridge, to its own address there. Run it with `--dry-run` to see the amount leaving, deBridge's fixed fee, the exact amount arriving and the total cost. On for an agent set up with v0.5.0; off for one set up earlier until `policy set --bridges on`. See "Bridge (v0.5)" below. |
 | `buy <request\|link\|ASIN>` | Reads what it is given and hands it on, changing nothing itself: a `solana:` or `ethereum:` request to `checkout`, an Amazon link or ASIN to `order`, any other https link to `pay` (x402, including a Coinbase Business checkout's `x402_url`). A link paid through `buy` is a purchase: price card, and the owner's yes unless both choices are auto. Anything else gets a list of what it accepts. |
-| `giftcard search <words> [--country] [--kind giftcard\|esim\|topup]` / `giftcard detail <product id>` / `giftcard buy <product id> --value <n> [--refill <number>]` / `giftcard status <invoice>` | Gift cards, eSIMs and phone top-ups from Bitrefill, paid in USDC on Base, Arbitrum or Polygon (the Bot's own chain; `--chain` if the owner chose more than one) over x402 with no Bitrefill account. The price card comes first; the code is printed once, on the last line, and kept in a 0600 file. Paid but not delivered within `--wait` (default and most 240 s) exits **4**: do not buy again, check with `giftcard status`. `search` and `buy` (a dry run too) sign in to Bitrefill (a sign-in message, not a payment); a dry run creates an unpaid invoice. Not on BNB Chain or Solana: that agent is told so and pointed to the Sato Base Bot. See "How purchases are checked". |
+| `giftcard search <words> [--country] [--kind giftcard\|esim\|topup]` / `giftcard detail <product id>` / `giftcard buy <product id> --value <n> [--refill <number>]` / `giftcard status <invoice>` | Gift cards, eSIMs and phone top-ups from Bitrefill, paid in USDC on Base, Arbitrum or Polygon (the Bot's own chain; `--chain` if the owner chose more than one) over x402 with no Bitrefill account. The price card comes first; the code is printed once, on the last line, and kept in a 0600 file. Paid but not delivered within `--wait` (default and most 240 s) exits **4**: do not buy again, check with `giftcard status`. All four (a dry run too) sign in to Bitrefill when there is no valid session (a sign-in message, not a payment); a dry run creates an unpaid invoice. Not on BNB Chain or Solana: that agent is told so and pointed to the Sato Base Bot. See "How purchases are checked". |
 | `order --available` / `order <amazon.com link\|ASIN> [--chain base\|solana]` / `orders [id]` | Amazon US, shipped to the owner's address, through Sato Hub (Crossmint), when Sato Hub has switched it on. `order --available` asks Sato Hub (`GET /api/commerce/order`, advisory and unsigned) and prints `Amazon orders: on` or `off (not switched on yet)`; it exits 0 either way and 1 if Sato Hub does not answer; anything but exactly `"on"` counts as off. BOT.md has the bot mention Amazon only when it is on. An order is refused with exit 3 until it is. `orders` shows status, delivery and refunds. An order `--dry-run` sends the shipping address to Sato Hub and creates a Crossmint quote (it expires unpaid). |
 | `checkout <solana:...\|ethereum:...>` / `checkout --to <address> --amount <usdc> --chain base\|bnb\|arbitrum\|polygon\|solana` | Pays a Solana Pay request (a transfer request in USDC or SOL, or a transaction request link), an EIP-681 stablecoin payment link on Base, BNB Chain, Arbitrum or Polygon (the token and the chain id in the link must be one the kit knows), or an exact amount to a deposit address. Use the last for a **Stripe deposit address**: Stripe matches only the exact amount, on the right network. |
 | `settings set --stdin` / `settings set --ship-name --ship-line1 [--ship-line2] --ship-city --ship-state <XX> --ship-zip --ship-country --ship-email` / `settings show` / `settings set --ship-clear` | The shipping address for Amazon orders, kept only in `settings.json` (mode 600) on this computer. `--stdin` reads it as a JSON object (`name, line1, line2, city, state, postalCode, country, email`) so it never sits in a command line. |
@@ -113,6 +117,10 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | `status` | Limits, spend in the last 24 hours, limit changes, recent spends. Also the wallet line (`wallet: <EVM address> (Base, BNB Chain, Arbitrum, Polygon) · Solana <address>`, with "(restored from a backup <time>)" if so), `⛔ FROZEN (<rule>): ...` or `⏸ spending paused until <time>` (with its cause and how the owner can end it now) when either applies, `pause ended early: <time>, with the owner's approval (code <c>)` after an `unpause`, `⚠ RAISE PENDING` for each raise that waits, "backup: shown N times, last <time>" or "never shown", and the latest 5 approvals used (each as "<time> code <c>, N s after it was asked"), so the owner can spot an approval they never gave. |
 
 Add `--json` to any command for machine-readable output, errors included. See "JSON mode" below.
+
+`--dry-run` works only on `send`, `pay`, `swap`, `bridge`, `buy`, `checkout`, `order`, `giftcard buy` and `passport set-wallet`: the checks run, and no payment or transaction is signed. **Perps have no dry run:** `perps open`, `close`, `close-all`, `enable` and `revoke` refuse the flag (exit 2, before anything is read, sent or signed), and so does every other command that signs, spends, saves or registers something. Read-only commands ignore it. So do two that spend nothing but can write a little, with or without the flag: `giftcard search`, `detail` and `status` sign in to Bitrefill when there is no valid session (a sign-in message, a saved session, a ledger row), and `bridge status` can update its own ledger row. `passport pending` only reads too, but it signs its request with the wallet every time, so it refuses the flag. Up to v0.6.7 those commands accepted the flag and ran for real; see CHANGELOG.md.
+
+**A word a command does not know stops it.** Every command that acts, and every `perps` command, refuses an extra word (exit 2, nothing done), because it may be a mistyped `--dry-run`: `—dry-run`, `dry run`, `[--dry-run]`. The same goes for one that ended up as another option's value, as in `--approve —dry-run`. Options start with two plain hyphens; put quotes around a value that has spaces.
 
 **Upgrading to v0.6.7:** two things change for a working agent that sends or swaps wrapped bitcoin; the rest is new and opt-in. (1) Wrapped BTC is now a known major asset, like ETH and SOL: cbBTC on Base, Arbitrum and Solana, BTCB on BNB Chain. A send of cbBTC or BTCB now counts against `max_usd_per_tx` and `max_usd_per_day` at the BTC/USD price (before, it counted $0), and a swap of it with a stablecoin is charged the major rate (0.15%, not the token rate 0.75%), with the fee taken in the stablecoin. WBTC is not pinned: it stays an ordinary token, unpriced, at the token rate. Sato Hub's matching fee change must be live before you use this kit (it is). (2) `sato-agent doctor` prints a health check, and a swap answer from Sato Hub can now carry one plain line saying a newer kit is needed (information only; the kit never updates itself). (3) `perps status` ends with a four-step checklist until perps are ready to trade. Your wallet, limits, history and approvals stay as they are.
 
@@ -338,9 +346,12 @@ A change that lets the agent do more is queued and takes effect 24 hours after i
 ## Backup and restore (v0.6)
 
 ```
-sato-agent backup                  # an explanation; prints no key
-sato-agent backup --reveal         # prints the keys, once per run, and records the showing
-sato-agent restore <<'BACKUP'      # the backup comes on standard input, never on the command line
+# An explanation; prints no key.
+sato-agent backup
+# Prints the keys, once per run, and records the showing.
+sato-agent backup --reveal
+# The backup comes on standard input, never on the command line.
+sato-agent restore <<'BACKUP'
 <the lines you saved>
 BACKUP
 ```
@@ -505,14 +516,19 @@ Sato Hub's builder fee is 0.05% of notional (size times price) on every perp ord
 
 ```
 sato-agent policy set --perps on --perp-markets BTC,ETH --perp-max-order 100 --perp-max-day 500 --perp-max-leverage 3 --perp-max-orders-per-day 10 --swap-slippage-bps 100
-sato-agent perps enable --key-days 30      # three owner steps, each stops with exit 5 and a code
-sato-agent perps status                    # read-only
+# Three owner steps, each stops with exit 5 and a code.
+sato-agent perps enable --key-days 30
 sato-agent perps open --market BTC --side buy --size 0.002 --leverage 2
-sato-agent perps positions                 # read-only
-sato-agent perps orders                    # read-only
-sato-agent perps close --market BTC        # reduce-only; needs no Sato Hub
-sato-agent perps close-all                 # cancel every open order, then close every position
-sato-agent perps revoke                    # at once
+# Read-only.
+sato-agent perps status
+sato-agent perps positions
+sato-agent perps orders
+# Reduce-only; needs no Sato Hub.
+sato-agent perps close --market BTC
+# Cancel every open order, then close every position.
+sato-agent perps close-all
+# At once, with no code.
+sato-agent perps revoke
 ```
 
 - **`perps open`** places one immediate-or-cancel order with isolated margin. A perp position can lose everything put into it, and can be closed automatically (liquidated). The fee: Sato Hub's builder fee is 0.05% of notional (size times price) on every perp order the kit places while this wallet's approval of it stands, charged by Hyperliquid on each fill, opening and closing, on top of Hyperliquid's own trading fees, and paid to Sato Hub's address 0xcEE53Eb001d4d1743EF9df333Dcf45bC38622bE9. In order: the kit checks this computer first (the limits in force, never ones still waiting; the jurisdiction confirmation; the market list; leverage; the trading key; the spending pause), then reads Hyperliquid itself (`legalCheck`, the market on the main perp DEX, the mid price, the fee this wallet approved, the account's equity and open positions), then asks Sato Hub for a signed plan and checks it (signed by Sato Hub in the last two minutes, about this exact order, Sato Hub's pinned builder address at exactly 0.05%, and the same market numbers Hyperliquid gave the kit). Only then does it reserve the order in the ledger, sign it with the trading key and send it. Opening is refused when Sato Hub cannot be reached or has paused new transactions, when `legalCheck` says no or cannot be run, when the fee approval was revoked (every opening order carries Sato Hub's builder field; only a close may go without it), and when any limit would be passed: notional per order, notional opened in 24 hours, leverage (the owner's cap and the market's own maximum), the account's total leverage (open notional plus this order over its equity on Hyperliquid), orders per 24 hours, and the price band (the owner's `--swap-slippage-bps`; `--slippage-bps` may only narrow it). With `--approval ask` each opening waits for the owner's code. Every order carries a client order id and expires on Hyperliquid 60 seconds after it is signed.

@@ -21,6 +21,7 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 **The report of a perps order says only what it proves.** After `perps open` the kit reports the order to Sato Hub, whose endpoint gives the same empty answer whatever it did with the report. The kit now says the report was sent, that it failed (with the reason), or that none was sent because the plan had no usable route id. It never says Sato Hub recorded it. The order's result comes from Hyperliquid; the report changes neither it, the exit code nor the next step, and a report or an order is never sent again because a report failed.
 
 - **Behaviour change for existing users:** in `perps open --json`, `receipt` is now `sato_hub_report`: `result` is `sent`, `failed` or `not_attempted`, with `reason` and `http_status`. `perp_report` lines in the ledger keep their form.
+- **After a swap with a referrer, the line about the referral says which of four things happened:** Sato Hub took the transaction, it already has another one on file, it did not take it, or it is not known. "Referral recorded." is gone: taking the transaction is neither a check that it matches the quote nor a payout. In JSON, `referral_settlement` gains `result` (`accepted`, `conflict`, `refused`, `not_known`, `not_attempted`), and `recorded` is `null` when it is not known.
 
 ## v0.6.7 (2026-12-21)
 

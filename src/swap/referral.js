@@ -75,14 +75,21 @@ export function referralFeeSentence(view) {
 
 /**
  * Tell Sato Hub which transaction a confirmed swap was, so the referrer can be paid. POST <origin>/api/route/settle with
- * { route_id, chain, tx }. ONE attempt, a short timeout, never throws. Returns { attempted, ok, recorded, status?, code? }:
+ * { route_id, chain, tx }. ONE attempt, a short timeout, never throws. Returns { attempted, ok, recorded, result, status?, code? }:
  * ok only for 200 { ok: true, recorded: true }; any other answer (400 bad_request, 404, 409 different_tx / tx_already_used /
  * chain_mismatch / tx_mismatch, 429, 503, a timeout) is a `code` for the one line the owner sees, never a retry.
+ * `result` is one of:
+ *   accepted       Sato Hub took the transaction. The same answer comes when it matched the quote and when that check could not
+ *                  be made yet, and Sato Hub checks again before anything is paid: never "matched", never "paid"
+ *   conflict       another transaction is on file for this route, or this one is on file for another route
+ *   refused        any other 4xx: not taken
+ *   not_known      no answer, a 5xx, or an answer that does not say (`recorded` is null)
+ *   not_attempted  no route id: nothing was sent
  * Called only for a swap that carried a referrer (the caller checks); with none, nothing is sent at all.
  * deps: fetchImpl, origin.
  */
 export async function settleReferral({ routeId, chain, tx }, deps = {}) {
-  if (!routeId || !tx) return { attempted: false, ok: false, recorded: false, code: "no_route_id", error: "no_route_id" };
+  if (!routeId || !tx) return { attempted: false, ok: false, recorded: false, result: "not_attempted", code: "no_route_id", error: "no_route_id" };
   try {
     const origin = deps.origin ?? new URL(MCP_URL).origin;
     const res = await (deps.fetchImpl ?? fetch)(`${origin}${SETTLE_PATH}`, {
@@ -98,14 +105,21 @@ export async function settleReferral({ routeId, chain, tx }, deps = {}) {
     } catch {
       body = null;
     }
-    if (res.status === 200 && body?.ok === true && body?.recorded === true) return { attempted: true, ok: true, recorded: true, status: 200 };
+    if (res.status === 200 && body?.ok === true && body?.recorded === true) return { attempted: true, ok: true, recorded: true, status: 200, result: "accepted" };
     return failed(res.status, res.status === 200 ? "not_confirmed" : errorCode(body) ?? `http_${res.status}`);
   } catch (err) {
     return failed(null, err?.name === "TimeoutError" || err?.name === "AbortError" ? "timeout" : "no_answer");
   }
 }
 
-const failed = (status, code) => ({ attempted: true, ok: false, recorded: false, ...(status ? { status } : {}), code, error: code });
+const CONFLICTS = {
+  different_tx: "Sato Hub already has a different transaction for this swap's referral and did not take this one",
+  tx_already_used: "Sato Hub already has this transaction for another swap's referral and did not take it for this one",
+};
+const failed = (status, code) => {
+  const result = !(status >= 400 && status < 500) ? "not_known" : Object.hasOwn(CONFLICTS, code) ? "conflict" : "refused";
+  return { attempted: true, ok: false, recorded: result === "not_known" ? null : false, result, ...(status ? { status } : {}), code, error: code };
+};
 /** Sato Hub's short error code from a refusal body ({ error } or { code }), or null. Only a plain token is shown to the owner. */
 const errorCode = (body) => {
   const c = body && typeof body === "object" ? (typeof body.error === "string" ? body.error : typeof body.code === "string" ? body.code : null) : null;
@@ -129,6 +143,11 @@ export async function reportSettlement(display, result, deps = {}) {
 /** The one line that says what happened to the report. Never an alarm: the swap is done and was not affected. */
 export function settlementLine(outcome) {
   if (!outcome) return null;
-  if (outcome.ok) return "Referral recorded.";
-  return `Note: the referral for this swap could not be recorded (${clean(outcome.code ?? outcome.error ?? "no_answer", 40)}). The swap itself is unaffected.`;
+  if (outcome.result === "accepted") return "Sato Hub took this swap's transaction for the referral. This is not a payout: Sato Hub still checks the transaction before it pays the referrer.";
+  const what = {
+    conflict: CONFLICTS[outcome.code],
+    refused: `Sato Hub did not take this swap's transaction for the referral${["tx_mismatch", "chain_mismatch"].includes(outcome.code) ? ": it does not match the quote" : ""}`,
+    not_attempted: "this swap's transaction was not sent to Sato Hub for the referral",
+  }[outcome.result] ?? "it is not known whether Sato Hub has this swap's transaction for the referral";
+  return `Note: ${what} (${clean(outcome.code ?? "no_answer", 40)}). The swap itself is unaffected.`;
 }

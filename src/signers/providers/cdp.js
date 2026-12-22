@@ -15,7 +15,7 @@ const SECRETS = ["CDP_API_KEY_SECRET", "CDP_WALLET_SECRET"];
 const REQUIRED = ["CDP_API_KEY_ID", ...SECRETS];
 export const ADDRESS_ENV = { evm: "SATO_AGENT_CDP_EVM_ADDRESS", svm: "SATO_AGENT_CDP_SOLANA_ADDRESS" };
 // The networks CDP's own send takes, by chain id. Signing is not limited to them; the kit then broadcasts.
-const NETWORKS = { 1: "ethereum", 10: "optimism", 137: "polygon", 8453: "base", 42161: "arbitrum", 43114: "avalanche", 84532: "base-sepolia", 421614: "arbitrum-sepolia", 11155111: "ethereum-sepolia" };
+const NETWORKS = Object.fromEntries(["base", "arbitrum", "polygon"].map((key) => [getChain(key).chainId, key]));
 const KIND_OF = { evmAddress: "recipient", solAddress: "recipient", evmNetwork: "chain", solNetwork: "chain", evmData: "contract", programId: "contract" };
 
 const FACTS = {

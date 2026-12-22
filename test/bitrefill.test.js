@@ -242,11 +242,15 @@ test("only the Bitrefill sign-in, the referral name request (v0.3.2) and the one
   const files = readdirSync(src, { recursive: true }).filter((f) => f.endsWith(".js"));
   const signing = files.filter((f) => /signMessage\(|signTypedData\(/.test(readFileSync(join(src, f), "utf8"))).sort();
   const adapters = ["external-evm.js", "external-svm.js", "local.js"].map((f) => join("signers", f));
-  assert.deepEqual(signing, ["base.js", "bitrefill.js", join("perps", "signer.js"), "referral-names.js", ...adapters]);
+  const providers = ["cdp.js", "privy.js"].map((f) => join("signers", "providers", f)); // they hand a request to the user's own provider
+  assert.deepEqual(signing, ["base.js", "bitrefill.js", join("perps", "signer.js"), "referral-names.js", ...adapters, ...providers]);
   // The signer adapters (src/signers/) sign whatever typed data or message they are handed, the local one with this wallet's key, so
   // no file outside that folder may load them yet: a command that does has to say here what it can make them sign.
   const outside = [...files.map((f) => join(src, f)).filter((f) => !f.startsWith(join(src, "signers"))), ...["bin"].flatMap((d) => readdirSync(join(src, "..", d), { recursive: true }).filter((f) => f.endsWith(".js")).map((f) => join(src, "..", d, f)))];
-  for (const f of outside) assert.doesNotMatch(readFileSync(f, "utf8"), /["'](?:\.{1,2}\/)+(?:src\/)?signers\/|["']\.\/signers\//, f);
+  // src/cli/wallet.js loads them to choose a signer and show its address. It asks none of them to sign or send anything.
+  const chooser = join(src, "cli", "wallet.js");
+  assert.doesNotMatch(readFileSync(chooser, "utf8"), /sign(?:Tx|Transaction|TypedData|Message)\(|send(?:Tx|Transaction)\(|resolveSigner/);
+  for (const f of outside.filter((f) => f !== chooser)) assert.doesNotMatch(readFileSync(f, "utf8"), /["'](?:\.{1,2}\/)+(?:src\/)?signers\/|["']\.\/signers\//, f);
   // perps/signer.js signs exactly two typed messages, both Hyperliquid's (an L1 action's "Agent" hash, or a user-signed action from
   // its closed list), never a text; what may reach them is the closed list tested in test/perps-signer.test.js.
   const perpsSrc = readFileSync(join(src, "perps", "signer.js"), "utf8");

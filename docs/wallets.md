@@ -76,7 +76,7 @@ SATO_AGENT_CDP_EVM_ADDRESS       the existing EVM account to use
 SATO_AGENT_CDP_SOLANA_ADDRESS    the existing Solana account to use
 ```
 
-The kit creates no account. EVM transactions must be EIP-1559; a Solana message must be UTF-8 text. The kit sets the SDK's
+The kit creates no account. Coinbase sends by itself only on Base, Arbitrum and Polygon here. EVM transactions must be EIP-1559; a Solana message must be UTF-8 text. The kit sets the SDK's
 `DISABLE_CDP_USAGE_TRACKING` and `DISABLE_CDP_ERROR_REPORTING` to `true` unless you set them.
 
 **To revoke without the agent:** delete or disable the API key, or rotate the wallet secret, in the CDP portal. We found no

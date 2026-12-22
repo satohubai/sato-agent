@@ -857,6 +857,7 @@ test("an order the kit refused before signing stays a refusal when the ledger ca
     .finally(() => chmodSync(paths.ledger(), 0o600));
   assert.ok(e instanceof Refused && e.outcome === undefined, String(e));
   assert.equal(perpLines().at(-1).status, "signed", "the row stays open: `perps orders` asks Hyperliquid before a new order is opened");
+  assert.equal(perpLines().at(-1).reason, undefined, "the write that was meant to fail did fail");
 });
 
 test("--json: a perps close whose outcome is unknown says to look at the positions, then that the close may be repeated", async () => {
@@ -1304,6 +1305,7 @@ test("the CLI: once an order may have left, a failure to write the ledger says i
       const sent = orders(w).length;
       const r = await perpsCli(w, args, { brokenAfter: { type: "order", how } });
       assert.equal(orders(w).length, sent + 1, `${label}: one order went out`);
+      assert.equal(perpLines().at(-1).status, "signed", `${label}: the order's result really could not be written`);
       assert.equal(r.status, 1, `${label}: the exit code --json reports for it too`);
       assert.match(r.stderr, /may have gone through/, label);
       assert.ok(r.stderr.includes(`Do not run it again before you look: \`sato-agent ${look}\``), `${label}: ${r.stderr}`);
@@ -1367,6 +1369,7 @@ test("the CLI: a leverage update that was signed is said in text too, and close-
   assert.equal(orders(w).length, sent + 1);
   assert.deepEqual(r.closed.map((c) => [c.market, c.outcome]), [["BTC", "filled"], ["ETH", "not_sent"]]);
   assert.match(r.closed[1].why, /ledger could not be written/);
+  assert.deepEqual(perpLines().filter((l) => l.reduce_only).map((l) => l.coin), ["BTC"], "the write that was meant to fail did fail: no line for ETH's close");
   assert.equal(run.perpsCloseExitCode(r), 1);
 });
 

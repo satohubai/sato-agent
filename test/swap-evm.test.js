@@ -890,8 +890,60 @@ test("a replaced swap whose note cannot be written to the ledger is still held: 
     assert.doesNotMatch(err.message, /did not go through|set back to 0/);
     assert.equal(state.sent.length, 2, "the approval and the swap: no reset");
     assert.equal(lastSwap().status, "signed", "still counted");
+    assert.equal(lastSwap().replaced_by, undefined, "the write that was meant to fail did fail");
     record({ id: lastSwap().id, status: "confirmed", test: "closed" });
   }
+});
+
+/** `run` with a ledger that no line can be added to from the moment `c`'s receipt number `n` is asked for (`at`: another read of `c.pub`). */
+async function withBrokenLedger({ c, state }, n, run, at = "waitForTransactionReceipt") {
+  const real = c.pub[at];
+  c.pub[at] = async (q) => {
+    if (state.sent.length === n) chmodSync(paths.ledger(), 0o400); // the disk refuses the next line
+    return real(q);
+  };
+  try {
+    return await run();
+  } finally {
+    chmodSync(paths.ledger(), 0o600);
+  }
+}
+
+test("a swap that reverted but is not final, with a ledger that cannot be written: still exit 4, and what became of its approval is said", async () => {
+  // [what breaks, receipts, the transaction whose receipt breaks the ledger, what the error says of the approval, transactions sent]
+  for (const [what, receipts, n, says, open] of [
+    ["the reset cannot be recorded, so it is not sent", ["success", "revert", "success"], 2, /could not be set back to 0 \(EACCES.*may still spend up to 100000000 base units of USDC/s, true],
+    ["the reset reverts and that cannot be recorded", ["success", "revert", "revert"], 3, /could not be set back to 0 \(the reset reverted.*may still spend up to 100000000 base units of USDC/s, true],
+    ["the reset lands and that cannot be recorded", ["success", "revert", "success"], 3, /was set back to 0 \(https:\/\/basescan\.org\/tx\/0x/, false],
+  ]) {
+    const w = fakeChain({ address: SENDER, receipts, finalized: 99n });
+    const plan = await planFor("usdc-to-eth");
+    const err = await withBrokenLedger(w, n, () => executeBaseSwap(plan, { c: w.c }).catch((e) => e));
+    assert.ok(err instanceof Pending, `${what}: Pending, not ${err?.constructor?.name}: ${err?.message}`);
+    assert.match(err.message, /not final yet/, what);
+    assert.match(err.message, says, what);
+    const doc = jsonOf(["swap"], err).sato_agent;
+    assert.deepEqual([doc.result, doc.exit_code, doc.next.action], ["unknown", 4, open ? "allowance_open" : "check_outcome"], what);
+    assert.match(doc.error.message, says, what);
+    const row = lastSwap();
+    assert.equal(row.status, "signed", `${what}: still counted`);
+    assert.equal(w.state.hashes.length, n, `${what}: what was broadcast`);
+    // The write that was meant to fail did fail.
+    assert.equal(row.allowance, n === 2 ? undefined : "reset_signed", what);
+    assert.equal(row.allowance_error, undefined, what);
+    record({ id: row.id, status: "confirmed", test: "closed" });
+  }
+});
+
+test("a swap that went through and leaves some allowance, with a ledger that cannot be written: it is still a success, with a warning that the approval is open", async () => {
+  const w = fakeChain({ address: SENDER, receipts: ["success", { status: "success", spends: 40_000_000n }] });
+  const plan = await planFor("usdc-to-eth");
+  const out = await withBrokenLedger(w, 2, () => executeBaseSwap(plan, { c: w.c }), "readContract");
+  assert.equal(out.tx, w.state.hashes[1].hash);
+  assert.equal(out.allowance, "left_open");
+  assert.ok(out.warnings.some((l) => /^an approval of USDC to the router is still open: EACCES/.test(l)), JSON.stringify(out.warnings));
+  assert.equal(lastSwap().status, "confirmed");
+  assert.equal(lastSwap().allowance, undefined, "the note could not be written");
 });
 
 test("after a swap's nonce is proven taken, the reset takes the next one; a swap that never left this machine keeps its nonce for the reset", async () => {

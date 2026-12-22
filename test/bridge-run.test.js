@@ -543,8 +543,58 @@ test("a replaced bridge order whose note cannot be written to the ledger is stil
     assert.doesNotMatch(err.message, /did not go through|set back to 0/);
     assert.equal(w.state.sent.length, 2, "the approval and the order: no reset");
     assert.equal(lastBridge().status, "signed", "still counted");
+    assert.equal(lastBridge().replaced_by, undefined, "the write that was meant to fail did fail");
     record({ id: lastBridge().id, status: "filled", test: "closed" });
   }
+});
+
+/** `run` with a ledger that no line can be added to from the moment the receipt of transaction `n` is asked for (`at`: another read). */
+async function withBrokenLedger({ c, state }, n, run, at = "waitForTransactionReceipt") {
+  const real = c.pub[at];
+  c.pub[at] = async (q) => {
+    if (state.sent.length === n) chmodSync(paths.ledger(), 0o400); // the disk refuses the next line
+    return real(q);
+  };
+  try {
+    return await run();
+  } finally {
+    chmodSync(paths.ledger(), 0o600);
+  }
+}
+
+test("a bridge order that reverted but is not final, with a ledger that cannot be written: still exit 4, and what became of its approval is said", async () => {
+  for (const [what, receipts, n, says, open] of [
+    ["the reset cannot be recorded, so it is not sent", ["success", "revert", "success"], 2, /could not be set back to 0 \(EACCES.*may still spend up to 1000000000 base units of USDC/s, true],
+    ["the reset reverts and that cannot be recorded", ["success", "revert", "revert"], 3, /could not be set back to 0 \(the reset reverted.*may still spend up to 1000000000 base units of USDC/s, true],
+    ["the reset lands and that cannot be recorded", ["success", "revert", "success"], 3, /was set back to 0 \(https:\/\/basescan\.org\/tx\/0x/, false],
+  ]) {
+    const w = world({ receipts, chainOpts: { finalized: 99n } });
+    const { prepared } = await B.runBridge(req(), {}, w.deps);
+    const err = await withBrokenLedger(w, n, () => prepared.execute().catch((e) => e));
+    assert.ok(err instanceof Pending, `${what}: Pending, not ${err?.constructor?.name}: ${err?.message}`);
+    assert.match(err.message, /not final yet/, what);
+    assert.match(err.message, says, what);
+    const doc = jsonOf(["bridge"], err).sato_agent;
+    assert.deepEqual([doc.result, doc.exit_code, doc.next.action], ["unknown", 4, open ? "allowance_open" : "check_outcome"], what);
+    const row = lastBridge();
+    assert.equal(row.status, "signed", `${what}: still counted`);
+    assert.equal(w.state.hashes.length, n, `${what}: what was broadcast`);
+    assert.equal(row.allowance, n === 2 ? undefined : "reset_signed", `${what}: the write that was meant to fail did fail`);
+    assert.equal(row.allowance_error, undefined, what);
+    record({ id: row.id, status: "filled", test: "closed" });
+  }
+});
+
+test("a bridge order that was sent and leaves some allowance, with a ledger that cannot be written: still sent, with a warning that the approval is open", async () => {
+  const w = world({ receipts: ["success", { status: "success", spends: usdcUnits(400) }] });
+  const { prepared } = await B.runBridge(req(), {}, w.deps);
+  const out = await withBrokenLedger(w, 2, () => prepared.execute(), "readContract");
+  assert.equal(out.state, "sent");
+  assert.equal(out.allowance, "left_open");
+  assert.ok(out.warnings.some((l) => /^an approval of USDC to DlnSource is still open: EACCES/.test(l)), JSON.stringify(out.warnings));
+  assert.equal(lastBridge().status, "sent");
+  assert.equal(lastBridge().allowance, undefined, "the note could not be written");
+  record({ id: lastBridge().id, status: "filled", test: "closed" });
 });
 
 test("a bridge's approval that is itself held says that it may still land and stay open", async () => {

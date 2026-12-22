@@ -3,6 +3,7 @@
 // unknown reason", and a --resume a minute later worked).
 
 import assert from "node:assert/strict";
+import { chmodSync } from "node:fs";
 import test from "node:test";
 import { encodeAbiParameters, encodeEventTopics, keccak256 } from "viem";
 import { freshHome, jsonOf, raisesInForce } from "./helpers.js";
@@ -12,6 +13,8 @@ const { initWallet, addresses } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
 const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
 const { registerAgent, IDENTITY_REGISTRY, identityRegistryAbi } = await import("../src/base.js");
+
+const { paths } = await import("../src/store.js");
 
 const me = initWallet().base;
 setPolicy({ chains: "base", perTx: "1", perDay: "2" });
@@ -100,6 +103,39 @@ test("step two was signed but is not confirmed: the outcome is unknown, also on 
     const doc = jsonOf(["register"], err).sato_agent;
     assert.equal(doc.result, "unknown", `resume: ${resume}`);
     assert.deepEqual(doc.next.args, ["history", "--since", "24h", "--json"]);
+  }
+});
+
+test("step two is confirmed and the ledger cannot be written: the error says it is confirmed, with the transaction, and never to finish or resume it", async () => {
+  const { entries } = await import("../src/ledger.js");
+  for (const resume of [undefined, 99046]) {
+    freshHome();
+    initWallet();
+    setPolicy({ chains: "base", perTx: "1", perDay: "2" });
+    const { c, state } = staleClient({ staleCalls: 0 });
+    state.owner = addresses().base;
+    c.account.address = state.owner;
+    let hash;
+    const wait = c.pub.waitForTransactionReceipt;
+    c.pub.waitForTransactionReceipt = async (q) => {
+      if (state.sent.at(-1).data.startsWith("0x0af28bd3")) {
+        hash = q.hash; // setAgentURI is in a block, and the disk refuses the next line
+        chmodSync(paths.ledger(), 0o400);
+      }
+      return wait(q);
+    };
+    const err = await registerAgent({ name: "Sato Base Agent", description: "test", resume }, c)
+      .catch((e) => e)
+      .finally(() => chmodSync(paths.ledger(), 0o600));
+    assert.ok(!entries().some((e) => e.kind === "register_uri"), "the write really failed");
+    assert.match(err.message, /^registered as agent 99046, and its registration file is confirmed onchain \(https:\/\/basescan\.org\/tx\/0x[0-9a-f]{64}\), but that could not be fully recorded/);
+    assert.ok(err.message.includes(hash));
+    assert.doesNotMatch(err.message, /failed|--resume|Finish with|not confirmed/);
+    const doc = jsonOf(["register"], err).sato_agent;
+    assert.deepEqual([doc.result, doc.exit_code], ["error", 1], `resume: ${resume}`);
+    assert.match(doc.error.message, /confirmed onchain/);
+    assert.deepEqual(doc.next.args, ["history", "--since", "24h", "--json"]);
+    assert.equal(state.sent.length, resume === undefined ? 2 : 1, "nothing is sent again");
   }
 });
 

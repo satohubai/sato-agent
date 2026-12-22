@@ -242,7 +242,7 @@ Then Sato Check's own text is shown, as before. `--skip-check` leaves that out a
 
 Exit codes:
 - `0`: done.
-- `1`: error. With `--json`, read `sato_agent.result` first: it is `unknown` when a signed request got no answer, or one the kit could not read; when a one-time code was not found, because an earlier run may have used it; when the ledger shows a spend from this run with no known end; and when the command ended without a result.
+- `1`: error. With `--json`, read `sato_agent.result` first: it is `unknown` when a signed request got no answer, or one the kit could not read; when a one-time code was not found, because an earlier run may have used it; when the ledger shows a spend from this run with no known end; when the ledger could be read at the start and not at the end; and when the command ended without a result. Without `--json`, the error says that what was sent may have gone through and names the read-only command that shows it: run that before anything else.
 - `2`: usage error.
 - `3`: refused by the limits. What you asked for was not signed (a swap or a bridge can stop here after its token approval was signed: the message then says what became of that approval); the message names the rule, the limit and what was observed. It also covers a freeze (`ledger_tampered`, `policy_tampered`, `wallet_tampered`, `wallet_missing`: see "Freeze and repair (v0.6)") and `spending_paused` (after a repair or a restore).
 - `4`: signed but not confirmed. It stays counted. **Do not retry**; check the explorer link.

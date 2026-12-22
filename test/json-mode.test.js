@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -431,6 +431,47 @@ test("a spend that breaks after it was written to the ledger is unknown; one the
   assert.match(m.error.message, /status "signed"/);
 });
 
+test("without --json too: a spend that breaks after it was written to the ledger says it may have gone through, where to look, and not to run it again first", () => {
+  const dir = newDir();
+  for (const args of [["init"], ["policy", "set", "--chains", "base,arbitrum", "--per-tx", "5", "--per-day", "50", "--purchases", "auto"]]) assert.equal(cli(dir, args).status, 0);
+  const ledger = JSON.stringify(new URL("../src/ledger.js", import.meta.url).href);
+  const to = "0x000000000000000000000000000000000000dEaD";
+  const usdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+  // Every network call of the command writes a signed line first, then fails the way `then` says.
+  const run = (args, kind, then = "") => {
+    const breaks = inline(`import fs from "node:fs"; import { join } from "node:path"; import { record } from ${ledger}; const file = join(process.env.SATO_AGENT_HOME, "ledger.jsonl"); let e; globalThis.fetch = async () => { if (!e) { e = record({ kind: "${kind}", status: "signed", chain: "base", usd: 1 }); ${then} } throw new TypeError("socket closed"); };`);
+    return spawnSync(process.execPath, [breaks, BIN, ...args], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, SATO_AGENT_HOME: dir, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x" } });
+  };
+  const PAY = ["pay", "https://example.invalid/x", "--chain", "base", "--skip-check"];
+  const spends = [
+    [PAY, "x402", "history --since 24h"],
+    [["send", "--chain", "base", "--asset", "USDC", "--to", to, "--amount", "1"], "send", "history --since 24h"],
+    [["checkout", `ethereum:${usdc}@8453/transfer?address=${to}&uint256=1000000`], "checkout", "history --since 24h"],
+    [["bridge", "--chain", "base", "--to-chain", "arbitrum", "--asset", "USDC", "--amount", "1"], "bridge", "bridge status"],
+  ];
+  for (const [args, kind, look] of spends) {
+    const r = run(args, kind);
+    assert.equal(r.status, 1, `${args[0]}: ${r.stderr}`);
+    assert.match(r.stderr, /shows a \S+ from this run with the status "signed"\.\nWhat this run sent may have gone through\./, args[0]);
+    assert.ok(r.stderr.includes(`Do not run it again before you look: \`sato-agent ${look}\``), `${args[0]}: ${r.stderr}`);
+  }
+  const swap = cli(dir, BASE_SWAP, { preload: ["register.mjs"], env: { SATO_STUB_SWAP: "sent" } });
+  assert.equal(swap.status, 1);
+  assert.match(swap.stderr, /EACCES[^\n]*\n[^\n]*"signed"\.\nWhat this run sent may have gone through\. Do not run it again before you look: `sato-agent history --since 24h`/);
+  // The ledger closed it as failed: nothing to add.
+  assert.doesNotMatch(run(PAY, "x402", `record({ id: e.id, status: "failed" });`).stderr, /may have gone through/);
+  // The ledger itself cannot be read any more: this run cannot say what it sent, in text and in the document, with the same exit code.
+  const gone = `fs.renameSync(file, file + ".aside"); fs.mkdirSync(file);`;
+  const back = () => (rmdirSync(join(dir, "ledger.jsonl")), renameSync(join(dir, "ledger.jsonl.aside"), join(dir, "ledger.jsonl")));
+  const text = run(PAY, "x402", gone);
+  back();
+  assert.equal(text.status, 1);
+  assert.match(text.stderr, /cannot be read now, so this kit cannot say what this run sent\.\nWhat this run sent may have gone through\. Do not run it again before you look/);
+  const json = run([...PAY, "--json"], "x402", gone);
+  back();
+  assert.deepEqual([json.status, machine(json, { dir }).sato_agent.result], [1, "unknown"]);
+});
+
 test("what a command or a library prints on its own goes to stderr", () => {
   const noisy = inline('globalThis.fetch = async () => { console.log("noise one"); console.info("noise two"); console.debug("noise three"); throw new TypeError("fetch failed"); };');
   const r = spawnSync(process.execPath, [noisy, BIN, "recommend", "a payment agent", "--json"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, SATO_AGENT_HOME: home, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x" } });
@@ -565,6 +606,30 @@ test("every command that can sign: an unknown outcome or a used code leads to a 
       if (/^(referral|join)/.test(name)) assert.match(next.message, /on this computer|Tell the owner/, name);
     }
   }
+});
+
+test("every command that can sign, without --json: what may have left is said with the read that shows it; an error before that is printed as it is", () => {
+  const { textOf } = errors;
+  for (const command of COMMANDS.filter((c) => c.kind === "spend")) {
+    const { name, verify } = command;
+    assert.equal(textOf(new Error("x"), "error: x", { command }), "error: x", name);
+    if (!verify) {
+      assert.match(name, /^(referral|join)/); // no read shows them: their own text says what to do
+      continue;
+    }
+    for (const text of [textOf(unknownOutcome(new Error("x")), "error: x", { command }), textOf(new Error("x"), "error: x", { command, unsettled: "The ledger shows one." })]) {
+      assert.match(text, /^error: x\n(The ledger shows one\.\n)?What this run sent may have gone through\. Do not run it again before you look: `sato-agent /, name);
+      assert.ok(text.includes(`\`sato-agent ${verify.join(" ")}\``), name);
+      assert.equal(findCommand(verify.filter((a) => !a.startsWith("-"))).kind, "read", name);
+    }
+  }
+  // After a signed step: what was signed, and what was not. A refusal's own "nothing was signed" gives way to that.
+  const swap = findCommand(["swap"]);
+  const refused = errors.afterSigning(new Refused([{ rule: "plan_expired", message: "stopped; nothing was signed" }]), { step: "the approval", rest: "The swap was not signed.", note: "It was set back to 0.", verify: ["history", "--since", "24h"] });
+  const text = textOf(refused, refused.message, { command: swap });
+  assert.equal(text, "REFUSED plan_expired: stopped; the swap was not signed\nThis run had already signed the approval. The swap was not signed. It was set back to 0.\nDo not run it again before you look: `sato-agent history --since 24h`. That command only looks.");
+  // A read command never gets these lines.
+  assert.equal(textOf(unknownOutcome(new Error("x")), "error: x", { command: findCommand(["history"]) }), "error: x");
 });
 
 test("perps close that did not close everything: positions first, then the close may be repeated", () => {

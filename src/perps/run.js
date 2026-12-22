@@ -498,7 +498,8 @@ export async function resolvePending(hl, user, pending, { now = Date.now(), note
  * and send it, recording `signed` first and the outcome after. The builder field goes on the order exactly when the reserved
  * line names a builder (a close recorded with builder null goes without it; the signer refuses that for anything but a close).
  * Returns the outcome; an outcome that cannot be known is recorded `pending` and returned with status "pending" (the caller
- * says so; never a retry).
+ * says so; never a retry). Any other failure once the order is recorded `signed` (a ledger that cannot be written, say) is thrown
+ * marked unknown: the order may have been sent.
  */
 async function placeOrder({ hl, signer, user, reserved, network }) {
   const nonce = nextNonce();
@@ -511,6 +512,14 @@ async function placeOrder({ hl, signer, user, reserved, network }) {
   };
   recordPerp({ id: reserved.id, status: "signed", nonce, expires_after: expiresAfter });
   const order = { ...reserved, status: "signed", nonce, expires_after: expiresAfter };
+  return sendRecorded({ hl, signer, user, order, action, network }).catch((e) => {
+    throw e instanceof Refused ? e : unknownOutcome(e);
+  });
+}
+
+/** The rest of placeOrder: send the order already recorded `signed`, and record what became of it. */
+async function sendRecorded({ hl, signer, user, order, action, network }) {
+  const { id, nonce, expires_after: expiresAfter } = order;
   let outcome;
   try {
     const answer = await hl.send({ account: signer.account, role: signer.role, action, nonce, expiresAfter });
@@ -518,7 +527,7 @@ async function placeOrder({ hl, signer, user, reserved, network }) {
   } catch (e) {
     if (e instanceof Refused) {
       // The closed list refused it: nothing was signed or sent.
-      recordPerp({ id: reserved.id, status: "released", reason: e.refusals.map((r) => r.rule).join(",") });
+      recordPerp({ id, status: "released", reason: e.refusals.map((r) => r.rule).join(",") });
       throw e;
     }
     if (e instanceof HlHttpError) outcome = { status: "rejected", opened_notional_usd: 0, filled_size: "0", venue_words: clean(e.message, 300) };
@@ -527,10 +536,10 @@ async function placeOrder({ hl, signer, user, reserved, network }) {
   // No answer, or an answer that does not say: ask Hyperliquid by cloid. Never send it again.
   if (!outcome) outcome = await readOrderStatus(hl, user, order);
   if (!outcome) {
-    recordPerp({ id: reserved.id, status: "pending", network });
+    recordPerp({ id, status: "pending", network });
     return { ...order, status: "pending" };
   }
-  recordPerp({ id: reserved.id, ...outcome });
+  recordPerp({ id, ...outcome });
   return { ...order, ...outcome };
 }
 
@@ -551,10 +560,10 @@ const pendingError = (orders, result, lines) => {
 };
 
 /**
- * For an error thrown after `perps open` signed its leverage update: --json never says that nothing was signed. `verify` is the
- * command that looks: the positions, or, once the order itself may have been sent, `perps orders` (it asks by client order id).
+ * For an error thrown after `perps open` signed its leverage update: the kit never says that nothing was signed. `verify` is the
+ * command that looks: the positions, or, once the order's turn came, `perps orders` (it asks by client order id).
  */
-const leverageSigned = (err, verify = ["perps", "positions"]) => afterSigning(err, { step: "the leverage update", rest: "No order was signed.", verify });
+const leverageSigned = (err, verify = ["perps", "positions"], rest = "No order was signed.") => afterSigning(err, { step: "the leverage update", rest, verify });
 
 // ---------------------------------------------------------------- perps open
 
@@ -687,22 +696,32 @@ async function openLocked(req, opts, deps) {
   // 7. Sign with the trading key and send: isolated leverage first, then the order.
   const levNonce = nextNonce();
   let levAnswer;
+  const release = (reason) => {
+    try {
+      recordPerp({ id: reserved.id, status: "released", reason });
+    } catch (x) {
+      throw leverageSigned(x);
+    }
+  };
   try {
     levAnswer = await hl.send({ account: trading, role: "trading", action: { type: "updateLeverage", asset: market.asset, isCross: false, leverage: req.leverage }, nonce: levNonce, expiresAfter: levNonce + PERP_EXPIRES_MS });
   } catch (e) {
-    recordPerp({ id: reserved.id, status: "released", reason: `leverage not set: ${e instanceof Refused ? e.refusals.map((r) => r.rule).join(",") : clean(e?.message, 120)}` });
-    if (e instanceof Refused) throw e; // the closed list refused it: nothing was signed
+    if (e instanceof Refused) {
+      recordPerp({ id: reserved.id, status: "released", reason: `leverage not set: ${e.refusals.map((r) => r.rule).join(",")}` });
+      throw e; // the closed list refused it: nothing was signed
+    }
+    release(`leverage not set: ${clean(e?.message, 120)}`);
     // The update was signed. With no answer it may have been taken: --json says `unknown`, and its next step is to look at the positions.
     const unconfirmed = `Hyperliquid did not confirm the leverage update (${clean(e?.message, 200)}). No order was sent.`;
     const err = new PlainError(`${unconfirmed} Run \`perps positions\` to see the account, then try again.`);
     throw leverageSigned(e instanceof HlUnknownOutcome ? unknownOutcome(err, unconfirmed) : err);
   }
   if (levAnswer?.status !== "ok") {
-    recordPerp({ id: reserved.id, status: "released", reason: "leverage refused by Hyperliquid" });
+    release("leverage refused by Hyperliquid");
     throw leverageSigned(refuse("hl_refused", `Hyperliquid refused isolated ${req.leverage}x on ${coin}: ${clean(typeof levAnswer?.response === "string" ? levAnswer.response : JSON.stringify(levAnswer ?? null), 300)}. No order was sent.`));
   }
   const done = await placeOrder({ hl, signer: { account: trading, role: "trading" }, user, reserved, network }).catch((e) => {
-    throw leverageSigned(e, ["perps", "orders"]);
+    throw leverageSigned(e, ["perps", "orders"], e?.outcome === "unknown" ? "The order was signed too and may have been sent." : undefined);
   });
 
   // 8. Report to Sato Hub (a failure is a note) and return.
@@ -893,6 +912,11 @@ async function closeLocked({ market, all, flagBand }, deps) {
   const fee = targets.length ? await closeFee(hl, user, network) : null;
   if (fee?.note) notes.push(fee.note);
   const closed = [];
+  /** This order's line could not be written, so it was not sent. The error itself when nothing went out before it, else a line of the result, which stays whole. */
+  const notSent = (p, e) => {
+    if (!canceled.length && !closed.some((c) => c.cloid && c.outcome !== "refused")) throw e;
+    closed.push({ market: p.coin, outcome: "not_sent", why: `the ledger could not be written (${clean(e?.message, 200)})` });
+  };
   for (const p of targets) {
     const m = marketOf(p.coin);
     const mid = Number(isObj(mids) ? mids[p.coin] : NaN);
@@ -909,7 +933,13 @@ async function closeLocked({ market, all, flagBand }, deps) {
     }
     const cloid = newCloid();
     // A close without the builder field is recorded builder null, fee 0, so a fee reader never counts it.
-    const reserved = recordPerp({ status: "reserved", network, coin: p.coin, asset: m.asset, sz_decimals: m.szDecimals, side: isBuy ? "buy" : "sell", reduce_only: true, size, limit_px: limitPx, mid, band_bps: band, notional_usd: 0, cloid, builder: fee.sent ? HL_BUILDER_ADDRESS : null, fee_tenths_bps: fee.sent ? HL_BUILDER_TENTHS_BPS : 0, signed_by: signer.role });
+    let reserved;
+    try {
+      reserved = recordPerp({ status: "reserved", network, coin: p.coin, asset: m.asset, sz_decimals: m.szDecimals, side: isBuy ? "buy" : "sell", reduce_only: true, size, limit_px: limitPx, mid, band_bps: band, notional_usd: 0, cloid, builder: fee.sent ? HL_BUILDER_ADDRESS : null, fee_tenths_bps: fee.sent ? HL_BUILDER_TENTHS_BPS : 0, signed_by: signer.role });
+    } catch (e) {
+      notSent(p, e);
+      continue;
+    }
     let done;
     try {
       done = await placeOrder({ hl, signer, user, reserved, network });
@@ -919,8 +949,16 @@ async function closeLocked({ market, all, flagBand }, deps) {
         closed.push({ market: p.coin, side: reserved.side, size, limit_px: limitPx, mid, cloid, oid: null, outcome: "refused", filled_size: null, avg_px: null, venue_words: clean(e.refusals.map((r) => `${r.rule}: ${r.message}`).join("; "), 300) });
         continue;
       }
+      if (e?.outcome !== "unknown") {
+        notSent(p, e); // the line `signed` could not be written
+        continue;
+      }
       // Signed, then something unexpected: the order may have been sent. It stays unresolved (asked by cloid later).
-      recordPerp({ id: reserved.id, status: "pending", network });
+      try {
+        recordPerp({ id: reserved.id, status: "pending", network });
+      } catch (x) {
+        throw unknownOutcome(x); // the ledger's last line for it says signed, so it is asked by cloid later all the same
+      }
       done = { ...reserved, status: "pending", venue_words: clean(e?.message, 200) };
     }
     closed.push({ market: p.coin, side: done.side, size, limit_px: limitPx, mid, cloid, oid: done.oid ?? null, outcome: done.status, filled_size: done.filled_size ?? null, avg_px: done.avg_px ?? null, venue_words: done.venue_words ?? null, _order: done });

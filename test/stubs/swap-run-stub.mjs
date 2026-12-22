@@ -3,7 +3,9 @@
 //   pending   signed but not confirmed (Pending, exit 4)
 //   approval  needs the owner's approval (NeedsApproval, exit 5)
 //   fail      an error before anything is signed (exit 1)
+//   sent      the swap is signed and sent, then the ledger cannot be written (exit 1)
 import { NeedsApproval, Pending } from "../../src/errors.js";
+import { record } from "../../src/ledger.js";
 
 const mode = process.env.SATO_STUB_SWAP || "confirm";
 
@@ -19,6 +21,10 @@ export async function runSwap() {
     prepared: {
       display,
       execute: async () => {
+        if (mode === "sent") {
+          record({ kind: "swap", status: "signed", chain: "base", usd: 1 });
+          throw Object.assign(new Error("EACCES: permission denied, open 'ledger.jsonl'"), { code: "EACCES" });
+        }
         if (mode === "pending") throw new Pending("Signed but not confirmed (stub).", { explorer: "https://basescan.org/tx/0x1" });
         return { explorer: "https://basescan.org/tx/0xabc", tx: "0xabc" };
       },

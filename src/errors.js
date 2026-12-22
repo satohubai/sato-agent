@@ -45,14 +45,15 @@ export class DamagedFile extends Error {
 export class Rejected extends Error {}
 
 /**
- * Mark an error as "the other side may have taken this": `--json` then says `unknown`, not `error`. The text and the exit code stay.
+ * Mark an error as "the other side may have taken this": `--json` then says `unknown`, not `error`, and the text says it may have gone
+ * through and where to look (textOf). The exit code stays.
  * `says`: the sentence of the document, for an error whose text invites another try (the document's `next` is the one that speaks of that).
  */
 export const unknownOutcome = (err, says = null) => Object.assign(err, { outcome: "unknown" }, says ? { says } : {});
 
 /**
- * Mark an error thrown after this run had already signed something, so that `--json` never says "nothing was signed" about it. The
- * error's own text is not touched.
+ * Mark an error thrown after this run had already signed something, so that the kit never says "nothing was signed" about it, with
+ * `--json` or without. The error's own message is not touched.
  *   step    what was signed, with its article ("the USDC approval for this swap")
  *   rest    one sentence: what was not signed, or what became of it
  *   note    one sentence on what the signed step left behind (an allowance), when there is something to say
@@ -64,11 +65,26 @@ export function afterSigning(err, { step, rest, note = "", open = false, verify 
   return err;
 }
 
-/** The refusals as `--json` lists them. After a signed step, a line that says "nothing was signed" says what was not signed instead. */
-export function refusalsOf(err) {
-  if (!err.signed) return err.refusals;
-  const rest = err.signed.rest.replace(/\.$/, "").replace(/^./, (c) => c.toLowerCase());
-  return err.refusals.map((r) => ({ ...r, message: String(r.message).replace(/nothing was signed/gi, rest) }));
+/** After a signed step, a text that says "nothing was signed" says what was not signed instead. */
+const withRest = (err, text) => (err.signed ? String(text).replace(/nothing was signed/gi, err.signed.rest.replace(/\.$/, "").replace(/^./, (c) => c.toLowerCase())) : text);
+
+/** The refusals as `--json` lists them, with `withRest`. */
+export const refusalsOf = (err) => (err.signed ? err.refusals.map((r) => ({ ...r, message: withRest(err, r.message) })) : err.refusals);
+
+/**
+ * What the CLI prints without `--json` for an error of a command that can sign: `text` alone when nothing had left this computer,
+ * else also what was signed, that it may have gone through, the read-only command that shows it, and not to run it again before
+ * looking. From the same facts as `--json`: the marks above, and `unsettled` (a spend this run left open in the ledger, in words).
+ */
+export function textOf(err, text, { command = null, unsettled = null } = {}) {
+  const signed = err?.signed ?? null;
+  const unknown = Boolean(unsettled) || err?.outcome === "unknown";
+  const verify = signed?.verify ?? command?.verify;
+  if (command?.kind !== "spend" || !verify || !(signed || unknown)) return text;
+  const own = withRest(err, err.says ?? text);
+  const already = signed ? [`This run had already signed ${signed.step}. ${signed.rest}`, own.includes(signed.note) ? "" : signed.note].filter(Boolean).join(" ") : "";
+  const look = `${unknown ? "What this run sent may have gone through. " : ""}Do not run it again before you look: \`sato-agent ${verify.join(" ")}\`. ${command.look ?? "That command only looks."}`;
+  return [own, already, unsettled, look].filter(Boolean).join("\n");
 }
 
 /** Approval mode: nothing was spent; the owner must approve this exact intent. CLI exit code 5. */

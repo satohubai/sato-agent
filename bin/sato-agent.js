@@ -13,7 +13,8 @@ import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, defaultStable, evmChain, evmC
 import { RAISE_DELAY_MS, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX, allowedChains, bridgesEnabled, cancelPending, endPause, evaluate, evmChainFor, isLegacyBridgesOff, isLegacySwapsOff, loadPolicy, pendingRaises, perpsOn, purchasesAsk, setPolicy, swapsEnabled, unpausePlan } from "../src/policy.js";
 import { PERPS_HELP, perpsEnable, perpsEnableLines, perpsRevoke, perpsRevokeLines, perpsStatus, perpsStatusLines } from "../src/perps/setup.js";
 import { perpsClose, perpsCloseExitCode, perpsCloseLines, perpsOpen, perpsOpenLines, perpsOrders, perpsOrdersLines, perpsPositions, perpsPositionsLines } from "../src/perps/run.js";
-import { DamagedFile, NeedsApproval, Pending, PlainError, Refused, UsageError, refusalsOf } from "../src/errors.js";
+import { DamagedFile, NeedsApproval, Pending, PlainError, Refused, UsageError, refusalsOf, textOf } from "../src/errors.js";
+import { findCommand } from "../src/commands.js";
 import { helpDocument, machineMode, wantsJson } from "../src/machine.js";
 import { PERP_OUTCOMES, VALUE_KINDS, actions, perpOrders, read, record, recordCheckEvent, spentLast24h } from "../src/ledger.js";
 import { PAUSE_ENDED, UNPAUSE_HINT, inspect, integrityRefusals, lastLedgerRepair, pauseCauseText, repair } from "../src/integrity.js";
@@ -409,6 +410,16 @@ for (const flag of ["from-decimals", "to-decimals"]) {
 // JSON mode (src/machine.js): the commands hand their fields to `machine`, which writes ONE document when the run ends. Whatever else
 // would have been printed on standard output goes to stderr, so standard output holds that document and nothing more.
 const startedAt = Date.now();
+const typed = findCommand(positionals, { restore: Boolean(flags.import) });
+let ledgerRead = false; // could a command that can sign read the ledger when it started? (unsettledSpend)
+if (typed?.kind === "spend") {
+  try {
+    read();
+    ledgerRead = true;
+  } catch {
+    /* the command itself reports it */
+  }
+}
 const machine = flags.json
   ? machineMode({ words: positionals, version: VERSION, write: (text) => process.stdout.write(text), dryRun: Boolean(flags["dry-run"]), restore: Boolean(flags.import), secrets: [flags.approve], typed: process.argv.slice(2) })
   : null;
@@ -1840,18 +1851,24 @@ const errLine = (text) => {
   console.error(t); // with --json also without approval codes and typed keys (see where `machine` is made)
 };
 
-/** JSON mode: a spend this run wrote to the ledger that has no definite end there, in words; null when there is none. Reads only. */
+/**
+ * A spend this run wrote to the ledger that has no definite end there, in words; null when there is none. Reads only. A ledger that
+ * could be read when this run started and cannot be now could hold one, and says so.
+ */
 function unsettledSpend() {
-  if (machine.command?.kind !== "spend" || flags["dry-run"]) return null;
+  if (typed?.kind !== "spend" || flags["dry-run"]) return null;
   try {
     const ledger = read();
     const since = (at) => Date.parse(at) >= startedAt;
     const open = [...actions(ledger).filter((a) => since(a.first_ts)), ...perpOrders(ledger).filter((o) => since(o.reserved_at))].filter((a) => !["failed", ...PERP_OUTCOMES].includes(a.status));
     return open.length ? `The ledger shows a ${kindLabel(open[0])} from this run with the status "${clean(open[0].status, 40)}".` : null;
   } catch {
-    return null; // a ledger that cannot be read is reported by the commands themselves
+    return ledgerRead ? "The ledger could be read when this run started and cannot be read now, so this kit cannot say what this run sent." : null;
   }
 }
+
+/** Without `--json`: an error's text, plus what may have left this computer and where to look (textOf, src/errors.js). */
+const withLook = (err, text, unsettled = null) => (flags["dry-run"] ? text : textOf(err, text, { command: typed, unsettled }));
 
 /** JSON mode: the document for an error. The refusal, pending and approval fields are the ones the CLI has always printed. */
 function failJson(err, { kitUpdate = null, text, code } = {}) {
@@ -1889,12 +1906,12 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch((err) => {
   if (kitUpdate && !flags.json && !kitUpdateShown()) errLine(clean(kitUpdateLine(kitUpdate), 1000));
   if (err instanceof Refused) {
     if (machine) failJson(err, { kitUpdate });
-    else errLine(err.message);
+    else errLine(withLook(err, err.message));
     process.exit(3);
   }
   if (err instanceof PlainError) {
     const text = err.message.split("\n").map((l) => clean(l, 600)).join("\n"); // its own sentences, one cleaned line each (some quote Sato Hub)
-    errLine(machine ? (err.says ?? text) : text); // `says`: the document's own sentence, where the text invites another try
+    errLine(machine ? (err.says ?? text) : withLook(err, text, unsettledSpend())); // `says`: the document's own sentence, where the text invites another try
     if (machine) failJson(err, { text });
     process.exit(1);
   }
@@ -1928,7 +1945,7 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch((err) => {
   }
   // viem / x402 errors can echo server input: one cleaned line.
   const text = err instanceof UsageError ? clean(err.message, 500) : `${clean(err.shortMessage || err.message, 1000)}${hint}`;
-  errLine(err instanceof UsageError ? `usage: ${text}` : `error: ${text}`);
+  errLine(err instanceof UsageError ? `usage: ${text}` : machine ? `error: ${text}` : withLook(err, `error: ${text}`, unsettledSpend()));
   if (machine) failJson(err, { text, code: hint ? "insufficient_funds" : undefined });
   process.exit(err instanceof UsageError ? 2 : 1);
 });

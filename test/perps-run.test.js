@@ -6,10 +6,13 @@
 // shape, mainnet following HL_MAINNET_ENABLED (on since v0.6.5; never the real network), and the revoke ordering fix.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { recoverTypedDataAddress } from "viem";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesTakeEffect, writeOldPolicy } from "./helpers.js";
 import { JWKS, signHub } from "./purchase-helpers.js";
@@ -24,7 +27,7 @@ const { HL_BUILDER_ADDRESS, HL_MAINNET_ENABLED, actionHash, l1TypedData, userTyp
 const { perpsEnable, perpsRevoke, PERPS_HELP, PERPS_RISK, perpFeeSentence } = await import("../src/perps/setup.js");
 const run = await import("../src/perps/run.js");
 const { perpsOpen, perpsClose, perpsOrders, perpsPositions, perpsOpenLines, perpsCloseLines, perpsOrdersLines, perpsPositionsLines, resolvePending, perpReceiptBody } = run;
-const { perpTotals, record, spentLast24h } =await import("../src/ledger.js");
+const { perpTotals, record, spentLast24h } = await import("../src/ledger.js");
 const { verifyHubSignature, pinnedFromJwks } = await import("../src/hub-signature.js");
 const { repair } = await import("../src/integrity.js");
 
@@ -1198,6 +1201,120 @@ test("the report to Sato Hub: with no usable route id nothing is sent, and the o
   await resolvePending(w.hl, loadWallet().evm.address, [row, { ...row, reduce_only: true, route_id: undefined }], { notes, deps: w.deps });
   assert.deepEqual(notes, [`No report of order ${row.cloid} was sent to Sato Hub: its route id is malformed. The order's result comes from Hyperliquid.`]);
   assert.equal(w.receipts.length, 0);
+});
+
+/**
+ * The real CLI, on a server of this process that plays Hyperliquid testnet and Sato Hub. `report`: how Sato Hub answers the report.
+ * `brokenAfter`: what happens to the ledger the moment that action's answer is made: { type, how: "readonly" | "gone" }.
+ */
+async function perpsCli(w, args, { report = 204, brokenAfter = null } = {}) {
+  const ledger = paths.ledger();
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    try {
+      if (req.url === "/api/route/receipt" && report !== 204) return void res.writeHead(report).end();
+      const a = req.url.startsWith("/hl/") ? await w.fetchImpl(`https://api.hyperliquid-testnet.xyz${req.url.slice(3)}`, { body }) : await w.hubFetch(`${ORIGIN}${req.url}`, { body, headers: req.headers });
+      if (brokenAfter && req.url === "/hl/exchange" && JSON.parse(body).action.type === brokenAfter.type) {
+        if (brokenAfter.how === "readonly") chmodSync(ledger, 0o400);
+        else if (!existsSync(`${ledger}.aside`)) {
+          renameSync(ledger, `${ledger}.aside`);
+          mkdirSync(ledger);
+        }
+      }
+      const text = await a.text();
+      res.writeHead(a.status, { "content-type": "application/json" }).end(a.status === 204 ? undefined : text);
+    } catch {
+      req.socket.destroy();
+    }
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const pre = `import { register } from "node:module"; register(${JSON.stringify(new URL("./stubs/pin-test-key-hooks.mjs", import.meta.url).href)}); const real = fetch; const jwks = ${JSON.stringify(JSON.stringify(JWKS))};
+    globalThis.fetch = async (u, i) => {
+      if (String(u) === "https://satohub.ai/.well-known/jwks.json") return new Response(jwks);
+      const to = String(u).replace("https://api.hyperliquid-testnet.xyz", "${base}/hl");
+      if (!to.startsWith("${base}/")) throw new TypeError("network blocked in tests"); // never a real address
+      return real(to, i);
+    };`;
+  const bin = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, SATO_AGENT_HOME: process.env.SATO_AGENT_HOME, SATO_AGENT_HL_TESTNET: "1", SATO_AGENT_MCP_URL: `${base}/api/mcp`, SATO_TEST_HUB: JSON.stringify({ jwks: JWKS }) };
+  const child = spawn(process.execPath, [`--import=data:text/javascript,${encodeURIComponent(pre)}`, bin, ...args], { env });
+  const out = { stdout: "", stderr: "" };
+  for (const s of ["stdout", "stderr"]) child[s].setEncoding("utf8").on("data", (t) => (out[s] += t));
+  const [status] = await once(child, "close");
+  server.closeAllConnections();
+  await new Promise((done) => server.close(done));
+  if (brokenAfter?.how === "readonly") chmodSync(ledger, 0o600);
+  else if (brokenAfter) {
+    rmdirSync(ledger);
+    renameSync(`${ledger}.aside`, ledger);
+  }
+  return { status, ...out };
+}
+const OPEN = ["perps", "open", "--market", "BTC", "--side", "buy", "--size", "0.002", "--leverage", "2"];
+
+test("the CLI: a filled order whose report failed exits 0, and only the note is different", async () => {
+  for (const report of [204, 503]) {
+    const { w } = await ready();
+    const r = await perpsCli(w, OPEN, { report });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, "");
+    assert.match(r.stdout, /buy 0\.002 BTC, isolated 2x, .*: filled\./);
+    assert.match(r.stdout, report === 204 ? /Report to Sato Hub: sent\./ : /Note: The report of order 0x[0-9a-f]{32} to Sato Hub failed \(http_503\)\. .*order's result comes from Hyperliquid and is not affected\./);
+    assert.equal(orders(w).length, 1);
+  }
+});
+
+test("the CLI: once an order may have left, a failure to write the ledger says it may have gone through, where to look, and not to run it again first", async () => {
+  for (const how of ["readonly", "gone"]) {
+    for (const [args, look] of [[OPEN, "perps orders"], [["perps", "close", "--market", "BTC"], "perps positions"], [["perps", "close-all"], "perps positions"]]) {
+      const label = `${args[1]}, ledger ${how}`;
+      const { w } = await ready();
+      if (args !== OPEN) await perpsOpen(BUY, {}, w.deps);
+      const sent = orders(w).length;
+      const r = await perpsCli(w, args, { brokenAfter: { type: "order", how } });
+      assert.equal(orders(w).length, sent + 1, `${label}: one order went out`);
+      assert.equal(r.status, 1, `${label}: the exit code --json reports for it too`);
+      assert.match(r.stderr, /may have gone through/, label);
+      assert.ok(r.stderr.includes(`Do not run it again before you look: \`sato-agent ${look}\``), `${label}: ${r.stderr}`);
+      assert.doesNotMatch(r.stderr, /nothing was (signed|sent)|No order was (signed|sent)|try again/i, label);
+      if (args !== OPEN) assert.match(r.stderr, /reduce-only/, label);
+    }
+  }
+  // --json, for the same failure: the same exit code, `unknown`, and the same place to look.
+  const { w } = await ready();
+  const r = await perpsCli(w, [...OPEN, "--json"], { brokenAfter: { type: "order", how: "gone" } });
+  const doc = JSON.parse(r.stdout).sato_agent;
+  assert.deepEqual([r.status, doc.exit_code, doc.result, doc.next.args], [1, 1, "unknown", ["perps", "orders", "--json"]]);
+  assert.doesNotMatch(r.stdout, NOTHING_HAPPENED);
+});
+
+test("the CLI: a leverage update that was signed is said in text too, and close-all keeps the markets it closed when the ledger breaks", async () => {
+  const a = await ready();
+  a.w.leverageMode = "lost";
+  const lost = await perpsCli(a.w, OPEN);
+  assert.equal(lost.status, 1);
+  assert.match(lost.stderr, /did not confirm the leverage update.*No order was sent/);
+  assert.match(lost.stderr, /Do not run it again before you look: `sato-agent perps positions`/);
+  assert.doesNotMatch(lost.stderr, /try again/);
+  // The ledger can no longer be written when the second market's turn comes: the first result is not lost, and nothing more is sent.
+  const { w } = await ready();
+  await perpsOpen(BUY, {}, w.deps);
+  await perpsOpen({ market: "ETH", side: "buy", size: "0.02", leverage: "2" }, {}, w.deps);
+  const sent = orders(w).length;
+  const mids = () => ({
+    BTC: MIDS.BTC,
+    get ETH() {
+      chmodSync(paths.ledger(), 0o400); // read when ETH's turn comes, after BTC closed
+      return MIDS.ETH;
+    },
+  });
+  const r = await perpsClose({ all: true }, { ...w.deps, hl: { ...w.hl, allMids: async () => mids() } }).finally(() => chmodSync(paths.ledger(), 0o600));
+  assert.equal(orders(w).length, sent + 1);
+  assert.deepEqual(r.closed.map((c) => [c.market, c.outcome]), [["BTC", "filled"], ["ETH", "not_sent"]]);
+  assert.match(r.closed[1].why, /ledger could not be written/);
+  assert.equal(run.perpsCloseExitCode(r), 1);
 });
 
 test("perp_report lines of earlier versions still read, and are never rewritten", async () => {

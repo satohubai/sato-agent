@@ -13,6 +13,7 @@
 
 import { COMMANDS, HISTORY, findCommand, isDryRun, onlyLooks } from "./commands.js";
 import { EXIT_CODES, errorShape } from "./errors.js";
+import { PASSPORT_UNDECIDED } from "./passport.js";
 import { hideRpc } from "./rpc-redact.js";
 
 export const SCHEMA = 1;
@@ -55,6 +56,10 @@ function afterRefusal(refusals, look) {
   const rules = refusals.map((r) => String(r.rule));
   if (rules.includes("backup_keys_not_in_json")) return owner("show_backup", "Only when the owner asks for the backup: the command in `refused[0].command` prints it as text, for the owner to read.");
   if (rules.some((r) => FROZEN.has(r))) return owner("decide_repair", "The folder does not match its seal. Show the owner every line of `refused` and stop. What happens next is the owner's decision.");
+  if (rules.includes(PASSPORT_UNDECIDED)) {
+    const { include, leave_out } = refusals.find((r) => r.rule === PASSPORT_UNDECIDED).choices;
+    return owner("choose_passport", `Show the owner the sentence in \`refused\` and ask which it is; only the owner knows. Then run the command for that answer.\nTo include the saved passport: ${include.command}\nTo leave it out: ${leave_out.command}`);
+  }
   if (rules.includes("spending_paused")) return owner("wait_or_decide", "Spending is paused. Tell the owner until when (`refused`). It ends by itself; ending it sooner is the owner's decision.");
   if (rules.every((r) => RUN_AGAIN.has(r))) return look ?? agent("run_again_later", null, "This run did not sign what was asked for. The same command may be run again later. If an earlier run of it ended without a known result, look at that first.");
   return owner("read_refusal", "Tell the owner what was refused and why (`refused`), then stop. Do not look for another way to do it.");

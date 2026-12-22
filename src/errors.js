@@ -59,11 +59,14 @@ export const unknownOutcome = (err, says = null) => Object.assign(err, { outcome
  *   note    one sentence on what the signed step left behind (an allowance), when there is something to say
  *   open    true when an allowance is still open: the next step is the owner's
  *   verify  the read-only command that shows what happened
- *   confirmed  the hashes of the transactions this run sent, given only when a receipt says success for every one of them. The ledger can
- *              still show them as signed (the line that failed to be written is the one that says more): that is no open outcome then
+ *   confirmed  the hashes of the transactions this run sent whose receipt says success, given only when a receipt settles every one it
+ *              sent (`rest` says so of one that reverted). The ledger can still show them as signed (the line that failed to be written is
+ *              the one that says more): that is no open outcome then
+ *   look    with `confirmed` only: what to do now, in place of "do not run it again before you look", when the error's own text names the
+ *           command that finishes the job
  */
-export function afterSigning(err, { step, rest, note = "", open = false, verify = null, confirmed = null }) {
-  if (err && typeof err === "object") err.signed ??= { step, rest, note: clean(note, 1200), open, verify, confirmed };
+export function afterSigning(err, { step, rest, note = "", open = false, verify = null, confirmed = null, look = null }) {
+  if (err && typeof err === "object") err.signed ??= { step, rest, note: clean(note, 1200), open, verify, confirmed, look: confirmed ? look : null };
   return err;
 }
 
@@ -94,7 +97,7 @@ export function textOf(err, text, { command = null, unsettled = null, unread = f
   const own = withRest(err, err.says ?? text);
   const already = signed ? [`This run had already signed ${signed.step}. ${signed.rest}`, own.includes(signed.note) ? "" : signed.note].filter(Boolean).join(" ") : "";
   const gone = known ? "What this run sent may have gone through. " : unsettled ? "If this run sent anything, it may have gone through. " : "";
-  const look = `${gone}Do not run it again before you look: \`sato-agent ${verify.join(" ")}\`. ${command.look ?? onlyLooks(verify, "That")}`;
+  const look = !gone && signed?.look ? signed.look : `${gone}Do not run it again before you look: \`sato-agent ${verify.join(" ")}\`. ${command.look ?? onlyLooks(verify, "That")}`;
   return [own, already, unsettled, look].filter(Boolean).join("\n");
 }
 
@@ -155,7 +158,11 @@ export function errorShape(err, text) {
   const already = signed ? `This run had already signed ${signed.step}.` : "";
   const said = signed ? [already, signed.rest, signed.note].filter(Boolean).join(" ") : "";
   /** `message`, then what was signed, unless it says so itself. */
-  const with_ = (message) => (signed ? [message, already, signed.note && !String(message).includes(signed.note) ? signed.note : ""].filter(Boolean).join("\n") : message);
+  const with_ = (message) => {
+    if (!signed) return message;
+    const done = signed.look ? [`${already} ${signed.rest}`, signed.look] : [already];
+    return [message, ...done, signed.note && !String(message).includes(signed.note) ? signed.note : ""].filter(Boolean).join("\n");
+  };
   if (err instanceof UsageError) return { result: "usage_error", exit: 2, code: "usage", message: text };
   if (err instanceof Refused) return { result: "refused", exit: 3, code: clean(err.refusals[0]?.rule ?? "refused", 60), message: signed ? `Refused part way. ${said} \`refused\` lists every reason.` : "Refused. This run did not sign what was asked for. `refused` lists every reason.", signed };
   if (err instanceof Pending) return { result: "unknown", exit: 4, code: err.details?.sent === false ? "signed_not_sent" : "not_confirmed", message: with_(text), signed };

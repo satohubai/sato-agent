@@ -10,6 +10,18 @@ export function clean(value, max = 200) {
 /** `clean`, but null/undefined stay null (for optional fields). */
 export const cleanOrNull = (value, max = 200) => (value === null || value === undefined ? null : clean(value, max));
 
+/**
+ * One argument as sh, bash and zsh read it back, on one line: bare when nothing in it is special to them, else in single quotes. With a
+ * character that `clean` takes out (a line break, a bidi mark) it is written `$'...'`, that character byte by byte.
+ */
+export function shellWord(value) {
+  const s = String(value);
+  if (/^[A-Za-z0-9_:,./@+-]+$/.test(s)) return s;
+  if (!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s)) return `'${s.replace(/'/g, "'\\''")}'`;
+  const bytes = (c) => [...Buffer.from(c, "utf8")].map((b) => `\\${b.toString(8).padStart(3, "0")}`).join("");
+  return `$'${s.replace(/[\\']/g, "\\$&").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, bytes)}'`;
+}
+
 /** Every string inside a plain JSON value, cleaned (for --json output built from outside data). */
 export function cleanStrings(value) {
   if (typeof value === "string") return clean(value, 2000);

@@ -91,11 +91,18 @@ test("--again: another agent never takes the saved passport in the intent; only 
   assert.equal(again.again, true);
   assert.equal(intentOf("--again", "--passport", ID2).passport, ID2, "an id given on the command is");
   assert.equal("passport" in intentOf("--again", "--passport", "none"), false);
-  // --resume: the same agent keeps it; a later agent (77, registered after 76) does not, nor does an id that is neither of the two recorded.
+  // --resume: the same agent keeps it; a later agent (77, registered after 76) does not; about an id that is neither
+  // of the two recorded the owner has to say, so there is no code to ask for yet.
   assert.equal(intentOf("--resume", "76").passport, ID);
   assert.equal("passport" in intentOf("--resume", "77"), false);
   assert.equal(intentOf("--resume", "77", "--passport", ID2).passport, ID2);
-  assert.equal("passport" in intentOf("--resume", "4242"), false);
+  assert.equal("passport_left_out" in intentOf("--resume", "76"), false);
+  assert.equal(intentOf("--resume", "77").passport_left_out, ID, "the approval says that the saved one is left out");
+  const unknown = run(...REG, "--resume", "4242", "--json");
+  assert.equal(unknown.status, 3);
+  assert.equal(JSON.parse(unknown.stdout).refused[0].rule, "passport_undecided");
+  assert.equal(intentOf("--resume", "4242", "--passport", ID).passport, ID);
+  assert.equal(intentOf("--resume", "4242", "--passport", "none").passport_left_out, ID);
   // --resume with --again: the command states that this is another agent, so the owner is asked about a file without the saved passport.
   for (const id of ["76", "77", "4242"]) {
     const both = intentOf("--resume", id, "--again");
@@ -108,7 +115,7 @@ test("--again: another agent never takes the saved passport in the intent; only 
 });
 
 test("a code for --resume is no use for --resume --again, nor the other way round: the two write different files", () => {
-  const plain = ["--resume", "4242"];
+  const plain = ["--resume", "77"];
   const again = [...plain, "--again"];
   for (const [asked, others] of [[plain, [again]], [again, [plain, [...again, "--passport", ID2], ["--again"]]]]) {
     assert.equal(run(...REG, ...asked, "--json").status, 5);

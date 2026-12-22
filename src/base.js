@@ -23,12 +23,13 @@ import {
 import { usdcUnits, unitsToUsd } from "./amount.js";
 import { DEFAULT_EVM_CHAIN, defaultStable, evmChain, explorerTx, lockName, stableBySymbol } from "./chains.js";
 import { chainTransport } from "./rpc.js";
-import { CHAINS_USAGE, allowedChains, loadPolicy } from "./policy.js";
+import { CHAINS_USAGE, allowedChains, evmChainFor, loadPolicy } from "./policy.js";
 import { entries, record, release, reserve } from "./ledger.js";
 import { Pending, PlainError, afterSigning, unknownOutcome } from "./errors.js";
-import { passportUrl, resolveForRegister, savePassport, withPassportService } from "./passport.js";
+import { passportNotes, passportUrl, resolveForRegister, savePassport, savedPassport, undecidedPassport, withPassportService } from "./passport.js";
 import { AGENT_WALLET_DEADLINE_S, PASSPORT_METADATA_KEY, agentWalletTypedData, builderCodeFromEnv, passportMetadata, registryPassportAbi, setAgentWalletData, withBuilderSuffix } from "./passport-onchain.js";
 import { withLock } from "./store.js";
+import { clean, shellWord } from "./text.js";
 import { evmAccount, loadWallet } from "./wallet.js";
 
 // Kept under their v0.3 names for callers and tests pinned to Base; the values live in src/chains.js.
@@ -318,53 +319,121 @@ export function registrationUri({ agentId, name, description, image = "", servic
   return `data:application/json;base64,${Buffer.from(JSON.stringify(card)).toString("base64")}`;
 }
 
-/**
- * Agent ids this wallet already registered on `chain` (`done`, oldest first), and registrations sent but never confirmed (`pending`), from
- * the ledger. A registration made for another agent of the same wallet is marked `another_agent` on its rows: `others` are the marked ids,
- * and `otherPending` says that a marked one was never confirmed. Rows of an older version have no mark.
- */
+/** Agent ids this wallet already registered on `chain`, and registrations sent but never confirmed, from the ledger. */
 export function registeredIds(chain = DEFAULT_EVM_CHAIN) {
   // A row with no chain is one of v0.1's: written before there was a second EVM chain.
   const rows = entries().filter((e) => (e.chain ?? DEFAULT_EVM_CHAIN) === chain);
   const done = rows.filter((e) => e.kind === "register" && e.agent_id).map((e) => e.agent_id);
   const doneTx = new Set(rows.filter((e) => e.kind === "register").map((e) => e.tx));
-  const sent = rows.filter((e) => e.kind === "register_sent" && !doneTx.has(e.tx));
-  const others = rows.filter((e) => e.kind === "register" && e.agent_id && e.another_agent === true).map((e) => e.agent_id);
-  return { done, pending: sent.map((e) => e.tx), others, otherPending: sent.some((e) => e.another_agent === true) };
+  const pending = rows.filter((e) => e.kind === "register_sent" && !doneTx.has(e.tx)).map((e) => e.tx);
+  return { done, pending };
 }
 
 /**
- * True when `resume` names another agent than the one a saved Sato Passport belongs to (the wallet's first on the chain):
- *   - its row carries the mark of another agent, or the ledger lists it after the first one;
- *   - or the ledger does not know it, and holds a finished registration of a different id, or an unconfirmed one made for another agent.
- *     It can be the first agent all the same (an older or restored ledger): then its passport has to be given, which is better than a
- *     file that links to the passport of a different agent.
- * An id the ledger does not know, with neither of those recorded, is the first one. The arguments after `resume` come from `registeredIds`.
+ * Whether the saved Sato Passport is this agent's: it belongs to the wallet's first agent on the chain. From what was typed and the
+ * ledger alone; nothing is read from a chain. `saved` is the saved id, or null.
+ *   { kind: "first" }     a first registration (no --resume), or the agent `id` that the ledger shows to be that one
+ *   { kind: "another" }   known to be another agent. `why`: "again" (--again was typed), "marked" (its rows say so), "later" (the ledger lists
+ *                         agent `first` as registered before it)
+ *   { kind: "unknown" }   the ledger does not show it. `linkedTo`: the agent whose file, written here, links to the saved passport. `others`:
+ *                         the ledger holds another agent, or an unconfirmed registration of one
+ * A `register` row says when an agent was REGISTERED only when this computer sent that registration. A --resume of an agent the ledger did
+ * not know adds a row too, right after its `register_uri` row, whatever its age. And the `register_sent` rows of v0.6.7 and older do not
+ * say that --again was typed: an agent registered after one that was never settled can be the first or another, so it is not known.
  */
-export function isLaterAgent(resume, done, { others = [], otherPending = false } = {}) {
-  if (!/^\d+$/.test(String(resume))) return false;
-  const id = BigInt(resume).toString();
-  const at = done.indexOf(id);
-  return others.includes(id) || at > 0 || (at < 0 && (done.length > 0 || otherPending));
+export function agentStanding(resume, { again = false, chain = DEFAULT_EVM_CHAIN, saved = null } = {}) {
+  const id = /^\d+$/.test(String(resume)) ? BigInt(resume).toString() : null;
+  if (again) return { kind: "another", why: "again", id };
+  if (id === null) return { kind: "first", id };
+  const rows = entries().filter((e) => (e.chain ?? DEFAULT_EVM_CHAIN) === chain);
+  const registered = (e) => e.kind === "register" && e.agent_id;
+  const sentBy = (row) => (row?.tx ? rows.findIndex((e) => e.kind === "register_sent" && e.tx === row.tx) : -1);
+  const at = rows.findIndex((e) => registered(e) && String(e.agent_id) === id);
+  const own = rows.filter((e) => registered(e) && String(e.agent_id) === id);
+  if (own.some((e) => e.another_agent === true || rows[sentBy(e)]?.another_agent === true)) return { kind: "another", why: "marked", id };
+
+  const settled = new Set(rows.filter(registered).map((e) => e.tx));
+  const open = (e) => e.kind === "register_sent" && !settled.has(e.tx);
+  const others = rows.some((e) => (registered(e) && String(e.agent_id) !== id) || (open(e) && e.another_agent === true));
+  // The last file this computer wrote that links to the saved passport as that agent's own.
+  const linked = saved ? rows.findLast((e) => e.kind === "register_uri" && e.passport === saved && e.passport_only_here !== true) : undefined;
+  if (linked && String(linked.agent_id) === id) return { kind: "first", id };
+  const unknown = { kind: "unknown", id, others, linkedTo: linked ? String(linked.agent_id) : null };
+  if (at < 0) return unknown;
+
+  const sent = sentBy(rows[at]);
+  const resumed = rows.slice(0, at).some((e) => e.kind === "register_uri" && String(e.agent_id) === id);
+  if (sent < 0 && resumed) return unknown;
+  const before = rows.slice(0, sent < 0 ? at : sent);
+  const first = before.find((e) => registered(e) && String(e.agent_id) !== id);
+  if (first) return { kind: "another", why: "later", id, first: String(first.agent_id) };
+  return linked || before.some(open) ? unknown : { kind: "first", id };
 }
+
+/** After a `registerAgent` that wrote passport `r.passport`: does a plain --resume of the same agent write it again? From the ledger as it is now. */
+export function keepsPassport(r, chain = DEFAULT_EVM_CHAIN) {
+  try {
+    const saved = savedPassport();
+    return Boolean(r.passport) && r.passport === saved && agentStanding(r.agent_id, { chain, saved }).kind === "first";
+  } catch {
+    return false; // the registration is done: a ledger that cannot be read now never turns that into an error
+  }
+}
+
+/** The Sato Passport in the last registration file this computer wrote for agent `id` on `chain`, or null (none, or not recorded). */
+function lastPassportOf(id, chain) {
+  const row = entries().findLast((e) => e.kind === "register_uri" && (e.chain ?? DEFAULT_EVM_CHAIN) === chain && String(e.agent_id) === id);
+  return typeof row?.passport === "string" ? row.passport : null;
+}
+
+/** `--chain`, when `register` would not take this chain without it. */
+function chainFlag(chain) {
+  try {
+    if (evmChainFor(undefined, "register") === chain) return [];
+  } catch {
+    // the owner chose more than one: say which
+  }
+  return ["--chain", chain];
+}
+
+/** The arguments of a `register --resume` as typed, with this --passport: what the owner runs after `passport_undecided`. */
+function resumeArgs({ id, passport, name, description, image, services, x402Support, chain, json }) {
+  // A value that starts with a dash is read as a flag unless it is joined to its own.
+  const opt = (flag, value) => (String(value).startsWith("-") ? [`--${flag}=${value}`] : [`--${flag}`, String(value)]);
+  return [
+    "register", "--resume", id, "--passport", passport, ...opt("name", name), ...opt("description", description),
+    ...(image === undefined || image === null ? [] : opt("image", image)),
+    ...services.flatMap((s) => opt("service", `${s.name}=${s.endpoint}`)),
+    ...(x402Support ? ["--x402-support"] : []),
+    ...chainFlag(chain),
+    ...(json ? ["--json"] : []),
+  ];
+}
+
+/** How many times step two of a fresh registration is tried while the RPC catches up (2 s apart; nothing signed is retried). */
+const REGISTER_STEP2_TRIES = 6;
 
 /**
  * Register this agent in the ERC-8004 IdentityRegistry on an EVM chain. Two transactions:
  * register (the id is only known after it), then setAgentURI with the full
  * registration file naming that id. Gas only, not counted against the USD limits.
  * `resume` finishes step two for an id whose first step already landed.
+ *
+ * `deps.authorize(plan)` is called once everything that needs no chain has passed, before a chain is read, anything is saved or signed; it
+ * throws to stop. plan: { passport: the id the file will carry or null, leftOut: the saved id it will not carry or null, notes: the lines
+ * the owner should read first }. `json`: the commands in a refusal end with --json, as this one did.
  */
-/** How many times step two of a fresh registration is tried while the RPC catches up (2 s apart; nothing signed is retried). */
-const REGISTER_STEP2_TRIES = 6;
-
-export async function registerAgent({ name, description, image, services = [], x402Support = false, passport, again = false, resume, chain = DEFAULT_EVM_CHAIN }, c = clients(undefined, chain)) {
+export async function registerAgent({ name, description, image, services = [], x402Support = false, passport, again = false, resume, chain = DEFAULT_EVM_CHAIN, json = false }, c, deps = {}) {
   if (!name || !description) throw new Error("--name and --description are required");
+  if (resume !== undefined && !/^\d+$/.test(String(resume))) throw new Error("--resume takes the agent id");
   // The Sato Passport link (see src/passport.js): checked first, so a bad id stops here with nothing read from a chain or sent. `passport`
-  // undefined = the one saved on this computer, an id = that one (saved below), null = none from now on. No call to Sato Hub is made.
-  // Another agent from the same wallet (`again`, with or without --resume, or a --resume that `isLaterAgent` finds to be one) never takes the
-  // saved one: a passport belongs to one agent. Only an id given on that command is used, for that file alone, and nothing saved is changed.
+  // undefined = the one saved on this computer, an id = that one, null = none. No call to Sato Hub is made. Which agent the saved one
+  // belongs to is `agentStanding`'s to say, and what follows from it `resolveForRegister`'s: another agent never takes it, and when the
+  // ledger does not show whose it is the owner says so first.
   const prior = registeredIds(chain);
-  const pp = resolveForRegister(passport, { again, laterAgent: isLaterAgent(resume, prior.done, prior) });
+  const saved = savedPassport();
+  const standing = agentStanding(resume, { again, chain, saved });
+  const pp = resolveForRegister(passport, standing);
   const mark = pp.another ? { another_agent: true } : {}; // on its registration rows, so that a later plain --resume knows it too
   const keepPassport = () => {
     if (pp.save) savePassport(pp.passport); // only once every check below has passed, and before anything is signed, so a --resume keeps it
@@ -381,12 +450,29 @@ export async function registerAgent({ name, description, image, services = [], x
   const policy = loadPolicy();
   if (policy && !Array.isArray(policy.chains)) throw new Error("choose which chain(s) this agent works on first: `sato-agent policy set --chains <" + CHAINS_USAGE + ">`");
   if (policy && !allowedChains(policy).includes(chain)) throw new Error(`this agent is set to work on ${allowedChains(policy).join(" and ")} only; ERC-8004 registration is on ${ch.label}`);
-  /** The command that writes the registration file of an agent whose first step landed. `--again`: the ledger may not know that it is another agent. */
-  const finishWith = (id) => `sato-agent register --resume ${id}${pp.another ? " --again" : ""} --name ... --description ...${pp.another && pp.passport ? ` --passport ${pp.passport}` : ""}${chain === DEFAULT_EVM_CHAIN ? "" : ` --chain ${chain}`}`;
+  /**
+   * The command that writes the registration file of an agent whose first step landed, with everything this one had. `--again`: the ledger
+   * may not know that it is another agent. `--passport`: it may not show whose the saved passport is either, so the choice made here is in it.
+   */
+  const finishWith = (id) => {
+    const passportFlag = pp.passport ? ` --passport ${pp.passport}` : !pp.another && savedPassport() ? " --passport none" : "";
+    const extra = `${image ? " --image ..." : ""}${services.map((s) => ` --service ${shellWord(s.name)}=...`).join("")}${x402Support ? " --x402-support" : ""}`;
+    return `sato-agent register --resume ${id}${pp.another ? " --again" : ""} --name ... --description ...${extra}${passportFlag}${chainFlag(chain).map((w) => ` ${w}`).join("")}`;
+  };
+  if (resume === undefined && !again) {
+    if (prior.done.length) throw new Error(`this wallet already registered agent id ${prior.done.join(", ")}; add --again to register another`);
+    if (prior.pending.length) throw new Error(`a registration was sent but never confirmed (${prior.pending.map((h) => explorer(chain, h)).join(", ")}); check it, then use --resume <agent id> or --again`);
+  }
+  if (pp.undecided) throw undecidedPassport(pp.undecided, standing, (id) => resumeArgs({ id: standing.id, passport: id, name, description, image, services, x402Support, chain, json }));
+  await deps.authorize?.({
+    passport: pp.passport,
+    leftOut: saved !== null && pp.passport !== saved ? saved : null,
+    notes: passportNotes(pp, standing, { given: passport !== undefined, last: standing.id === null ? null : lastPassportOf(standing.id, chain) }),
+  });
+  c ??= clients(undefined, chain);
   let agentId;
   let r1; // step one's receipt (a fresh registration only)
   if (resume !== undefined) {
-    if (!/^\d+$/.test(String(resume))) throw new Error("--resume takes the agent id");
     agentId = BigInt(resume);
     // Only this wallet's own agent: setAgentURI also lets an approved address through, and a resume records the id as this
     // wallet's registration. Read before anything is signed.
@@ -396,8 +482,6 @@ export async function registerAgent({ name, description, image, services = [], x
     }
     keepPassport();
   } else {
-    if (prior.done.length && !again) throw new Error(`this wallet already registered agent id ${prior.done.join(", ")}; add --again to register another`);
-    if (prior.pending.length && !again) throw new Error(`a registration was sent but never confirmed (${prior.pending.map((h) => explorer(chain, h)).join(", ")}); check it, then use --resume <agent id> or --again`);
     const first = registrationUri({ name, description, image, services, x402Support, chain, passport: pp.passport });
     const registerArgs = passportMeta ? [first, passportMeta] : [first];
     const registerData = sfx(encodeFunctionData({ abi: identityRegistryAbi, functionName: "register", args: registerArgs }));
@@ -417,8 +501,8 @@ export async function registerAgent({ name, description, image, services = [], x
       },
       { counted: false, chain },
     ).catch((err) => {
-      // Signed and not confirmed: the new id is not known here, so say now how another agent is finished if it did land.
-      if (err instanceof Pending && pp.another) err.message += `\nIf it did go through, that link shows the new agent id. Then finish with: ${finishWith("<agent id>")}`;
+      // Signed and not confirmed: the new id is not known here, so say now how it is finished if it did land, when a plain --resume would not do.
+      if (err instanceof Pending && (pp.another || savedPassport())) err.message += `\nIf it did go through, that link shows the new agent id. Then finish with: ${finishWith("<agent id>")}`;
       throw err;
     });
     const landed = explorer(chain, r1.transactionHash);
@@ -451,21 +535,25 @@ export async function registerAgent({ name, description, image, services = [], x
   const fresh = resume === undefined && Number.isInteger(r1?.sentNonce);
   const sleep = c.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   let written = null; // step two's transaction, once its receipt says success: what fails after that is only the record of it
+  let signed2 = null; // step two's transaction from the moment it is signed: from there on a failure without a receipt has no known outcome
+  let reverted = false; // step two's receipt says that it reverted
   try {
     let r2;
     for (let attempt = 1; ; attempt++) {
       try {
         await c.pub.call({ account: c.account, to: registry, data });
-        r2 = await signAndSend(c, { to: registry, data, ...(fresh ? { nonce: r1.sentNonce + 1 } : {}) }, undefined, { counted: false, chain });
+        r2 = await signAndSend(c, { to: registry, data, ...(fresh ? { nonce: r1.sentNonce + 1 } : {}) }, (hash) => (signed2 = hash), { counted: false, chain });
         break;
       } catch (err) {
-        if (!fresh || err instanceof Pending || attempt >= REGISTER_STEP2_TRIES) throw err;
+        if (!fresh || signed2 || err instanceof Pending || attempt >= REGISTER_STEP2_TRIES) throw err;
         await sleep(2_000);
       }
     }
-    if (r2.status !== "success") throw new Error(`setAgentURI reverted: ${explorer(chain, r2.transactionHash)}`);
+    reverted = r2.status !== "success";
+    if (reverted) throw new Error(`setAgentURI reverted: ${explorer(chain, r2.transactionHash)}`);
     written = r2.transactionHash;
-    record({ kind: "register_uri", status: "confirmed", chain, usd: 0, agent_id: agentId.toString(), tx: r2.transactionHash });
+    // The passport in the file goes on its row: `agentStanding` reads whose the saved one is from it. For another agent it is that file's only.
+    record({ kind: "register_uri", status: "confirmed", chain, usd: 0, agent_id: agentId.toString(), tx: r2.transactionHash, ...(pp.passport ? { passport: pp.passport } : {}), ...(pp.passport && pp.another ? { passport_only_here: true } : {}) });
     // A resume that finished step two also records the registration itself, so `proof` and a later `register` see it (the id was
     // checked above to be this wallet's own). It names step one's transaction only when that transaction registered this very id.
     if (resume !== undefined && !prior.done.includes(agentId.toString())) {
@@ -499,8 +587,20 @@ export async function registerAgent({ name, description, image, services = [], x
     }
     const finish = finishWith(agentId);
     // Signed and handed to an RPC: it can still land. Step two has no ledger line to say so, so the error does.
-    if (err instanceof Pending) throw unknownOutcome(new Error(`registered as agent ${agentId}; writing its registration file was signed but is not confirmed (${err.message}). Only if it did not go through, finish with: ${finish}`));
-    throw new Error(`registered as agent ${agentId}, but writing its registration file failed (${err.shortMessage || err.message}). Finish with: ${finish}`);
+    if (err instanceof Pending || (signed2 && !reverted)) throw unknownOutcome(new Error(`registered as agent ${agentId}; writing its registration file was signed but is not confirmed (${err.message}). Only if it did not go through, finish with: ${finish}`));
+    // Here nothing this run signed is open: step one, when this run sent it, has a receipt that says success, and step two was either not
+    // sent or has a receipt that says it reverted.
+    const e = new Error(`registered as agent ${agentId}, but writing its registration file failed (${clean(err.shortMessage || err.message, 300)}). Finish with: ${finish}`);
+    if (!r1 && !reverted) throw e; // a --resume that sent nothing
+    const one = "the registration transaction";
+    const two = "the transaction that writes the registration file";
+    throw afterSigning(e, {
+      step: r1 && reverted ? `${one} and ${two}` : r1 ? one : two,
+      rest: [r1 ? `The registration is confirmed onchain (${explorer(chain, r1.transactionHash)})` : "", reverted ? `${r1 ? "the one that writes the file" : "it"} reverted, so the file was not changed` : "its registration file was not sent"].filter(Boolean).join("; ").replace(/^./, (l) => l.toUpperCase()) + ".",
+      verify: ["history", "--since", "24h"],
+      confirmed: r1 ? [r1.transactionHash] : [],
+      look: r1 ? "Do not run the same command again: it could register a second agent. The command above finishes this one." : "The command above writes the file again.",
+    });
   }
 }
 

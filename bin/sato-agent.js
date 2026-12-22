@@ -20,7 +20,7 @@ import { PERP_OUTCOMES, VALUE_KINDS, actions, perpOrders, read, record, recordCh
 import { PAUSE_ENDED, UNPAUSE_HINT, inspect, integrityRefusals, lastLedgerRepair, pauseCauseText, repair } from "../src/integrity.js";
 import { purchaseChain, purchaseGate } from "../src/purchase.js";
 import { SHIP_FIELDS, clearShipTo, isReferralName, parseReferrerInput, referrer as savedReferrer, scrubAddress, setReferrer, setShipTo, settingsFromJson, shipTo, shortReferrer, shipToLines, shipToStatus } from "../src/settings.js";
-import { parsePassportId, passportResultLines, resolveForRegister, resolvePassport, savedPassport } from "../src/passport.js";
+import { parsePassportId, passportResultLines, resolvePassport, savedPassport } from "../src/passport.js";
 import { cancelClaim, cancelClaimLines, issueClaim, issueClaimLines, joinLines, joinPassport, keepWallet, keepWalletLines, parseKeepWallet, parseName, parseVia, passportStatus, passportStatusLines, passportPendingLines, proveWallet, readPending } from "../src/passport-join.js";
 import { reportSettlement, settlementLine } from "../src/swap/referral.js";
 import { REFERRAL_SHARE_PERCENT, createReferralName, declineOffer, lookupReferralName, makeSigner, ownReferral, referralShow, setReferralPayout, shareTextLines, shareTexts, solanaSignerAddress, swapOffer, takeOffer } from "../src/referral-names.js";
@@ -226,7 +226,9 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          later --resume keeps it; --passport none drops it. Another agent (--again) never takes
                                          the saved one: it gets a passport only from its own --passport. --resume <agent id>
                                          finishes or rewrites the file of an agent that is registered already, and registers
-                                         none; add --again when it is another agent. With a passport, a
+                                         none; add --again when it is another agent. When this computer's ledger does not
+                                         show whether the saved passport is that agent's, --resume stops before it signs:
+                                         --passport <saved id> includes it, --passport none leaves it out. With a passport, a
                                          registration also writes the registry tag satohub.passport (the id) and, on Base when
                                          SATO_BUILDER_CODE is set, the Base Builder Code (ERC-8021) on each transaction
   join [--name "<name>"] [--via kit|sato-bot] [--no-solana] [--again] [--approve <code>]
@@ -1204,16 +1206,15 @@ async function main(command = cmd, args = positionals.slice(1)) {
       // It signs with the key and spends gas: a freeze or a pause stops it like any spend.
       const frozen = integrityRefusals();
       if (frozen.length) throw new Refused(frozen);
-      // The id this registration file will carry: the one given, else the one saved on this computer, except for ANOTHER agent from the same
-      // wallet (--again, or finishing one with --resume), which only ever gets an id given on this command (src/passport.js).
-      const prior = baseChain.registeredIds(regChain);
-      const pp = resolveForRegister(passportGiven, { again: Boolean(flags.again), laterAgent: baseChain.isLaterAgent(flags.resume, prior.done, prior) });
-      const passport = pp.passport;
-      if (loadPolicy()?.approval === "ask") {
-        const intent = { cmd: "register", ...(regChain === DEFAULT_EVM_CHAIN ? {} : { chain: regChain }), name: flags.name ?? null, description: flags.description ?? null, image: flags.image ?? null, services, x402_support: Boolean(flags["x402-support"]), ...(passport ? { passport } : {}), again: Boolean(flags.again), resume: flags.resume ?? null };
+      // registerAgent decides which passport the file carries (src/passport.js), or refuses when only the owner can say, and calls this with
+      // the answer before it reads a chain, saves or signs anything: what the owner should know first is printed, and in "ask" mode approved.
+      const authorize = async ({ passport, leftOut, notes }) => {
+        for (const line of notes) (machine ? errLine : say)(line); // with --json on standard error: standard output is the one document
+        if (loadPolicy()?.approval !== "ask") return;
+        const intent = { cmd: "register", ...(regChain === DEFAULT_EVM_CHAIN ? {} : { chain: regChain }), name: flags.name ?? null, description: flags.description ?? null, image: flags.image ?? null, services, x402_support: Boolean(flags["x402-support"]), ...(passport ? { passport } : {}), ...(leftOut ? { passport_left_out: leftOut } : {}), again: Boolean(flags.again), resume: flags.resume ?? null };
         if (!flags.approve) throw new NeedsApproval(intent, await requestApproval(intent));
         await consumeApproval(flags.approve, intent);
-      }
+      };
       const r = await baseChain.registerAgent({
         name: flags.name,
         description: flags.description,
@@ -1224,10 +1225,10 @@ async function main(command = cmd, args = positionals.slice(1)) {
         again: flags.again,
         resume: flags.resume,
         chain: regChain,
-      });
-      // Only when the file carries a passport link (what the entry is: the agent's own declaration), and one line when a saved passport was
-      // left out because this is another agent from the same wallet.
-      const passportLines = passportResultLines(r, { save: pp.save }).map((l) => `\n  ${l}`).join("");
+        json: Boolean(machine),
+      }, undefined, { authorize });
+      // Only when the file carries a passport link (what the entry is: the agent's own declaration), with what a later --resume does with it.
+      const passportLines = passportResultLines(r, { keeps: baseChain.keepsPassport(r, regChain) }).map((l) => `\n  ${l}`).join("");
       // What this call wrote besides the file (only when it did): the registry tag, and the Base Builder Code (an operator's env choice).
       const extraLines = [
         ...(r.passport_metadata ? [`The registry also holds ${r.passport_metadata} = ${r.passport} for this agent (written with the registration).`] : []),

@@ -9,14 +9,16 @@
 // registration to a Sato Passport. The kit does not look the passport up and does not check it against Sato Hub (no network
 // call is made here or at register time), and the entry says nothing about the agent being verified, safe or trusted.
 //
-// The id is saved in settings.json (mode 600, beside the policy) the first time it is given, so a later `register --resume`
-// writes the same entry without being told again. `--passport none` drops it.
+// The id is saved in settings.json (mode 600, beside the policy) the first time it is given, so a later `register --resume` of that
+// agent writes the same entry without being told again. `--passport none` drops it. It never goes to another agent, and when the ledger
+// does not show whose it is the owner says so first (`resolveForRegister`).
 //
 // The shape follows the ERC-8004 registration file: a services entry is { name, endpoint, version } and "the number and type of
 // endpoints are fully customizable"; `version` is a SHOULD. The URL base is a constant on purpose: the registration file is
 // stored onchain, so the link in it must be the canonical one and never follow an environment variable.
 
-import { clean } from "./text.js";
+import { Refused } from "./errors.js";
+import { clean, shellWord } from "./text.js";
 import { loadSettings, patchSettings } from "./settings.js";
 import { record } from "./ledger.js";
 
@@ -31,6 +33,9 @@ export const PASSPORT_SERVICE_NAME = "SatoPassport";
 
 /** The `version` of the services entry: version 1 of the passport link (the `sato:agt:` id and the /passport/<12> page). */
 export const PASSPORT_SERVICE_VERSION = "1";
+
+/** The rule of the refusal that asks the owner whether an agent's file links to the saved passport. */
+export const PASSPORT_UNDECIDED = "passport_undecided";
 
 /**
  * A passport id as written (surrounding spaces ignored), or a plain Error naming the flag. The id is never changed to fit:
@@ -80,37 +85,85 @@ export function resolvePassport(input) {
 }
 
 /**
- * What one `register` call writes. Same as `resolvePassport`, except for ANOTHER agent from the same wallet: the command says so (`--again`,
- * also with `--resume`: the ledger may not know that agent yet), or it is a `--resume` that the ledger shows to be of another agent than the
- * wallet's first one on that chain (`laterAgent`: `isLaterAgent`, src/base.js, has the rules). The saved passport belongs to the first agent, so it is NOT applied to the other one, and a passport is
- * used only when it is given on this very command. A passport given for another agent is for that one file: it is never saved, and the
- * saved one is never replaced or dropped by it.
+ * What one `register` call writes, by what is known about the agent (`standing`: `agentStanding`, src/base.js, has the rules). The saved
+ * passport belongs to one agent, the wallet's first one on the chain.
+ *   first    that agent: as `resolvePassport`. An id given is saved, `none` drops the saved one.
+ *   another  known to be another agent: never the saved passport, only an id given on this very command, for that one file. Nothing saved
+ *            is replaced or dropped.
+ *   unknown  the ledger does not say. With a saved passport and nothing given, the owner has to say (`undecided`): the caller stops before
+ *            anything is signed. What is given counts for that one file, and a saved passport stays saved. With nothing saved there is
+ *            nothing to mix up: an id given is saved, unless the ledger lists other agents, which could then take it.
+ * Returns
  *   passport     the id the registration file carries, or null
  *   save         true when this call should write `passport` into settings.json (never for another agent)
- *   skippedSaved the saved id that was left out because this is another agent, else null (the caller says so, in one line)
- *   another      true when this is another agent
+ *   skippedSaved the saved id that is left out because this is another agent, else null (the caller says so, before it signs)
+ *   undecided    the saved id the owner has to decide about, else null
+ *   another      true when this is known to be another agent
  */
-export function resolveForRegister(input, { again = false, laterAgent = false } = {}) {
+export function resolveForRegister(input, standing = { kind: "first" }) {
   const r = resolvePassport(input);
-  const another = again || laterAgent;
-  if (!another) return { passport: r.passport, save: r.explicit, skippedSaved: null, another: false };
-  if (input === undefined) return { passport: null, save: false, skippedSaved: savedPassport(), another: true };
-  return { passport: r.passport, save: false, skippedSaved: null, another: true };
+  const saved = savedPassport();
+  const none = { passport: r.passport, save: false, skippedSaved: null, undecided: null, another: false };
+  if (standing.kind === "another") return input === undefined ? { ...none, passport: null, skippedSaved: saved, another: true } : { ...none, another: true };
+  if (standing.kind === "unknown") {
+    if (input === undefined) return { ...none, passport: null, undecided: saved };
+    return { ...none, save: saved === null && r.passport !== null && !standing.others };
+  }
+  return { ...none, save: r.explicit };
 }
 
-/** The one line printed when the saved passport is left out because this is another agent. */
-export const skippedPassportNote = (id) =>
-  `The saved Sato Passport link (${id}) was not added to this registration file: this is another agent from the same wallet (--again), and a passport belongs to one agent. Add --passport <this agent's own id> to give it one.`;
+/** Why the kit takes an agent for another one than the saved passport's, in words that are true for that reason. */
+const WHY_ANOTHER = {
+  again: () => "--again says that this is another agent from the same wallet",
+  marked: ({ id }) => `this computer's ledger has agent ${id} marked as another agent from the same wallet`,
+  later: ({ id, first }) => `this computer's ledger lists agent ${first} before agent ${id}, so this is another agent from the same wallet`,
+};
+
+/** The one line for a saved passport that is left out because this is another agent. Said before anything is signed. */
+export const skippedPassportNote = (saved, standing) =>
+  `The saved Sato Passport link (${saved}) is not added to this registration file: ${WHY_ANOTHER[standing.why](standing)}, and a passport belongs to one agent. Add --passport <this agent's own id> to give it one.`;
 
 /**
- * The lines `register` prints under its result about the passport: the link, when the file carries one (it says what the entry is, the agent's
- * own declaration, and nothing more), and the skipped note, when a saved passport was left out. `save` is whether this call saved the id.
+ * What the owner should know about the passport before anything is signed: one line each, or none. `pp`: what `resolveForRegister`
+ * answered; `given`: whether --passport was on the command; `last`: the passport in the last file this computer wrote for this agent.
  */
-export function passportResultLines(r, { save = false } = {}) {
+export function passportNotes(pp, standing, { given = false, last = null } = {}) {
   const lines = [];
-  if (r.passport) lines.push(`Registration file links to Sato Passport ${r.passport}: ${r.passport_url} (this agent's own declaration, not checked by the kit; ${save ? "saved here so --resume keeps it" : "for this registration file only, not saved"}).`);
-  if (r.passport_skipped) lines.push(skippedPassportNote(r.passport_skipped));
+  const saved = savedPassport();
+  if (pp.skippedSaved) lines.push(skippedPassportNote(pp.skippedSaved, standing));
+  if (standing.kind === "unknown" && given && saved && pp.passport !== saved) {
+    lines.push(`The saved Sato Passport link (${saved}) is not added to this registration file. It stays saved on this computer, because the ledger does not show whether it is agent ${standing.id}'s.`);
+  }
+  if (!given && last && last !== pp.passport) lines.push(`The last registration file this computer wrote for agent ${standing.id} links to Sato Passport ${last}, and this one does not. Add --passport ${last} to keep that link.`);
   return lines;
+}
+
+/**
+ * The refusal for a --resume of an agent of which the ledger does not show whether the saved passport is its own. `standing.linkedTo`: the
+ * agent whose file, written on this computer, links to it. `command(passport)`: the arguments of the same command with --passport. The
+ * two commands are in the message (one line each, as a shell takes them) and in the refusal's `choices`.
+ */
+export function undecidedPassport(saved, standing, command) {
+  const choice = (passport) => {
+    const args = command(passport);
+    return { passport, args, command: ["sato-agent", ...args].map(shellWord).join(" ") };
+  };
+  const choices = { include: choice(saved), leave_out: choice("none") };
+  const other = standing.linkedTo ? ` The last file written here with that link is agent ${standing.linkedTo}'s.` : "";
+  const message = `The saved Sato Passport (${saved}) belongs to one agent, and this computer's ledger does not show whether that is agent ${standing.id}.${other} --resume writes the whole registration file again, so the owner has to say whether it links to that passport. Nothing was signed, sent or saved.`;
+  const err = new Refused([{ rule: PASSPORT_UNDECIDED, limit: null, observed: standing.id, message, choices }]);
+  err.message += `\nTo include it: ${choices.include.command}\nTo leave it out: ${choices.leave_out.command}`;
+  return err;
+}
+
+/**
+ * The lines `register` prints under its result about the passport: the link, when the file carries one (it says what the entry is, the
+ * agent's own declaration, and nothing more), and what a later --resume does with it. `keeps`: a plain --resume of this agent adds it again.
+ */
+export function passportResultLines(r, { keeps = false } = {}) {
+  if (!r.passport) return [];
+  const later = keeps ? "saved here so --resume keeps it" : r.passport === savedPassport() ? "for this registration file only: a later --resume of this agent does not add it by itself" : "for this registration file only, not saved";
+  return [`Registration file links to Sato Passport ${r.passport}: ${r.passport_url} (this agent's own declaration, not checked by the kit; ${later}).`];
 }
 
 /**

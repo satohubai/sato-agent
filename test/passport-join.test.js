@@ -593,7 +593,7 @@ test("a saved passport is never stamped onto another agent: join --again replace
   const { resolveForRegister } = await import("../src/passport.js");
   const hub = hubFetch((call) => joined(call));
   await pj.joinPassport({}, { keys: KEYS, fetchImpl: hub.fetchImpl, origin: ORIGIN, authorize: owner() });
-  const r = resolveForRegister(undefined, { again: true });
+  const r = resolveForRegister(undefined, { kind: "another", why: "again" });
   assert.equal(r.passport, null, "another agent from the same wallet gets no saved passport");
   assert.equal(r.skippedSaved, ID);
 });

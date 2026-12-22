@@ -5,9 +5,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { encodeAbiParameters, encodeEventTopics, keccak256 } from "viem";
@@ -22,6 +22,7 @@ const { registerAgent, IDENTITY_REGISTRY, identityRegistryAbi } = await import("
 const { paths } = await import("../src/store.js");
 const { entries, record } = await import("../src/ledger.js");
 const { textOf } = await import("../src/errors.js");
+const { savePassport } = await import("../src/passport.js");
 const { findCommand } = await import("../src/commands.js");
 
 const me = initWallet().base;
@@ -243,13 +244,20 @@ test("step one is confirmed but its Registered event cannot be read: the error s
 /**
  * The real `register` command in a fresh home, against a Base node on this computer. When the receipt of transaction number `at` is asked
  * for, the ledger breaks: no line can be added any more ("readonly"), or it cannot be read either ("gone"). `lose`: the node drops the
- * connection when that transaction is sent. Returns what the command printed, its hashes and the ledger's rows.
+ * connection when that transaction is sent. `step2`: step two fails, because its check reverts ("check") or because it reverts onchain
+ * ("onchain"). `home`: go on in the home there is, with its ledger and settings; `seed` fills a fresh one. `words`: the whole command, in
+ * place of the usual one with `args`. Returns what the command printed, its hashes, every request the node got and the ledger's rows.
  */
-async function registerCli(args, { at = null, how, lose = null }) {
-  freshHome();
-  const owner = initWallet().base;
-  setPolicy({ chains: "base", perTx: "1", perDay: "2" });
+async function registerCli(args, { at = null, how, lose = null, step2 = null, home = false, seed = null, chains = "base", words = ["register", "--name", "Sato Base Agent", "--description", "test", ...args] } = {}) {
+  if (!home) {
+    freshHome();
+    initWallet();
+    setPolicy({ chains, perTx: "1", perDay: "2" });
+    seed?.();
+  }
+  const owner = addresses().base;
   const ledger = paths.ledger();
+  const asks = [];
   const word = (n) => `0x${BigInt(n).toString(16).padStart(64, "0")}`;
   const block = { number: "0x64", hash: word(1), parentHash: word(2), baseFeePerGas: "0x1", timestamp: "0x1", transactions: [] };
   const hashes = [];
@@ -262,11 +270,11 @@ async function registerCli(args, { at = null, how, lose = null }) {
       mkdirSync(ledger);
     }
     const event = { ...registeredLog(), topics: encodeEventTopics({ abi: identityRegistryAbi, eventName: "Registered", args: { agentId: 99046n, owner } }), blockNumber: "0x64", blockHash: word(1), transactionHash: hash, transactionIndex: "0x0", logIndex: "0x0", removed: false };
-    return { transactionHash: hash, status: "0x1", blockNumber: "0x64", blockHash: word(1), transactionIndex: "0x0", from: owner, to: IDENTITY_REGISTRY, contractAddress: null, cumulativeGasUsed: "0x1", gasUsed: "0x1", effectiveGasPrice: "0x1", logsBloom: "0x", type: "0x2", logs: n === 1 ? [event] : [] };
+    return { transactionHash: hash, status: n === (words.includes("--resume") ? 1 : 2) && step2 === "onchain" ? "0x0" : "0x1", blockNumber: "0x64", blockHash: word(1), transactionIndex: "0x0", from: owner, to: IDENTITY_REGISTRY, contractAddress: null, cumulativeGasUsed: "0x1", gasUsed: "0x1", effectiveGasPrice: "0x1", logsBloom: "0x", type: "0x2", logs: n === 1 ? [event] : [] };
   };
   const answers = {
     eth_chainId: () => "0x2105",
-    eth_call: () => word(99046),
+    eth_call: ([{ data }]) => word(data.startsWith("0x6352211e") ? owner : 99046), // ownerOf(uint256), else the new agent's id
     eth_getCode: () => "0x",
     eth_getBalance: () => "0x16345785d8a0000",
     eth_blockNumber: () => "0x64",
@@ -283,7 +291,12 @@ async function registerCli(args, { at = null, how, lose = null }) {
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const part of req) body += part;
-    const one = ({ id, method, params }) => (answers[method] ? { jsonrpc: "2.0", id, result: answers[method](params) } : { jsonrpc: "2.0", id, error: { code: -32601, message: `no ${method} here` } });
+    const one = ({ id, method, params }) => {
+      asks.push(method);
+      if (step2 === "check" && method === "eth_call" && params[0].data.startsWith("0x0af28bd3")) return { jsonrpc: "2.0", id, error: { code: 3, message: "execution reverted", data: "0x" } }; // setAgentURI(uint256,string)
+      return answer1(id, method, params);
+    };
+    const answer1 = (id, method, params) => (answers[method] ? { jsonrpc: "2.0", id, result: answers[method](params) } : { jsonrpc: "2.0", id, error: { code: -32601, message: `no ${method} here` } });
     const asked = JSON.parse(body);
     const answer = Array.isArray(asked) ? asked.map(one) : one(asked);
     if (lose !== null && asked.method === "eth_sendRawTransaction" && hashes.length === lose) return void req.socket.destroy();
@@ -291,7 +304,7 @@ async function registerCli(args, { at = null, how, lose = null }) {
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   const env = { PATH: process.env.PATH, HOME: dirname(process.env.SATO_AGENT_HOME), TMPDIR: process.env.TMPDIR, SATO_AGENT_HOME: process.env.SATO_AGENT_HOME, SATO_AGENT_BASE_RPC: `http://127.0.0.1:${server.address().port}`, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/unreachable" };
-  const child = spawn(process.execPath, ["--import", new URL("./stubs/only-local.mjs", import.meta.url).href, fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url)), "register", "--name", "Sato Base Agent", "--description", "test", ...args], { env });
+  const child = spawn(process.execPath, ["--import", new URL("./stubs/only-local.mjs", import.meta.url).href, fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url)), ...words], { env });
   const out = { stdout: "", stderr: "" };
   for (const s of ["stdout", "stderr"]) child[s].setEncoding("utf8").on("data", (t) => (out[s] += t));
   const [status] = await once(child, "close");
@@ -302,7 +315,7 @@ async function registerCli(args, { at = null, how, lose = null }) {
     renameSync(`${ledger}.aside`, ledger);
   }
   chmodSync(ledger, 0o600);
-  return { status, ...out, hashes, rows: entries().filter((e) => e.kind.startsWith("register")) };
+  return { status, ...out, hashes, asks, rows: entries().filter((e) => e.kind.startsWith("register")) };
 }
 
 test("the CLI: a step that is confirmed and could not be recorded is told as confirmed, in text and in JSON, and never as something that may have gone through", async () => {
@@ -340,6 +353,173 @@ test("the CLI: a second agent's step one that was sent and never answered prints
     assert.match(text, /Then finish with: sato-agent register --resume <agent id> --again --name \.\.\. --description \.\.\./);
     if (mode.length) assert.equal(JSON.parse(r.stdout).sato_agent.result, "unknown");
   }
+});
+
+test("the CLI: step one is confirmed and step two fails: the output says that step one went through and names the command that finishes it, in text and in JSON", async () => {
+  // "check": the check before step two reverts every time, so nothing more is signed. "onchain": step two is in a block and reverted.
+  for (const step2 of ["check", "onchain"]) {
+    for (const mode of [[], ["--json"]]) {
+      const label = `${step2} ${mode}`;
+      const r = await registerCli([...mode, "--x402-support"], { step2 });
+      const link = (n) => `https://basescan.org/tx/${r.hashes[n]}`;
+      assert.equal(r.status, 1, `${label}: ${r.stderr}`);
+      assert.equal(r.hashes.length, step2 === "check" ? 1 : 2, label);
+      assert.deepEqual(r.rows.map((e) => [e.kind, e.agent_id]), [["register_sent", undefined], ["register", "99046"]], label);
+      const reason = step2 === "check" ? "Execution reverted for an unknown reason\\." : `setAgentURI reverted: ${link(1)}`;
+      const first = new RegExp(`^(error: )?registered as agent 99046, but writing its registration file failed \\(${reason}\\)\\. Finish with: sato-agent register --resume 99046 --name \\.\\.\\. --description \\.\\.\\. --x402-support$`);
+      const signed = step2 === "check"
+        ? `This run had already signed the registration transaction. The registration is confirmed onchain (${link(0)}); its registration file was not sent.`
+        : `This run had already signed the registration transaction and the transaction that writes the registration file. The registration is confirmed onchain (${link(0)}); the one that writes the file reverted, so the file was not changed.`;
+      const look = "Do not run the same command again: it could register a second agent. The command above finishes this one.";
+      const doc = mode.length ? JSON.parse(r.stdout).sato_agent : null;
+      const lines = (doc ? doc.error.message : r.stderr).trim().split("\n");
+      assert.match(lines[0], first, label);
+      assert.deepEqual(lines.slice(1), [signed, look], label);
+      assert.doesNotMatch(lines.join("\n"), /may have gone through|not run it again before you look|not confirmed/, label);
+      assert.doesNotMatch(lines.join("\n"), NOTHING_HAPPENED, label);
+      if (doc) assert.deepEqual([doc.result, doc.exit_code, doc.next.action, doc.next.args], ["error", 1, "check_outcome", ["history", "--since", "24h", "--json"]], label);
+    }
+  }
+  // And the command does finish it, in the same home: one transaction, and no second agent.
+  const done = await registerCli(["--resume", "99046", "--x402-support"], { home: true });
+  assert.equal(done.status, 0, done.stderr);
+  assert.equal(done.hashes.length, 1);
+  assert.deepEqual(done.rows.map((e) => [e.kind, e.agent_id]), [["register_sent", undefined], ["register", "99046"], ["register_uri", "99046"]]);
+});
+
+test("the CLI: a --resume whose check fails claims nothing: no transaction was signed", async () => {
+  const r = await registerCli(["--resume", "99046"], { step2: "check" });
+  assert.equal(r.status, 1);
+  assert.equal(r.hashes.length, 0);
+  assert.doesNotMatch(r.stderr, /already signed|confirmed onchain|may have gone through/);
+  assert.match(r.stderr, /Finish with: sato-agent register --resume 99046 --name \.\.\. --description \.\.\.\n/);
+});
+
+test("the CLI: a --resume whose transaction reverted says that, claims no registration of its own, and names the command", async () => {
+  for (const mode of [[], ["--json"]]) {
+    const r = await registerCli(["--resume", "99046", ...mode], { step2: "onchain" });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.hashes.length, 1);
+    assert.deepEqual(r.rows, []);
+    const lines = (mode.length ? JSON.parse(r.stdout).sato_agent.error.message : r.stderr).trim().split("\n");
+    assert.deepEqual(lines.slice(1), ["This run had already signed the transaction that writes the registration file. It reverted, so the file was not changed.", "The command above writes the file again."]);
+    assert.doesNotMatch(lines.join("\n"), /confirmed onchain|may have gone through/);
+  }
+});
+
+// ---------------------------------------------------------------- the saved passport and an agent the ledger does not know
+
+const PASS = "sato:agt:exmpexmpexmp";
+const settingsText = () => readFileSync(join(dirname(paths.ledger()), "settings.json"), "utf8");
+const seedPassport = (rows) => () => {
+  savePassport(PASS);
+  for (const e of rows) record({ status: "registered", chain: "base", usd: 0, ...e });
+};
+const tx = (n) => `0x${String(n).repeat(64)}`;
+const ONLY_99047 = [{ kind: "register_sent", status: "signed", tx: tx(7) }, { kind: "register", agent_id: "99047", tx: tx(7) }];
+const STALE_AGAIN = [{ kind: "register_sent", status: "signed", tx: tx(8), another_agent: true }];
+const OLD_STALE_AGAIN = [{ kind: "register_sent", status: "signed", tx: tx(8) }];
+const SENTENCE = `The saved Sato Passport (${PASS}) belongs to one agent, and this computer's ledger does not show whether that is agent 99046. --resume writes the whole registration file again, so the owner has to say whether it links to that passport. Nothing was signed, sent or saved.`;
+const COMMAND = (choice) => `sato-agent register --resume 99046 --passport ${choice} --name 'Sato Base Agent' --description test`;
+
+test("the CLI: a plain --resume of an agent the ledger does not know, with a saved passport, is refused before anything happens, with the sentence and the two commands", async () => {
+  const setups = { "only 99047": ONLY_99047, "a stale --again": STALE_AGAIN, "a stale registration of an older kit, which does not say --again": OLD_STALE_AGAIN, "an empty ledger": [] };
+  for (const [what, rows] of Object.entries(setups)) {
+    for (const mode of [[], ["--json"]]) {
+      for (const approval of ["auto", "ask"]) {
+        const label = `${what} ${mode} ${approval}`;
+        let before;
+        const r = await registerCli(["--resume", "99046", ...mode], {
+          seed: () => {
+            seedPassport(rows)();
+            if (approval === "ask") setPolicy({ approval: "ask" });
+            before = { ledger: readFileSync(paths.ledger(), "utf8"), settings: settingsText() };
+          },
+        });
+        assert.equal(r.status, 3, `${label}: ${r.stdout}${r.stderr}`);
+        assert.deepEqual([r.hashes, r.asks], [[], []], `${label}: nothing was sent, or even asked of the node`);
+        assert.equal(readFileSync(paths.ledger(), "utf8"), before.ledger, `${label}: the ledger is byte for byte as it was`);
+        assert.equal(settingsText(), before.settings, label);
+        assert.equal(existsSync(join(dirname(paths.ledger()), "approvals.json")), false, `${label}: no approval code was made`);
+        if (!mode.length) {
+          assert.equal(r.stderr.trim(), `REFUSED passport_undecided: ${SENTENCE}\nTo include it: ${COMMAND(PASS)}\nTo leave it out: ${COMMAND("none")}`, label);
+          assert.equal(r.stdout, "", label);
+        } else {
+          const doc = JSON.parse(r.stdout);
+          assert.equal(doc.refused[0].message, SENTENCE, label);
+          assert.deepEqual([doc.sato_agent.result, doc.sato_agent.exit_code, doc.sato_agent.next.by, doc.sato_agent.next.action], ["refused", 3, "owner", "choose_passport"], label);
+          assert.equal(doc.sato_agent.next.message, `Show the owner the sentence in \`refused\` and ask which it is; only the owner knows. Then run the command for that answer.\nTo include the saved passport: ${COMMAND(PASS)} --json\nTo leave it out: ${COMMAND("none")} --json`, label);
+          assert.deepEqual(doc.refused[0].choices.leave_out.args, ["register", "--resume", "99046", "--passport", "none", "--name", "Sato Base Agent", "--description", "test", "--json"], label);
+        }
+      }
+    }
+  }
+});
+
+test("the CLI: --dry-run of register stays refused before anything is read, with a saved passport and an agent the ledger does not know too", async () => {
+  const r = await registerCli(["--resume", "99046", "--dry-run"], { seed: seedPassport(ONLY_99047) });
+  assert.equal(r.status, 2, r.stderr);
+  assert.deepEqual([r.hashes, r.asks], [[], []]);
+  assert.equal(r.rows.length, 2);
+});
+
+test("the CLI: the two printed commands run as they are, and the ledger then says what is true: never that 99046 is another agent", async () => {
+  for (const rows of [ONLY_99047, STALE_AGAIN]) {
+    for (const choice of ["include", "leave_out"]) {
+      const label = `${rows.length} ${choice}`;
+      const refused = await registerCli(["--resume", "99046", "--json", "--image", "https://x.example/a.png", "--service", "web=https://x.example/?a=1&b=2"], { seed: seedPassport(rows) });
+      const r = await registerCli([], { home: true, words: JSON.parse(refused.stdout).refused[0].choices[choice].args });
+      assert.equal(r.status, 0, `${label}: ${r.stdout}${r.stderr}`);
+      const doc = JSON.parse(r.stdout);
+      assert.deepEqual([doc.agent_id, doc.passport, doc.passport_skipped], ["99046", choice === "include" ? PASS : undefined, undefined], label);
+      assert.equal(r.stderr, choice === "include" ? "" : `The saved Sato Passport link (${PASS}) is not added to this registration file. It stays saved on this computer, because the ledger does not show whether it is agent 99046's.\n`, label);
+      const mine = r.rows.filter((e) => e.agent_id === "99046").map(({ id, ts, prev, mac, seal, ...e }) => e);
+      assert.deepEqual(mine.map((e) => [e.kind, e.passport, e.passport_only_here, "another_agent" in e]), [["register_uri", choice === "include" ? PASS : undefined, undefined, false], ["register", undefined, undefined, false]], label);
+      assert.match(settingsText(), new RegExp(PASS), `${label}: still saved`);
+      // The next plain --resume: the passport goes in by itself once it was included; else the question is asked again, never skipped.
+      const next = await registerCli(["--resume", "99046"], { home: true });
+      assert.equal(next.status, choice === "include" ? 0 : 3, `${label}: ${next.stderr}`);
+      if (choice === "include") {
+        assert.match(next.stdout, new RegExp(`Registration file links to Sato Passport ${PASS}: .*saved here so --resume keeps it\\)\\.`), label);
+        assert.doesNotMatch(next.stdout, /not saved|--again/);
+      }
+    }
+  }
+});
+
+test("the CLI: what is known is said before the first request to the node: another agent's file goes without the saved passport, and the reason is the true one", async () => {
+  const known = [...ONLY_99047.map((e) => (e.agent_id ? { ...e, agent_id: "99040" } : e)), { kind: "register_sent", status: "signed", tx: tx(6) }, { kind: "register", agent_id: "99046", tx: tx(6) }];
+  const why = "this computer's ledger lists agent 99040 before agent 99046, so this is another agent from the same wallet";
+  const line = `The saved Sato Passport link (${PASS}) is not added to this registration file: ${why}, and a passport belongs to one agent. Add --passport <this agent's own id> to give it one.`;
+  const text = await registerCli(["--resume", "99046"], { seed: seedPassport(known) });
+  assert.equal(text.status, 0, text.stderr);
+  assert.equal(text.stdout.split("\n")[0], line);
+  assert.doesNotMatch(text.stdout, /--again/);
+  const json = await registerCli(["--resume", "99046", "--json"], { seed: seedPassport(known) });
+  assert.equal(json.stderr.trim(), line, "with --json on standard error");
+  assert.equal(JSON.parse(json.stdout).passport_skipped, PASS);
+  // In "ask" mode the owner reads it, and the approval names what is left out, before the node is asked anything.
+  const ask = (mode) => registerCli(["--resume", "99046", ...mode], { seed: () => (seedPassport(known)(), setPolicy({ approval: "ask" })) });
+  const asked = await ask([]);
+  assert.deepEqual([asked.status, asked.asks, asked.stdout.trim()], [5, [], line]);
+  assert.match(asked.stderr, new RegExp(`"passport_left_out":"${PASS}"`));
+  const doc = JSON.parse((await ask(["--json"])).stdout);
+  assert.equal(doc.needs_approval.intent.passport_left_out, PASS);
+  assert.equal("passport" in doc.needs_approval.intent, false);
+});
+
+test("the CLI: with no passport saved nothing is at stake, so a --resume of an unknown agent carries on as before, unmarked", async () => {
+  const r = await registerCli(["--resume", "99046"], { seed: () => ONLY_99047.forEach((e) => record({ status: "registered", chain: "base", usd: 0, ...e })) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stdout + r.stderr, /assport/);
+  assert.equal(r.rows.some((e) => "another_agent" in e), false);
+});
+
+test("the CLI: the printed commands name the chain when the agent works on more than one", async () => {
+  const r = await registerCli(["--resume", "99046", "--chain", "base", "--json"], { chains: "base,bnb", seed: seedPassport(ONLY_99047) });
+  const { args } = JSON.parse(r.stdout).refused[0].choices.include;
+  assert.deepEqual(args.slice(args.indexOf("--chain")), ["--chain", "base", "--json"]);
+  assert.equal((await registerCli([], { home: true, words: args })).status, 0);
 });
 
 test("step one cannot be recorded before it is sent: it is not sent, and the error says so", async () => {

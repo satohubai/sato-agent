@@ -73,6 +73,7 @@ export function fakeRpc({ sim, blockhashValid = true, recipientOwner = null } = 
     simulateTransaction: (wire, cfg) => (calls.push({ m: "simulate", wire, cfg }), send({ value: sim(wire, cfg) })),
     isBlockhashValid: () => send({ value: blockhashValid }),
     getLatestBlockhash: () => send({ value: BLOCKHASH }),
+    getBlockHeight: () => send(900n),
     getAccountInfo: () => send({ value: recipientOwner ? { owner: recipientOwner } : null }),
     sendTransaction: (wire) => (calls.push({ m: "send", wire }), send("sig")),
     getSignatureStatuses: () => send({ value: [{ confirmationStatus: "confirmed", err: null }] }),

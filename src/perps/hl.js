@@ -23,8 +23,9 @@ export class HlUnknownOutcome extends Error {
 }
 
 /**
- * A request Hyperliquid answered with a non-2xx status or a body that is not JSON. Nothing is known to have happened. (A write
- * answered 2xx or 5xx whose body cannot be read is an HlUnknownOutcome instead: it may have landed.)
+ * A request Hyperliquid answered with a non-2xx status or a body that is not JSON. Nothing is known to have happened, which is not
+ * proof that nothing did: for an order, `placeOrder` (run.js) asks for its status. (A write answered 2xx or 5xx whose body cannot be
+ * read is an HlUnknownOutcome instead: it may have landed.)
  */
 export class HlHttpError extends Error {
   constructor(message, status) {

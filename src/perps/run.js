@@ -43,7 +43,7 @@ import { perpOrders, perpTotals, read, record, recordPerp } from "../ledger.js";
 import { verifyHubSignature } from "../hub-signature.js";
 import { MCP_URL } from "../satohub.js";
 import { userAgent, userAgentOverride } from "../version.js";
-import { LockTimeout, withLock } from "../store.js";
+import { LockTimeout, holdsLock, withLock } from "../store.js";
 import { NeedsApproval, Pending, PlainError, Refused, afterSigning, unknownOutcome } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { clean } from "../text.js";
@@ -225,8 +225,21 @@ async function readFeeApproval(hl, user) {
   return v;
 }
 
-/** Hyperliquid's orderStatus for a cloid, read into an outcome, or null when it cannot say (yet). */
-export async function readOrderStatus(hl, user, order, now = Date.now()) {
+/** Hyperliquid's own time (the `time` of its account state), in ms. -Infinity when it cannot be read: nothing has expired then. */
+export async function hyperliquidTime(hl, user) {
+  try {
+    const t = Number((await hl.clearinghouseState(user))?.time);
+    return Number.isSafeInteger(t) && t > 0 ? t : -Infinity;
+  } catch {
+    return -Infinity;
+  }
+}
+
+/**
+ * Hyperliquid's orderStatus for a cloid, read into an outcome, or null when it cannot say (yet). `now` decides "never placed", so it
+ * is `hyperliquidTime`, read BEFORE this call; without it an unknown order stays unknown.
+ */
+export async function readOrderStatus(hl, user, order, now = -Infinity) {
   let a;
   try {
     a = await hl.orderStatus(user, order.cloid);
@@ -459,26 +472,34 @@ export function openLimitRefusals(policy, ctx) {
 // ---------------------------------------------------------------- pending orders
 
 /**
- * Check every unresolved perp order with orderStatus by cloid and record what is now known. Never sends anything. An order that
- * was reserved but never signed was never sent: it is released. An order of ANOTHER network than `hl` is never asked or
- * changed here (testnet's orderStatus cannot speak for a mainnet order): it stays pending, in `other`.
- * Returns { resolved, still, other }.
+ * Check every unresolved perp order with orderStatus by cloid and record what is now known. Never sends anything. "Never placed" is
+ * decided by Hyperliquid's own time, never this computer's. An order that is `reserved` was never sent, but only if no other
+ * command is still between reserving and signing it: it is released only while this process holds the perps lock (every command
+ * that places an order holds it from before the reservation until the outcome is recorded) and the ledger, read again, still says
+ * `reserved`. An order of ANOTHER network than `hl` is never asked or changed here (testnet's orderStatus cannot speak for a
+ * mainnet order): it stays pending, in `other`. Returns { resolved, still, other }.
  */
-export async function resolvePending(hl, user, pending, { now = Date.now(), notes = [], deps = {} } = {}) {
+export async function resolvePending(hl, user, pending, { notes = [], deps = {} } = {}) {
   const resolved = [];
   const still = [];
   const other = [];
+  let venueNow = null; // read once, and BEFORE the first order status it judges
   for (const o of pending) {
     if (typeof o.network === "string" && typeof hl?.network === "string" && o.network !== hl.network) {
       other.push(o);
       continue;
     }
     if (o.status === "reserved") {
+      if (!holdsLock("perps") || perpOrders(read()).find((x) => x.id === o.id)?.status !== "reserved") {
+        still.push(o);
+        continue;
+      }
       recordPerp({ id: o.id, status: "released", reason: "never signed (the command stopped before the order was sent)" });
       resolved.push({ ...o, status: "released" });
       continue;
     }
-    const r = await readOrderStatus(hl, user, o, now);
+    venueNow ??= await hyperliquidTime(hl, user);
+    const r = await readOrderStatus(hl, user, o, venueNow);
     if (!r) {
       still.push(o);
       continue;
@@ -535,8 +556,8 @@ async function sendRecorded({ hl, signer, user, order, action, network }) {
       }
       throw e;
     }
-    if (e instanceof HlHttpError) outcome = { status: "rejected", opened_notional_usd: 0, filled_size: "0", venue_words: clean(e.message, 300) };
-    else if (!(e instanceof HlUnknownOutcome)) throw e;
+    // An HTTP error is a server's word about a signed order it was handed, not Hyperliquid's answer about the order.
+    if (!(e instanceof HlHttpError || e instanceof HlUnknownOutcome)) throw e;
   }
   // No answer, or an answer that does not say: ask Hyperliquid by cloid. Never send it again.
   if (!outcome) outcome = await readOrderStatus(hl, user, order);
@@ -611,7 +632,7 @@ async function openLocked(req, opts, deps) {
   let totals = perpTotals(now, undefined, network);
   if (totals.unreadable.length) throw refuse("ledger_unreadable", `the ledger has unreadable line(s) ${totals.unreadable.join(", ")}; nothing is opened until the owner looks`, null, totals.unreadable);
   if (totals.pending.length) {
-    const { still } = await resolvePending(hl, user, totals.pending, { now, notes, deps });
+    const { still } = await resolvePending(hl, user, totals.pending, { notes, deps });
     if (still.length) {
       throw refuse("perp_outcome_pending", `the outcome of ${still.length === 1 ? "an earlier perp order" : `${still.length} earlier perp orders`} (${still.map((o) => o.cloid).join(", ")}) is not known yet, so it still counts and nothing new is opened. It is never sent again. \`sato-agent perps orders\` asks Hyperliquid; an order Hyperliquid never had is cleared ${Math.round((PERP_EXPIRES_MS + PENDING_GRACE_MS) / 60_000)} minutes after it was sent.`, null, still.map((o) => o.cloid));
     }
@@ -716,10 +737,11 @@ async function openLocked(req, opts, deps) {
       throw e; // the closed list refused it: nothing was signed
     }
     release(`leverage not set: ${clean(e?.message, 120)}`);
-    // The update was signed. With no answer it may have been taken: --json says `unknown`, and its next step is to look at the positions.
+    // The update was signed. With no answer, or an HTTP error (no proof either), it may have been taken: --json says `unknown`, and its
+    // next step is to look at the positions.
     const unconfirmed = `Hyperliquid did not confirm the leverage update (${clean(e?.message, 200)}). No order was sent.`;
     const err = new PlainError(`${unconfirmed} Run \`perps positions\` to see the account, then try again.`);
-    throw leverageSigned(e instanceof HlUnknownOutcome ? unknownOutcome(err, unconfirmed) : err);
+    throw leverageSigned(e instanceof HlUnknownOutcome || e instanceof HlHttpError ? unknownOutcome(err, unconfirmed) : err);
   }
   if (levAnswer?.status !== "ok") {
     release("leverage refused by Hyperliquid");
@@ -864,7 +886,7 @@ async function closeLocked({ market, all, flagBand }, deps) {
   try {
     const t = perpTotals(now, undefined, network);
     if (t.pending.length) {
-      const { still } = await resolvePending(hl, user, t.pending, { now, notes, deps });
+      const { still } = await resolvePending(hl, user, t.pending, { notes, deps });
       if (still.length) notes.push(`${still.length} earlier perp order(s) still have an unknown outcome (${still.map((o) => o.cloid).join(", ")}); they stay counted.`);
     }
   } catch (e) {
@@ -1027,12 +1049,16 @@ export async function perpsOrders(deps = {}) {
     open = null;
   }
   const mine = [];
+  let venueNow = null;
   for (const o of perpOrders(read())) {
     const unresolved = ["reserved", "signed", "pending"].includes(o.status);
     if (!unresolved && now - Date.parse(o.reserved_at) >= 24 * 3600 * 1000) continue;
     if (o.network !== undefined && o.network !== network) continue;
     const row = { market: o.coin, side: o.side, size: o.size, reduce_only: o.reduce_only === true, limit_px: o.limit_px, cloid: o.cloid, oid: o.oid ?? null, status: o.status, filled_size: o.filled_size ?? null, at: o.reserved_at };
-    if (unresolved && o.status !== "reserved") row.venue_now = (await readOrderStatus(hl, user, o, now))?.status ?? "unknown";
+    if (unresolved && o.status !== "reserved") {
+      venueNow ??= await hyperliquidTime(hl, user);
+      row.venue_now = (await readOrderStatus(hl, user, o, venueNow))?.status ?? "unknown";
+    }
     mine.push(row);
   }
   return { network, open_orders: open, kit_orders: mine };

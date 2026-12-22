@@ -5,10 +5,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { encodeAbiParameters, encodeEventTopics, keccak256 } from "viem";
-import { freshHome, raisesInForce } from "./helpers.js";
+import { freshHome, jsonOf, raisesInForce } from "./helpers.js";
 
 freshHome();
-const { initWallet } = await import("../src/wallet.js");
+const { initWallet, addresses } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
 const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
 const { registerAgent, IDENTITY_REGISTRY, identityRegistryAbi } = await import("../src/base.js");
@@ -82,6 +82,25 @@ test("a node that never catches up: stops after a few tries with the --resume hi
   await assert.rejects(registerAgent({ name: "Sato Base Agent", description: "test" }, c), /registered as agent 99046, but writing its registration file failed.*--resume 99046/s);
   assert.equal(state.sent.length, 1, "only step one was ever sent");
   assert.equal(state.calls, 6);
+});
+
+test("step two was signed but is not confirmed: the outcome is unknown, also on a --resume, which leaves no ledger row of its own", async () => {
+  for (const resume of [undefined, 99046]) {
+    freshHome();
+    initWallet();
+    setPolicy({ chains: "base", perTx: "1", perDay: "2" });
+    const { c, state } = staleClient({ staleCalls: 0 });
+    state.owner = addresses().base;
+    c.account.address = state.owner;
+    c.pub.sendRawTransaction = async () => {
+      if (state.sent.at(-1).data.startsWith("0x0af28bd3")) throw new Error("socket hang up"); // setAgentURI(uint256,string)
+    };
+    const err = await registerAgent({ name: "Sato Base Agent", description: "test", resume }, c).catch((e) => e);
+    assert.match(err.message, /registered as agent 99046.*not confirmed.*--resume 99046/s);
+    const doc = jsonOf(["register"], err).sato_agent;
+    assert.equal(doc.result, "unknown", `resume: ${resume}`);
+    assert.deepEqual(doc.next.args, ["history", "--since", "24h", "--json"]);
+  }
 });
 
 test("a --resume that finishes step two records the registration, so proof and a later register see it (Polygon, 2026-10-15)", async () => {

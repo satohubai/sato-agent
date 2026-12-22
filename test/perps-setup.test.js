@@ -272,6 +272,22 @@ test("--json for enable: after the fee approval is signed no answer says nothing
   assert.match(doc.next.message, /only when the owner says so/);
 });
 
+test("a main-key action answered with an HTTP error was signed and sent: `unknown`, never a plain failure", async () => {
+  newHome();
+  const w = fakeHl();
+  const hl = hlClient({
+    network: "testnet",
+    fetchImpl: async (url, init) => (String(url).endsWith("/exchange") ? { ok: false, status: 422, text: async () => "Failed to deserialize" } : w.fetchImpl(url, init)),
+  });
+  let approve = null;
+  for (let i = 0; i < 2; i++) approve = (await perpsEnable({ network: "testnet", hl, keyDays: "30", approve }).catch((e) => e)).approval.code;
+  const err = await perpsEnable({ network: "testnet", hl, keyDays: "30", approve }).catch((e) => e);
+  assert.match(err.message, /Hyperliquid answered 422.*approveBuilderFee may have landed/s);
+  const doc = jsonOf(["perps", "enable"], err).sato_agent;
+  assert.equal(doc.result, "unknown");
+  assert.deepEqual(doc.next.args, ["perps", "status", "--json"]);
+});
+
 test("the trading key: --key-days is required, 1 to 180 days in ms; an expired key is retired (erased) and never reused", async () => {
   newHome();
   const w = fakeHl();

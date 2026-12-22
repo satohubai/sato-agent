@@ -215,6 +215,14 @@ test("signed and sent, then the connection is reset: Pending (exit 4), stays cou
   assert.equal(micro(spent()), micro(before) + 10_000, "the payment may have landed: it stays counted");
   const added = entries().slice(n).map((r) => r.status);
   assert.deepEqual(added, ["submitted", "signed", "signed_unconfirmed"], "never released");
+  // What `reconcile` needs to ask the token contract about it later.
+  const { addresses } = await import("../src/wallet.js");
+  const { defaultStable } = await import("../src/chains.js");
+  const signed = entries().slice(n)[1];
+  assert.equal(signed.auth_from, addresses().base);
+  assert.match(signed.auth_nonce, /^0x[0-9a-f]{64}$/);
+  assert.ok(signed.auth_valid_before > Date.now() / 1000 - 60 && signed.auth_valid_before < Date.now() / 1000 + 3600);
+  assert.equal(signed.auth_asset, defaultStable("base").address);
 });
 
 test("the CLI exits 4 when the connection dies after the payment was sent", async () => {

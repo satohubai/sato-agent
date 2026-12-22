@@ -381,6 +381,7 @@ const REFUSES = {
   restore: ["--stdin"],
   "backup --reveal": [],
   repair: [],
+  reconcile: [], // signs nothing, but what it writes in the ledger can take a spend out of the 24-hour total
   unpause: [],
   "policy set": ["--per-tx", "1"],
   "policy cancel": [],

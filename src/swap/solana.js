@@ -45,12 +45,12 @@ import {
 } from "@solana/kit";
 import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda } from "@solana-program/token";
 import { loadPolicy } from "../policy.js";
-import { record, release, reserve } from "../ledger.js";
-import { Pending, Refused, Rejected } from "../errors.js";
+import { release, reserve } from "../ledger.js";
+import { Refused } from "../errors.js";
 import { usdcUnits, unitsToUsd } from "../amount.js";
 import { loadWallet, solanaSecret } from "../wallet.js";
 import { userAgent } from "../version.js";
-import { TOKEN_2022_PROGRAM, USDC_MINT, explorer, rpc as defaultRpc } from "../solana.js";
+import { TOKEN_2022_PROGRAM, USDC_MINT, broadcastAndConfirm, expiryCeiling, rpc as defaultRpc } from "../solana.js";
 import { isWrappedBtcId, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal } from "../chains.js";
 import { FEE_CEILING_BPS, feeTierRefusals, pairTier } from "./fee-tier.js";
 
@@ -1861,9 +1861,8 @@ async function actualOutput(sig, plan, r) {
  *
  *   Refused     the limits (or the verification) said no; nothing signed
  *   PlanStale   the blockhash is too old; rebuild the plan; nothing reserved
- *   Rejected    the RPC's preflight refused it; it never went out; released
- *   Pending     it may have gone out: stays counted, do NOT retry
- *   Error       it failed onchain (released) or something failed before signing (released)
+ *   Pending     it may still land (a preflight refusal included): stays counted, do NOT retry
+ *   Error       it failed onchain and that is final (released), or something failed before signing (released)
  *
  * deps: rpc, signer (default: the wallet's Solana key), policy (default: policy.json),
  * intent (default: the plan's own; also takes slippage_bps and fee_bps to hold the
@@ -1900,57 +1899,32 @@ export async function executeSolanaSwap(plan, deps = {}) {
     await assertPlanFresh(plan, r, d);
     const signer = d.signer ?? (await createKeyPairSignerFromBytes(solanaSecret()));
     if (signer.address !== plan.agent) throw new Error("the signing key is not the agent the plan was built for");
+    const expires_by_height = await expiryCeiling(r); // our own bound, for `reconcile`; Jupiter's height is a claim
     const tx = await signTransaction([signer.keyPair], decodeTxBase64(plan.swap_transaction));
-    signed = { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx) };
+    signed = { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), expires_by_height };
   } catch (err) {
     release(entry, "failed before signing; nothing sent", { error: String(err.message) });
     throw err;
   }
 
-  const { wire, signature } = signed;
-  record({ id: entry.id, status: "signed", tx: signature });
-  try {
-    await withTimeout(r.sendTransaction(wire, { encoding: "base64", preflightCommitment: "confirmed" }).send());
-  } catch (err) {
-    const msg = `${err.message} ${jsonSafe(err.context ?? {})}`;
-    if (/PREFLIGHT_FAILURE|preflight|-32002|Blockhash not found|insufficient (funds|lamports)/i.test(msg)) {
-      release(entry, "rejected by the RPC preflight; never sent", { tx: signature, error: String(err.message) });
-      throw Object.assign(new Rejected(`the RPC refused ${signature}: ${err.message}`), { code: "solana_swap.rpc_rejected" });
-    }
-    throw new Pending(`broadcast of ${signature} reported an error (${err.message}).`, { tx: signature, explorer: explorer(signature) });
-  }
-
-  const pollMs = d.pollMs ?? 1500;
-  for (let i = 0; i < (d.maxPolls ?? 40); i++) {
-    await d.sleep(pollMs);
-    let s;
-    try {
-      s = (await withTimeout(r.getSignatureStatuses([signature]).send())).value[0];
-    } catch {
-      continue; // a flaky status read is not a failed transaction
-    }
-    if (s?.err) {
-      release(entry, "transaction failed onchain", { tx: signature });
-      throw Object.assign(new Error(`transaction failed onchain: ${explorer(signature)}`), { code: "solana_swap.failed_onchain" });
-    }
-    if (s && (s.confirmationStatus === "confirmed" || s.confirmationStatus === "finalized")) {
-      const out = await actualOutput(signature, plan, r);
-      record({ id: entry.id, status: "confirmed", tx: signature, amount_out: out === null ? null : out.toString() });
-      return {
-        tx: signature,
-        explorer: explorer(signature),
-        usd,
-        asset_in: plan.from,
-        asset_out: plan.to,
-        amount_in: plan.amount_in,
-        amount_out: out === null ? null : out.toString(),
-        min_out: plan.quote.min_out,
-        fee: plan.fee,
-        verification,
-      };
-    }
-  }
-  throw new Pending(`${signature} was sent but not confirmed within ${Math.round(((d.maxPolls ?? 40) * pollMs) / 1000)} s.`, { tx: signature, explorer: explorer(signature) });
+  const sent = await broadcastAndConfirm(entry, signed, r, {
+    sleep: d.sleep,
+    ...(d.pollMs !== undefined ? { pollMs: d.pollMs } : {}),
+    ...(d.maxPolls !== undefined ? { maxPolls: d.maxPolls } : {}),
+    onConfirmed: async (signature) => ({ amount_out: (await actualOutput(signature, plan, r))?.toString() ?? null }),
+  });
+  return {
+    tx: sent.tx,
+    explorer: sent.explorer,
+    usd,
+    asset_in: plan.from,
+    asset_out: plan.to,
+    amount_in: plan.amount_in,
+    amount_out: sent.amount_out,
+    min_out: plan.quote.min_out,
+    fee: plan.fee,
+    verification,
+  };
 }
 
 // ---------------------------------------------------------------- dry run

@@ -509,6 +509,20 @@ test("a write answered 2xx with a body that is not JSON (cut short) is an unknow
   assert.ok(perpTotals().pending.length === 1, "it stays unresolved, so opening waits for its outcome");
 });
 
+test("a write answered with an HTTP error was handed the signed order: orderStatus is asked, then Pending, never a rejection", async () => {
+  const { w } = await ready();
+  const orig = w.fetchImpl;
+  const refused = async (url, init) => {
+    const r = await orig(url, init);
+    return String(url).endsWith("/exchange") && JSON.parse(init.body).action.type === "order" ? { ok: false, status: 422, text: async () => "Failed to deserialize" } : r;
+  };
+  const err = await perpsOpen(BUY, {}, { ...w.deps, hl: hlClient({ network: "testnet", fetchImpl: refused }) }).then(() => null, (e) => e);
+  assert.ok(err instanceof Pending, `${err?.constructor?.name}: ${err?.message}`);
+  assert.equal(perpLines().at(-1).status, "pending");
+  assert.ok(!perpLines().some((l) => l.status === "rejected"));
+  assert.equal(orders(w).length, 1, "never sent again");
+});
+
 test("close and close-all: reduce-only, no Sato Hub, never stopped by opening limits, perps off or a pending order", async () => {
   const { w } = await ready();
   await perpsOpen(BUY, {}, w.deps);
@@ -1313,6 +1327,20 @@ test("the CLI: once an order may have left, a failure to write the ledger says i
   renameSync(`${ledger}.aside`, ledger);
   assert.equal(exits.positions, 0);
   assert.ok(exits.orders !== 0 && exits.history !== 0, JSON.stringify(exits));
+});
+
+test("a leverage update answered with an HTTP error was signed and sent: `unknown`, as with an order, and no order goes out", async () => {
+  const { w } = await ready();
+  const fetchImpl = async (url, init) => {
+    const r = await w.fetchImpl(url, init);
+    return String(url).endsWith("/exchange") && JSON.parse(init.body).action.type === "updateLeverage" ? { ok: false, status: 429, text: async () => "Too many requests" } : r;
+  };
+  const err = await perpsOpen(BUY, {}, { ...w.deps, hl: hlClient({ network: "testnet", fetchImpl }) }).catch((e) => e);
+  const doc = jsonOf(["perps", "open"], err).sato_agent;
+  assert.deepEqual([doc.result, doc.exit_code], ["unknown", 1]);
+  assert.match(doc.error.message, /did not confirm the leverage update \(Hyperliquid answered 429/);
+  assert.deepEqual(doc.next.args, ["perps", "positions", "--json"]);
+  assert.equal(orders(w).length, 0);
 });
 
 test("the CLI: a leverage update that was signed is said in text too, and close-all keeps the markets it closed when the ledger breaks", async () => {

@@ -124,6 +124,7 @@ const CASES = {
   history: { run: ["history"], exit: 0, bad: ["history", "--since", "soon"] },
   proof: { run: ["proof"], exit: 0, bad: ["proof", "--nope"] },
   status: { run: ["status"], exit: 0, bad: ["status", "--nope"] },
+  reconcile: { run: ["reconcile"], exit: 0, bad: ["reconcile", "now"] },
   "settings show": { run: ["settings", "show"], exit: 0, bad: ["settings", "nope"], badCommand: null },
   "settings set": { run: ["settings", "set", "--ship-name", "Test Owner", "--ship-line1", "1 Test St", "--ship-city", "Austin", "--ship-state", "TX", "--ship-zip", "78701", "--ship-country", "US", "--ship-email", "owner@example.com"], exit: 0, bad: ["settings", "set"] },
   "referral create": { run: ["referral", "create", "--chain", "base"], exit: 1, bad: ["referral", "create"] },
@@ -478,6 +479,23 @@ test("without --json too: a spend that breaks after it was written to the ledger
   const json = run([...PAY, "--json"], "x402", gone);
   back();
   assert.deepEqual([json.status, machine(json, { dir }).sato_agent.result], [1, "unknown"]);
+});
+
+test("a folder with an unfinished spend: `status` names reconcile without a command to run, and `reconcile` never sends the agent in a circle", () => {
+  const dir = newDir();
+  for (const args of [["init"], ["policy", "set", "--chains", "base", "--per-tx", "5", "--per-day", "50"]]) assert.equal(cli(dir, args).status, 0);
+  const ledger = JSON.stringify(new URL("../src/ledger.js", import.meta.url).href);
+  const cut = spawnSync(process.execPath, ["--input-type=module", "-e", `import { record } from ${ledger}; record({ kind: "send", status: "submitted", chain: "base", usd: 2 });`], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, SATO_AGENT_HOME: dir } });
+  assert.equal(cut.status, 0, cut.stderr);
+  const status = machine(cli(dir, ["status", "--json"]), { dir, exits: [0], command: "status" });
+  assert.equal(status.unfinished.count, 1);
+  const { next } = status.sato_agent;
+  assert.deepEqual([next.by, next.action, next.args], ["agent", "reconcile", null], "it writes the ledger, so it is named in words, never as `args`");
+  assert.match(next.message, /`sato-agent reconcile`.*signs and sends nothing/);
+  const held = machine(cli(dir, ["reconcile", "--json"]), { dir, exits: [0], command: "reconcile" });
+  assert.equal(held.sato_agent.next, null, "nothing the agent can do moves it forward");
+  assert.deepEqual([held.checked, held.resolved, held.unfinished.count], [1, 0, 1]);
+  assert.match(held.spends[0].reason, /nothing to look up/);
 });
 
 test("what a command or a library prints on its own goes to stderr", () => {

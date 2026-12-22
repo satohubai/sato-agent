@@ -176,9 +176,11 @@ export async function withLock(fn, { name = "spend", waitMs = 30_000 } = {}) {
       await new Promise((r) => setTimeout(r, 50 + Math.random() * 100));
     }
   }
+  held.add(name);
   try {
     return await fn();
   } finally {
+    held.delete(name);
     try {
       fs.unlinkSync(lock);
     } catch {
@@ -186,6 +188,11 @@ export async function withLock(fn, { name = "spend", waitMs = 30_000 } = {}) {
     }
   }
 }
+
+// Locks this process holds through withLock now.
+const held = new Set();
+/** Does this process hold the lock `name` (taken with withLock)? */
+export const holdsLock = (name) => held.has(name);
 
 // Locks this process holds through withLockSync: taking one again from inside it just runs (the work in it is synchronous).
 const heldSync = new Set();

@@ -204,9 +204,16 @@ const evmX402Chain = (key, account, scheme, windowS = MAX_AUTH_WINDOW_S, c = evm
     if (units === null || String(auth?.value) !== units.toString()) problems.push(`the signed authorization is for ${clean(auth?.value ?? "an unknown amount", 40)} atomic units, reserved ${units}`);
     if (typeof auth?.to !== "string" || auth.to.toLowerCase() !== String(req.payTo).toLowerCase()) problems.push("the signed authorization does not pay the recipient that was reserved");
     if (typeof auth?.from !== "string" || auth.from.toLowerCase() !== account.address.toLowerCase()) problems.push("the signed authorization is not from this wallet");
+    // What `reconcile` asks the token contract about later (authorizationState): whether this authorization was used, or never can be.
+    const info = {
+      auth_from: isAddress(auth?.from ?? "") ? auth.from : null,
+      auth_nonce: /^0x[0-9a-fA-F]{64}$/.test(auth?.nonce) ? auth.nonce : null,
+      auth_valid_before: Number.isSafeInteger(validBefore) ? validBefore : null,
+      auth_asset: stable.address,
+    };
     // Signed, so it stays counted (never released), exactly like a rejected Solana payload.
-    if (problems.length) throw new SignedPayloadRejected(problems);
-    return {};
+    if (problems.length) throw Object.assign(new SignedPayloadRejected(problems), { info });
+    return info;
   },
 });
 

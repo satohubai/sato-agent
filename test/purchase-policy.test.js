@@ -8,10 +8,10 @@ import { fileURLToPath } from "node:url";
 import { freshHome, raisesInForce, raisesTakeEffect } from "./helpers.js";
 
 const home = freshHome();
-const { initWallet } = await import("../src/wallet.js");
+const { initWallet, addresses } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt, loadPolicy, purchasesAsk, raisesBetween } = await import("../src/policy.js");
 const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
-const { NeedsApproval, Refused } = await import("../src/errors.js");
+const { NeedsApproval, Pending, Refused } = await import("../src/errors.js");
 const { purchaseGate, checkLimits, purchaseChain } = await import("../src/purchase.js");
 const { executeOrder } = await import("../src/commerce.js");
 const { entries, spentLast24h } = await import("../src/ledger.js");
@@ -108,12 +108,17 @@ test("the spend lock: two orders at once cannot both squeeze under the 24-hour l
   assert.ok(refused instanceof Refused && refused.refusals[0].rule === "max_usd_per_day");
 });
 
-test("a reverted order payment is released; an expired quote is refused before anything is reserved", async () => {
+test("a reverted order payment is released once its block is final; an expired quote is refused before anything is reserved", async () => {
   setPolicy({ perDay: "1000" });
   const before = spentLast24h().usd;
-  const revert = async (_c, _tx, onSigned) => (onSigned(`0x${"9".repeat(64)}`), { status: "reverted", transactionHash: `0x${"9".repeat(64)}` });
-  await assert.rejects(executeOrder(quote(10), check, { usd: 10, payer: "0x0", c: {}, signAndSend: revert }), /reverted/);
+  const blockHash = `0x${"1".repeat(64)}`;
+  const receipt = { status: "reverted", transactionHash: `0x${"9".repeat(64)}`, from: addresses().base, blockNumber: 5n, blockHash };
+  const revert = async (_c, _tx, onSigned) => (onSigned(receipt.transactionHash), receipt);
+  const at = (finalized) => ({ pub: { getChainId: async () => 8453, getTransactionReceipt: async () => receipt, getBlock: async ({ blockTag, blockNumber }) => ({ number: blockTag ? finalized : blockNumber, hash: blockHash, timestamp: 1n }) } });
+  await assert.rejects(executeOrder(quote(10), check, { usd: 10, payer: "0x0", c: at(5n), signAndSend: revert }), (e) => /reverted/.test(e.message) && !(e instanceof Pending));
   assert.equal(spentLast24h().usd, before);
+  await assert.rejects(executeOrder(quote(10), check, { usd: 10, payer: "0x0", c: at(4n), signAndSend: revert }), Pending);
+  assert.equal(spentLast24h().usd, before + 10, "not final yet: still counted");
   const stale = { ...quote(10), expires_at: new Date(Date.now() + 1000).toISOString() };
   await assert.rejects(executeOrder(stale, check, { usd: 10, payer: "0x0", c: {}, signAndSend: revert }), (e) => e instanceof Refused && e.refusals[0].rule === "quote_expired");
 });

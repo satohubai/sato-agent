@@ -24,6 +24,7 @@ const LOOK = Object.freeze({
   referral: ["referral show"],
   unpause: ["status"],
   repair: ["status"],
+  reconcile: ["status", "history"],
   init: ["address"],
 });
 

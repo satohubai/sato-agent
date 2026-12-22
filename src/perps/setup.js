@@ -28,7 +28,7 @@
 
 import { randomUUID } from "node:crypto";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { hlClient, nextNonce, HlUnknownOutcome } from "./hl.js";
+import { hlClient, nextNonce, HlHttpError, HlUnknownOutcome } from "./hl.js";
 import { HL_AGENT_MAX_VALID_MS, HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_REVOKE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, tenthsBpsToPercent } from "./signer.js";
 import { commitPerps, inspect, perpsFile, sealedWallet, sha256 } from "../integrity.js";
 import { PERPS_SET_COMMAND, fold, loadPolicy, perpsOn, perpsRefusals, setPolicy } from "../policy.js";
@@ -258,8 +258,9 @@ async function sendMain(hl, main, action, extra = {}) {
   try {
     return await hl.send({ account: main, role: "main", action, ...extra });
   } catch (e) {
-    const unknown = `Hyperliquid did not answer (${clean(e?.message, 200)}). The ${action.type} may have landed.`;
-    if (e instanceof HlUnknownOutcome) throw unknownOutcome(new PlainError(`${unknown} Nothing else was signed. Run the same perps command again: it reads Hyperliquid first.`), unknown);
+    // An HTTP error (HlHttpError) is the server's word about signed bytes it was handed, not proof that nothing happened.
+    const unknown = `Hyperliquid did not ${e instanceof HlHttpError ? "confirm it" : "answer"} (${clean(e?.message, 200)}). The ${action.type} may have landed.`;
+    if (e instanceof HlUnknownOutcome || e instanceof HlHttpError) throw unknownOutcome(new PlainError(`${unknown} Nothing else was signed. Run the same perps command again: it reads Hyperliquid first.`), unknown);
     throw e;
   }
 }

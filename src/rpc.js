@@ -13,8 +13,9 @@
 //            as they are, and the caller's "do not retry" handling applies.
 // A node's real answer to a send (a revert, "nonce too low") is never retried: it is the answer. And because a send that has touched
 // more than once (on another endpoint, or the same one) may have landed the first time, the error carries how many attempts it made
-// (`sendAttempts`), and the caller reads a refusal ("nonce too low", "already known") after more than one as "may have landed"
-// (Pending), never as a refusal (src/base.js). A send is also never retried by viem itself, with one endpoint or several.
+// (`sendAttempts`). The caller does not need the number: after one attempt or several, a node that refused was handed the signed bytes,
+// so every failed send is "may have landed" (Pending, src/base.js). A send is also never retried by viem itself, with one endpoint or
+// several.
 //
 // WHICH CHAIN. Before an endpoint is first used it is asked `eth_chainId` once, and one that answers with another chain is skipped
 // (a mislabelled or hijacked URL, or an owner's SATO_AGENT_<CHAIN>_RPC pointing at the wrong network). If none answers with this
@@ -128,18 +129,20 @@ class WrongNetwork extends Error {
  * A viem transport over several endpoints. `urls` in order of preference; the one that last worked is tried first next time.
  * Each endpoint is an ordinary viem http transport with no retries of its own (the next endpoint is the retry).
  */
-export function rotatingTransport(urls, { timeout = RPC_TIMEOUT_MS, headers = { "user-agent": userAgent() } } = {}) {
+export function rotatingTransport(urls, { timeout = RPC_TIMEOUT_MS, headers = { "user-agent": userAgent() }, signal = null } = {}) {
   if (!Array.isArray(urls) || !urls.length) throw new Error("rotatingTransport needs at least one url");
+  // `signal` breaks off every request of this transport, and starts no new one (`reconcile`: nothing outlives the spend it was for).
+  const fetchFn = signal ? (input, init) => fetchKeepingRateLimit(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }) : fetchKeepingRateLimit;
   // Which endpoints have been asked for their chain id: url -> true (the right chain) | the wrong id it answered. Shared by every
   // client built from this transport, so the check runs once per endpoint, not once per client.
   const checked = new Map();
   return ({ chain, retryCount: _ignored, timeout: t }) => {
     // READS: with several endpoints the next one is the retry; a single endpoint (an owner's own) keeps viem's own retries, as in v0.3.
     const own = urls.length > 1 ? { retryCount: 0 } : {};
-    const parts = urls.map((u) => http(u, { timeout: t ?? timeout, ...own, fetchFn: fetchKeepingRateLimit, fetchOptions: { headers } })({ chain, ...own, timeout: t ?? timeout }));
+    const parts = urls.map((u) => http(u, { timeout: t ?? timeout, ...own, fetchFn, fetchOptions: { headers } })({ chain, ...own, timeout: t ?? timeout }));
     // SENDS never use viem's retries, whatever the number of endpoints: viem re-sends on a timeout, a 5xx or -32603, and a first send
     // that landed would then answer the second with "nonce too low" (a landed payment reported as refused). One attempt per endpoint.
-    const sendParts = urls.map((u) => http(u, { timeout: t ?? timeout, retryCount: 0, fetchFn: fetchKeepingRateLimit, fetchOptions: { headers } })({ chain, retryCount: 0, timeout: t ?? timeout }));
+    const sendParts = urls.map((u) => http(u, { timeout: t ?? timeout, retryCount: 0, fetchFn, fetchOptions: { headers } })({ chain, retryCount: 0, timeout: t ?? timeout }));
     let current = 0;
 
     /** Throws WrongNetwork for an endpoint on another chain; any other failure is the endpoint's (and is read-retryable). */
@@ -175,6 +178,7 @@ export function rotatingTransport(urls, { timeout = RPC_TIMEOUT_MS, headers = { 
           let wrong = 0;
           let touched = 0;
           for (let i = 0; i < parts.length; i++) {
+            if (signal?.aborted) throw last ?? new Error("the time limit was reached");
             const at = (current + i) % parts.length;
             // Not a send yet: asking an endpoint which chain it is on sends nothing, so any failure here just moves on.
             try {

@@ -2,9 +2,10 @@
 //
 // The recipient must be a wallet: a token account or another off-curve address
 // is refused, because USDC sent "to" it lands in an account nobody can sign for.
-// A send is reserved against the limits first, simulated, and signed here; the
-// signature is recorded before broadcast. If the broadcast or the status checks
-// fail, the spend stays counted and the command says "do not retry" (Pending).
+// A send is reserved against the limits first, simulated unsigned, and signed
+// here; the signature is recorded before broadcast. If the broadcast is refused
+// or fails, or the status checks do, the spend stays counted and the command
+// says "do not retry" (Pending) until there is proof (src/reconcile.js).
 // The recipient's token account is created if missing (the agent pays that
 // rent, about 0.002 SOL, not counted against the USD limits).
 
@@ -33,7 +34,7 @@ import {
 } from "@solana-program/token";
 import { loadPolicy } from "./policy.js";
 import { record, release, reserve } from "./ledger.js";
-import { Pending, Refused, Rejected } from "./errors.js";
+import { Pending, Refused } from "./errors.js";
 import { usdcUnits, unitsToUsd } from "./amount.js";
 import { loadWallet, solanaSecret } from "./wallet.js";
 import { userAgent } from "./version.js";
@@ -46,9 +47,15 @@ export const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 const LAMPORTS = 1_000_000_000;
 export const explorer = (sig) => `https://solscan.io/tx/${sig}`;
 
-export function rpc() {
-  const url = process.env.SATO_AGENT_SOLANA_RPC || "https://api.mainnet-beta.solana.com";
-  return createSolanaRpc(url, { headers: { "user-agent": userAgent() } });
+export const PUBLIC_SOLANA_RPC = "https://api.mainnet-beta.solana.com";
+
+/** The clients made here: for a spend sent through one of them, `reconcile`'s own list of RPCs is asked for proof. */
+const ownRpcs = new WeakSet();
+
+export function rpc(url = process.env.SATO_AGENT_SOLANA_RPC || PUBLIC_SOLANA_RPC) {
+  const r = createSolanaRpc(url, { headers: { "user-agent": userAgent() } });
+  ownRpcs.add(r);
+  return r;
 }
 
 const withTimeout = (p, ms = 20_000) =>
@@ -59,6 +66,26 @@ const withTimeout = (p, ms = 20_000) =>
       (e) => (clearTimeout(timer), reject(e)),
     );
   });
+
+// The network accepts a blockhash for 150 blocks; one more for the block it is read in.
+export const MAX_BLOCKHASH_LIFETIME_BLOCKS = 151;
+
+/** A block height as a plain number, or null when it is not one. */
+export const heightOf = (v) => (v !== null && v !== undefined && Number.isSafeInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
+
+/**
+ * The last block height at which a transaction this wallet did NOT build could still land: this RPC's own height plus the longest life
+ * a blockhash has. Never the height a server or a merchant names: a low one would make a live payment look dead to `reconcile`.
+ * Only for the record, so an RPC that does not answer costs the record (null), not the payment.
+ */
+export async function expiryCeiling(r, timeoutMs = 5_000) {
+  try {
+    const h = heightOf(await withTimeout(r.getBlockHeight({ commitment: "confirmed" }).send(), timeoutMs));
+    return h === null ? null : h + MAX_BLOCKHASH_LIFETIME_BLOCKS;
+  } catch {
+    return null;
+  }
+}
 
 export async function balances(owner = loadWallet().solana.address, r = rpc()) {
   const [lamports, accounts] = await Promise.all([
@@ -107,7 +134,7 @@ async function usdcTransferMessage({ signer, to, units, blockhash }) {
 export async function buildUsdcTransfer({ secret, to, units, blockhash }) {
   const signer = await createKeyPairSignerFromBytes(secret);
   const tx = await signTransactionMessageWithSigners(await usdcTransferMessage({ signer, to, units, blockhash }));
-  return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), from: signer.address };
+  return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), from: signer.address, expires_by_height: heightOf(blockhash.lastValidBlockHeight) };
 }
 
 /** The same transfer with NO signature at all (a noop signer for the wallet's address): all a dry run ever hands to an RPC. */
@@ -134,8 +161,8 @@ export async function dryRunSendUsdc({ to, amount }, r = rpc()) {
   return { dry_run: true, chain: "solana", usd: unitsToUsd(units), to, simulated: true };
 }
 
-/** Send USDC on Solana. Throws Refused when the limits say no; nothing is signed then. */
-export async function sendUsdc({ to, amount, checkout }, r = rpc()) {
+/** Send USDC on Solana. Throws Refused when the limits say no; nothing is signed then. `opts` (tests): broadcastAndConfirm's. */
+export async function sendUsdc({ to, amount, checkout }, r = rpc(), opts = {}) {
   const units = toUnits(amount);
   const usd = unitsToUsd(units);
   await assertWalletRecipient(to, r);
@@ -145,38 +172,47 @@ export async function sendUsdc({ to, amount, checkout }, r = rpc()) {
   let built;
   try {
     const { value: blockhash } = await withTimeout(r.getLatestBlockhash({ commitment: "confirmed" }).send());
-    built = await buildUsdcTransfer({ secret: solanaSecret(), to, units, blockhash });
-    const sim = await withTimeout(r.simulateTransaction(built.wire, { encoding: "base64", commitment: "confirmed" }).send());
+    // Simulated BEFORE it is signed: the RPC sees the same transaction without a signature, so one that fails here can never land.
+    const wire = await unsignedUsdcTransferWire({ owner: loadWallet().solana.address, to, units, blockhash });
+    const sim = await withTimeout(r.simulateTransaction(wire, { encoding: "base64", sigVerify: false, commitment: "confirmed" }).send());
     if (sim.value.err) throw new Error(`simulation failed: ${JSON.stringify(sim.value.err, (_k, v) => (typeof v === "bigint" ? v.toString() : v))}`);
+    built = await buildUsdcTransfer({ secret: solanaSecret(), to, units, blockhash });
   } catch (err) {
     release(entry, "failed before broadcast; nothing sent", { error: String(err.message) });
     throw err;
   }
 
-  await broadcastAndConfirm(entry, built, r);
+  await broadcastAndConfirm(entry, built, r, opts);
   return { tx: built.signature, explorer: explorer(built.signature), usd, to };
 }
 
 /**
  * The tail every Solana spend shares, once a transaction is reserved and signed: record the signature, broadcast,
- * poll. A preflight refusal releases the reservation (it never went out); anything unclear stays counted (Pending,
- * exit 4: do NOT retry). Returns { tx, explorer } once confirmed.
+ * poll. From the broadcast on the RPC holds the signed bytes, so nothing here releases the reservation without proof: an RPC's
+ * preflight refusal is not proof (it, or whoever pays the fee, can still land the transaction until its blockhash expires), and an
+ * onchain error is proof only once final (`proveNow`, src/reconcile.js). Everything else stays counted (Pending, exit 4: do NOT retry).
+ * Returns { tx, explorer } once confirmed, with `onConfirmed(signature)`'s fields, which also go on the ledger line.
  */
-export async function broadcastAndConfirm(entry, { wire, signature }, r = rpc(), { sleep = (ms) => new Promise((res) => setTimeout(res, ms)), pollMs = 1500, maxPolls = 40 } = {}) {
-  record({ id: entry.id, status: "signed", tx: signature });
+export async function broadcastAndConfirm(entry, { wire, signature, expires_by_height = null, payer_signature = null, agent_pays_fee = null }, r = rpc(), { sleep = (ms) => new Promise((res) => setTimeout(res, ms)), pollMs = 1500, maxPolls = 40, onConfirmed = async () => ({}) } = {}) {
+  const url = explorer(signature);
+  const unknown = (message) => new Pending(message, { tx: signature, explorer: url });
+  const confirmed = async () => {
+    const more = await onConfirmed(signature);
+    record({ id: entry.id, status: "confirmed", tx: signature, ...more });
+    return { tx: signature, explorer: url, ...more };
+  };
+  // The last two, for a transaction someone else built (signWithAgent, src/purchase-solana.js): `reconcile` needs them.
+  record({ id: entry.id, status: "signed", tx: signature, ...(expires_by_height ? { expires_by_height } : {}), ...(payer_signature ? { payer_signature } : {}), ...(typeof agent_pays_fee === "boolean" ? { agent_pays_fee } : {}) });
+  let refused = null;
   try {
     await withTimeout(r.sendTransaction(wire, { encoding: "base64", preflightCommitment: "confirmed" }).send());
   } catch (err) {
-    // The RPC's own preflight refusing it means it was never forwarded: release.
-    // Anything else (a timeout, a dropped connection) may have gone out: Pending.
     const msg = `${err.message} ${JSON.stringify(err.context ?? {}, (_k, v) => (typeof v === "bigint" ? v.toString() : v))}`;
-    if (/PREFLIGHT_FAILURE|preflight|-32002|Blockhash not found|insufficient (funds|lamports)/i.test(msg)) {
-      release(entry, "rejected by the RPC preflight; never sent", { tx: signature, error: String(err.message) });
-      throw new Rejected(`the RPC refused ${signature}: ${err.message}`);
-    }
-    throw new Pending(`broadcast of ${signature} reported an error (${err.message}).`, { tx: signature, explorer: explorer(signature) });
+    if (!/PREFLIGHT_FAILURE|preflight|-32002|Blockhash not found|insufficient (funds|lamports)/i.test(msg)) throw unknown(`broadcast of ${signature} reported an error (${err.message}).`);
+    refused = String(err.message);
   }
-  for (let i = 0; i < maxPolls; i++) {
+  // Refused: a few looks only, in case it is in a block all the same.
+  for (let i = 0; i < (refused === null ? maxPolls : Math.min(maxPolls, 4)); i++) {
     await sleep(pollMs);
     let s;
     try {
@@ -185,13 +221,15 @@ export async function broadcastAndConfirm(entry, { wire, signature }, r = rpc(),
       continue; // a flaky status read is not a failed transaction
     }
     if (s?.err) {
-      release(entry, "transaction failed onchain", { tx: signature });
-      throw new Error(`transaction failed onchain: ${explorer(signature)}`);
+      // Final in about 13 s when all is well: `reconcile`'s own judgement is asked for up to 24 s.
+      const { proveNow } = await import("./reconcile.js"); // here, not at the top: it imports this file
+      const v = await proveNow(entry.id, { polls: 16, pollMs, sleep, ...(ownRpcs.has(r) ? {} : { solana: () => [{ name: "the RPC", r }] }) });
+      if (v.status === "failed") throw new Error(`transaction failed onchain: ${url}`);
+      if (v.status === "confirmed") return confirmed();
+      throw unknown(`the transaction failed onchain (${url}), but that is not final yet as far as the RPC says, so it could still change.`);
     }
-    if (s && (s.confirmationStatus === "confirmed" || s.confirmationStatus === "finalized")) {
-      record({ id: entry.id, status: "confirmed", tx: signature });
-      return { tx: signature, explorer: explorer(signature) };
-    }
+    if (s && (s.confirmationStatus === "confirmed" || s.confirmationStatus === "finalized")) return confirmed();
   }
-  throw new Pending(`${signature} was sent but not confirmed within ${Math.round((maxPolls * pollMs) / 1000)} s.`, { tx: signature, explorer: explorer(signature) });
+  if (refused !== null) throw unknown(`the RPC refused ${signature} (${refused}), but it was handed the signed transaction, so that is not proof that it can never land. One RPC can never prove that a payment expired: \`sato-agent reconcile\` needs the answers of two providers for that. To have two, the owner sets SATO_AGENT_SOLANA_RPC to another provider's RPC than ${new URL(PUBLIC_SOLANA_RPC).host}, which it asks as well.`);
+  throw unknown(`${signature} was sent but not confirmed within ${Math.round((maxPolls * pollMs) / 1000)} s.`);
 }

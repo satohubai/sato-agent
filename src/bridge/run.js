@@ -26,7 +26,7 @@
 import { encodeFunctionData, erc20Abi, getAddress, parseEventLogs, zeroAddress } from "viem";
 import { evaluate, loadPolicy, allowedChains } from "../policy.js";
 import { actions, record, release, reserve, spentLast24h } from "../ledger.js";
-import { NeedsApproval, Pending, Refused, Rejected, afterSigning } from "../errors.js";
+import { NeedsApproval, Pending, Refused, afterSigning } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { oraclePrice, PriceUnavailable } from "../price.js";
 import { NATIVE_PLACEHOLDER, debridgeChainIdOf, dlnSourceOf, evmChain, explorerTx, getChain, isEvm, isKnownChain, labelOf, isKnownDlnTaker, lockName, orList, stablesOf } from "../chains.js";
@@ -34,8 +34,8 @@ import { callTool as satoCallTool } from "../satohub.js";
 import { verifyHubSignature } from "../hub-signature.js";
 import { addresses } from "../wallet.js";
 import { roundUsd, unitsToUsd } from "../amount.js";
-import { clean, satoPausedMessage } from "../text.js";
-import { assertClientChain, clients, signAndSend } from "../base.js";
+import { approvalLeftOpen, approvalMayLand, clean, satoPausedMessage } from "../text.js";
+import { assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
 import { withLock } from "../store.js";
 import { userAgent } from "../version.js";
 import { MAX_AGE_MS, SATO_FEE_RECIPIENT, assetDeltas, decimalToUnits, defaultSimulate, exactGasLimit, simGasSwap, swapGasLimit, unitsToDecimal } from "../swap/evm.js";
@@ -829,10 +829,16 @@ async function executeLocked(plan, deps) {
     let note = "";
     if (a?.state === "reset") note = `The ${plan.tokenIn.symbol} approval granted for this bridge was set back to 0 (${explorerOf(a.tx)}).`;
     else if (a?.state === "left_open") note = `The ${plan.tokenIn.symbol} approval granted for this bridge could not be set back to 0 (${a.error}). deBridge's DlnSource (${DLN_SOURCE}) may still spend up to ${a.amount === null ? plan.giveAmount : a.amount} base units of ${plan.tokenIn.symbol}; the owner can reset it with an approve(DlnSource, 0) transaction.`;
-    if (note) err.message += `\n${note}`;
+    if (note) {
+      err.message += `\n${note}`;
+      if (err.shortMessage) err.shortMessage += `\n${note}`; // the CLI prints this one, when an error has it
+    }
     return signedApproval(err, { rest, note, open: a?.state === "left_open" });
   };
   const pendingRow = (step, err) => record({ id: entry.id, status: "pending", step, reason: "outcome unknown", tx: err.details?.tx ?? undefined });
+
+  /** The approval of this bridge, for the owner's words about one that is open or may become so (src/text.js). */
+  const approval = { kind: "bridge", spender: DLN_SOURCE, token: plan.tokenIn.address, symbol: plan.tokenIn.symbol, amount: dec(plan.giveAmount, plan.tokenIn) };
 
   // --- approval (exact amount, DlnSource, only when the allowance is short)
   let current = plan.tokenIn.native ? null : undefined;
@@ -846,22 +852,25 @@ async function executeLocked(plan, deps) {
   }
   if (current !== null && current < plan.giveAmount) {
     let r;
+    /** Held at the approval itself: say that it may still land, and stay open. */
+    const mayLand = (err) => {
+      if (err instanceof Pending) err.message += `\n${approvalMayLand(approval)}`;
+      throw err;
+    };
     try {
       const approveTx0 = { to: plan.tokenIn.address, data: approveData(plan.giveAmount) };
       const approveGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, approveTx0, SIM_GAS_APPROVE, { deps, what: "approval" }) } : {};
-      r = await signAndSend(c, { ...approveTx0, ...approveGas }, (hash) => {
+      r = await signAndSend(c, { ...approveTx0, ...approveGas }, (hash, at) => {
         approveTx = hash;
-        record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_tx: hash });
+        record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_tx: hash, ...at });
       }, { chain });
-    } catch (err) {
-      if (err instanceof Pending) pendingRow("approve", err);
-      else release(entry, err instanceof Rejected ? "approval rejected; never landed" : "failed before broadcast", { error: errText(err) });
-      throw err;
+    } catch (thrown) {
+      r = await sendFailed(entry, thrown, c).catch((err) => {
+        if (err instanceof Pending) pendingRow("approve", err);
+        return mayLand(err);
+      });
     }
-    if (r.status !== "success") {
-      release(entry, "approval reverted onchain", { tx: r.transactionHash });
-      throw new Error(`the approval reverted: ${explorerOf(r.transactionHash)}`);
-    }
+    if (r.status !== "success") r = await revertFailed(entry, r, c, { chain, what: "the approval" }).catch(mayLand);
     approvedHere = true;
     if (Number.isInteger(r.sentNonce)) nextNonce = r.sentNonce + 1;
     record({ id: entry.id, status: "approved", step: "approve", approve_tx: r.transactionHash });
@@ -878,21 +887,34 @@ async function executeLocked(plan, deps) {
   try {
     const orderTx = { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value };
     const orderGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, orderTx, swapGasLimit({ chain, simulation: { gas_used: plan.simulation.gas_used } }), { deps, what: "bridge order", ...(approvedHere ? { unsigned: "the approval was signed, the bridge order was not" } : {}) }) } : {};
-    receipt = await signAndSend(c, { ...orderTx, ...afterApproval, ...orderGas }, (hash) => record({ id: entry.id, status: "signed", step: "order", tx: hash }), { chain });
-  } catch (err) {
+    receipt = await signAndSend(c, { ...orderTx, ...afterApproval, ...orderGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "order", tx: hash, ...at }), { chain });
+  } catch (thrown) {
+    let err = null;
+    try {
+      receipt = await sendFailed(entry, thrown, c); // in a block after all: go on as with any other order
+    } catch (e) {
+      err = e;
+    }
     if (err instanceof Pending) {
       pendingRow("order", err);
+      if (!approvedHere) throw err;
       // may still land: stays counted, allowance untouched
-      throw approvedHere ? signedApproval(err, { rest: "The bridge order's outcome is not known.", note: "The approval was left as it is, because the order may still use it." }) : err;
+      const note = approvalLeftOpen(approval);
+      record({ id: entry.id, allowance: "left_open", allowance_left_units: plan.giveAmount.toString(), allowance_spender: DLN_SOURCE, allowance_token: approval.token, allowance_reason: "the order may still use it" });
+      err.message += `\n${note}`;
+      throw signedApproval(err, { rest: "The bridge order's outcome is not known.", note });
     }
-    release(entry, err instanceof Rejected ? "rejected; never landed" : "failed before broadcast", { error: errText(err) });
-    throw approvedHere ? withNote(err, await resetAllowance({ force: true }), err instanceof Refused ? "The bridge order was not signed." : "The bridge order did not go through.") : err;
+    // Handed over and proven never to land: that proof is a block that used its nonce. One that never left this machine left the nonce free.
+    if (err && thrown instanceof Pending && nextNonce !== undefined) nextNonce += 1;
+    if (err) throw approvedHere ? withNote(err, await resetAllowance({ force: true }), err instanceof Refused ? "The bridge order was not signed." : "The bridge order did not go through.") : err;
   }
   if (nextNonce !== undefined) nextNonce += 1;
   if (receipt.status !== "success") {
-    release(entry, "reverted onchain", { tx: receipt.transactionHash });
-    const err = new Error(`transaction reverted: ${explorerOf(receipt.transactionHash)}`);
-    throw approvedHere ? withNote(err, await resetAllowance({ force: true }), "The bridge order was signed and reverted onchain.") : err;
+    try {
+      receipt = await revertFailed(entry, receipt, c, { chain });
+    } catch (err) {
+      throw approvedHere ? withNote(err, await resetAllowance({ force: true }), "The bridge order was signed and reverted onchain.") : err;
+    }
   }
 
   // --- sent: the order exists on the source chain and waits for a solver. Its id comes from the receipt.
@@ -1063,6 +1085,21 @@ const STATUS_WORDS = Object.freeze({
   ClaimedOrderCancel: { state: "cancelled", ledger: "cancelled" },
 });
 
+/**
+ * A bridge is four separate facts, from the ledger's status and deBridge's own: `source` (did the money leave this wallet), `destination`
+ * (did it arrive), `cancellation` and `refund`. "unknown" is said as such, never as a no. None of them changes what the limits count:
+ * a refund does not take a bridge back out of the 24-hour total.
+ */
+export function bridgeFacts({ ledger_status: ledger = null, debridge_status: order = null } = {}) {
+  const known = STATUS_WORDS[order]?.ledger ? order : null; // an order deBridge lists exists: its source transaction landed
+  const state = known ? STATUS_WORDS[known].state : ["filled", "cancelled"].includes(ledger) ? ledger : null;
+  if (!known && ledger === "failed") return { source: "no_effect", destination: "will_not_arrive", cancellation: "none", refund: "none" };
+  if (!known && !["sent", "filled", "cancelled"].includes(ledger)) return { source: "unknown", destination: "unknown", cancellation: "unknown", refund: "unknown" };
+  if (state === "filled") return { source: "confirmed", destination: "arrived", cancellation: "none", refund: "none" };
+  if (state === "cancelled") return { source: "confirmed", destination: "will_not_arrive", cancellation: "cancelled", refund: known === "ClaimedOrderCancel" ? "refunded" : known ? "on_its_way" : "unknown" };
+  return known ? { source: "confirmed", destination: "waiting", cancellation: "none", refund: "none" } : { source: "confirmed", destination: "unknown", cancellation: "unknown", refund: "unknown" };
+}
+
 /** The plain sentence for a deBridge status on one row. Never guesses: a status this kit does not know is said as it came. */
 export function describeStatus(status, row) {
   const dst = labelOf(row.chain_out);
@@ -1177,6 +1214,7 @@ async function refreshRow(row, deps) {
       view.order_id_source = "debridge_api";
       if (given && lc(given) !== orderId) view.plain_note = `deBridge lists ${orderId} for this transaction, not the ${clean(given, 80)} Sato Hub named; the one deBridge lists is used`;
       if (row.id) record({ id: row.id, order_id: orderId, order_id_source: "debridge_api", ...(given && lc(given) !== orderId ? { order_id_hint: given, warnings: [view.plain_note] } : {}), ...(["signed", "pending"].includes(status) ? { status: "sent" } : {}) });
+      if (["signed", "pending"].includes(status)) view.ledger_status = "sent";
     } else {
       view.state = "unconfirmed";
       view.plain = ids.ids.length ? "deBridge lists more than one order for this transaction; open the explorer link" : "deBridge does not list an order for this transaction yet, so the order id cannot be confirmed; the transaction may not have landed. Do NOT retry; check the explorer link";
@@ -1240,6 +1278,7 @@ export async function bridgeStatus({ id } = {}, deps = {}) {
       const s = await fetchOrderStatus(q, deps);
       const view = { id: null, order_id: q, order_id_source: "given", foreign: true, state: s.unavailable ? "unavailable" : s.unknown ? "unknown" : (STATUS_WORDS[s.status]?.state ?? "unknown"), debridge_status: s.status ?? null, checked: !s.unavailable, error: s.error ?? null };
       view.plain = s.unavailable ? `deBridge's status service did not answer (${clean(s.error, 100)})` : s.unknown ? "deBridge has no record of this order id" : describeStatus(s.status, { chain: "base", chain_out: "base" }).replace(/arrived on Base/, "arrived on its destination").replace(/refund on Base/, "refund on its source chain").replace(/refunded on Base/, "refunded on its source chain");
+      view.legs = bridgeFacts(view);
       return { bridges: [view], note: "This order id is not in this wallet's ledger; nothing was written." };
     }
   } else {
@@ -1249,9 +1288,14 @@ export async function bridgeStatus({ id } = {}, deps = {}) {
     chosen.sort((a, b) => String(a.first_ts).localeCompare(String(b.first_ts)));
   }
   const bridges = [];
-  for (const row of chosen) bridges.push(await refreshRow(row, deps));
+  for (const row of chosen) {
+    const view = await refreshRow(row, deps);
+    bridges.push({ ...view, legs: bridgeFacts(view) });
+  }
   return { bridges, note: bridges.some((b) => b.state === "unavailable") ? "deBridge's status service did not answer for at least one order. The orders are not lost; ask again in a minute." : null };
 }
+
+const legWord = (v) => (v === "no_effect" ? "nothing left this wallet" : v.replaceAll("_", " "));
 
 /** The lines `bridge status` prints. Ledger text is cleaned, one line each. */
 export function bridgeStatusLines({ bridges, note }) {
@@ -1261,6 +1305,7 @@ export function bridgeStatusLines({ bridges, note }) {
     const route = b.chain && b.chain_out ? `${labelOf(b.chain)} -> ${labelOf(b.chain_out)}` : "an order";
     const what = b.asset_in ? `${clean(b.amount_in, 30)} ${clean(b.asset_in, 20)} -> ${clean(b.take_amount, 30)} ${clean(b.asset_out, 20)}` : "";
     lines.push(`${b.id ? `${clean(b.id, 8)}  ` : ""}${route}${what ? `  ${what}` : ""}: ${b.plain}`);
+    if (b.legs) lines.push(`    source: ${legWord(b.legs.source)} · destination: ${legWord(b.legs.destination)} · cancellation: ${legWord(b.legs.cancellation)} · refund: ${legWord(b.legs.refund)}`);
     if (b.plain_note) lines.push(`    note: ${clean(b.plain_note, 300)}`);
     if (b.explorer) lines.push(`    source transaction: ${clean(b.explorer, 200)}`);
     if (b.order_id) lines.push(`    order: ${clean(b.order_id, 80)}${b.order_id_source === "sato_hub" ? " (from Sato Hub; not confirmed by the chain)" : ""}`);

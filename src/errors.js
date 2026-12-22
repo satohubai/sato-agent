@@ -23,7 +23,9 @@ export class Pending extends Error {
     const next = details.reduce_only === true ? ` A reduce-only order cannot open or flip a position, so running the close again is fine while the position is still open; ${details.explorer ?? "the explorer"} shows what is left. Not if the position was opened again on purpose: the close would close that too.` : ` Do NOT retry; check ${details.explorer ?? "the explorer"} first.`;
     // opens_held: an unknown perp close does not count against the limits, but no new perp order is opened until its outcome is known.
     const held = details.opens_held === true ? " Until its outcome is known, no new perp order is opened (`sato-agent perps orders` checks it)." : "";
-    super(`${message}${land}${counted}${next}${held}`);
+    // Only for a spend that is in the total: a gas-only transaction has no row for `reconcile` to settle.
+    const settle = counted && details.reduce_only !== true ? " `sato-agent reconcile` looks up what became of it (it signs and sends nothing)." : "";
+    super(`${message}${land}${counted}${next}${settle}${held}`);
     this.details = details;
   }
 }
@@ -41,9 +43,6 @@ export class DamagedFile extends Error {
     this.file = file;
   }
 }
-
-/** A broadcast the node definitely refused: it never entered the mempool. */
-export class Rejected extends Error {}
 
 /**
  * Mark an error as "the other side may have taken this": `--json` then says `unknown`, not `error`, and the text says it may have gone

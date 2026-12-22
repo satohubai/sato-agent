@@ -20,6 +20,7 @@ const { SATO_FEE_ACCOUNTS, SATO_REFERRAL_ACCOUNT } = await import("../src/swap/s
 const { TOKEN_2022_PROGRAM, USDC_MINT } = await import("../src/solana.js");
 const { transferFeeOn, tokenAccountSize } = await import("../src/send/solana.js");
 const send = await import("../src/send/index.js");
+const { SOLANA_GENESIS } = await import("../src/reconcile.js");
 
 initWallet();
 const ME = addresses().solana;
@@ -84,6 +85,8 @@ function chain({ lamports = 5_000_000_000n, accounts = {}, held = [], epoch = 70
     simulateTransaction: wrap("simulate", () => ({ value: { err: simErr } })),
     sendTransaction: wrap("send", () => "sig"),
     getSignatureStatuses: wrap("status", () => ({ value: [status ?? { confirmationStatus: "confirmed", err: null }] })),
+    getGenesisHash: wrap("genesis", () => SOLANA_GENESIS),
+    getBlockHeight: wrap("height", () => 1n),
   };
   return { rpc, calls };
 }
@@ -127,6 +130,7 @@ test("SOL --amount all keeps the rent-exempt minimum and twice the network fee, 
   assert.match(r.explorer, /^https:\/\/solscan\.io\/tx\//);
   const row = actions().filter((a) => a.kind === "send").at(-1);
   assert.deepEqual([row.chain, row.asset, row.amount, row.status, row.usd], ["solana", "SOL", p.amountText, "confirmed", p.usd]);
+  assert.equal(row.expires_by_height, 1, "the last valid block height of the blockhash it was built with, for `reconcile`");
 });
 
 test("SOL: a first transfer below the rent-exempt minimum, an amount that strands the wallet below it, and no SOL price are all refused", async () => {
@@ -401,7 +405,7 @@ test("a signing key that is not the wallet the send was planned for is refused a
 
 // ------------------------------------------------------------------ outcomes, and no fee
 
-test("a signed Solana send whose outcome is unknown stays counted (never retried); a failure onchain gives the reservation back", async () => {
+test("a signed Solana send whose outcome is unknown stays counted (never retried); a failure onchain gives it back once final", async () => {
   const held = [await tokenAccount(USDC_MINT, 50_000_000n)];
   const hang = chain({ held });
   const p = await plan({ amount: "3" }, hang);
@@ -409,11 +413,16 @@ test("a signed Solana send whose outcome is unknown stays counted (never retried
   hang.rpc.sendTransaction = () => ({ send: async () => Promise.reject(new Error("socket hang up")) });
   await assert.rejects(send.executeSend(p, { rpc: hang.rpc, ...confirm }), (e) => e instanceof Pending);
   assert.equal(spentLast24h().usd - before, 3);
-  const bad = chain({ held, status: { confirmationStatus: "confirmed", err: { InstructionError: [0, "x"] } } });
-  const q = await plan({ amount: "1" }, bad);
-  const mid = spentLast24h().usd;
-  await assert.rejects(send.executeSend(q, { rpc: bad.rpc, ...confirm }), /failed onchain/);
-  assert.equal(spentLast24h().usd, mid);
+  const failing = async (confirmationStatus) => {
+    const bad = chain({ held, status: { confirmationStatus, err: { InstructionError: [0, "x"] } } });
+    const q = await plan({ amount: "1" }, bad);
+    const mid = spentLast24h().usd;
+    const err = await send.executeSend(q, { rpc: bad.rpc, ...confirm }).catch((e) => e);
+    assert.match(err.message, /failed onchain/);
+    return [err instanceof Pending, spentLast24h().usd - mid];
+  };
+  assert.deepEqual(await failing("finalized"), [false, 0]);
+  assert.deepEqual(await failing("confirmed"), [true, 1], "not final: still counted");
 });
 
 test("a send carries no Sato Hub fee: its transaction has no account of Sato's fee or referral, and only the transfer (plus a token account when missing)", async () => {

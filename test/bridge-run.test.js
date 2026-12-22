@@ -6,10 +6,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { encodeAbiParameters, encodeEventTopics, getAddress } from "viem";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce, writeOldPolicy } from "./helpers.js";
-import { fakeChain, topicAddr, transferLog } from "./swap-evm-helpers.js";
+import { fakeChain, sealAs, topicAddr, transferLog } from "./swap-evm-helpers.js";
 
 freshHome();
-const { initWallet, addresses } = await import("../src/wallet.js");
+const { addresses } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt, bridgesEnabled, isLegacyBridgesOff, loadPolicy } = await import("../src/policy.js");
 const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
 const { paths } = await import("../src/store.js");
@@ -18,12 +18,13 @@ const { PriceUnavailable } = await import("../src/price.js");
 const { NATIVE_PLACEHOLDER, evmChain } = await import("../src/chains.js");
 const { entries, actions, spentLast24h, record, VALUE_KINDS } = await import("../src/ledger.js");
 const B = await import("../src/bridge/run.js");
+const { reconcile, reconcileLines } = await import("../src/reconcile.js");
 
-initWallet();
 const { DLN_SOURCE } = B;
 const USDC_BASE = evmChain("base").stables.USDC.address;
 const USDC_ARB = evmChain("arbitrum").stables.USDC.address;
 const MAKER = getAddress("0x121cdcc80987a28ed4a8f8b1e1b733936d9113eb"); // the maker of the real order in the receipt fixture
+await sealAs(MAKER);
 const FIX_FEE = 10n ** 15n; // 0.001 ETH, as measured on Base
 const ORDER_ID = "0xbe37408a454f92f13f34219a03316bcc0fed84183c89d8507c027c716ccb1c62";
 const HINT_ID = "0x45c4d355d84d42f716d4d94af9b83b02cead4ed556330da3ec486bb3064fa981";
@@ -114,7 +115,7 @@ function world(o = {}) {
   const logOrder = o.logOrder ?? true;
   const orderReceipt = { status: o.orderStatus ?? "success", logs: logOrder ? [createdOrderLog({ give, take })] : [], spends: native ? undefined : give };
   const receipts = o.receipts ?? (native ? [orderReceipt] : ["success", orderReceipt]);
-  const { c, state } = fakeChain({ address: MAKER, allowance: o.allowance ?? 0n, receipts, chainKey: chain === "base" ? undefined : chain });
+  const { c, state } = fakeChain({ address: MAKER, allowance: o.allowance ?? 0n, receipts, chainKey: chain === "base" ? undefined : chain, ...(o.chainOpts ?? {}) });
   const nativeOut = native ? give + fee : fee;
   const deps = {
     c,
@@ -275,6 +276,7 @@ test("auto mode, low cost: the bridge runs: exact approval, the order, the id fr
   assert.equal(row.recipient, MAKER);
   assert.ok(row.tx && row.approve_tx && row.explorer.includes("basescan.org/tx/"));
   assert.deepEqual(rows.filter((e) => e.step).map((e) => e.status), ["approval_signed", "approved", "signed"]);
+  assert.deepEqual(rows.filter((e) => e.step && e.tx).map((e) => Number.isSafeInteger(e.tx_nonce)), [true, true], "both signed lines carry their nonce, for `reconcile`");
   assert.ok(spentLast24h().usd >= 1002.5);
 });
 
@@ -430,11 +432,95 @@ test("an order whose outcome is unknown stays counted and is pending (exit 4), w
   assert.equal(w.state.sent.length, 2, "no reset after an unknown outcome");
 });
 
-test("a node that refuses the order before it lands releases the reservation", async () => {
-  const w = world({ receipts: ["success", "reject", "success"] });
+test("a node that refuses the signed order: the spend stays counted and pending, and the approval is left for it", async () => {
+  const w = world({ receipts: ["success", "reject"] });
   const { prepared } = await B.runBridge(req(), {}, w.deps);
-  await assert.rejects(prepared.execute(), /refused|insufficient/);
-  assert.equal(actions().filter((a) => a.kind === "bridge").at(-1).status, "failed");
+  const before = spentLast24h().usd;
+  await assert.rejects(prepared.execute(), (e) => e instanceof Pending && /refused.*not proof.*sato-agent reconcile/s.test(e.message));
+  assert.equal(actions().filter((a) => a.kind === "bridge").at(-1).status, "pending");
+  assert.ok(spentLast24h().usd > before);
+  assert.equal(w.state.sent.length, 2, "nothing is sent again");
+  // Refused, and in a block all the same: the bridge goes on.
+  const there = world({ receipts: ["success", "reject"], chainOpts: { landed: true } });
+  await (await B.runBridge(req(), {}, there.deps)).prepared.execute();
+  assert.equal(actions().filter((a) => a.kind === "bridge").at(-1).status, "sent");
+});
+
+const lastBridge = () => actions().filter((a) => a.kind === "bridge").at(-1);
+const OWNER_CAN = `No command of this kit resets an approval. The owner can, with a transaction from this wallet that calls approve(${DLN_SOURCE}, 0) on that token contract`;
+
+test("a held order says in its text which approval is open, for how much, to whom, and what the owner can do; the row has it, and so has `reconcile` once the order is proven failed", async () => {
+  const other = `0x${"ce".repeat(32)}`;
+  record({ kind: "register", status: "sent", chain: "base", tx: other, tx_nonce: 2 });
+  const others = {};
+  const w = world({ receipts: ["success", "reject"], chainOpts: { others } });
+  const err = await (await B.runBridge(req(), {}, w.deps)).prepared.execute().catch((e) => e);
+  assert.ok(err instanceof Pending);
+  assert.equal(err.message.split("\n").at(-1), `The USDC approval made for this bridge is still open, because the order may still land and use it: deBridge's DlnSource (${DLN_SOURCE}) may spend up to 1000 USDC (token contract ${USDC_BASE}). ${OWNER_CAN}; once that lands, an order still waiting can no longer go through.`);
+  const row = lastBridge();
+  assert.deepEqual([row.status, row.allowance, row.allowance_left_units, row.allowance_spender, row.allowance_token], ["pending", "left_open", "1000000000", DLN_SOURCE, USDC_BASE]);
+  assert.equal(jsonOf(["bridge"], err).sato_agent.next.action, "check_outcome");
+  others[other] = 2;
+  const res = await reconcile({ evm: () => w.c.pub });
+  const words = `; its token approval may still be open: deBridge's DlnSource (${DLN_SOURCE}) may spend up to 1000 USDC (token contract ${USDC_BASE}). ${OWNER_CAN}.`;
+  const spend = res.spends.find((s) => s.id === row.id);
+  assert.equal(spend.status, "failed", spend.reason);
+  assert.ok(spend.reason.endsWith(words), spend.reason);
+  assert.ok(reconcileLines(res).some((l) => l.endsWith(words)));
+});
+
+test("a bridge's approval that is itself held says that it may still land and stay open", async () => {
+  for (const [step, chainOpts] of [["reject", {}], ["nonce", {}], ["revert", { finalized: 99n }]]) {
+    const w = world({ receipts: [step], chainOpts });
+    const err = await (await B.runBridge(req(), {}, w.deps)).prepared.execute().catch((e) => e);
+    assert.ok(err instanceof Pending, step);
+    assert.equal(err.message.split("\n").at(-1), `This was the USDC approval for the bridge, not the order itself, which was not signed. The approval may still land, and would then stay open: deBridge's DlnSource (${DLN_SOURCE}) could spend up to 1000 USDC (token contract ${USDC_BASE}). ${OWNER_CAN}.`, step);
+  }
+});
+
+test("after an order's nonce is proven taken, the approval reset takes the next one", async () => {
+  const other = `0x${"cf".repeat(32)}`;
+  record({ kind: "register", status: "sent", chain: "base", tx: other, tx_nonce: 2 });
+  const w = world({ receipts: ["success"], chainOpts: { others: { [other]: 2 } } });
+  await assert.rejects((await B.runBridge(req(), {}, w.deps)).prepared.execute(), /can never land.*set back to 0/s);
+  assert.deepEqual(w.state.hashes.map((h) => h.nonce), [1, 2, 3]);
+  assert.deepEqual([lastBridge().status, lastBridge().allowance], ["failed", "reset"]);
+});
+
+test("a refused or reverted order that turns out to be in a block while proof is looked for: sent, still counted", async () => {
+  for (const [step, chainOpts] of [["reject", { landed: true }], ["revert", { finalized: 99n }]]) {
+    const w = world({ receipts: ["success", step], chainOpts });
+    const before = spentLast24h().usd;
+    const real = w.c.pub.getTransactionReceipt;
+    let looks = 0;
+    w.c.pub.getTransactionReceipt = async (q) => {
+      if (step === "reject" && ++looks <= 3) throw Object.assign(new Error("could not be found"), { name: "TransactionReceiptNotFoundError" });
+      w.state.allowance = 0n;
+      return { ...(await real(q)), status: "success" };
+    };
+    const out = await (await B.runBridge(req(), {}, w.deps)).prepared.execute();
+    assert.deepEqual([out.state, out.tx, out.allowance], ["sent", w.state.hashes[1].hash, "none_left"]);
+    assert.equal(lastBridge().status, "sent");
+    assert.ok(spentLast24h().usd > before);
+    assert.equal(w.state.sent.length, 2);
+  }
+});
+
+test("a revert whose block is not final yet, of the approval or of the order: held; `reconcile` gives it back once it is final", async () => {
+  for (const receipts of [["revert"], ["success", "revert", "success"]]) {
+    const w = world({ receipts, chainOpts: { finalized: 99n } });
+    const { prepared } = await B.runBridge(req(), {}, w.deps);
+    const before = spentLast24h().usd;
+    await assert.rejects(prepared.execute(), (e) => e instanceof Pending && /reverted.*not final yet/s.test(e.message));
+    assert.ok(spentLast24h().usd > before, "still counted");
+    assert.equal(w.state.sent.length, receipts.length);
+    const { id } = actions().filter((a) => a.kind === "bridge").at(-1);
+    const at = w.c.pub.getBlock;
+    w.c.pub.getBlock = async (q) => ({ ...(await at(q)), ...(q.blockTag ? { number: 1000n } : {}) });
+    const done = (await reconcile({ evm: () => w.c.pub })).spends.find((s) => s.id === id);
+    assert.equal(done.status, "failed", done.reason);
+    assert.equal(spentLast24h().usd, before);
+  }
 });
 
 test("the coin as the amount: value is the fee plus the amount, no approval, and the order id falls back to Sato Hub's hint, labelled", async () => {

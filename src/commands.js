@@ -36,8 +36,9 @@ const ENABLE = "This command only looks: it reads the fee approval from Hyperliq
 
 export const COMMANDS = Object.freeze([
   { name: "init", kind: "local", dry: "refused", words: 0, forms: { import: { dry: "refused", words: 0 } }, exits: [0, 1, 2, 3], summary: "create this agent's wallet, or show the one that is here" },
-  { name: "backup", kind: "recovery", dry: "same", words: null, forms: { reveal: { dry: "refused", words: 0 } }, exits: [0, 1, 2, 3], summary: "in JSON mode only the addresses; the keys are printed only as text, for the owner" },
-  { name: "restore", kind: "recovery", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "put a wallet back from the owner's backup, read from standard input" },
+  { name: "backup", kind: "recovery", dry: "same", words: null, forms: { reveal: { dry: "refused", words: 0 }, to: { dry: "refused", words: 0 } }, exits: [0, 1, 2, 3], summary: "explains the backup; `--to <file>` writes it to a file and prints no key; `--reveal` prints the keys only at the owner's terminal" },
+  { name: "restore", kind: "recovery", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "put a wallet back from the owner's backup, read from a file (`--from`) or standard input" },
+  { name: "keys migrate", kind: "recovery", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "move this wallet's private keys to the operating system's keychain or back to the wallet file" },
   { name: "repair", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "rebuild a frozen folder's seal; only when the owner asks" },
   { name: "unpause", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["status"], summary: "end a 24-hour pause early, with the owner's approval" },
   { name: "stop", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2], verify: ["status"], summary: "end every new spend from this folder at once; needs no approval and no network" },

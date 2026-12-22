@@ -27,6 +27,8 @@ export function overviewLines(v) {
   for (const p of s.frozen ?? []) lines.push(`FROZEN (${p.rule}): ${p.message}`);
   if (s.paused_until && Date.parse(s.paused_until) > Date.parse(v.read_at)) lines.push(`Spending paused until ${s.paused_until} (${untilText(s.paused_until)}).`);
 
+  if (v.wallet?.key_store) lines.push(`Private keys, key_store: ${v.wallet.key_store}${v.wallet.key_store === "keychain" ? " (preview; the keychain must be unlocked for the agent to sign)" : ""}`);
+
   for (const c of v.chains) {
     lines.push(`${c.label}  ${c.address ?? "(no wallet)"}`);
     if (c.status !== "read") {

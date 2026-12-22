@@ -153,7 +153,7 @@ export function createInvoker({ tools = TOOLS, entry = ENTRY, timeoutMs = null, 
       if (running.size >= maxRuns) return fail("busy", `${maxRuns} calls are running already.`, agent("run_again_later", "Nothing ran. Wait for a call to end, then ask again."));
       const limit = timeoutMs ?? tool.timeoutMs;
       let cancelled = false;
-      const child = execFile(process.execPath, [entry, ...commandLine(tool, input)], { timeout: limit, killSignal: "SIGKILL", maxBuffer: maxBytes, windowsHide: true }, (err, stdout) => {
+      const child = execFile(process.execPath, [entry, ...commandLine(tool, input)], { timeout: limit, killSignal: "SIGKILL", maxBuffer: maxBytes, windowsHide: true, env: { ...process.env, SATO_AGENT_MCP: "1" } }, (err, stdout) => {
         running.delete(run_);
         signal?.removeEventListener("abort", run_.kill);
         if (cancelled) return fail("cancelled", "The call was cancelled.");

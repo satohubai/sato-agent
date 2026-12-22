@@ -7,7 +7,9 @@
 import { createKeyPairSignerFromBytes, getTransactionDecoder, getTransactionEncoder, partiallySignTransaction, signBytes } from "@solana/kit";
 import { evmChainById, evmChainKeys, getChain } from "../chains.js";
 import { allowedChains, loadPolicy } from "../policy.js";
+import { storeOf } from "../keystore/index.js";
 import { assertNotStopped } from "../stop.js";
+import { paths, readJson } from "../store.js";
 import { addresses, evmAccount, solanaSecret, walletExists } from "../wallet.js";
 import { createAdapter } from "./adapter.js";
 
@@ -43,7 +45,9 @@ function approvalMode() {
   }
 }
 
-const shared = { id: "local", custody: "local", approval: approvalMode, limits: kitLimits, status: () => (walletExists() && addresses() ? "ready" : "unavailable"), timeoutMs: null }; // a wallet that cannot be read throws: unavailable
+const keyStore = () => storeOf(readJson(paths.wallet()));
+
+const shared = { id: "local", keyStore, custody: "local", approval: approvalMode, limits: kitLimits, status: () => (walletExists() && addresses() ? "ready" : "unavailable"), timeoutMs: null }; // a wallet that cannot be read throws: unavailable
 
 /** `deps.account` (tests): what gives the viem account that signs. */
 export function createLocalEvmAdapter({ deps = {} } = {}) {

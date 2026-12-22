@@ -3,12 +3,14 @@
 // It prints the kit version, the spending pause, the chains the owner chose, the last swap note (src/last-outcome.js) and
 // whether perps is on. It changes no record: it never seals an older folder, never starts a pause, never deletes the last-swap
 // note, and never asks the network anything. It reads the wallet file only for its two addresses, as `status` does (the
-// integrity check parses wallet.json; only the addresses leave it), and never prints a key. It holds the ledger lock briefly
+// integrity check parses wallet.json; only the addresses leave it), and never prints a key. For a wallet kept in the keychain
+// it also reads the entry, to say whether it can be had; nothing of it leaves. It holds the ledger lock briefly
 // (the lock file is created and removed, and the folder's mode is set to 0700 as every command does).
 
 import fs from "node:fs";
 import { VERSION } from "./version.js";
-import { home, paths } from "./store.js";
+import { home, paths, readJson } from "./store.js";
+import { describeStore, newStoreNote } from "./keystore/index.js";
 import { peekIntegrity, pauseCauseText } from "./integrity.js";
 import { loadPolicy, perpsOn } from "./policy.js";
 import { labelOf } from "./chains.js";
@@ -72,6 +74,11 @@ export function doctorReport({ now = Date.now() } = {}) {
     latest: { checked: false, note: "not checked: the kit has no update check of its own; a Sato Hub swap answer says when a route needs a newer kit" },
     folder: hasHome ? "present" : "none",
     wallet: hasHome && fs.existsSync(paths.wallet()) ? "present" : "none",
+    evm_address: null,
+    solana_address: null,
+    key_store: null,
+    key_store_ok: null,
+    key_store_note: null,
     stopped: stopShown(), // also without a folder to look into: a way to it that cannot be read counts as stopped
     frozen: [],
     pause: { paused: false, until: null, cause: null, sealed: null },
@@ -81,6 +88,18 @@ export function doctorReport({ now = Date.now() } = {}) {
     // The new spending authority decides nothing yet: "shadow" only records what it would have decided (src/authority/).
     authority: process.env.SATO_AGENT_AUTHORITY === "shadow" ? "shadow" : "off",
   };
+  if (report.wallet === "none") report.key_store_note = newStoreNote();
+  else {
+    try {
+      const w = readJson(paths.wallet());
+      report.evm_address = typeof w?.evm?.address === "string" ? clean(w.evm.address, 80) : null;
+      report.solana_address = typeof w?.solana?.address === "string" ? clean(w.solana.address, 80) : null;
+      Object.assign(report, describeStore(w));
+    } catch {
+      report.key_store_ok = false;
+      report.key_store_note = "The wallet file could not be read, so its key store is not known.";
+    }
+  }
   if (!hasHome) return report;
 
   try {
@@ -120,9 +139,14 @@ export function doctorLines(r) {
   if (r.stopped) lines.push(`⛔ stopped:    ${stopLine(r.stopped)}`);
   if (r.folder === "none") {
     lines.push("agent folder: none here (run `sato-agent init` to create a wallet)");
+    if (r.key_store_note) lines.push(`key store:    ${r.key_store_note}`);
     return lines;
   }
   lines.push(`wallet:       ${r.wallet === "present" ? "present (`address` prints it; doctor reads the wallet file only for its two addresses and never prints a key)" : "none here"}`);
+  if (r.evm_address) lines.push(`EVM address:  ${r.evm_address}`);
+  if (r.solana_address) lines.push(`Solana:       ${r.solana_address}`);
+  if (r.key_store) lines.push(`key store:    ${r.key_store}${r.key_store_ok === false ? " ⛔ cannot be read" : ""}. ${r.key_store_note}`);
+  else if (r.key_store_note) lines.push(`key store:    ${r.key_store_note}`);
   if (r.frozen.length) lines.push(`⛔ frozen:     ${r.frozen.join(", ")} (\`status\` says what to do)`);
   if (r.pause.error) lines.push(`pause:        could not be read (${r.pause.error})`);
   else if (r.pause.paused) lines.push(`pause:        spending paused until ${r.pause.until}, after ${pauseCauseText(r.pause.cause)} (\`status\` says how to end it early)`);

@@ -138,10 +138,11 @@ export function limitReports(limits) {
  *   chains           CAIP-2 ids
  *   custody, approval, limits()
  *   status()         optional; "ready" when absent
+ *   facts            optional: who holds the key, who changes the rules, how to query, cancel and revoke (for describeSigner)
  *   ops              { tx?, send?, typed?, message?, lookup? }: each is called with a copy of the request, at most once
  *   timeoutMs        for each operation and lookup; null: none
  */
-export function createAdapter({ id, family, address, current, chains, custody, approval, limits = () => [], status = () => "ready", ops, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export function createAdapter({ id, family, address, current, chains, custody, approval, limits = () => [], status = () => "ready", facts, ops, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   /** Everything that must hold before a signer is asked: the account, the request, the chain. */
   async function prepare(kind, payload) {
     const mine = await address();
@@ -165,7 +166,7 @@ export function createAdapter({ id, family, address, current, chains, custody, a
     }
     let answer;
     try {
-      answer = await within(() => ops[kind](structuredClone(asked.request)), timeoutMs);
+      answer = await within(() => ops[kind](structuredClone(asked.request), { requestId: ctx.requestId, intentDigest: ctx.intentDigest }), timeoutMs);
     } catch (err) {
       return fromError(err, kind, timeoutMs);
     }
@@ -218,6 +219,7 @@ export function createAdapter({ id, family, address, current, chains, custody, a
       }
     },
     lookup,
+    ...(facts ? { facts: Object.freeze({ ...facts }) } : {}),
   };
   for (const [kind, name] of Object.entries(METHODS)) adapter[name] = (payload, ctx) => run(kind, payload, ctx);
   return Object.freeze(adapter);

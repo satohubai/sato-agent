@@ -26,8 +26,9 @@ const no = (reason, missing = []) => ({ ...refused(reason), missing });
  *   family   "evm" or "svm"; may be left out when `chain` is given
  *   chain    a chain key or CAIP-2 id
  *   need     which of signTx, sendTx, signTypedData, signMessage the job needs
- *   config   { adapters: { evm, svm } } to use signers of your own (programmatic only), or { signer } to name one;
- *            the name defaults to SATO_AGENT_SIGNER, then "local", which is the only name this version knows
+ *   config   { adapters: { evm, svm } } to use signers of your own (programmatic only), or { signer } to name one
+ *            ("local", or an id in src/signers/providers/index.js). The name defaults to SATO_AGENT_SIGNER_EVM / _SVM, then
+ *            SATO_AGENT_SIGNER, then the owner's `wallet use` choice, then "local" (src/signers/choice.js)
  */
 export async function resolveSigner({ family, chain, need = [] } = {}, config = {}) {
   const on = chain === undefined ? null : chainOf(chain);
@@ -43,10 +44,20 @@ export async function resolveSigner({ family, chain, need = [] } = {}, config = 
     adapter = config.adapters[fam];
     if (!adapter) return no(`no ${fam} signer was supplied; the kit's own wallet is not used in its place`, ["signer"]);
   } else {
-    const name = config.signer ?? (process.env.SATO_AGENT_SIGNER?.trim() || "local");
-    if (name !== "local") return no(`no signer named "${String(name).slice(0, 40)}" is available: this version can only be told "local", or be handed an adapter in code`, ["signer"]);
-    const local = await import("./local.js"); // here, not at the top: a caller with its own signers never loads the kit's wallet
-    adapter = fam === "evm" ? local.createLocalEvmAdapter() : local.createLocalSvmAdapter();
+    let name;
+    try {
+      name = config.signer ?? (await import("./choice.js")).chosenSigner(fam).id;
+    } catch {
+      return no("which signer the owner chose cannot be read (settings.json); no other signer is used in its place", ["signer"]);
+    }
+    if (name === "local") {
+      const local = await import("./local.js"); // here, not at the top: a caller with its own signers never loads the kit's wallet
+      adapter = fam === "evm" ? local.createLocalEvmAdapter() : local.createLocalSvmAdapter();
+    } else {
+      const { openProvider } = await import("./providers/index.js");
+      adapter = await openProvider(name, fam, config.options);
+      if (isRefusal(adapter)) return adapter;
+    }
   }
   if (adapter.family !== fam) return no(`the supplied signer is for ${adapter.family}, not ${fam}`, ["family"]);
 

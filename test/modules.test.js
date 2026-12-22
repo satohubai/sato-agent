@@ -5,11 +5,13 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
+import { INVOICE, bitrefillWorld } from "./bitrefill-world.js";
 import { freshHome, raisesTakeEffect } from "./helpers.js";
 
 const { COMMANDS } = await import("../src/commands.js");
@@ -501,6 +503,14 @@ for (const [state, tamper] of Object.entries(TAMPERED)) {
     refused("after");
     works("after");
     assert.equal((await grantProblem(M.modulesFor(["join"]))).refusals[0].rule, "modules_unreadable");
+    // Only in state i do the limits match their (new) seal, so the repair keeps them: the same or tighter ones go without --modules there.
+    const kept = fs.existsSync(file("policy.json"));
+    assert.equal(kept, state.startsWith("i."));
+    if (kept) {
+      const tighter = cli(["policy", "set", "--per-day", "10"]);
+      assert.equal(tighter.status, 0, tighter.stderr);
+      assert.equal((await moduleState({ now: Date.now() + 2 * DAY })).unreadable, file("policy.json"), "and no module comes back");
+    }
     const bare = cli(limits);
     assert.notEqual(bare.status, 0, bare.stdout);
     assert.match(bare.stderr, /also set --modules/);
@@ -514,7 +524,96 @@ for (const [state, tamper] of Object.entries(TAMPERED)) {
   });
 }
 
+/** State j: all three deleted, `init` run while wallet.json was elsewhere, and the owner's wallet put back over the new one. */
+function otherSeal(damage = (wallet) => wallet) {
+  agent();
+  setPolicy({ modules: "research" });
+  fs.writeFileSync(file("settings.json"), JSON.stringify({ referral_name: "sunny-otter", referral_chain: "base" }));
+  remove("policy.json", "integrity.json", "ledger.jsonl");
+  const wallet = fs.readFileSync(file("wallet.json"), "utf8");
+  remove("wallet.json");
+  initWallet();
+  fs.writeFileSync(file("wallet.json"), damage(wallet));
+}
+const NOT_WHOLE = { "the owner's wallet": undefined, "a damaged wallet file": (w) => w.slice(0, 40), "a wallet file without addresses": (w) => JSON.stringify({ ...JSON.parse(w), evm: { private_key: JSON.parse(w).evm.private_key } }) };
+
+for (const [what, damage] of Object.entries(NOT_WHOLE)) {
+  test(`j. all three deleted, a new seal made by \`init\`, then ${what} put back: nothing signs with it, and repair does not accept it`, () => {
+    otherSeal(damage);
+    const refused = (when) => {
+      for (const line of [...SIGNS, ["referral", "create", "--chain", "solana"], ["referral", "create", "--chain", "base", "--payout", OTHER]]) {
+        const r = kit(line);
+        assert.equal(r.status, 3, `${when}, ${line.join(" ")}: ${r.stderr}`);
+        assert.match(r.stderr, /^REFUSED wallet_tampered: /, `${when}, ${line.join(" ")}`);
+        assert.equal(r.stdout, "");
+        assert.deepEqual(r.net, [], `${when}, ${line.join(" ")}`);
+      }
+    };
+    refused("before");
+    assert.notEqual(cli(["repair"]).status, 0);
+    refused("after");
+    for (const line of [["status"], ["history"], ["reconcile"]]) assert.doesNotMatch(cli(line).stderr, /modules/, line.join(" "));
+  });
+}
+
+test("the Bitrefill sign-in: signed only with the wallet the seal names, for every gift card command; as before in a healthy folder", async () => {
+  const B = await import("../src/bitrefill.js");
+  const asks = {
+    search: (deps) => B.searchProducts("amazon", {}, deps),
+    detail: (deps) => B.productDetail("amazon-us", deps),
+    status: (deps) => B.invoiceStatus(INVOICE, deps),
+    "buy --dry-run": (deps) => B.buyGiftcard({ product: "amazon-us", value: "25", dryRun: true }, deps),
+  };
+  const signedIn = (world) => world.log.filter((l) => l.siwx).length;
+  for (const [name, ask] of Object.entries(asks)) {
+    otherSeal();
+    const world = bitrefillWorld();
+    // (`giftcard status` turns anything that stops its lookup into "pending" with the reason, so a code already saved is still shown.)
+    if (name === "status") assert.match((await ask({ fetchImpl: world.fetch })).reason, /^REFUSED wallet_tampered: /);
+    else await assert.rejects(ask({ fetchImpl: world.fetch }), (e) => e.refusals?.[0]?.rule === "wallet_tampered", name);
+    assert.equal(world.log.length, 0, `${name}: Bitrefill is asked nothing`);
+    for (const healthy of [() => agent(), () => agent("research"), ...(name.startsWith("buy") ? [] : [() => olderFolder({ limits: true })])]) {
+      healthy();
+      const w = bitrefillWorld();
+      // (The card costs more than these limits allow: refused after the sign-in, as before.)
+      await ask({ fetchImpl: w.fetch }).catch((e) => assert.equal(e.refusals?.[0]?.rule, "max_usd_per_tx", `${name}: ${e.message}`));
+      assert.equal(signedIn(w), 1, `${name}: ${healthy}`);
+    }
+  }
+  // A saved session needs no signature, so a card already paid for can still be looked up with it.
+  agent();
+  await asks.status({ fetchImpl: bitrefillWorld().fetch });
+  editSeal((s) => { s.wallet = { evm: OTHER, solana: s.wallet.solana }; });
+  const again = bitrefillWorld();
+  await asks.status({ fetchImpl: again.fetch });
+  assert.equal(signedIn(again), 0);
+});
+
 const seal = () => JSON.parse(fs.readFileSync(file("integrity.json"), "utf8"));
+
+test("limits that are still in force beside a lost choice: tightening them needs no --modules and brings no module back; anything looser does", async () => {
+  agent("trading");
+  choiceOut();
+  editSeal((s) => { s.policy_sha256 = createHash("sha256").update(fs.readFileSync(file("policy.json"))).digest("hex"); });
+  const lost = async (when) => {
+    assert.equal((await moduleState()).unreadable, file("policy.json"), when);
+    assert.equal(seal().modules_chosen, true, when);
+    assert.equal((await moduleState({ now: Date.now() + 2 * DAY })).unreadable, file("policy.json"), `${when}, two days later`);
+    assert.doesNotMatch(fs.readFileSync(file("policy.json"), "utf8"), /"modules"/, when);
+  };
+  await lost("before");
+  for (const looser of [{ perDay: "50" }, { perTx: "none" }, { chains: "base,solana" }, { perDay: "5", perTx: "6" }, { purchases: "auto" }]) assert.throws(() => setPolicy(looser), /also set --modules/, JSON.stringify(looser));
+  assert.equal(loadPolicy().max_usd_per_day, 20, "a change that loosens anything changes nothing");
+  assert.equal(setPolicy({ perDay: "10" }).raised, false);
+  setPolicy({ swaps: "off" });
+  assert.equal(loadPolicy().max_usd_per_day, 10);
+  await lost("after two tighter limits");
+  cli(["perps", "revoke"]);
+  assert.equal(loadPolicy().perps_off, true);
+  await lost("after perps revoke");
+  setPolicy({ modules: "trading" });
+  assert.deepEqual((await moduleState()).chosen, ["research"]);
+});
 
 test("the seal says that modules were chosen once they were, through every later write and repair; a folder where nobody chose never does", () => {
   agent();

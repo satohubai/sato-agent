@@ -487,14 +487,18 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
   // seal says so, src/integrity.js), it starts again from "research" alone: every other module waits 24 hours too, and the owner says which.
   const choseBefore = !speaksOfModules(base) && (modulesChosen || (fromNothing && rows.some((r) => r?.kind === "policy" && (speaksOfModules(r.to) || speaksOfModules(r.from)))));
   const start = prev ?? (fromNothing || choseBefore ? NOTHING_ALLOWED : null);
-  const cmp = choseBefore ? { ...start, modules: ["research"] } : start;
+  const lost = () => new Error(`which modules the owner chose for this agent, if any, was lost: also set --modules to what the owner wants now (${KIT_MODULES.join(", ")}; each one but research starts 24 hours later)`);
   if (!prev && (perTx === undefined || perDay === undefined)) {
     throw new Error("first time: set both --per-tx and --per-day (a USD amount, or \"none\")");
   }
   const nextChains = parseChains(chains);
   if (!prev && nextChains === undefined) throw new Error(`first time: set --chains (${CHAINS.join(", ")}): which chain(s) this agent may spend on`);
   const nextModules = parseModules(modules);
-  if (choseBefore && nextModules === undefined) throw new Error(`which modules the owner chose for this agent, if any, was lost: also set --modules to what the owner wants now (${KIT_MODULES.join(", ")}; each one but research starts 24 hours later)`);
+  // Limits that a repair kept can still be tightened without --modules: `modules` stays unwritten, so the choice stays lost and nothing under
+  // a module opens. Anything that loosens, and new limits, wait for the owner to say which modules.
+  const tightens = choseBefore && nextModules === undefined;
+  if (tightens && !prev) throw lost();
+  const cmp = choseBefore && !tightens ? { ...start, modules: ["research"] } : start;
   const pick = (v, key, fallback = null) => (v === undefined ? (prev?.[key] ?? fallback) : v);
   const next = {
     schema: POLICY_SCHEMA,
@@ -561,6 +565,7 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
     throw new Error("with --check-gate on, also choose --on-check-unavailable allow|refuse: what to do when the check can't run (no default)");
   }
   const raises = raisesBetween(cmp, next);
+  if (tightens && raises.length) throw lost();
   // A first policy takes effect at once, except perps: turning them on and each perps part wait 24 hours even in a new folder.
   const perpRaises = PARTS.filter((x) => x.key.startsWith("perp")).flatMap((x) => x.raise);
   if (!cmp) for (const r of raisesBetween(NOTHING_ALLOWED, next)) if (perpRaises.includes(r)) raises.push(r);

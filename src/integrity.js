@@ -211,7 +211,7 @@ function choiceOf({ policyText, integ, L, wallet, neverSealed }) {
 
 /**
  * The same from the files as they are now, for the check before a command (src/grants.js). The wallet file is not opened, only looked for,
- * so an old-looking ledger is taken for an older folder's here; `sealLost` tells the two apart.
+ * so an old-looking ledger is taken for an older folder's here; `walletNotSealed` tells the two apart.
  */
 export function choiceMade() {
   const integ = readJsonOr(paths.integrity());
@@ -384,11 +384,26 @@ export function peekIntegrity({ now = Date.now() } = {}) {
   return { problems: s.problems, adoptable: s.adoptable, sealed: s.sealed, paused_until: s.pausedUntil === null ? null : new Date(s.pausedUntil).toISOString(), pause_cause: s.pauseCause, paused };
 }
 
-/** Is there a wallet here whose seal is gone, in a folder that is not an older one still to be sealed? Read-only, like peekIntegrity. */
-export const sealLost = () =>
+/** A wallet with no seal that names it: the refusal for everything that signs with it (or shows its keys). */
+export const unsealedWallet = () => ({
+  rule: "wallet_tampered",
+  limit: null,
+  observed: "no seal names a wallet",
+  message: "this folder has no seal naming its wallet (the seal and the ledger are gone, or never existed), so the wallet file cannot be shown to be this folder's. Nothing was signed. Tell the owner; only the owner can ask for `repair` or `restore`.",
+});
+
+/**
+ * Why the wallet file here may not sign a message, or [] when it may: it has to be the wallet the seal names, not only a wallet beside
+ * a seal (a seal made for another wallet says nothing about the choices made for this one). For what signs with no reserve() and no
+ * walletRefusals() (src/cli/sign.js) before it: the referral messages and the Bitrefill sign-in. Read-only, like peekIntegrity: an older
+ * folder still to be sealed may sign, and is not sealed by asking. No wallet file is the command's own "no wallet yet".
+ */
+export const walletNotSealed = () =>
   withLedgerLock(() => {
     const s = problemsNow();
-    return s.walletNow !== null && !s.wallet && !s.adoptable;
+    if (s.walletNow === null || s.adoptable || sameWallet(s.walletNow, s.wallet)) return [];
+    const named = s.problems.filter((p) => p.rule === "wallet_tampered");
+    return named.length ? named : [unsealedWallet()];
   });
 
 /** The sentence that tells the owner how to end a pause now, wherever a pause is shown. */

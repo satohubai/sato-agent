@@ -6,12 +6,10 @@ import { isKnownChain } from "../chains.js";
 import { DamagedFile, NeedsApproval, PlainError, Refused, UsageError } from "../errors.js";
 import { REFERRAL_SHARE_PERCENT } from "../facts.js";
 import { requireModules } from "../grants.js";
-import { sealLost } from "../integrity.js";
-import { unreadableRefusal } from "../modules.js";
+import { walletNotSealed } from "../integrity.js";
 import { savedPassport } from "../passport.js";
 import { createReferralName, declineOffer, lookupReferralName, ownReferral, referralShow, setReferralPayout, shareTextLines, shareTexts, takeOffer } from "../referral-names.js";
 import { clearShipTo, isReferralName, parseReferrerInput, referrer as savedReferrer, setReferrer, setShipTo, settingsFromJson, SHIP_FIELDS, shipTo, shipToLines, shortReferrer } from "../settings.js";
-import { paths } from "../store.js";
 import { flags, out } from "./io.js";
 import { CHAIN_ALL } from "./usage.js";
 
@@ -92,8 +90,12 @@ export async function main(command, args) {
         await consumeApproval(flags.approve, intent);
       };
       const usage = `referral create --chain ${CHAIN_ALL} [--payout <address>] | referral set-payout <address> | referral show | referral share-text | referral offer --when setup|swap | referral decline`;
-      // These two sign with the wallet's key. With no seal, bin/sato-agent.js cannot tell an older folder from one whose seal was deleted.
-      if ((sub === "create" || sub === "set-payout") && sealLost()) throw new Refused([unreadableRefusal(paths.policy())]);
+      // These two sign with the wallet's key, so it has to be the wallet the seal names: bin/sato-agent.js does not open the wallet file, and
+      // cannot tell a seal made for another wallet, or an older folder from one whose seal was deleted.
+      if (sub === "create" || sub === "set-payout") {
+        const wrong = walletNotSealed();
+        if (wrong.length) throw new Refused(wrong);
+      }
       if (sub === "create") {
         if (rest.length > 1) throw new UsageError(usage);
         const chain = (flags.chain || "").toLowerCase();

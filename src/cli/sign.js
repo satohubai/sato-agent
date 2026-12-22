@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { NeedsApproval, PlainError, Refused, UsageError } from "../errors.js";
-import { inspect } from "../integrity.js";
+import { inspect, unsealedWallet } from "../integrity.js";
 import { recordCheckEvent, spentLast24h } from "../ledger.js";
 import { evaluate, loadPolicy } from "../policy.js";
 import { purchaseGate } from "../purchase.js";
@@ -43,7 +43,7 @@ export function walletRefusals({ evm = true, solana = false } = {}) {
   if (!walletExists()) return [];
   const refuse = (observed, message) => [{ rule: "wallet_tampered", limit: s.sealed_wallet?.evm ?? null, observed, message }];
   const sealed = s.sealed_wallet;
-  if (!sealed) return refuse("no seal names a wallet", "this folder has no seal naming its wallet (the seal and the ledger are gone, or never existed), so the wallet file cannot be shown to be this folder's. Nothing was signed. Tell the owner; only the owner can ask for `repair` or `restore`.");
+  if (!sealed) return [unsealedWallet()];
   const same = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
   try {
     if (evm) {

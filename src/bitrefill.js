@@ -31,6 +31,7 @@ import { getAddress } from "viem";
 import { loadPolicy } from "./policy.js";
 import { record } from "./ledger.js";
 import { Refused } from "./errors.js";
+import { walletNotSealed } from "./integrity.js";
 import { evmAccount } from "./wallet.js";
 import { home, ensureHome, readJson, writePrivate } from "./store.js";
 import { usdcUnits, unitsToText, unitsToUsd } from "./amount.js";
@@ -242,6 +243,9 @@ export async function signIn(deps = {}, { fresh = false } = {}) {
     const t = loadSession(address, d.now(), g.key);
     if (t) return t;
   }
+  // Searching, a card's detail and `giftcard status` reach this with no reserve() before it: only the wallet the seal names signs in.
+  const wrong = walletNotSealed();
+  if (wrong.length) throw new Refused(wrong);
   const first = await request(d, "POST", "/x402/connect", { body: {} });
   if (first.status !== 402) throw new Error(`Bitrefill's sign-in answered HTTP ${first.status} instead of asking for a signature${reasonOf(first)}; nothing was signed`);
   const challenge = challengeOf(first);

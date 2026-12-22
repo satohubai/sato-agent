@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // sato-agent: give this machine's agent its own onchain wallet, with the owner's limits.
 // Run `sato-agent help` for the commands. Exit codes: 0 ok, 1 error, 2 usage,
-// 3 refused (nothing signed), 4 signed but unconfirmed (do NOT retry),
+// 3 refused (nothing signed, or nothing more: the message says what already was), 4 signed but unconfirmed (do NOT retry),
 // 5 needs the owner's approval (nothing spent).
 
 import { format, parseArgs } from "node:util";

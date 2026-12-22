@@ -20,7 +20,8 @@
 
 import fs from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { DamagedFile } from "./errors.js";
 
 export function home() {
   return process.env.SATO_AGENT_HOME || join(homedir(), ".sato-agent");
@@ -65,8 +66,28 @@ export function writePrivate(path, text, { exclusive = false, atomic = false } =
   fs.chmodSync(path, 0o600);
 }
 
+/** What the owner can do about a damaged file, where the kit has a way: only what its commands really do. */
+const DAMAGED_ADVICE = {
+  "wallet.json": "It may hold the only copy of this wallet's private keys. Tell the owner. If the owner saved the backup, `sato-agent restore` under a new NAME (a new launcher and folder) brings the same wallet back; this folder never takes another wallet file while this one is here.",
+  "policy.json": "Tell the owner. Only the owner can ask for `sato-agent repair`, which keeps a copy of this file and puts back the limits from the last recorded change.",
+};
+
+/**
+ * Parse one of the kit's private files. The parser's own message quotes the text around the place it stopped (in wallet.json that
+ * can be part of a key), so it is dropped here, with no `cause`: the error names the file and nothing that is in it.
+ */
+export function parsePrivate(text, path) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    // Thrown below, outside the catch: nothing links it to the parser's error.
+  }
+  throw new DamagedFile(path, `${path} could not be read as JSON, so it may be damaged. Keep the file exactly as it is: do not edit, replace or remove it. ${DAMAGED_ADVICE[basename(path)] ?? "Tell the owner: no command of this kit repairs this file."}`);
+}
+
+/** The file as JSON, or null when there is none. A file that is there but damaged throws: it is never read as missing. */
 export function readJson(path) {
-  return fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8")) : null;
+  return fs.existsSync(path) ? parsePrivate(fs.readFileSync(path, "utf8"), path) : null;
 }
 
 export function appendLine(path, obj) {

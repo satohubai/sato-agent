@@ -23,7 +23,7 @@
 
 import fs from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { paths, withLockSync, writePrivate } from "./store.js";
+import { parsePrivate, paths, withLockSync, writePrivate } from "./store.js";
 import { policyShapeProblems, queuedFromNothing, raisesBetween } from "./policy.js";
 import { PlainError } from "./errors.js";
 
@@ -391,7 +391,7 @@ function adopt(L) {
   // The old policy (it matches the last recorded change, or is stricter: adopt() runs only then) is not kept in force as it is:
   // nothing is allowed until the pause ends, and each part of it is queued for that moment, shown as pending in status.
   const oldText = readText(paths.policy());
-  const newText = oldText === null ? null : policyFileText(queuedFromNothing(JSON.parse(oldText), now, pausedUntil));
+  const newText = oldText === null ? null : policyFileText(queuedFromNothing(parsePrivate(oldText, paths.policy()), now, pausedUntil));
   if (newText !== null) writePrivate(paths.policy(), newText, { atomic: true });
   const w = walletAddresses();
   const wallet = w && w !== UNREADABLE ? { evm: w.evm, solana: w.solana } : null;

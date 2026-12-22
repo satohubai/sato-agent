@@ -33,6 +33,14 @@ export class PlainError extends Error {}
 /** A command typed wrong. Nothing ran. CLI exit code 2. */
 export class UsageError extends Error {}
 
+/** One of the kit's own files is there but is not JSON (src/store.js). `file` is its path. CLI exit code 1. */
+export class DamagedFile extends Error {
+  constructor(file, message) {
+    super(message);
+    this.file = file;
+  }
+}
+
 /** A broadcast the node definitely refused: it never entered the mempool. */
 export class Rejected extends Error {}
 
@@ -73,6 +81,8 @@ const NO_ANSWER = /did not answer|did not arrive|couldn't reach|no answer|fetch 
 export function errorCode(err) {
   if (typeof err?.code === "string" && CODE.test(err.code)) return err.code;
   const text = `${err?.shortMessage ?? ""} ${err?.message ?? err ?? ""}`;
+  // By its words too: a few commands pass on only the message.
+  if (err instanceof DamagedFile || / could not be read as JSON, so it may be damaged\. /.test(text)) return "file_damaged";
   if (err?.name === "TimeoutError" || err?.name === "AbortError" || TIMED_OUT.test(text)) return "timeout";
   if (/^\s*approval \S+ (not found|was |expired|carries )/.test(text)) return "approval_not_accepted";
   return NO_ANSWER.test(text) ? "unreachable" : "error";

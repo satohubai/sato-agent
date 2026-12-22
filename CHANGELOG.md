@@ -8,6 +8,7 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 - **Behaviour change for existing users:** a script that read the keys from `backup --reveal --json` now gets the refusal (exit 3) instead. `backup --reveal` without `--json` is unchanged: it prints both keys and records the showing, as in v0.6.0.
 - An EVM key in `wallet.json`, or a sealed perps trading key, that viem cannot use is no longer quoted in the error line: viem's own message prints a value at or above the curve order in decimal. The kit now says the key cannot be read (perps: `perps_tampered`), and nothing is signed, as before.
+- **A damaged file in the agent's folder is named, never quoted.** When `wallet.json`, `approvals.json`, `settings.json` or another file the kit keeps could not be read as JSON, the error line was the parser's own, which repeats some of the text around the damage: with `wallet.json`, that could be part of a private key. The kit now prints a fixed sentence, as text and with `--json`: which file it is, to keep it exactly as it is, and what the owner can do. What the kit does with the file is unchanged: it is not read as missing, and no command writes over a damaged wallet, settings or approvals file. The exit code is 1, now also for `settings set`, which called a damaged `settings.json` a usage error (exit 2).
 
 ## v0.6.7 (2026-12-21)
 

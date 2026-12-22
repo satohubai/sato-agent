@@ -13,7 +13,7 @@ import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, defaultStable, evmChain, evmC
 import { RAISE_DELAY_MS, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX, allowedChains, bridgesEnabled, cancelPending, endPause, evaluate, evmChainFor, isLegacyBridgesOff, isLegacySwapsOff, loadPolicy, pendingRaises, perpsOn, purchasesAsk, setPolicy, swapsEnabled, unpausePlan } from "../src/policy.js";
 import { PERPS_HELP, perpsEnable, perpsEnableLines, perpsRevoke, perpsRevokeLines, perpsStatus, perpsStatusLines } from "../src/perps/setup.js";
 import { perpsClose, perpsCloseExitCode, perpsCloseLines, perpsOpen, perpsOpenLines, perpsOrders, perpsOrdersLines, perpsPositions, perpsPositionsLines } from "../src/perps/run.js";
-import { NeedsApproval, Pending, PlainError, Refused, UsageError } from "../src/errors.js";
+import { DamagedFile, NeedsApproval, Pending, PlainError, Refused, UsageError } from "../src/errors.js";
 import { helpDocument, machineMode, wantsJson } from "../src/machine.js";
 import { PERP_OUTCOMES, VALUE_KINDS, actions, perpOrders, read, record, recordCheckEvent, spentLast24h } from "../src/ledger.js";
 import { PAUSE_ENDED, UNPAUSE_HINT, inspect, integrityRefusals, lastLedgerRepair, pauseCauseText, repair } from "../src/integrity.js";
@@ -1480,7 +1480,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
           if (Object.keys(ship).length) s = setShipTo(ship);
           if (refRaw !== undefined) ref = setReferrer(refRaw);
         } catch (err) {
-          if (err instanceof PlainError || err instanceof NeedsApproval) throw err;
+          if (err instanceof PlainError || err instanceof NeedsApproval || err instanceof DamagedFile) throw err;
           throw new UsageError(err.message); // names the flag, never echoes a value
         }
         const shipText = s ? `Shipping address saved on this computer only (mode 600). It is sent only inside an Amazon order request to Sato Hub, and never written to the spend log.\n${shipToLines(s).map((l) => `  ${l}`).join("\n")}\nRead it back to the owner to confirm it.` : null;

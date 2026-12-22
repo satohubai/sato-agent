@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sato-agent"
+version = "0.1.0"
+description = "Drive the Sato Agent kit (Node) from Python: its command line and its local read-only MCP server."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Sato Hub", email = "satohub88@gmail.com" }]
+dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.2,<3"]
+test = ["pytest>=8"]
+
+[project.urls]
+Homepage = "https://satohub.ai/mcp"
+Repository = "https://github.com/satohubai/sato-agent"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sato_agent"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "examples", "scripts", "tests", "README.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "examples"]

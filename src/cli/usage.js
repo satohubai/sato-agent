@@ -246,6 +246,23 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          from the chain, no call to Sato Hub), then what the install does with
                                          keys and money (Sato Check). It describes; it never blocks.
   recommend "<goal>" [--chain <chain>]   a stack for a build goal, from Sato Hub
+  search <query> [--category <c>] [--chain <c>] [--limit 1-50] [--offset <n>]
+                                         Sato Hub data: search the listings. This and the eight commands below only read,
+                                         need no wallet, and take --json
+  resource <slug>                        one listing's record
+  skills <query> [--limit 1-50]          agent skills, with what each one discloses
+  preflight <target> [--kind skill|repo|package|mcp|address|token|x402|erc8004] [--chain <c>]
+                                         Sato Hub's dated evidence on one target, and what it did not read. The target is
+                                         sent as typed. address and token need --chain; erc8004 is <chain>:<id>
+  install-steps <slug>                   a listing's recorded install steps; none of them is run
+  plan "<goal>" [--chain <c>]            a build plan for a goal; nothing is saved
+  agents <query> [--chain <c>]           registered agents
+  changes [--since <YYYY-MM-DD>] [--no-save]
+                                         what changed in the listings since the last run. Keeps its place in
+                                         ~/.sato-agent-hub/changes.json (SATO_AGENT_HUB_STATE to move)
+  find-service <query> [--chain <c>] [--max-price <usd>] [--limit 1-10]
+                                         x402 services with their listed catalog price and date, and the pay command a
+                                         later step would use. No service is called and nothing is paid
   ${RESEARCH_HELP}
   mcp                                    a local MCP server over standard input and output, for an MCP host to start: price,
                                          research, token, check and recommend as tools, and kit_status. It only looks things

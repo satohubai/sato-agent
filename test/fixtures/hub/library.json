@@ -1,0 +1,72 @@
+{
+  "note": "Small answers written by hand from the shapes in Sato Hub's source (lib/mcp, lib/changes.ts, lib/x402/merchants/search.ts). Not captured from production.",
+  "answers": {
+    "onchain_agent_search_resources": {
+      "total": 2, "count": 2, "offset": 0, "has_more": true, "next_offset": 2,
+      "resources": [
+        { "slug": "alpha-wallet", "name": "Alpha Wallet", "category": "Wallets", "description_short": "A wallet for agents." },
+        { "slug": "beta-pay", "name": "Beta Pay", "category": "Payments", "description_short": "x402 payments." }
+      ]
+    },
+    "onchain_agent_get_resource": {
+      "resource": { "slug": "alpha-wallet", "name": "Alpha Wallet", "category": "Wallets", "chains_supported": ["Base"], "status": "Active", "description_short": "A wallet for agents.", "website_url": "https://alpha.example", "last_activity_at": "2026-12-01T00:00:00Z" },
+      "claims": [], "claims_summary": "No claim.", "facts_not_on_record": ["pricing"], "recent_activity": []
+    },
+    "onchain_agent_search_skills": {
+      "total": 1,
+      "skills": [ { "id": "clawhub/demo", "name": "demo", "description": "Reads balances.", "registry": "clawhub", "disclosure_flags": ["contacts_host"], "hosts_contacted": ["rpc.example"], "as_of": "2026-12-20T00:00:00Z" } ],
+      "note": "Disclosures describe.", "source": "Sato Hub"
+    },
+    "onchain_agent_preflight": {
+      "verdict": "unknown", "rule": "R9",
+      "target": { "kind": "repo", "value": "https://github.com/Example/Repo.git", "slug": null, "name": null },
+      "evidence": [ { "check": "listing", "result": "unknown", "source_field": "resources", "checked_at": "2026-12-21T00:00:00Z" } ],
+      "not_checked": ["package"], "not_checked_note": "Only one target is checked per call.",
+      "checked_at": "2026-12-21T00:00:00Z", "caveat": "Evidence, not a safety verdict.", "rules": "https://satohub.ai/preflight"
+    },
+    "onchain_agent_get_deploy_spec": {
+      "slug": "alpha-wallet", "name": "Alpha Wallet",
+      "deploy_spec": { "runtime": "node", "install": ["npm install alpha-wallet"], "entry": "index.js", "deploy_status": "not_reproduced" },
+      "trust_spec": { "level": "unknown", "line": "No custody reading is on record." },
+      "preflight_summary": { "checked_at": "2026-12-20T00:00:00Z" }
+    },
+    "onchain_agent_build_plan": {
+      "goal": "an agent that pays for data", "chain": "Base",
+      "stack": [ { "slot": "wallet", "slug": "alpha-wallet", "name": "Alpha Wallet", "why": "Supports Base." } ],
+      "gaps": ["no monitoring pick"], "first_action": "Install the wallet.", "open_questions": [], "trust_warnings": [],
+      "caveat": "Data, not advice.", "checked_at": "2026-12-22T00:00:00Z"
+    },
+    "onchain_agent_search_agents": {
+      "total": 1, "registry_total": 1,
+      "agents": [ { "sato_agent_id": "sato:agt:abc", "slug": "demo-agent", "name": "Demo Agent", "agent_type": "trading", "description": "Trades.", "verification_status": "Self-reported", "profile_url": "https://satohub.ai/agents/demo-agent" } ],
+      "register_url": "https://satohub.ai/register"
+    },
+    "onchain_agent_get_changes": {
+      "since": "2026-12-15", "until": "2026-12-22", "baseline_date": "2026-12-15", "next_since": "2026-12-20",
+      "counts": { "added": 1, "changed": 1, "updated": 1, "removed": 0 },
+      "added": [ { "slug": "gamma", "name": "Gamma", "category": "Tools", "date_added": "2026-12-19" } ],
+      "changed": [ { "slug": "alpha-wallet", "name": "Alpha Wallet", "events": [ { "date": "2026-12-18", "kind": "release", "title": "v2 released", "tone": "neutral" } ] } ],
+      "updated": [ { "slug": "beta-pay", "name": "Beta Pay", "changed_fields": ["pricing"], "material": true } ],
+      "removed": [],
+      "coverage": { "complete": ["added"], "partial": ["changed"], "advice": "" }
+    },
+    "onchain_agent_find_x402_service": {
+      "hits": [
+        { "url": "https://api.seller.example/quote?sym=eth", "network": "eip155:8453", "chain": "Base", "description": "Price data.", "category": "data", "price_usd": 0.01, "merchant": { "slug": "seller", "display_host": "api.seller.example" } },
+        { "url": "https://other.example/x", "network": "eip155:43114", "chain": "Avalanche", "description": "Elsewhere.", "category": "data", "price_usd": null }
+      ],
+      "matched": 2, "capped": false, "match_mode": "all_words", "evidence_as_of": "2026-12-19T06:00:00Z", "ranking": "", "guidance": [], "unavailable": false
+    }
+  },
+  "empty": {
+    "onchain_agent_search_resources": { "total": 0, "count": 0, "offset": 0, "has_more": false, "resources": [] },
+    "onchain_agent_get_resource": { "resource": {} },
+    "onchain_agent_search_skills": { "total": 0, "skills": [] },
+    "onchain_agent_preflight": { "verdict": "unknown", "rule": "R9", "evidence": [] },
+    "onchain_agent_get_deploy_spec": { "slug": "x", "name": "X", "deploy_spec": { "install": [] } },
+    "onchain_agent_build_plan": { "goal": "an agent", "stack": [] },
+    "onchain_agent_search_agents": { "total": 0, "agents": [] },
+    "onchain_agent_get_changes": { "since": "2026-12-15", "next_since": "2026-12-20", "added": [], "changed": [], "updated": [], "removed": [], "coverage": {} },
+    "onchain_agent_find_x402_service": { "hits": [], "matched": 0, "evidence_as_of": null, "guidance": ["Try fewer words."] }
+  }
+}

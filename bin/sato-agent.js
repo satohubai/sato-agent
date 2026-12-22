@@ -17,6 +17,7 @@ import { RESEARCH_FLAGS } from "../src/research/index.js";
 import { grantProblem } from "../src/grants.js";
 import { modulesFor } from "../src/modules.js";
 import { hideRpc } from "../src/rpc-redact.js";
+import { HUB_FLAGS } from "../src/hub/flags.js";
 import { begin, errLine, kindLabel, scrub, scrubWith } from "../src/cli/io.js";
 
 /**
@@ -24,9 +25,12 @@ import { begin, errLine, kindLabel, scrub, scrubWith } from "../src/cli/io.js";
  * signer, the ledger, an approval or a chain: `help`, `price` and `research` finish without any of them (test/module-loading.test.js
  * records the files a run loads and the paths it reads).
  */
+/** The "Sato Hub data" commands: reads of the library. */
+const HUB_WORDS = ["search", "resource", "skills", "preflight", "install-steps", "plan", "agents", "changes", "find-service"];
 const LOADERS = [
   [["help", "price", "research"], () => import("../src/cli/light.js")],
   [["token", "check", "recommend"], () => import("../src/cli/lookup.js")],
+  [HUB_WORDS, () => import("../src/cli/hub.js")],
   [["mcp"], () => import("../src/cli/mcp.js")],
   [["doctor"], () => import("../src/cli/doctor.js")],
   [["address", "balance", "history", "proof", "status", "reconcile"], () => import("../src/cli/look.js")],
@@ -39,7 +43,7 @@ const LOADERS = [
   [["stop", "resume"], () => import("../src/cli/stop.js")],
 ];
 /** These read none of this agent's files, not even to word an error (`stop` reads the stop itself, and must work when the rest is damaged). */
-const READS_NOTHING = [...LOADERS[0][0], "mcp", "stop"];
+const READS_NOTHING = [...LOADERS[0][0], ...HUB_WORDS, "mcp", "stop"];
 
 // Every line this process prints passes here, on both outputs: an RPC address the owner set is shown as its host only, because the rest
 // of it often holds an access key and error texts repeat it (src/rpc-redact.js). With --json the lines go to stderr by way of `machine`.
@@ -107,6 +111,11 @@ try {
       country: { type: "string" },
       refill: { type: "string" },
       kind: { type: "string" },
+      category: { type: "string" },
+      limit: { type: "string" },
+      offset: { type: "string" },
+      "max-price": { type: "string" },
+      "no-save": { type: "boolean" },
       "ship-name": { type: "string" },
       "ship-line1": { type: "string" },
       "ship-line2": { type: "string" },
@@ -185,6 +194,7 @@ for (const flag of ["from-decimals", "to-decimals"]) {
 for (const flag of ["collect", "give-up"]) if (flags[flag] && !["pay", "buy"].includes(cmd)) usageExit(`--${flag} is for \`pay\` only (and \`buy\` with an x402 link)`);
 if (flags.collect && flags["give-up"]) usageExit("--collect and --give-up are two different things: use one");
 for (const flag of RESEARCH_FLAGS) if (cmd !== "research" && flags[flag] !== undefined) usageExit(`--${flag} is for \`research\` only`);
+for (const [flag, takers] of Object.entries(HUB_FLAGS)) if (!takers.includes(cmd) && flags[flag] !== undefined) usageExit(`--${flag} is for \`${takers.join("`, `")}\` only`);
 // JSON mode (src/machine.js): the commands hand their fields to `machine`, which writes ONE document when the run ends. Whatever else
 // would have been printed on standard output goes to stderr, so standard output holds that document and nothing more.
 const startedAt = Date.now();

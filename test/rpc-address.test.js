@@ -344,6 +344,43 @@ test("hideRpc: every spelling of an address becomes its host", () => {
   assert.equal(hideRpc("from nonsense://x", { SATO_AGENT_BASE_RPC: "nonsense://x", SATO_AGENT_SOLANA_RPC: "nonsense://x" }), "from SATO_AGENT_BASE_RPC and SATO_AGENT_SOLANA_RPC (not a valid http or https address)");
 });
 
+test("hideRpc: another URL on the RPC's own host stays whole, unless it holds a login or a key part of the owner's address", () => {
+  const H = "rpc.example";
+  const enc = encodeURIComponent;
+  const shop = `https://${H}/x402/premium?day=2026-12-22`;
+  const addresses = [`https://${H}/v2/${KEY}`, `https://${H}/?apikey=${KEY}`, `https://${H}/v2/fakelowerkey`, `https://owner:${KEY}@${H}/`, `https://${H}/?api-key=demo`, `https://${H}/?network=mainnet`, `https://${H}/x402`, `https://${H}/x402/`, `https://${H}/x402/premium`, `https://${H}/v2/shkey7`];
+  for (const address of addresses) {
+    const env = { SATO_AGENT_BASE_RPC: address };
+    for (const t of [`Pay 0.01 USDC for ${shop}?`, `(${shop}).`, `to=${enc(shop)}`, JSON.stringify({ url: shop }).replaceAll("/", "\\/"), `https://${H}:443/x402/report`, `https://${H}/v2/pools`, `https://${H}/`]) assert.equal(hideRpc(t, env), t, `${address}: ${t}`);
+    // The address itself, however it is written.
+    for (const t of [address, address.toUpperCase(), enc(address), enc(enc(address)), address.replaceAll("/", "\\/")]) assert.equal(hideRpc(`at ${t}`, env), `at ${H}`, `${address}: ${t}`);
+    assert.equal(hideRpc(`at https://someone:x@${H}/x402`, env), `at ${H}`, "a login is never shown");
+  }
+  const holds = [
+    [`https://${H}/v2/${KEY}`, [`https://${H}/x402/${KEY}`, `https://${H}/x402?from=${enc(`/v2/${KEY}`)}`, `https://${H}/v2/${KEY}/premium`, `https://${H}/x402/${KEY.toLowerCase()}`, `https://${H}/x402/${KEY.slice(0, 8)}`, `https://${H}/v2/${KEY.slice(0, 3)}`, `https%3A%2F%2F${H}%2Fv2%2F${KEY.slice(0, 7)}%`, `https%253A%252F%252F${H}%252Fv2%252F${KEY.slice(0, 7)}%25`]],
+    [`https://${H}/?apikey=${KEY}`, [`https://${H}/x402?apikey=${KEY}`, `https://${H}/x402/${KEY}`, `https://${H}?apikey=${KEY.slice(0, 2)}`]],
+    [`https://${H}/v2/fakelowerkey`, [`https://${H}/v2/fakelowerkey/premium`, `https://${H}/x402?k=fakelowerkey`, `https://${H}/v2/fakelo`]],
+    [`https://${H}/?api-key=demo`, [`https://${H}/x402?api-key=demo`, `https://${H}/x402?${enc("api-key=demo")}`]],
+    [`https://${H}/v2/shkey7`, [`https://${H}/v3/shkey7/x`]],
+  ];
+  for (const [address, all] of holds) for (const t of all) assert.equal(hideRpc(`at ${t}…`, { SATO_AGENT_BASE_RPC: address }), `at ${H}…`, `${address}: ${t}`);
+});
+
+test("pay: the owner who approves a paid URL on the RPC's own host sees all of it, and never the key", async () => {
+  const shop = hosts.shop;
+  const page = `http://${shop}/x402/premium?day=2026-12-22`;
+  const { home } = await run(["policy", "set", "--approval", "ask"], "", []);
+  for (const address of [`http://${shop}/v2/${KEY}`, `http://${shop}/x402`]) {
+    for (const mode of [[], ["--json"]]) {
+      const r = await run(["pay", page, "--chain", "solana", "--skip-check", ...mode], address, undefined, { SATO_AGENT_HOME: home });
+      const shown = mode.length ? r.stdout : r.stderr;
+      assert.equal(r.status, 5, `asks for the owner's approval: ${r.stdout}${r.stderr}`);
+      assert.ok(shown.includes(page), `${address}: ${shown}`);
+      assert.deepEqual(leaks({ ...r, home }), []);
+    }
+  }
+});
+
 test("hideRpc leaves everything else as it is: other addresses, hashes, amounts, and an RPC address that holds only a host", () => {
   const set = { SATO_AGENT_BASE_RPC: `https://base-mainnet.rpc.example/v2/${KEY}`, SATO_AGENT_SOLANA_RPC: "https://solana.example" };
   const texts = [
@@ -358,6 +395,20 @@ test("hideRpc leaves everything else as it is: other addresses, hashes, amounts,
   ];
   for (const t of texts) assert.equal(hideRpc(t, set), t);
   for (const t of texts) assert.equal(hideRpc(t, {}), t);
+
+  // The name of a query parameter is no key, and neither is a plain word as its value.
+  const queries = [
+    ["https://rpc.example/?network=mainnet", ["The network fee is paid in ETH.", "network=testnet is not served here", "Solana mainnet", "GET /?network=mainnet"]],
+    [`https://rpc.example/?api-key=${KEY}`, ["set an api-key first", "api-key=other", "the API-KEY header"]],
+    [`https://rpc.example/v2?network=mainnet&api-key=${KEY}`, ["The network fee is paid in ETH.", "an api-key for v2 on mainnet"]],
+    ["https://rpc.example/?api-key=demo", ["set an api-key first", "a demo of api-key=other"]],
+  ];
+  for (const [address, all] of queries) for (const t of all) assert.equal(hideRpc(t, { SATO_AGENT_BASE_RPC: address }), t, `${address}: ${t}`);
+  // The value is hidden where it can be a key.
+  assert.equal(hideRpc(`bad api-key=${KEY} (${KEY.slice(0, 9)}…)`, { SATO_AGENT_BASE_RPC: queries[1][0] }), "bad api-key=[hidden] ([hidden]…)");
+  assert.equal(hideRpc("bad api-key=demo", { SATO_AGENT_BASE_RPC: queries[3][0] }), "bad api-key=[hidden]");
+  assert.equal(hideRpc("bad id=ab12cd7", { SATO_AGENT_BASE_RPC: "https://rpc.example/?id=ab12cd7" }), "bad id=[hidden]");
+
   assert.equal(hideRpc(`at https://rpc.example/${KEY}`, {}), `at https://rpc.example/${KEY}`, "nothing is set, so nothing is known");
 
   // A row's ids, hashes and amounts are saved exactly; only sentences and addresses are read.

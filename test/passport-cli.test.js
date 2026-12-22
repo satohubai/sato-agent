@@ -91,11 +91,11 @@ test("--again: another agent never takes the saved passport in the intent; only 
   assert.equal(again.again, true);
   assert.equal(intentOf("--again", "--passport", ID2).passport, ID2, "an id given on the command is");
   assert.equal("passport" in intentOf("--again", "--passport", "none"), false);
-  // --resume: the same agent keeps it; a later agent (77, registered after 76) does not; an id the ledger never saw does.
+  // --resume: the same agent keeps it; a later agent (77, registered after 76) does not, nor does an id that is neither of the two recorded.
   assert.equal(intentOf("--resume", "76").passport, ID);
   assert.equal("passport" in intentOf("--resume", "77"), false);
   assert.equal(intentOf("--resume", "77", "--passport", ID2).passport, ID2);
-  assert.equal(intentOf("--resume", "4242").passport, ID);
+  assert.equal("passport" in intentOf("--resume", "4242"), false);
   // --resume with --again: the command states that this is another agent, so the owner is asked about a file without the saved passport.
   for (const id of ["76", "77", "4242"]) {
     const both = intentOf("--resume", id, "--again");

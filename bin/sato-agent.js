@@ -1206,7 +1206,8 @@ async function main(command = cmd, args = positionals.slice(1)) {
       if (frozen.length) throw new Refused(frozen);
       // The id this registration file will carry: the one given, else the one saved on this computer, except for ANOTHER agent from the same
       // wallet (--again, or finishing one with --resume), which only ever gets an id given on this command (src/passport.js).
-      const pp = resolveForRegister(passportGiven, { again: Boolean(flags.again), laterAgent: baseChain.isLaterAgent(flags.resume, baseChain.registeredIds(regChain).done) });
+      const prior = baseChain.registeredIds(regChain);
+      const pp = resolveForRegister(passportGiven, { again: Boolean(flags.again), laterAgent: baseChain.isLaterAgent(flags.resume, prior.done, prior) });
       const passport = pp.passport;
       if (loadPolicy()?.approval === "ask") {
         const intent = { cmd: "register", ...(regChain === DEFAULT_EVM_CHAIN ? {} : { chain: regChain }), name: flags.name ?? null, description: flags.description ?? null, image: flags.image ?? null, services, x402_support: Boolean(flags["x402-support"]), ...(passport ? { passport } : {}), again: Boolean(flags.again), resume: flags.resume ?? null };
@@ -1905,17 +1906,21 @@ const errLine = (text) => {
  *   unread     the ledger cannot be read now, so a command that reads it cannot show anything either
  * A row at NOT_SENT moved no money: every path writes the signed line first and only then sends, so the first three never left this
  * computer, and `failed` is written only when nothing left it or with proof that what left it can move nothing (src/reconcile.js).
+ * `err`: what the run ended with. When a receipt proved every transaction it sent (`confirmed`, src/errors.js), a line of one of those
+ * that still says "signed" is not open, and a ledger that cannot be read hides nothing about this run.
  */
 const NOT_SENT = ["submitted", "reserved", "signed_not_sent", "failed"];
-function ledgerSays() {
+function ledgerSays(err) {
   if (typed?.kind !== "spend" || isDryRun(typed, flags["dry-run"])) return {};
+  const confirmed = err?.signed?.confirmed?.map((h) => h.toLowerCase()) ?? null;
+  const proven = (a) => typeof a.tx === "string" && confirmed !== null && confirmed.includes(a.tx.toLowerCase());
   try {
     const ledger = read();
     const since = (at) => Date.parse(at) >= startedAt;
-    const open = [...actions(ledger).filter((a) => since(a.first_ts)), ...perpOrders(ledger).filter((o) => since(o.reserved_at))].filter((a) => ![...NOT_SENT, ...PERP_OUTCOMES].includes(a.status));
+    const open = [...actions(ledger).filter((a) => since(a.first_ts)), ...perpOrders(ledger).filter((o) => since(o.reserved_at))].filter((a) => ![...NOT_SENT, ...PERP_OUTCOMES].includes(a.status) && !proven(a));
     return { unsettled: open.length ? `The ledger shows a ${kindLabel(open[0])} from this run with the status "${clean(open[0].status, 40)}".` : null };
   } catch {
-    return { unread: true, unsettled: ledgerRead ? "The ledger could be read when this run started and cannot be read now, so this kit cannot say what this run sent." : null };
+    return { unread: true, unsettled: ledgerRead && !confirmed ? "The ledger could be read when this run started and cannot be read now, so this kit cannot say what this run sent." : null };
   }
 }
 
@@ -1932,14 +1937,14 @@ function failJson(err, { kitUpdate = null, text, code } = {}) {
     }
   };
   if (err instanceof Refused) return machine.fail(err, { extra: { refused: refusalsOf(err), ...(kitUpdate ? { kit_update: kitUpdate } : {}) }, scrub });
-  if (err instanceof Pending) return machine.fail(err, { text: err.message, extra: { pending: err.details, message: err.message, ...(err.result ? { result: err.result } : {}) }, scrub, unread: ledgerSays().unread });
+  if (err instanceof Pending) return machine.fail(err, { text: err.message, extra: { pending: err.details, message: err.message, ...(err.result ? { result: err.result } : {}) }, scrub, unread: ledgerSays(err).unread });
   if (err instanceof NeedsApproval) {
     // The one-time code works for whoever holds it, so it stays out of JSON: the owner's text output is the one place that prints it.
     machine.hide(err.approval.code);
     const extra = { needs_approval: { code: null, code_withheld: true, expires_at: err.approval.expires_at, intent: err.intent, ...(err.reasons ? { reasons: err.reasons } : {}), ...(err.cost_ceiling_pct ? { cost_ceiling_pct: err.cost_ceiling_pct } : {}), ...(err.fee_line ? { fee: err.fee_line } : {}), ...(err.card?.length ? { card: err.card } : {}) } };
     return machine.fail(err, { extra }); // not scrubbed: the card is there to be read by the owner, and can name the recipient
   }
-  return machine.fail(err, { text, code, scrub, ...ledgerSays() });
+  return machine.fail(err, { text, code, scrub, ...ledgerSays(err) });
 }
 
 main().then(() => machine?.finish(process.exitCode ?? 0)).catch((err) => {
@@ -1963,7 +1968,7 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch((err) => {
   }
   if (err instanceof PlainError) {
     const text = err.message.split("\n").map((l) => clean(l, 600)).join("\n"); // its own sentences, one cleaned line each (some quote Sato Hub)
-    errLine(machine ? (err.says ?? text) : withLook(err, text, ledgerSays())); // `says`: the document's own sentence, where the text invites another try
+    errLine(machine ? (err.says ?? text) : withLook(err, text, ledgerSays(err))); // `says`: the document's own sentence, where the text invites another try
     if (machine) failJson(err, { text });
     process.exit(1);
   }
@@ -1997,7 +2002,7 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch((err) => {
   }
   // viem / x402 errors can echo server input: one cleaned line.
   const text = err instanceof UsageError ? clean(err.message, 500) : `${clean(err.shortMessage || err.message, 1000)}${hint}`;
-  errLine(err instanceof UsageError ? `usage: ${text}` : machine ? `error: ${text}` : withLook(err, `error: ${text}`, ledgerSays()));
+  errLine(err instanceof UsageError ? `usage: ${text}` : machine ? `error: ${text}` : withLook(err, `error: ${text}`, ledgerSays(err)));
   if (machine) failJson(err, { text, code: hint ? "insufficient_funds" : undefined });
   process.exit(err instanceof UsageError ? 2 : 1);
 });

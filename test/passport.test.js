@@ -14,6 +14,7 @@ const { initWallet } = await import("../src/wallet.js");
 const { setPolicy } = await import("../src/policy.js");
 const { entries, record } = await import("../src/ledger.js");
 const { paths } = await import("../src/store.js");
+const { Pending } = await import("../src/errors.js");
 const { patchSettings, loadSettings } = await import("../src/settings.js");
 const { registerAgent, registrationUri, isLaterAgent, IDENTITY_REGISTRY, identityRegistryAbi } = await import("../src/base.js");
 const { PASSPORT_ID_RE, PASSPORT_SERVICE_NAME, parsePassportId, passportService, passportUrl, passportResultLines, resolveForRegister, resolvePassport, savedPassport, savePassport, skippedPassportNote, withPassportService } = await import("../src/passport.js");
@@ -399,10 +400,79 @@ test("--resume keeps the saved entry for the wallet's first agent, also after a 
   assert.deepEqual(servicesSent(both.state), [[]]);
   assert.equal(r2.passport_skipped, ID, "and the result says that the saved one was left out");
   assert.equal(savedPassport(), ID);
-  // An id the ledger has never seen, with no --again, behaves as it always did: the saved passport (an older or restored ledger can lack it).
+  // An id the ledger has never seen, next to finished registrations of other ids: another agent, so not the saved passport.
   const unknown = client();
-  await registerAgent({ name: "Other", description: "d", resume: 4242 }, unknown.c);
-  assert.deepEqual(servicesSent(unknown.state), [[PASSPORT_ENTRY]]);
+  const r3 = await registerAgent({ name: "Other", description: "d", resume: 4242 }, unknown.c);
+  assert.deepEqual(servicesSent(unknown.state), [[]]);
+  assert.equal(r3.passport_skipped, ID);
+});
+
+test("--resume of an id the ledger does not know, with no registration recorded, takes the saved passport as it always did (an older or restored ledger)", async () => {
+  reset();
+  savePassport(ID);
+  const one = client();
+  await registerAgent({ name: "First", description: "d", resume: 4242 }, one.c);
+  assert.deepEqual(servicesSent(one.state), [[PASSPORT_ENTRY]]);
+  assert.equal("another_agent" in entries().find((e) => e.kind === "register" && e.agent_id === "4242"), false, "it is the first agent: no mark");
+  const again = client();
+  await registerAgent({ name: "First", description: "d", resume: 4242 }, again.c);
+  assert.deepEqual(servicesSent(again.state), [[PASSPORT_ENTRY]], "and stays it");
+});
+
+test("a second agent whose step one is not confirmed: the error prints the --resume with --again, and a plain --resume of it does not take the saved passport either", async () => {
+  // `recorded`: whether the ledger holds the first agent's registration. Without it, only the mark on the unconfirmed one tells.
+  for (const recorded of [true, false]) {
+    if (recorded) await firstAgentWithPassport();
+    else {
+      reset();
+      savePassport(ID);
+    }
+    const second = client({ agentId: 99047n });
+    second.c.pub.waitForTransactionReceipt = async () => {
+      throw Object.assign(new Error("Timed out while waiting for the transaction."), { name: "WaitForTransactionReceiptTimeoutError" });
+    };
+    const err = await registerAgent({ name: "Second", description: "d", again: true, passport: ID2 }, second.c).catch((e) => e);
+    assert.ok(err instanceof Pending, "still signed and not confirmed (exit 4)");
+    assert.match(err.message, /Do NOT retry; check https:\/\/basescan\.org\/tx\/0x[0-9a-f]{64} first\.\nIf it did go through, that link shows the new agent id\. Then finish with: /);
+    assert.deepEqual(optionsOf(err.message.replace("<agent id>", "99047")), { name: "Second", description: "d", resume: "99047", again: true, passport: ID2 });
+    assert.equal(entries().findLast((e) => e.kind === "register_sent").another_agent, true);
+
+    for (const time of ["first", "second"]) {
+      const plain = client();
+      const r = await registerAgent({ name: "Second", description: "d", resume: 99047 }, plain.c);
+      assert.deepEqual(servicesSent(plain.state), [[]], `recorded: ${recorded}, the ${time} time`);
+      assert.equal(r.passport_skipped, ID);
+    }
+    assert.equal(savedPassport(), ID);
+  }
+  // A first registration that is not confirmed has no such advice, and its row no mark.
+  reset();
+  const first = client();
+  first.c.pub.sendRawTransaction = async () => {
+    throw new Error("socket hang up");
+  };
+  const err = await registerAgent({ name: "First", description: "d", passport: ID }, first.c).catch((e) => e);
+  assert.ok(err instanceof Pending);
+  assert.doesNotMatch(err.message, /--resume/);
+  assert.equal("another_agent" in entries().find((e) => e.kind === "register_sent"), false);
+  const plain = client();
+  await registerAgent({ name: "First", description: "d", resume: 99046 }, plain.c);
+  assert.deepEqual(servicesSent(plain.state), [[PASSPORT_ENTRY]]);
+});
+
+test("a second agent finished with --resume --again keeps being another agent on a later plain --resume, also when the first one was never recorded", async () => {
+  reset();
+  savePassport(ID); // the first agent's, whose registration is not in this ledger
+  await registerAgent({ name: "Second", description: "d", resume: 99047, again: true }, client().c);
+  assert.equal(entries().find((e) => e.kind === "register" && e.agent_id === "99047").another_agent, true, "its row says so");
+  const plain = client();
+  const r = await registerAgent({ name: "Second", description: "d", resume: 99047 }, plain.c);
+  assert.deepEqual(servicesSent(plain.state), [[]]);
+  assert.equal(r.passport_skipped, ID);
+  // A fresh --again registration marks its rows too; the first agent's have no mark.
+  await firstAgentWithPassport();
+  await registerAgent({ name: "Second", description: "d", again: true }, client({ agentId: 99047n }).c);
+  assert.deepEqual(entries().filter((e) => /^register(_sent)?$/.test(e.kind)).map((e) => [e.kind, e.agent_id, e.another_agent]), [["register_sent", undefined, undefined], ["register", "99046", undefined], ["register_sent", undefined, true], ["register", "99047", true]]);
 });
 
 /** The options `registerAgent` gets from the `register` command at the end of `message`, as the CLI would read them. */
@@ -543,12 +613,15 @@ test("resolveForRegister and isLaterAgent: the rules in one table", () => {
   assert.deepEqual(r(undefined, { again: true }), { passport: null, save: false, skippedSaved: null, another: true });
   // A bad id is refused in every case.
   assert.throws(() => r("nope", { again: true }), /--passport must be/);
-  // isLaterAgent: only an agent the ledger lists after the first.
+  // isLaterAgent: an agent the ledger lists after the first, one it marks, or one it does not know next to others.
   assert.equal(isLaterAgent(99047, ["99046", "99047"]), true);
   assert.equal(isLaterAgent("99047", ["99046", "99047"]), true);
   assert.equal(isLaterAgent(99046, ["99046", "99047"]), false, "the first");
-  assert.equal(isLaterAgent(4242, ["99046", "99047"]), false, "unknown to the ledger");
-  assert.equal(isLaterAgent(99046, []), false);
+  assert.equal(isLaterAgent(4242, ["99046", "99047"]), true, "unknown to the ledger, which holds other agents");
+  assert.equal(isLaterAgent(99046, []), false, "unknown, and nothing is recorded");
+  assert.equal(isLaterAgent(99046, [], { otherPending: true }), true, "unknown, and another agent's registration was never confirmed");
+  assert.equal(isLaterAgent(99047, ["99047"], { others: ["99047"] }), true, "the only one recorded, and marked");
+  assert.equal(isLaterAgent(99046, ["99046", "99047"], { others: ["99047"], otherPending: true }), false, "the first, unmarked");
   assert.equal(isLaterAgent(undefined, ["99046", "99047"]), false);
   assert.equal(isLaterAgent("0x10", ["99046", "99047"]), false, "not an agent id");
 });

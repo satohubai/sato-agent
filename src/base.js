@@ -318,22 +318,35 @@ export function registrationUri({ agentId, name, description, image = "", servic
   return `data:application/json;base64,${Buffer.from(JSON.stringify(card)).toString("base64")}`;
 }
 
-/** Agent ids this wallet already registered on `chain`, and registrations sent but never confirmed, from the ledger. */
+/**
+ * Agent ids this wallet already registered on `chain` (`done`, oldest first), and registrations sent but never confirmed (`pending`), from
+ * the ledger. A registration made for another agent of the same wallet is marked `another_agent` on its rows: `others` are the marked ids,
+ * and `otherPending` says that a marked one was never confirmed. Rows of an older version have no mark.
+ */
 export function registeredIds(chain = DEFAULT_EVM_CHAIN) {
   // A row with no chain is one of v0.1's: written before there was a second EVM chain.
   const rows = entries().filter((e) => (e.chain ?? DEFAULT_EVM_CHAIN) === chain);
   const done = rows.filter((e) => e.kind === "register" && e.agent_id).map((e) => e.agent_id);
   const doneTx = new Set(rows.filter((e) => e.kind === "register").map((e) => e.tx));
-  const pending = rows.filter((e) => e.kind === "register_sent" && !doneTx.has(e.tx)).map((e) => e.tx);
-  return { done, pending };
+  const sent = rows.filter((e) => e.kind === "register_sent" && !doneTx.has(e.tx));
+  const others = rows.filter((e) => e.kind === "register" && e.agent_id && e.another_agent === true).map((e) => e.agent_id);
+  return { done, pending: sent.map((e) => e.tx), others, otherPending: sent.some((e) => e.another_agent === true) };
 }
 
 /**
- * True when `resume` names an agent this wallet registered on the chain AFTER its first one (a `--again` registration being finished):
- * not the agent a saved Sato Passport belongs to. `done` is `registeredIds(chain).done`, oldest first. An id the ledger does not know is
- * not "later": a resume of it behaves as it always did.
+ * True when `resume` names another agent than the one a saved Sato Passport belongs to (the wallet's first on the chain):
+ *   - its row carries the mark of another agent, or the ledger lists it after the first one;
+ *   - or the ledger does not know it, and holds a finished registration of a different id, or an unconfirmed one made for another agent.
+ *     It can be the first agent all the same (an older or restored ledger): then its passport has to be given, which is better than a
+ *     file that links to the passport of a different agent.
+ * An id the ledger does not know, with neither of those recorded, is the first one. The arguments after `resume` come from `registeredIds`.
  */
-export const isLaterAgent = (resume, done) => /^\d+$/.test(String(resume)) && done.indexOf(BigInt(resume).toString()) > 0;
+export function isLaterAgent(resume, done, { others = [], otherPending = false } = {}) {
+  if (!/^\d+$/.test(String(resume))) return false;
+  const id = BigInt(resume).toString();
+  const at = done.indexOf(id);
+  return others.includes(id) || at > 0 || (at < 0 && (done.length > 0 || otherPending));
+}
 
 /**
  * Register this agent in the ERC-8004 IdentityRegistry on an EVM chain. Two transactions:
@@ -348,10 +361,11 @@ export async function registerAgent({ name, description, image, services = [], x
   if (!name || !description) throw new Error("--name and --description are required");
   // The Sato Passport link (see src/passport.js): checked first, so a bad id stops here with nothing read from a chain or sent. `passport`
   // undefined = the one saved on this computer, an id = that one (saved below), null = none from now on. No call to Sato Hub is made.
-  // Another agent from the same wallet (`again`, with or without --resume, or a --resume of one registered after the first) never takes the
+  // Another agent from the same wallet (`again`, with or without --resume, or a --resume that `isLaterAgent` finds to be one) never takes the
   // saved one: a passport belongs to one agent. Only an id given on that command is used, for that file alone, and nothing saved is changed.
   const prior = registeredIds(chain);
-  const pp = resolveForRegister(passport, { again, laterAgent: isLaterAgent(resume, prior.done) });
+  const pp = resolveForRegister(passport, { again, laterAgent: isLaterAgent(resume, prior.done, prior) });
+  const mark = pp.another ? { another_agent: true } : {}; // on its registration rows, so that a later plain --resume knows it too
   const keepPassport = () => {
     if (pp.save) savePassport(pp.passport); // only once every check below has passed, and before anything is signed, so a --resume keeps it
   };
@@ -396,17 +410,21 @@ export async function registerAgent({ name, description, image, services = [], x
       { to: registry, data: registerData },
       (hash) => {
         try {
-          record({ kind: "register_sent", status: "signed", chain, usd: 0, tx: hash });
+          record({ kind: "register_sent", status: "signed", chain, usd: 0, tx: hash, ...mark });
         } catch (err) {
           throw new Error(`the registration was not sent: it could not be recorded in this computer's ledger first (${err.shortMessage || err.message}). Nothing was sent, so no agent was registered and no gas was spent.`);
         }
       },
       { counted: false, chain },
-    );
+    ).catch((err) => {
+      // Signed and not confirmed: the new id is not known here, so say now how another agent is finished if it did land.
+      if (err instanceof Pending && pp.another) err.message += `\nIf it did go through, that link shows the new agent id. Then finish with: ${finishWith("<agent id>")}`;
+      throw err;
+    });
     const landed = explorer(chain, r1.transactionHash);
     if (r1.status !== "success") throw new Error(`register reverted: ${landed}`);
     // From here on the registration is paid for and onchain, so whatever fails says that, and never leads to a second one.
-    const confirmed = (message) => afterSigning(new Error(message), { step: "the registration transaction", rest: "It is confirmed onchain.", verify: ["history", "--since", "24h"] });
+    const confirmed = (message) => afterSigning(new Error(message), { step: "the registration transaction", rest: "It is confirmed onchain.", verify: ["history", "--since", "24h"], confirmed: [r1.transactionHash] });
     const notAgain = "Do not run a plain `register` again: it could register a second agent and cost gas again.";
     let ev;
     try {
@@ -417,7 +435,7 @@ export async function registerAgent({ name, description, image, services = [], x
     if (!ev) throw confirmed(`the registration transaction is confirmed onchain (${landed}), but the new agent id could not be read from it (no Registered event), so its registration file was not written. ${notAgain} Look up the agent id at that link; if it shows none, stop and do not register again until you know why. With the id, finish with: ${finishWith("<agent id>")}`);
     agentId = ev.args.agentId;
     try {
-      record({ kind: "register", status: "registered", chain, usd: 0, agent_id: agentId.toString(), tx: r1.transactionHash });
+      record({ kind: "register", status: "registered", chain, usd: 0, agent_id: agentId.toString(), tx: r1.transactionHash, ...mark });
     } catch (err) {
       // Stop here: step two would sign one more transaction, and that could not be recorded either.
       throw confirmed(`registered as agent ${agentId}, and that is confirmed onchain (${landed}), but it could not be recorded in this computer's ledger (${err.shortMessage || err.message}), so its registration file was not written. ${notAgain} Once the ledger can be written, finish with: ${finishWith(agentId)}`);
@@ -446,7 +464,7 @@ export async function registerAgent({ name, description, image, services = [], x
       }
     }
     if (r2.status !== "success") throw new Error(`setAgentURI reverted: ${explorer(chain, r2.transactionHash)}`);
-    written = explorer(chain, r2.transactionHash);
+    written = r2.transactionHash;
     record({ kind: "register_uri", status: "confirmed", chain, usd: 0, agent_id: agentId.toString(), tx: r2.transactionHash });
     // A resume that finished step two also records the registration itself, so `proof` and a later `register` see it (the id was
     // checked above to be this wallet's own). It names step one's transaction only when that transaction registered this very id.
@@ -461,7 +479,7 @@ export async function registerAgent({ name, description, image, services = [], x
           /* unreadable: recorded without it */
         }
       }
-      record({ kind: "register", status: "registered", chain, usd: 0, agent_id: agentId.toString(), ...(tx ? { tx } : {}) });
+      record({ kind: "register", status: "registered", chain, usd: 0, agent_id: agentId.toString(), ...(tx ? { tx } : {}), ...mark });
     }
     return {
       agent_id: agentId.toString(),
@@ -476,8 +494,8 @@ export async function registerAgent({ name, description, image, services = [], x
     };
   } catch (err) {
     if (written) {
-      const e = new Error(`registered as agent ${agentId}, and its registration file is confirmed onchain (${written}), but that could not be fully recorded in this computer's ledger (${err.shortMessage || err.message}), so \`history\` and \`proof\` may not show it. Nothing is left to finish: do not register again and do not resume.`);
-      throw afterSigning(e, { step: "the transaction that writes the registration file", rest: "It is confirmed onchain.", verify: ["history", "--since", "24h"] });
+      const e = new Error(`registered as agent ${agentId}, and its registration file is confirmed onchain (${explorer(chain, written)}), but that could not be fully recorded in this computer's ledger (${err.shortMessage || err.message}), so \`history\` and \`proof\` may not show it. Nothing is left to finish: do not register again and do not resume.`);
+      throw afterSigning(e, { step: "the transaction that writes the registration file", rest: "It is confirmed onchain.", verify: ["history", "--since", "24h"], confirmed: [...(r1 ? [r1.transactionHash] : []), written] });
     }
     const finish = finishWith(agentId);
     // Signed and handed to an RPC: it can still land. Step two has no ledger line to say so, so the error does.

@@ -81,8 +81,8 @@ export function resolvePassport(input) {
 
 /**
  * What one `register` call writes. Same as `resolvePassport`, except for ANOTHER agent from the same wallet: the command says so (`--again`,
- * also with `--resume`: the ledger may not know that agent yet), or it is a `--resume` of an agent registered after the wallet's first one
- * on that chain (`laterAgent`). The saved passport belongs to the first agent, so it is NOT applied to the other one, and a passport is
+ * also with `--resume`: the ledger may not know that agent yet), or it is a `--resume` that the ledger shows to be of another agent than the
+ * wallet's first one on that chain (`laterAgent`: `isLaterAgent`, src/base.js, has the rules). The saved passport belongs to the first agent, so it is NOT applied to the other one, and a passport is
  * used only when it is given on this very command. A passport given for another agent is for that one file: it is never saved, and the
  * saved one is never replaced or dropped by it.
  *   passport     the id the registration file carries, or null

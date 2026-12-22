@@ -59,9 +59,11 @@ export const unknownOutcome = (err, says = null) => Object.assign(err, { outcome
  *   note    one sentence on what the signed step left behind (an allowance), when there is something to say
  *   open    true when an allowance is still open: the next step is the owner's
  *   verify  the read-only command that shows what happened
+ *   confirmed  the hashes of the transactions this run sent, given only when a receipt says success for every one of them. The ledger can
+ *              still show them as signed (the line that failed to be written is the one that says more): that is no open outcome then
  */
-export function afterSigning(err, { step, rest, note = "", open = false, verify = null }) {
-  if (err && typeof err === "object") err.signed ??= { step, rest, note: clean(note, 1200), open, verify };
+export function afterSigning(err, { step, rest, note = "", open = false, verify = null, confirmed = null }) {
+  if (err && typeof err === "object") err.signed ??= { step, rest, note: clean(note, 1200), open, verify, confirmed };
   return err;
 }
 

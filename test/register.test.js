@@ -3,8 +3,13 @@
 // unknown reason", and a --resume a minute later worked).
 
 import assert from "node:assert/strict";
-import { chmodSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
+import { createServer } from "node:http";
+import { dirname } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { encodeAbiParameters, encodeEventTopics, keccak256 } from "viem";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce } from "./helpers.js";
 
@@ -232,6 +237,108 @@ test("step one is confirmed but its Registered event cannot be read: the error s
       assert.ok(text.includes(`finish with: sato-agent register --resume <agent id>${again ? " --again" : ""} --name ... --description ...\n`), text);
       assert.doesNotMatch(text, NOTHING_HAPPENED);
     }
+  }
+});
+
+/**
+ * The real `register` command in a fresh home, against a Base node on this computer. When the receipt of transaction number `at` is asked
+ * for, the ledger breaks: no line can be added any more ("readonly"), or it cannot be read either ("gone"). `lose`: the node drops the
+ * connection when that transaction is sent. Returns what the command printed, its hashes and the ledger's rows.
+ */
+async function registerCli(args, { at = null, how, lose = null }) {
+  freshHome();
+  const owner = initWallet().base;
+  setPolicy({ chains: "base", perTx: "1", perDay: "2" });
+  const ledger = paths.ledger();
+  const word = (n) => `0x${BigInt(n).toString(16).padStart(64, "0")}`;
+  const block = { number: "0x64", hash: word(1), parentHash: word(2), baseFeePerGas: "0x1", timestamp: "0x1", transactions: [] };
+  const hashes = [];
+  const receipt = (hash) => {
+    const n = hashes.indexOf(hash) + 1;
+    if (!n) return null;
+    if (n === at && how === "readonly") chmodSync(ledger, 0o400);
+    if (n === at && how === "gone" && !existsSync(`${ledger}.aside`)) {
+      renameSync(ledger, `${ledger}.aside`);
+      mkdirSync(ledger);
+    }
+    const event = { ...registeredLog(), topics: encodeEventTopics({ abi: identityRegistryAbi, eventName: "Registered", args: { agentId: 99046n, owner } }), blockNumber: "0x64", blockHash: word(1), transactionHash: hash, transactionIndex: "0x0", logIndex: "0x0", removed: false };
+    return { transactionHash: hash, status: "0x1", blockNumber: "0x64", blockHash: word(1), transactionIndex: "0x0", from: owner, to: IDENTITY_REGISTRY, contractAddress: null, cumulativeGasUsed: "0x1", gasUsed: "0x1", effectiveGasPrice: "0x1", logsBloom: "0x", type: "0x2", logs: n === 1 ? [event] : [] };
+  };
+  const answers = {
+    eth_chainId: () => "0x2105",
+    eth_call: () => word(99046),
+    eth_getCode: () => "0x",
+    eth_getBalance: () => "0x16345785d8a0000",
+    eth_blockNumber: () => "0x64",
+    eth_getTransactionCount: () => "0x7",
+    eth_estimateGas: () => "0xfde8",
+    eth_maxPriorityFeePerGas: () => "0x1",
+    eth_getBlockByNumber: () => block,
+    eth_sendRawTransaction: ([raw]) => {
+      hashes.push(keccak256(raw));
+      return hashes.at(-1);
+    },
+    eth_getTransactionReceipt: ([hash]) => receipt(hash),
+  };
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const one = ({ id, method, params }) => (answers[method] ? { jsonrpc: "2.0", id, result: answers[method](params) } : { jsonrpc: "2.0", id, error: { code: -32601, message: `no ${method} here` } });
+    const asked = JSON.parse(body);
+    const answer = Array.isArray(asked) ? asked.map(one) : one(asked);
+    if (lose !== null && asked.method === "eth_sendRawTransaction" && hashes.length === lose) return void req.socket.destroy();
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer));
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const env = { PATH: process.env.PATH, HOME: dirname(process.env.SATO_AGENT_HOME), TMPDIR: process.env.TMPDIR, SATO_AGENT_HOME: process.env.SATO_AGENT_HOME, SATO_AGENT_BASE_RPC: `http://127.0.0.1:${server.address().port}`, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/unreachable" };
+  const child = spawn(process.execPath, ["--import", new URL("./stubs/only-local.mjs", import.meta.url).href, fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url)), "register", "--name", "Sato Base Agent", "--description", "test", ...args], { env });
+  const out = { stdout: "", stderr: "" };
+  for (const s of ["stdout", "stderr"]) child[s].setEncoding("utf8").on("data", (t) => (out[s] += t));
+  const [status] = await once(child, "close");
+  server.closeAllConnections();
+  await new Promise((done) => server.close(done));
+  if (existsSync(`${ledger}.aside`)) {
+    rmdirSync(ledger);
+    renameSync(`${ledger}.aside`, ledger);
+  }
+  chmodSync(ledger, 0o600);
+  return { status, ...out, hashes, rows: entries().filter((e) => e.kind.startsWith("register")) };
+}
+
+test("the CLI: a step that is confirmed and could not be recorded is told as confirmed, in text and in JSON, and never as something that may have gone through", async () => {
+  const runs = [1, 2].flatMap((at) => ["readonly", "gone"].flatMap((how) => [[], ["--json"]].map((mode) => ({ at, how, mode }))));
+  for (const { at, how, mode } of runs) {
+    const label = `step ${at}, ledger ${how}${mode.length ? ", --json" : ""}`;
+    const r = await registerCli(mode, { at, how });
+    assert.equal(r.status, 1, `${label}: ${r.stderr}`);
+    assert.equal(r.hashes.length, at, `${label}: nothing was sent after it`);
+    assert.deepEqual(r.rows.map((e) => e.kind), at === 1 ? ["register_sent"] : ["register_sent", "register"], `${label}: its record really could not be written`);
+    const doc = mode.length ? JSON.parse(r.stdout).sato_agent : null;
+    const text = doc ? doc.error.message : r.stderr;
+    assert.ok(text.includes(`confirmed onchain (https://basescan.org/tx/${r.hashes.at(-1)})`), `${label}: ${text}`);
+    if (!doc) assert.match(text, /This run had already signed the [a-z ]+\. It is confirmed onchain\.\nDo not run it again before you look: `sato-agent history --since 24h`/, label);
+    assert.doesNotMatch(text, /may have gone through|with the status|cannot say what this run sent/, label);
+    assert.doesNotMatch(text, NOTHING_HAPPENED, label);
+    if (doc) assert.deepEqual([doc.result, doc.exit_code, doc.next.args], ["error", 1, ["history", "--since", "24h", "--json"]], label);
+  }
+});
+
+test("the CLI: a step two that was sent and never answered stays unknown, though step one is confirmed", async () => {
+  const text = await registerCli([], { lose: 2 });
+  assert.equal(text.status, 1);
+  assert.match(text.stderr, /registered as agent 99046; writing its registration file was signed but is not confirmed/);
+  assert.match(text.stderr, /What this run sent may have gone through\./);
+  const doc = JSON.parse((await registerCli(["--json"], { lose: 2 })).stdout).sato_agent;
+  assert.deepEqual([doc.result, doc.exit_code], ["unknown", 1]);
+});
+
+test("the CLI: a second agent's step one that was sent and never answered prints how to finish it as another agent (exit 4)", async () => {
+  for (const mode of [[], ["--json"]]) {
+    const r = await registerCli(["--again", ...mode], { lose: 1 });
+    assert.equal(r.status, 4, r.stderr);
+    const text = mode.length ? JSON.parse(r.stdout).message : r.stderr;
+    assert.match(text, /Then finish with: sato-agent register --resume <agent id> --again --name \.\.\. --description \.\.\./);
+    if (mode.length) assert.equal(JSON.parse(r.stdout).sato_agent.result, "unknown");
   }
 });
 

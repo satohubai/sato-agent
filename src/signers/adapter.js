@@ -214,7 +214,7 @@ export function createAdapter({ id, family, address, current, chains, custody, a
     try {
       if (answer.status !== "signed") return await settle({ family, kind: "send" }, answer);
       const kind = Object.keys(METHODS).find((k) => METHODS[k] === asked?.op);
-      if (!kind || kind === "send") return refused("the wallet has a signature, but it cannot be checked without what was asked for ({ op, payload }); it was not used");
+      if (!kind || kind === "send") return { ...refused("the wallet has a signature, but it cannot be checked without what was asked for ({ op, payload }); it was not used"), signed: true };
       return await settle(await prepare(kind, asked.payload), answer);
     } catch (err) {
       return err instanceof Rejection ? refused(err.message) : unknown(known);
@@ -241,6 +241,8 @@ export function createAdapter({ id, family, address, current, chains, custody, a
       }
     },
     lookup,
+    // False: the wallet cannot be asked what became of a request, and `lookup` says only that.
+    canLookup: Boolean(ops.lookup),
     // Where the kit keeps the key, for a signer whose key the kit keeps.
     ...(keyStore ? { keyStore: async () => keyStore() } : {}),
   };

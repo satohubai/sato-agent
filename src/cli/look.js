@@ -9,7 +9,7 @@ import { REFERRAL_SHARE_PERCENT } from "../facts.js";
 import { inspect, PAUSE_ENDED, pauseCauseText, UNPAUSE_HINT } from "../integrity.js";
 import { actions, read, spentLast24h, VALUE_KINDS, withoutDigests, withoutRequestData } from "../ledger.js";
 import { allowedChains, loadPolicy, pendingRaises, purchasesAsk } from "../policy.js";
-import { reconcile, RECONCILE_NEXT, reconcileLines, reconcileNext, unfinishedLine, unfinishedSummary } from "../reconcile.js";
+import { reconcile, RECONCILE_NEXT, reconcileLines, reconcileNext, signerPending, unfinishedLine, unfinishedSummary } from "../reconcile.js";
 import { x402Facts, x402FactsText } from "../x402-unfinished.js";
 import { ownReferral } from "../referral-names.js";
 import { isReferralName, referrer as savedReferrer, shipToStatus } from "../settings.js";
@@ -196,6 +196,15 @@ export async function main(command, args) {
       if (rest.length) throw new UsageError("reconcile");
       const res = await reconcile();
       return out(reconcileLines(res).join("\n"), res, { next: reconcileNext(res) });
+    }
+    case "sign": {
+      if (!(rest[0] === "pending" && rest.length === 1)) throw new UsageError("sign pending [--json]");
+      const pending = signerPending(read());
+      const c = (v) => clean(String(v ?? ""), 200);
+      const lines = pending.map((p) => `${c(p.id).slice(0, 8)}  ${c(p.kind)}  ${usdText(p)}  ${c(p.chain)}  ${c(p.signer)}: ${p.state === "awaiting_approval" ? "waiting for approval" : "outcome not known"}${p.ref ? ` (reference ${c(p.ref)})` : ""}`);
+      if (!pending.length) return out("Nothing is waiting on an outside signer.", { pending });
+      const message = "The owner approves or declines each one in its signer. Each stays counted until the signer's answer is recorded. Do not send any of them again.";
+      return out([...lines, message].join("\n"), { pending }, { next: { by: "owner", action: "resolve_at_signer", args: null, message } });
     }
   }
 }

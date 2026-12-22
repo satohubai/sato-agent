@@ -80,6 +80,7 @@ export const COMMAND_MODULES = Object.freeze({
   history: LOOKS,
   proof: LOOKS,
   status: LOOKS,
+  "sign pending": LOOKS,
   reconcile: LOWERS,
   "settings show": LOOKS,
   "settings set": LOWERS, // --ship-clear and --referrer none; what adds something is a form below

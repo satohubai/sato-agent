@@ -88,6 +88,7 @@ export const COMMANDS = Object.freeze([
   { name: "proof", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "a shareable card of confirmed actions" },
   { name: "status", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "choices, spend in the last 24 hours, unfinished spends, pauses, recent spends" },
   { name: "overview", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one view of balances, limits, unfinished spends, open commitments and perps" },
+  { name: "sign pending", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "spends waiting on an outside signer; signs and sends nothing" },
   { name: "reconcile", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], verify: ["status"], summary: "look up what became of unfinished spends and record it; signs and sends nothing" },
   { name: "settings show", kind: "read", dry: "same", words: null, bare: true, exits: [0, 1, 2, 3], summary: "the shipping address, referral address and passport id saved here" },
   { name: "settings set", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["settings", "show"], summary: "save a shipping address or a referral address" },
@@ -168,7 +169,7 @@ export function refusesWhileStopped(command, flags = {}) {
 }
 
 /** The commands named as a look that need this agent's ledger, and so show nothing when it cannot be read (test/dry-run.test.js runs each). */
-export const READS_LEDGER = Object.freeze(["history", "status", "bridge status", "orders", "perps orders", "passport pending"]);
+export const READS_LEDGER = Object.freeze(["history", "sign pending", "status", "bridge status", "orders", "perps orders", "passport pending"]);
 /** Said in place of a look when none works without the ledger. */
 export const LEDGER_GONE = "This agent's ledger cannot be read, so no command here can show what happened. Stop and tell the owner.";
 

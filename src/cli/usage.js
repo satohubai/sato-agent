@@ -286,6 +286,7 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          changes nothing in the 24-hour total. Spends still in that total first. At most 20 s
                                          for each spend and 2 minutes in all; it keeps what it found and says how many spends
                                          it did not look at, and whether running it again helps
+  sign pending                           spends waiting on an outside signer; signs and sends nothing
   doctor                                 health check: kit version, pause, chains, last swap note, perps. No network call;
                                          reads the wallet file only for its two addresses, as status does; never prints a
                                          key; holds the ledger lock briefly; changes no record

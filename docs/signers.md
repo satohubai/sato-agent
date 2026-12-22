@@ -36,6 +36,12 @@ Every sign or send takes `(payload, { requestId, intentDigest })` and ends in ex
 
 No adapter method throws for a refusal.
 
+A command that gets `awaiting_approval` or `dispatch_unknown` keeps the spend counted and records the signer and its reference.
+`sato-agent sign pending` lists those. `reconcile`, given that adapter from code, calls `lookup(ref)`: `refused` (declined,
+expired) gives the reservation back and records why; every other answer, a signature the kit did not send included, leaves it
+counted. `canLookup` is false for a wallet with no `lookup`; then, and from the command line (which cannot connect another
+signer in this version), the owner approves or declines it in the signer. It stays counted in the 24-hour total.
+
 | Method | `payload` in | `payload` out |
 | --- | --- | --- |
 | evm `signTx` | a complete transaction: `chainId`, `to`, `nonce`, `gas`, fees | signed serialized transaction (hex) |

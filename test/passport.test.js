@@ -481,7 +481,8 @@ test("the owner's answer about an unknown agent: the saved id is written and kep
   assert.deepEqual(servicesSent(include.state), [[PASSPORT_ENTRY]]);
   assert.equal(keepsPassport(r), true);
   assert.deepEqual(entries().filter((e) => e.agent_id === "99046").map(({ id, ts, tx, ...e }) => e), [
-    { kind: "register_uri", status: "confirmed", chain: "base", usd: 0, agent_id: "99046", passport: ID },
+    { kind: "register_uri", status: "signed", chain: "base", usd: 0, agent_id: "99046", passport: ID, tx_nonce: 7 },
+    { kind: "register_uri", status: "confirmed",chain: "base", usd: 0, agent_id: "99046", passport: ID },
     { kind: "register", status: "registered", chain: "base", usd: 0, agent_id: "99046" },
   ]);
   const later = client();
@@ -552,6 +553,45 @@ test("ledgers of an older kit, which never says that --again was typed: the firs
       if (kind === "unknown") await undecided({ resume: agent });
     }
   }
+});
+
+test("a registration file whose transaction is not confirmed: never taken for a written one, and never lost from sight", () => {
+  const file = (agent, status, more = {}) => row({ kind: "register_uri", status, usd: 0, agent_id: String(agent), tx: hash(`8${agent}`), passport: ID, ...more });
+  /** `reconcile`'s line: it names only the row and its outcome. */
+  const settle = (r, status) => record({ id: r.id, status, reconciled: true });
+  const kind = (agent) => agentStanding(agent, { saved: ID });
+  const start = () => (reset(), savePassport(ID));
+
+  // Of an agent the ledger does not know, sent by a --resume: still not known while it is open, and its own once it went through.
+  start();
+  let open = file(1, "signed");
+  assert.deepEqual([kind(1).kind, kind(1).linkedTo], ["unknown", null]);
+  settle(open, "confirmed");
+  assert.equal(kind(1).kind, "first");
+  start();
+  settle(file(1, "signed"), "failed");
+  assert.equal(kind(1).kind, "unknown", "a file that was never written shows nothing");
+
+  // Of another agent, sent with the saved passport after the first agent's file: whose the passport is now depends on it.
+  start();
+  file(1, "confirmed");
+  open = file(2, "signed");
+  assert.deepEqual([kind(1).kind, kind(1).linkedTo, kind(2).kind, kind(2).linkedTo], ["unknown", null, "unknown", "1"]);
+  settle(open, "failed");
+  assert.deepEqual([kind(1).kind, kind(2).kind], ["first", "unknown"]);
+  open = file(2, "signed");
+  settle(open, "confirmed");
+  assert.deepEqual([kind(1).kind, kind(1).linkedTo, kind(2).kind], ["unknown", "2", "first"]);
+  // One that carries it for that file only says nothing about whose it is.
+  start();
+  file(1, "confirmed");
+  file(2, "signed", { passport_only_here: true });
+  assert.equal(kind(1).kind, "first");
+
+  // Registered here, with only its own file open: it stays the first agent.
+  start();
+  oldSent(1), oldDone(1, 1), file(1, "signed");
+  assert.equal(kind(1).kind, "first");
 });
 
 test("a row of a transaction that was marked when it was sent is another agent's, also when the ledger learned that only from its receipt", async () => {

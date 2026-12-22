@@ -20,8 +20,9 @@ const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here
 const { registerAgent, IDENTITY_REGISTRY, identityRegistryAbi } = await import("../src/base.js");
 
 const { paths } = await import("../src/store.js");
-const { entries, record } = await import("../src/ledger.js");
-const { textOf } = await import("../src/errors.js");
+const { entries, record, spentLast24h } = await import("../src/ledger.js");
+const { unfinishedSummary } = await import("../src/reconcile.js");
+const { Pending, textOf } = await import("../src/errors.js");
 const { savePassport } = await import("../src/passport.js");
 const { findCommand } = await import("../src/commands.js");
 
@@ -80,7 +81,7 @@ function staleClient({ staleCalls }) {
 }
 
 test("the owner's stop, at every moment of register: before and after step one, and between its two transactions", async (t) => {
-  const { inACopy, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  const { inACopy, signedFirst, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
   const world = async () => {
     const { c, state } = staleClient({ staleCalls: 0 });
     let signed = 0;
@@ -107,6 +108,7 @@ test("the owner's stop, at every moment of register: before and after step one, 
   assert.match(unsent, /The registration is confirmed onchain .* the one that writes the file was not sent, so the file was not changed\./);
   assert.doesNotMatch(unsent, /is not confirmed|may still land|may have gone through|Only if it did not go through/);
   await stoppedThenResumed(world);
+  await signedFirst(world, [0, 1]);
 });
 
 test("step two waits for a node that has not seen the new agent, then sends with the next nonce", async () => {
@@ -129,7 +131,14 @@ test("a node that never catches up: stops after a few tries with the --resume hi
   assert.equal(state.calls, 6);
 });
 
-test("step two was signed but is not confirmed: the outcome is unknown, also on a --resume, which leaves no ledger row of its own", async () => {
+/** The ledger lines of the registration files, in the order they were written. */
+const files = () => {
+  const ids = new Set(entries().filter((e) => e.kind === "register_uri").map((e) => e.id));
+  return entries().filter((e) => ids.has(e.id));
+};
+const isFile = (state) =>state.sent.at(-1).data.startsWith("0x0af28bd3"); // setAgentURI(uint256,string)
+
+test("step two was signed but is not confirmed: the outcome is unknown, its signed line is in the ledger, and the error says how to look, also on a --resume", async () => {
   for (const resume of [undefined, 99046]) {
     freshHome();
     initWallet();
@@ -142,10 +151,80 @@ test("step two was signed but is not confirmed: the outcome is unknown, also on 
     };
     const err = await registerAgent({ name: "Sato Base Agent", description: "test", resume }, c).catch((e) => e);
     assert.match(err.message, /registered as agent 99046.*not confirmed.*--resume 99046/s);
+    assert.ok(err instanceof Pending, "unknown, never a failure");
+    const [file, ...more] = files();
+    assert.deepEqual([file.kind, file.status, file.usd, file.agent_id, file.tx, file.tx_nonce, more], ["register_uri", "signed", 0, "99046", err.details.tx, resume ? 7 : 8, []], `resume: ${resume}`);
+    assert.match(err.message, /It may still land\. Do NOT retry; check https:\/\/basescan\.org\/tx\/0x[0-9a-f]{64} first\./);
+    assert.match(err.message, /`sato-agent reconcile` looks up what became of it \(it signs and sends nothing\)\./);
+    assert.match(err.message, /Only if it did not go through, finish with: sato-agent register --resume 99046 /);
+    assert.equal(/Do not run a plain `register` again/.test(err.message), resume === undefined);
+    assert.doesNotMatch(err.message, /failed/);
     const doc = jsonOf(["register"], err).sato_agent;
-    assert.equal(doc.result, "unknown", `resume: ${resume}`);
+    assert.deepEqual([doc.result, doc.exit_code], ["unknown", 4], `resume: ${resume}`);
     assert.deepEqual(doc.next.args, ["history", "--since", "24h", "--json"]);
+    // It moves no money: not in the 24-hour total, and not one of the unfinished spends. It is still told as open.
+    assert.equal(spentLast24h().usd, 0);
+    const u = unfinishedSummary();
+    assert.deepEqual([u.count, u.usd, u.counted_24h_usd, u.spends, u.registration_files, u.run], [0, 0, 0, [], 1, ["reconcile"]]);
   }
+});
+
+test("step two's signed line cannot be written: nothing is sent, on a --resume too, and the error says so", async () => {
+  for (const resume of [undefined, 99046]) {
+    const { c, state } = freshClient();
+    const sign = c.wallet.signTransaction;
+    c.wallet.signTransaction = async (p) => {
+      if (isFile(state)) chmodSync(paths.ledger(), 0o400);
+      return sign(p);
+    };
+    let sent = 0;
+    c.pub.sendRawTransaction = async () => void (sent += 1);
+    const err = await registerAgent({ name: "Sato Base Agent", description: "test", resume }, c)
+      .catch((e) => e)
+      .finally(() => chmodSync(paths.ledger(), 0o600));
+    assert.equal(sent, resume ? 0 : 1, "step two never left this computer");
+    assert.equal(state.sent.length, resume ? 1 : 2, "and was not signed again");
+    assert.deepEqual(files(), []);
+    const doc = jsonOf(["register"], err).sato_agent;
+    assert.deepEqual([doc.result, doc.exit_code], ["error", 1]);
+    for (const text of [printed(err), doc.error.message]) {
+      assert.match(text, /^registered as agent 99046; the transaction that writes its registration file was signed and not sent, because it could not be recorded in this computer's ledger first \(EACCES/);
+      assert.match(text, /Once the ledger can be written, finish with: sato-agent register --resume 99046 /);
+      assert.match(text, /was not sent, so the file was not changed\./);
+      assert.doesNotMatch(text, /may have gone through|may still land|not confirmed/);
+    }
+  }
+});
+
+test("step two refused by the node, and landed all the same: the run goes on as with any other", async () => {
+  const { c, state } = freshClient();
+  c.pub.sendRawTransaction = async () => {
+    if (isFile(state)) throw new Error("nonce too low");
+  };
+  const r = await registerAgent({ name: "Sato Base Agent", description: "test" }, c);
+  assert.deepEqual(files().map((e) => [e.status, e.tx]), [["signed", r.tx], ["confirmed", r.tx]]);
+});
+
+test("step two's transaction can never land, as the chain itself shows: told as not gone through, and its line is closed", async () => {
+  const { c, state } = freshClient();
+  const other = `0x${"ab".repeat(32)}`;
+  let mine;
+  const wait = c.pub.waitForTransactionReceipt;
+  c.pub.waitForTransactionReceipt = async (q) => (isFile(state) ? ((mine = q.hash), { transactionHash: other, status: "success", logs: [] }) : wait(q));
+  c.pub.getChainId = async () => 8453;
+  c.pub.getTransactionReceipt = async ({ hash }) => {
+    if (hash === mine) throw Object.assign(new Error("not found"), { name: "TransactionReceiptNotFoundError" });
+    return { transactionHash: hash, from: state.owner, status: "success", blockNumber: 90n, blockHash: tx(5), logs: [] };
+  };
+  c.pub.getTransaction = async ({ hash }) => ({ hash, from: state.owner, nonce: 8 });
+  c.pub.getBlock = async ({ blockNumber = 100n }) => ({ number: blockNumber, hash: tx(5), timestamp: 1n });
+  const err = await registerAgent({ name: "Sato Base Agent", description: "test" }, c).catch((e) => e);
+  assert.match(err.message, /^registered as agent 99046, but writing its registration file failed \(the transaction can never land: 0xab/);
+  const last = files().at(-1);
+  assert.deepEqual([last.status, last.proof, last.replaced_by], ["failed", "nonce_used_by_another", other]);
+  const text = printed(err);
+  assert.match(text, /the one that writes the file did not go through, so the file was not changed\.\nDo not run the same command again: it could register a second agent\. The command above finishes this one\./);
+  assert.doesNotMatch(text, /not confirmed|may have gone through|was not sent/);
 });
 
 test("step two is confirmed and the ledger cannot be written: the error says it is confirmed, with the transaction, and never to finish or resume it", async () => {
@@ -169,7 +248,7 @@ test("step two is confirmed and the ledger cannot be written: the error says it 
     const err = await registerAgent({ name: "Sato Base Agent", description: "test", resume }, c)
       .catch((e) => e)
       .finally(() => chmodSync(paths.ledger(), 0o600));
-    assert.ok(!entries().some((e) => e.kind === "register_uri"), "the write really failed");
+    assert.deepEqual(files().map((e) => e.status), ["signed"], "the write really failed");
     assert.match(err.message, /^registered as agent 99046, and its registration file is confirmed onchain \(https:\/\/basescan\.org\/tx\/0x[0-9a-f]{64}\), but that could not be fully recorded/);
     assert.ok(err.message.includes(hash));
     assert.doesNotMatch(err.message, /failed|--resume|Finish with|not confirmed/);
@@ -347,7 +426,7 @@ async function registerCli(args, { at = null, how, lose = null, step2 = null, ho
     renameSync(`${ledger}.aside`, ledger);
   }
   chmodSync(ledger, 0o600);
-  return { status, ...out, hashes, asks, rows: entries().filter((e) => e.kind.startsWith("register")) };
+  return { status, ...out, hashes, asks, rows: entries().filter((e) => e.kind?.startsWith("register")) };
 }
 
 test("the CLI: a step that is confirmed and could not be recorded is told as confirmed, in text and in JSON, and never as something that may have gone through", async () => {
@@ -357,24 +436,30 @@ test("the CLI: a step that is confirmed and could not be recorded is told as con
     const r = await registerCli(mode, { at, how });
     assert.equal(r.status, 1, `${label}: ${r.stderr}`);
     assert.equal(r.hashes.length, at, `${label}: nothing was sent after it`);
-    assert.deepEqual(r.rows.map((e) => e.kind), at === 1 ? ["register_sent"] : ["register_sent", "register"], `${label}: its record really could not be written`);
+    assert.deepEqual(r.rows.map((e) => [e.kind, e.status]), [["register_sent", "signed"], ["register", "registered"], ["register_uri", "signed"]].slice(0, at === 1 ? 1 : 3), `${label}: its record really could not be written`);
     const doc = mode.length ? JSON.parse(r.stdout).sato_agent : null;
     const text = doc ? doc.error.message : r.stderr;
     assert.ok(text.includes(`confirmed onchain (https://basescan.org/tx/${r.hashes.at(-1)})`), `${label}: ${text}`);
-    if (!doc) assert.match(text, /This run had already signed the [a-z ]+\. It is confirmed onchain\.\nDo not run it again before you look: `sato-agent history --since 24h`/, label);
+    // A ledger that cannot be read: `history` would fail too, so the owner is told instead.
+    if (!doc) assert.match(text, how === "gone" ? /This run had already signed the [a-z ]+\. It is confirmed onchain\.\n.*Do not run it again\. This agent's ledger cannot be read, so no command here can show what happened\. Stop and tell the owner\./ : /This run had already signed the [a-z ]+\. It is confirmed onchain\.\nDo not run it again before you look: `sato-agent history --since 24h`/, label);
+    if (how === "gone") assert.doesNotMatch(text, /`sato-agent history/, label);
     assert.doesNotMatch(text, /may have gone through|with the status|cannot say what this run sent/, label);
     assert.doesNotMatch(text, NOTHING_HAPPENED, label);
-    if (doc) assert.deepEqual([doc.result, doc.exit_code, doc.next.args], ["error", 1, ["history", "--since", "24h", "--json"]], label);
+    if (doc) assert.deepEqual([doc.result, doc.exit_code, doc.next.args], ["error", 1, how === "gone" ? null : ["history", "--since", "24h", "--json"]], label);
   }
 });
 
 test("the CLI: a step two that was sent and never answered stays unknown, though step one is confirmed", async () => {
-  const text = await registerCli([], { lose: 2 });
-  assert.equal(text.status, 1);
-  assert.match(text.stderr, /registered as agent 99046; writing its registration file was signed but is not confirmed/);
-  assert.match(text.stderr, /What this run sent may have gone through\./);
-  const doc = JSON.parse((await registerCli(["--json"], { lose: 2 })).stdout).sato_agent;
-  assert.deepEqual([doc.result, doc.exit_code], ["unknown", 1]);
+  for (const [args, lose] of [[[], 2], [["--resume", "99046"], 1]]) {
+    const text = await registerCli(args, { lose });
+    assert.equal(text.status, 4, text.stderr);
+    assert.match(text.stderr, /^registered as agent 99046; the transaction that writes its registration file was signed and is not confirmed: /);
+    assert.match(text.stderr, /It may still land\. .*`sato-agent reconcile` looks up what became of it/s);
+    assert.doesNotMatch(text.stderr, /file failed|did not go through[,.] so/);
+    assert.deepEqual(text.rows.filter((e) => e.kind === "register_uri").map((e) => [e.status, e.tx]), [["signed", text.hashes.at(-1)]]);
+    const doc = JSON.parse((await registerCli([...args, "--json"], { lose })).stdout).sato_agent;
+    assert.deepEqual([doc.result, doc.exit_code, doc.next.args], ["unknown", 4, ["history", "--since", "24h", "--json"]]);
+  }
 });
 
 test("the CLI: a second agent's step one that was sent and never answered prints how to finish it as another agent (exit 4)", async () => {
@@ -396,7 +481,8 @@ test("the CLI: step one is confirmed and step two fails: the output says that st
       const link = (n) => `https://basescan.org/tx/${r.hashes[n]}`;
       assert.equal(r.status, 1, `${label}: ${r.stderr}`);
       assert.equal(r.hashes.length, step2 === "check" ? 1 : 2, label);
-      assert.deepEqual(r.rows.map((e) => [e.kind, e.agent_id]), [["register_sent", undefined], ["register", "99046"]], label);
+      assert.deepEqual(r.rows.map((e) => [e.kind, e.agent_id]), [["register_sent", undefined], ["register", "99046"], ...(step2 === "check" ? [] : [["register_uri", "99046"]])], label);
+      assert.deepEqual(files().map((e) => e.status), step2 === "check" ? [] : ["signed", "failed"], label);
       const reason = step2 === "check" ? "Execution reverted for an unknown reason\\." : `setAgentURI reverted: ${link(1)}`;
       const first = new RegExp(`^(error: )?registered as agent 99046, but writing its registration file failed \\(${reason}\\)\\. Finish with: sato-agent register --resume 99046 --name \\.\\.\\. --description \\.\\.\\. --x402-support$`);
       const signed = step2 === "check"
@@ -416,7 +502,7 @@ test("the CLI: step one is confirmed and step two fails: the output says that st
   const done = await registerCli(["--resume", "99046", "--x402-support"], { home: true });
   assert.equal(done.status, 0, done.stderr);
   assert.equal(done.hashes.length, 1);
-  assert.deepEqual(done.rows.map((e) => [e.kind, e.agent_id]), [["register_sent", undefined], ["register", "99046"], ["register_uri", "99046"]]);
+  assert.deepEqual(done.rows.map((e) => [e.kind, e.status]), [["register_sent", "signed"], ["register", "registered"], ["register_uri", "signed"], ["register_uri", "signed"], ["register_uri", "confirmed"]], "the one that reverted, then this one");
 });
 
 /** Takes identity away once, while the run is going on: as soon as the node is asked anything after `sent` transactions. */
@@ -459,7 +545,7 @@ test("the CLI: identity taken away after step one: step two is not signed, the o
   raisesTakeEffect();
   const done = await registerCli(["--resume", "99046", "--x402-support"], { home: true });
   assert.equal(done.status, 0, done.stderr);
-  assert.deepEqual(done.rows.map((e) => e.kind), ["register_sent", "register", "register_uri"]);
+  assert.deepEqual(done.rows.map((e) => e.kind), ["register_sent", "register", "register_uri", "register_uri"]);
 });
 
 test("the CLI: identity taken away while a --resume runs: nothing is signed", async () => {
@@ -482,7 +568,7 @@ test("the CLI: a --resume whose transaction reverted says that, claims no regist
     const r = await registerCli(["--resume", "99046", ...mode], { step2: "onchain" });
     assert.equal(r.status, 1, r.stderr);
     assert.equal(r.hashes.length, 1);
-    assert.deepEqual(r.rows, []);
+    assert.deepEqual(files().map((e) => e.status), ["signed", "failed"]);
     const lines = (mode.length ? JSON.parse(r.stdout).sato_agent.error.message : r.stderr).trim().split("\n");
     assert.deepEqual(lines.slice(1), ["This run had already signed the transaction that writes the registration file. It reverted, so the file was not changed.", "The command above writes the file again."]);
     assert.doesNotMatch(lines.join("\n"), /confirmed onchain|may have gone through/);
@@ -556,7 +642,8 @@ test("the CLI: the two printed commands run as they are, and the ledger then say
       assert.deepEqual([doc.agent_id, doc.passport, doc.passport_skipped], ["99046", choice === "include" ? PASS : undefined, undefined], label);
       assert.equal(r.stderr, choice === "include" ? "" : `The saved Sato Passport link (${PASS}) is not added to this registration file. It stays saved on this computer, because the ledger does not show whether it is agent 99046's.\n`, label);
       const mine = r.rows.filter((e) => e.agent_id === "99046").map(({ id, ts, prev, mac, seal, ...e }) => e);
-      assert.deepEqual(mine.map((e) => [e.kind, e.passport, e.passport_only_here, "another_agent" in e]), [["register_uri", choice === "include" ? PASS : undefined, undefined, false], ["register", undefined, undefined, false]], label);
+      const file = ["register_uri", choice === "include" ? PASS : undefined, undefined, false];
+      assert.deepEqual(mine.map((e) => [e.kind, e.passport, e.passport_only_here, "another_agent" in e]), [file, file, ["register", undefined, undefined, false]], label);
       assert.match(settingsText(), new RegExp(PASS), `${label}: still saved`);
       // The next plain --resume: the passport goes in by itself once it was included; else the question is asked again, never skipped.
       const next = await registerCli(["--resume", "99046"], { home: true });

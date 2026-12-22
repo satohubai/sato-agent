@@ -1,4 +1,4 @@
-import { HISTORY, isDryRun, onlyLooks } from "./commands.js";
+import { HISTORY, LEDGER_GONE, isDryRun, lookAt, onlyLooks } from "./commands.js";
 import { clean } from "./text.js";
 
 /** A spend the limits did not allow. Nothing was signed. CLI exit code 3. */
@@ -23,7 +23,7 @@ export class Pending extends Error {
     const next = details.reduce_only === true ? ` A reduce-only order cannot open or flip a position, so running the close again is fine while the position is still open; ${details.explorer ?? "the explorer"} shows what is left. Not if the position was opened again on purpose: the close would close that too.` : details.stopped === true && counted === "" ? "" : ` Do NOT retry; check ${details.explorer ?? "the explorer"} first.`; // stopped + not counted: a message the stop kept here, so there is nothing to look up
     // opens_held: an unknown perp close does not count against the limits, but no new perp order is opened until its outcome is known.
     const held = details.opens_held === true ? " Until its outcome is known, no new perp order is opened (`sato-agent perps orders` checks it)." : "";
-    // Only for a spend that is in the total: a gas-only transaction has no row for `reconcile` to settle.
+    // Only for a spend that is in the total. Of the gas-only transactions `reconcile` settles a registration file's, and `register` says so.
     const settle = counted && details.reduce_only !== true ? " `sato-agent reconcile` looks up what became of it (it signs and sends nothing)." : "";
     super(`${message}${land}${counted}${next}${settle}${held}`);
     this.details = details;
@@ -59,9 +59,9 @@ export const unknownOutcome = (err, says = null) => Object.assign(err, { outcome
  *   note    one sentence on what the signed step left behind (an allowance), when there is something to say
  *   open    true when an allowance is still open: the next step is the owner's
  *   verify  the read-only command that shows what happened
- *   confirmed  the hashes of the transactions this run sent whose receipt says success, given only when a receipt settles every one it
- *              sent (`rest` says so of one that reverted). The ledger can still show them as signed (the line that failed to be written is
- *              the one that says more): that is no open outcome then
+ *   confirmed  the hashes of the transactions this run signed, given only when the outcome of every one is known: most have a receipt
+ *              that says success (`rest` says so of one that reverted, can never land or was not sent). The ledger can still show them as
+ *              signed (the line that failed to be written is the one that says more): that is no open outcome then
  *   look    with `confirmed` only: what to do now, in place of "do not run it again before you look", when the error's own text names the
  *           command that finishes the job
  */
@@ -87,17 +87,21 @@ export function textOf(err, text, { command = null, unsettled = null, unread = f
   if (isDryRun(command, dryRun)) return text;
   const signed = err?.signed ?? null;
   if (!signed && errorCode(err) === "approval_may_be_used") {
-    const at = command?.verify ?? command?.saved ?? HISTORY;
+    const at = lookAt(command?.verify ?? command?.saved ?? HISTORY, command, unread);
     const saved = command?.saved ? " It shows only what was saved on this computer, so the request may have arrived even if it shows nothing new." : "";
-    return `${text}\nThis code may already have been used: an earlier run of this command may have gone through. Do not ask the owner for a new code yet. Look first: \`sato-agent ${at.join(" ")}\`. ${onlyLooks(at, "That")}${saved} Tell the owner what it shows; the owner decides.`;
+    const used = `${text}\nThis code may already have been used: an earlier run of this command may have gone through. Do not ask the owner for a new code yet.`;
+    if (!at) return `${used} ${LEDGER_GONE}`;
+    return `${used} Look first: \`sato-agent ${at.join(" ")}\`. ${onlyLooks(at, "That")}${saved} Tell the owner what it shows; the owner decides.`;
   }
   const known = err?.outcome === "unknown" || (Boolean(unsettled) && !unread);
-  const verify = (unread ? command?.unread : null) ?? signed?.verify ?? command?.verify;
+  const verify = signed?.verify ?? command?.verify;
   if (command?.kind !== "spend" || !verify || !(signed || known || unsettled)) return text;
   const own = withRest(err, err.says ?? text);
   const already = signed ? [`This run had already signed ${signed.step}. ${signed.rest}`, own.includes(signed.note) ? "" : signed.note].filter(Boolean).join(" ") : "";
   const gone = known ? "What this run sent may have gone through. " : unsettled ? "If this run sent anything, it may have gone through. " : "";
-  const look = !gone && signed?.look ? signed.look : `${gone}Do not run it again before you look: \`sato-agent ${verify.join(" ")}\`. ${command.look ?? onlyLooks(verify, "That")}`;
+  const at = lookAt(verify, command, unread);
+  const there = at ? `Do not run it again before you look: \`sato-agent ${at.join(" ")}\`. ${command.look ?? onlyLooks(at, "That")}` : `Do not run it again. ${LEDGER_GONE}`;
+  const look = !gone && signed?.look ? signed.look : `${gone}${there}`;
   return [own, already, unsettled, look].filter(Boolean).join("\n");
 }
 

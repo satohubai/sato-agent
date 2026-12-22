@@ -235,8 +235,12 @@ async function main() {
  *   unsettled  a spend this run signed that has no definite end there, in words; null when there is none. A ledger that could be read
  *              when this run started and cannot be now could hold one, and says so
  *   unread     the ledger cannot be read now, so a command that reads it cannot show anything either
- * A row at NOT_SENT moved no money: every path writes the signed line first and only then sends, so the first three never left this
- * computer, and `failed` is written only when nothing left it or with proof that what left it can move nothing (src/reconcile.js).
+ * A row at NOT_SENT has nothing out there that can still move money. Every transaction, x402 payment and perps order writes the line of
+ * its signature first and only then sends: `signed`, `approval_signed`, or `reset_signed` for the reset of an approval. A write that
+ * fails sends nothing. So the first three never left this computer. What goes out without such a line moves no money by itself: a perps
+ * leverage update (its order's row still says `reserved`), a cancel, turning perps on or off, a sign-in to Bitrefill, a message to
+ * Sato Hub. `failed` is written when nothing left it, with proof that what left it can move nothing (src/reconcile.js), or for a
+ * registration file whose transaction reverted, which moves no money either way.
  * `err`: what the run ended with. When a receipt proved every transaction it sent (`confirmed`, src/errors.js), a line of one of those
  * that still says "signed" is not open, and a ledger that cannot be read hides nothing about this run.
  */
@@ -261,7 +265,7 @@ const withLook = (err, text, says = {}) => textOf(err, text, { command: typed, d
 
 /** JSON mode: the document for an error. The refusal, pending and approval fields are the ones the CLI has always printed. */
 function failJson(err, { kitUpdate = null, text, code } = {}) {
-  if (err instanceof Refused) return machine.fail(err, { extra: { refused: refusalsOf(err), ...(kitUpdate ? { kit_update: kitUpdate } : {}) }, scrub });
+  if (err instanceof Refused) return machine.fail(err, { extra: { refused: refusalsOf(err), ...(kitUpdate ? { kit_update: kitUpdate } : {}) }, scrub, unread: ledgerSays(err).unread });
   if (err instanceof Pending) return machine.fail(err, { text: err.message, extra: { pending: err.details, message: err.message, ...(err.result ? { result: err.result } : {}) }, scrub, unread: ledgerSays(err).unread });
   if (err instanceof NeedsApproval) {
     // The one-time code works for whoever holds it, so it stays out of JSON: the owner's text output is the one place that prints it.
@@ -288,7 +292,7 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch(async (err) => {
   if (kitUpdate && !flags.json && !kitUpdateShown()) errLine(clean(kitUpdateLine(kitUpdate), 1000));
   if (err instanceof Refused) {
     if (machine) failJson(err, { kitUpdate });
-    else errLine(withLook(err, err.message));
+    else errLine(withLook(err, err.message, { unread: ledgerSays(err).unread }));
     process.exit(3);
   }
   if (err instanceof PlainError) {

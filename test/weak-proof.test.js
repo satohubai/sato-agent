@@ -335,7 +335,7 @@ const signatures = (wire) => Object.values(getTransactionDecoder().decode(getBas
 const FAILED = { InstructionError: [2, { Custom: 6001 }] };
 
 test("the owner's stop, at every moment of a direct USDC payment on Solana", async (t) => {
-  const { inACopy, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  const { inACopy, signedFirst, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
   inACopy(t);
   const world = async () => {
     const s = solChain({ status: { confirmationStatus: "confirmed", err: null } });
@@ -344,6 +344,7 @@ test("the owner's stop, at every moment of a direct USDC payment on Solana", asy
   const { list } = await sweep(world, { usd: 3 });
   assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"]);
   await stoppedThenResumed(world);
+  await signedFirst(world);
 });
 
 test("Solana: the simulation runs on unsigned bytes, before anything is signed; a failure there gives the spend back", async () => {

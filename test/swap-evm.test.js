@@ -593,7 +593,7 @@ async function planFor(name, opts) {
 }
 
 test("the owner's stop, at every moment of a swap: before and after the approval, and between the approval and the swap", async (t) => {
-  const { inACopy, sweep, stoppedThenResumed, counted } = await import("./stop-helpers.js");
+  const { inACopy, signedFirst, sweep, stoppedThenResumed, counted } = await import("./stop-helpers.js");
   inACopy(t);
   const world = async () => {
     const plan = await planFor("usdc-to-eth");
@@ -620,6 +620,7 @@ test("the owner's stop, at every moment of a swap: before and after the approval
   assert.ok(BigInt(open.allowance_left_units) > 0n && open.allowance_token && open.allowance_spender, JSON.stringify(open));
   assert.equal(open.allowance_reason, "the swap was signed and not sent, so it did not use the approval");
   await stoppedThenResumed(world);
+  await signedFirst(world, [0, 1], { reset: true });
 });
 
 test("will not sign a plan that did not come out of verify, or an old one, or for another wallet", async () => {

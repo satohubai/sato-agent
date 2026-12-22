@@ -372,7 +372,7 @@ const walletSetup = () => {
 };
 
 test("the owner's stop, at every moment of passport set-wallet: before the typed message, before the transaction, before it is sent", async () => {
-  const { sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  const { signedFirst, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
   walletSetup();
   const world = async () => {
     const { c, state } = chainClient();
@@ -398,6 +398,7 @@ test("the owner's stop, at every moment of passport set-wallet: before the typed
   const gone = afterSigning(new Refused([{ rule: "module_not_enabled", message: "`passport set-wallet` needs the identity module. Nothing was signed or sent." }]), runs[1].err.signed);
   assert.match(print(gone), /needs the identity module\. no transaction was signed or sent\./);
   await stoppedThenResumed(world);
+  await signedFirst(world);
 });
 
 test("setAgentWallet: read-only checks, then the owner's approval, then the signature, a simulation of the exact calldata, and one transaction to the registry (pinned bytes)", async () => {

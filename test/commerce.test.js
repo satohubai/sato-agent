@@ -36,7 +36,7 @@ const recipient = C.recipientOf(SHIP);
 const recipientSha = C.recipientSha256(recipient);
 
 test("the owner's stop, at every moment of paying for an order, on Base and on Solana", async () => {
-  const { sweep, stoppedThenResumed, counted } = await import("./stop-helpers.js");
+  const { signedFirst, sweep, stoppedThenResumed, counted } = await import("./stop-helpers.js");
   const { fakeChain } = await import("./swap-evm-helpers.js");
   setPolicy({ chains: "base,solana", perTx: "100", perDay: "1000", purchases: "auto" });
   const quote = (chain, payment) => ({ chain, order_id: "ord_stop", title: "Test item", expires_at: new Date(Date.now() + 600_000).toISOString(), price: { total_base_units: 1_000_000n }, payment });
@@ -57,6 +57,7 @@ test("the owner's stop, at every moment of paying for an order, on Base and on S
     const { list } = await sweep(world, { usd: 1 });
     assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"]);
     await stoppedThenResumed(world);
+    await signedFirst(world);
   }
   setPolicy({ chains: "base,solana", perTx: "100", perDay: "200", purchases: "auto" });
 });

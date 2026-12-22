@@ -136,7 +136,7 @@ test("buy (ask): the price card first, exit-5 semantics, nothing paid; the owner
 });
 
 test("the owner's stop, at every moment of the Bitrefill sign-in and of buying a gift card", async () => {
-  const { sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  const { signedFirst, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
   setPolicy({ chains: "base", perTx: "50", perDay: "1000", purchases: "auto" });
   const signIn = async () => {
     rmSync(join(home, "bitrefill-session.json"), { force: true });
@@ -154,6 +154,7 @@ test("the owner's stop, at every moment of the Bitrefill sign-in and of buying a
   };
   assert.deepEqual((await sweep(buy, { usd: 25.5 })).list, ["refused 0/0", "refused 0/0", "pending 0/0", "ok 1/1"]);
   await stoppedThenResumed(buy);
+  await signedFirst(buy);
   setPolicy({ chains: "base", perTx: "50", perDay: "1000", purchases: "ask" });
 });
 

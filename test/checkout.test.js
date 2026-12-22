@@ -153,7 +153,7 @@ function merchantFetch(wire, { label = "Example Shop" } = {}) {
 }
 
 test("the owner's stop, at every moment of a Solana Pay checkout, for both kinds of request", async () => {
-  const { sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  const { signedFirst, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
   setPolicy({ chains: "base,solana", perTx: "50", perDay: "1000" });
   const { wire, keys } = await buildTx({ feePayer: agent, instructions: [await usdcTransferIx(agent, merchant, 2_000_000)] });
   const agentAta = String(await ata(agent));
@@ -170,6 +170,7 @@ test("the owner's stop, at every moment of a Solana Pay checkout, for both kinds
     const { list } = await sweep(world, { usd });
     assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"]);
     await stoppedThenResumed(world);
+    await signedFirst(world);
   }
   setPolicy({ chains: "base,solana", perTx: "50", perDay: "100" });
 });

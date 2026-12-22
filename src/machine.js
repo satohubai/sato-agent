@@ -11,7 +11,7 @@
 // address of the owner's own RPC beyond its host (src/rpc-redact.js).
 // The wallet's backup and restore do not use the general path at all: only the fields listed in RECOVERY_FIELDS leave them.
 
-import { COMMANDS, HISTORY, findCommand, isDryRun, onlyLooks } from "./commands.js";
+import { COMMANDS, HISTORY, LEDGER_GONE, findCommand, isDryRun, lookAt, onlyLooks } from "./commands.js";
 import { EXIT_CODES, errorShape } from "./errors.js";
 import { PASSPORT_UNDECIDED } from "./facts.js";
 import { hideRpc } from "./rpc-redact.js";
@@ -68,17 +68,21 @@ function afterRefusal(refusals, look) {
   return owner("read_refusal", "Tell the owner what was refused and why (`refused`), then stop. Do not look for another way to do it.");
 }
 
-/** The one next step after an unknown outcome: look, never send again. */
-function afterUnknown(command, args) {
+/** In place of a look: this agent's ledger cannot be read, and nothing else here can show what happened. `lead` says why it matters. */
+const ledgerGone = (lead) => agent("tell_owner", null, `${lead} ${LEDGER_GONE}`);
+
+/** The one next step after an unknown outcome: look, never send again. `gone`: the look that belongs here needs a ledger that cannot be read. */
+function afterUnknown(command, args, gone) {
   if (args) return agent("check_outcome", [...args, "--json"], `The outcome is not known. ${command?.look ?? `Do not send it again. ${onlyLooks(args)}`}`);
+  if (gone) return ledgerGone("The outcome is not known. Do not send it again.");
   if (command?.saved) return agent("tell_owner", null, `The outcome is not known: Sato Hub may have taken the signed request. No command here can tell, because \`${command.saved.join(" ")}\` reads only what is saved on this computer. Tell the owner, and do not send it again before the owner decides.`);
   return agent("tell_owner", null, "The outcome is not known. Do not send it again. Tell the owner what `sato_agent.error` says.");
 }
 
-/** Where to look when an earlier run with the same one-time code may have gone through. `lead` says why; it ends with what not to do. */
-function afterUsedCode(command, args, lead) {
+/** Where to look (`at`) when an earlier run with the same one-time code may have gone through. `lead` says why; it ends with what not to do. */
+function afterUsedCode(args, at, lead) {
   const only = args ? "" : " It shows only what was saved on this computer, so the request may have arrived even if it shows nothing new.";
-  const at = args ?? command?.saved ?? HISTORY;
+  if (!at) return ledgerGone(lead);
   return agent("check_outcome", [...at, "--json"], `${lead} ${onlyLooks(at)}${only} Tell the owner what it shows; the owner decides.`);
 }
 
@@ -86,22 +90,26 @@ function afterUsedCode(command, args, lead) {
 function nextStep({ shape, command, dryRun, fields, verify, coded, unread }) {
   const spends = command?.kind === "spend" && !dryRun;
   const signed = shape.signed ?? null;
-  const args = (unread ? command?.unread : null) ?? verify ?? signed?.verify ?? command?.verify ?? null;
+  const known = verify ?? signed?.verify ?? command?.verify ?? null;
+  const args = lookAt(known, command, unread);
+  const at = lookAt(known ?? command?.saved ?? HISTORY, command, unread); // null: it needs the ledger, and there is none to read
   if (shape.result === "usage_error") return agent("fix_command", ["help", "--json"], "Nothing ran. Read how the command is written, then correct it. If a dry run was meant, do not run it without --dry-run unless the owner says yes.");
   if (shape.code === "file_damaged" && command?.kind !== "recovery") return owner("decide_repair", "A file in this agent's folder is damaged. Show the owner the sentence in `sato_agent.error` and stop. What happens next is the owner's decision.");
   if (signed?.open) return allowanceOpen("sato_agent.error");
   if (shape.result === "needs_approval") {
     return owner("approve_or_decline", "Show the owner what is asked (`needs_approval`). The one-time code is not in JSON output: the same command without --json prints the request and the code. Only the owner's own yes in chat counts.");
   }
-  if (shape.code === "approval_may_be_used") return afterUsedCode(command, args, "This code may already have been used: an earlier run of this command may have gone through. Do not ask the owner for a new code yet.");
-  if (shape.result === "unknown") return afterUnknown(command, args);
+  if (shape.code === "approval_may_be_used") return afterUsedCode(args, at, "This code may already have been used: an earlier run of this command may have gone through. Do not ask the owner for a new code yet.");
+  if (shape.result === "unknown") return afterUnknown(command, args, !at);
+  if (signed && !at) return ledgerGone("A step before it was signed.");
   if (signed) return agent("check_outcome", [...(args ?? HISTORY), "--json"], `A step before it was signed. ${onlyLooks(args ?? HISTORY)} Tell the owner what it shows before anything is run again.`);
-  if (shape.result === "refused") return afterRefusal(fields.refused ?? [], spends && coded ? afterUsedCode(command, args, "This run did not sign what was asked for, but an earlier run with the same code may have.") : null);
+  if (shape.result === "refused") return afterRefusal(fields.refused ?? [], spends && coded ? afterUsedCode(args, at, "This run did not sign what was asked for, but an earlier run with the same code may have.") : null);
   if (shape.code === "approval_too_early") return owner("wait_for_owner", "The code is too new, and this run spent nothing. Wait until 10 s after it was asked for. Then, once the owner has said yes in this chat, the same command with the same code works. Do not ask for a new code.");
   if (shape.code === "approval_not_accepted") return owner("approve_or_decline", "The approval code was not accepted and this run spent nothing. The owner has to be asked again.");
   if (command?.kind === "recovery" || command?.kind === "owner") return owner("read_message", "Show the owner the sentence on stderr. The owner decides what happens next.");
   if (shape.code === "insufficient_funds") return owner("add_funds", "The wallet may be short of funds. `sato_agent.error` names the deposit address.");
-  if (spends) return agent("check_outcome", [...(args ?? command.saved ?? HISTORY), "--json"], `It did not finish. ${command.look ?? "Look at what was recorded before anything else."}`);
+  if (spends && !at) return ledgerGone("It did not finish. Do not run it again.");
+  if (spends) return agent("check_outcome", [...at, "--json"], `It did not finish. ${command.look ?? "Look at what was recorded before anything else."}`);
   if (shape.code === "timeout" || shape.code === "unreachable") return agent("run_again_later", null, "This command spends nothing. It may be run again later.");
   return agent("tell_owner", null, "Tell the owner what `sato_agent.error` says.");
 }

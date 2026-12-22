@@ -47,7 +47,8 @@ const row = (finished, unfinished) => Object.freeze({ finished: Object.freeze(fi
  * For each kind of spend: the ledger statuses after which nothing is left to find out, and those that leave the outcome open.
  * `failed` is the one status that takes a spend back out of the 24-hour total. A status in neither list is unfinished, and is never
  * settled here. For a bridge this is its SOURCE leg only (the money leaving this wallet); bridgeFacts() in src/bridge/run.js has the
- * other legs. A gift card's delivery rows and the gas-only register rows are not spends and are not here.
+ * other legs. A gift card's delivery rows and the gas-only register rows are not spends and are not here: the one of them that is looked
+ * up, a registration file, has its own table below.
  */
 export const SPEND_STATUS = Object.freeze({
   send: row(["confirmed", "failed"], ["submitted", "signed"]),
@@ -59,6 +60,15 @@ export const SPEND_STATUS = Object.freeze({
   [PERP_KIND]: row([...PERP_OUTCOMES], [...PERP_UNRESOLVED]),
 });
 
+/**
+ * The transaction that writes an agent's registration file (step two of `register`, or a --resume). It moves no money and was never in
+ * the 24-hour total, so it is no spend: it is counted, and said, apart. Its row starts at `signed`. v0.6.7 and older wrote one line for
+ * it, `confirmed`, so their ledgers have none that is open.
+ */
+const FILE_KIND = "register_uri";
+const FILE_STATUS = row(["confirmed", "failed"], ["signed"]);
+const statusOf = (kind) => (kind === FILE_KIND ? FILE_STATUS : SPEND_STATUS[kind]);
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const lc = (s) => String(s).toLowerCase();
 const isHash = (v) => typeof v === "string" && /^0x[0-9a-fA-F]{64}$/.test(v);
@@ -68,19 +78,25 @@ const micro = (v) => Math.round((Number(v) || 0) * 1e6);
  * Every spend whose outcome is open, oldest first: { id, kind, status, chain, usd, unpriced, first_ts, lines, row }. `lines` are its own
  * ledger lines in order, `row` those lines merged.
  */
-export function unfinishedSpends(ledger = read()) {
+export const unfinishedSpends = (ledger = read()) => openRows(ledger, (r) => r.status === "submitted" && VALUE_KINDS.includes(r.kind));
+
+/** The same for the registration files whose transaction was signed and has no known outcome. */
+export const unfinishedFiles = (ledger = read()) => openRows(ledger, (r) => r.status === "signed" && r.kind === FILE_KIND);
+
+/** The rows whose first line `starts` accepts and whose outcome is open. */
+function openRows(ledger, starts) {
   const byId = new Map();
   for (const r of ledger.rows) {
     if (typeof r?.id !== "string") continue;
     if (byId.has(r.id)) byId.get(r.id).push(r);
-    else if (r.status === "submitted" && VALUE_KINDS.includes(r.kind)) byId.set(r.id, [r]);
+    else if (starts(r)) byId.set(r.id, [r]);
   }
   const out = [];
   for (const [id, lines] of byId) {
     if (lines.some((l) => l.status === "failed")) continue; // already out of the total
     const merged = Object.assign({}, ...lines.map((l) => Object.fromEntries(Object.entries(l).filter(([, v]) => v !== null && v !== undefined))));
     const { kind } = lines[0];
-    if (SPEND_STATUS[kind].finished.includes(merged.status)) continue;
+    if (statusOf(kind).finished.includes(merged.status)) continue;
     const unpriced = lines[0].unpriced === true;
     out.push({ id, kind, status: merged.status, chain: merged.chain ?? null, usd: unpriced ? null : Number(lines[0].usd) || 0, unpriced, first_ts: lines[0].ts, lines, row: merged });
   }
@@ -92,32 +108,37 @@ export function unfinishedSummary(ledger = read(), now = Date.now()) {
   const open = unfinishedSpends(ledger);
   const sum = (list) => list.reduce((s, o) => s + micro(o.usd), 0) / 1e6;
   const perps = perpOrders(ledger).filter((o) => PERP_UNRESOLVED.includes(o.status)).length;
+  const files = unfinishedFiles(ledger).length;
   return {
     count: open.length,
     usd: sum(open),
     counted_24h_usd: sum(open.filter((o) => now - Date.parse(o.first_ts) < DAY_MS)),
     unpriced: open.filter((o) => o.unpriced).length,
     perps,
-    run: open.length + perps ? ["reconcile"] : null,
+    registration_files: files,
+    run: open.length + perps + files ? ["reconcile"] : null,
     spends: open.map(({ id, kind, status, chain, usd, first_ts }) => ({ id, kind, status, chain, usd, first_ts })),
   };
 }
 
 const spends = (n) => `${n} unfinished spend${n === 1 ? "" : "s"}`;
+const filesOf = (n) => `${n} registration file${n === 1 ? "" : "s"}`;
 
 /** The line `status` prints, or null when nothing is open. */
 export function unfinishedLine(u) {
-  if (!u.count && !u.perps) return null;
+  const open = u.count + u.perps + u.registration_files;
+  if (!open) return null;
   const parts = [];
   if (u.count) parts.push(`${spends(u.count)}, $${money(u.usd)} in all ($${money(u.counted_24h_usd)} of it in the 24-hour total)${u.unpriced ? `, ${u.unpriced} with no price` : ""}`);
   if (u.perps) parts.push(`${u.perps} perp order${u.perps === 1 ? "" : "s"} with an unknown outcome`);
-  return `not finished: ${parts.join("; ")}. ${u.count + u.perps === 1 ? "Its" : "Their"} outcome is not known: run \`sato-agent reconcile\` to look it up (it signs and sends nothing)`;
+  if (u.registration_files) parts.push(`${filesOf(u.registration_files)} with an unknown outcome`);
+  return `not finished: ${parts.join("; ")}. ${open === 1 ? "Its" : "Their"} outcome is not known: run \`sato-agent reconcile\` to look it up (it signs and sends nothing)`;
 }
 
 const money = (n) => String(Math.round(n * 1e6) / 1e6);
 
 /** The next step of `status` in JSON mode when something is open. No `args`: those are only ever a command that reads, and this one writes the ledger. */
-export const RECONCILE_NEXT = Object.freeze({ by: "agent", action: "reconcile", args: null, message: "Some spends have no known outcome. Run `sato-agent reconcile`: it looks up what happened and records it in the ledger; it signs and sends nothing. Do not send any of them again." });
+export const RECONCILE_NEXT = Object.freeze({ by: "agent", action: "reconcile", args: null, message: "Something this wallet signed has no known outcome. Run `sato-agent reconcile`: it looks up what happened and records it in the ledger; it signs and sends nothing. Do not send any of them again." });
 
 const SECOND_SOLANA_RPC = "second_solana_rpc";
 /** How many the time limit kept the run from (those of a silent chain are apart: `skipped`). */
@@ -335,7 +356,7 @@ async function judgeEvm(o, ledger, wallet, deps) {
     if (receipt.status !== "reverted") return hold("the RPC's receipt does not say whether the transaction went through");
     const final = await finalizedBlock(c);
     if (!(await isFinal(c, receipt, final))) return hold(`${what} reverted, but its block is not final yet; run this again in a while`, null, finalSoon(receipt.blockNumber, final));
-    return noEffect(`${what} reverted on ${labelOf(chain)}; the payment did not move; the network fee was still paid`, { proof: "receipt_reverted", tx: hash, block: Number(receipt.blockNumber) });
+    return noEffect(`${what} reverted on ${labelOf(chain)}; ${o.kind === FILE_KIND ? "the registration file was not changed" : "the payment did not move"}; the network fee was still paid`, { proof: "receipt_reverted", tx: hash, block: Number(receipt.blockNumber) });
   }
   if (nonces.length !== 1 || !Number.isSafeInteger(nonces[0]) || nonces[0] < 0) return hold(`${labelOf(chain)}'s RPC has no receipt for ${what}, and that alone is not proof; its nonce was not recorded, so it cannot be ruled out`);
   const [nonce] = nonces;
@@ -547,8 +568,9 @@ async function judgeSolana(o, wallet, deps) {
 // ---------------------------------------------------------------- one spend
 
 async function judge(o, ledger, wallet, deps) {
-  if (!SPEND_STATUS[o.kind].unfinished.includes(o.status)) return hold(`its status "${clean(o.status, 40)}" is not one this version knows`);
-  if (o.lines.filter((l) => l.status === "submitted").length !== 1) return hold("the ledger reserves it more than once");
+  if (!statusOf(o.kind).unfinished.includes(o.status)) return hold(`its status "${clean(o.status, 40)}" is not one this version knows`);
+  // The status its row starts with: `submitted` for a spend, `signed` for a registration file.
+  if (o.lines.filter((l) => l.status === o.lines[0].status).length !== 1) return hold("the ledger reserves it more than once");
   if (!wallet) return hold("this folder has no sealed wallet, so there is no address to compare with");
   const chain = o.chain ?? DEFAULT_EVM_CHAIN;
   if (!isKnownChain(chain)) return hold(`the ledger names a chain this version does not know (${clean(chain, 30)})`);
@@ -591,7 +613,7 @@ function settle(o, v) {
 export async function proveNow(id, { polls = 0, pollMs = 2_000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), ...deps } = {}) {
   const once = async () => {
     const { ledger, wallet } = trusted();
-    const o = unfinishedSpends(ledger).find((x) => x.id === id);
+    const o = [...unfinishedSpends(ledger), ...unfinishedFiles(ledger)].find((x) => x.id === id);
     if (!o) return hold("the ledger has no unfinished spend with that id");
     const v = await judge(o, ledger, wallet, deps);
     return v.status === "failed" ? settle(o, v) : v;
@@ -677,8 +699,8 @@ async function settlePerps(open, wallet, deps) {
 
 /**
  * Look up every unfinished spend and record what is proven, each as soon as it is known: first those still inside the 24-hour total,
- * then the older ones, then the perp orders. One spend gets SPEND_MS, a chain whose RPC left a question unanswered is not asked again,
- * and the whole run stops after RUN_MS.
+ * then the older ones and the registration files, which are in no total, then the perp orders. One spend gets SPEND_MS, a chain whose RPC
+ * left a question unanswered is not asked again, and the whole run stops after RUN_MS.
  * Slow spends that do answer cannot keep the same others waiting on every run: a sixth of the time is kept for the older ones and a
  * sixth for the perps, when there are any, and each run starts at another spend of a group and goes round (`start`). It asks nothing twice.
  * Returns { checked, resolved, settled, not_looked_at, unfinished, spends }: `resolved` spends got an outcome, `settled` are the payments
@@ -708,7 +730,7 @@ async function lookAll(deps) {
   const kept = (end - Date.now()) * KEPT;
   const counts = (o) => Date.now() - Date.parse(o.first_ts) < DAY_MS;
   const open_ = unfinishedSpends(ledger);
-  const [recent, older] = [open_.filter(counts), open_.filter((x) => !counts(x))];
+  const [recent, older] = [open_.filter(counts), [...open_.filter((x) => !counts(x)), ...unfinishedFiles(ledger)]];
   const openPerps = perpOrders(ledger).filter((x) => PERP_UNRESOLVED.includes(x.status));
   const forPerps = openPerps.length ? kept : 0;
   const forOlder = older.length ? kept : 0;
@@ -721,7 +743,7 @@ async function lookAll(deps) {
   return {
     checked: spendsOut.filter((s) => s.looked_at).length,
     resolved: resolved.length,
-    settled: resolved.filter((s) => s.kind !== PERP_KIND && s.status !== "failed").length,
+    settled: resolved.filter((s) => ![PERP_KIND, FILE_KIND].includes(s.kind) && s.status !== "failed").length,
     not_looked_at: spendsOut.filter((s) => !s.looked_at).length,
     unfinished: unfinishedSummary(),
     spends: spendsOut,
@@ -759,6 +781,7 @@ async function lookThrough(list, { ledger, wallet }, deps) {
       ...(v.skipped ? { skipped: v.skipped } : {}),
       ...(v.needs ? { needs: v.needs } : {}),
       ...(o.kind === "x402" ? x402Facts(after) : {}),
+      ...(o.kind === FILE_KIND ? { agent_id: o.row.agent_id ?? null } : {}),
     });
   }
   return spendsOut;
@@ -771,18 +794,19 @@ export function reconcileLines(res) {
   if (!res.checked && !res.not_looked_at) return ["Nothing is unfinished: every spend in the ledger has a known outcome. Nothing was signed or sent."];
   const lines = [];
   for (const s of res.spends.filter((x) => x.looked_at)) {
-    const amount = s.kind === PERP_KIND ? `$${money(s.notional_usd)} order` : s.usd === null ? "no price" : `$${money(s.usd)}`;
+    const amount = s.kind === PERP_KIND ? `$${money(s.notional_usd)} order` : s.kind === FILE_KIND ? `agent ${clean(s.agent_id ?? "not recorded", 80)}` : s.usd === null ? "no price" : `$${money(s.usd)}`;
     const where = s.kind === PERP_KIND ? `Hyperliquid${s.network ? ` ${clean(s.network, 10)}` : ""}` : isKnownChain(s.chain) ? labelOf(s.chain) : s.chain ? clean(s.chain, 20) : "";
-    const outcome = !s.status ? "still unfinished" : s.kind === PERP_KIND ? `resolved, ${s.status.replaceAll("_", " ")}` : OUTCOME[s.status];
+    const outcome = !s.status ? "still unfinished" : s.kind === PERP_KIND ? `resolved, ${s.status.replaceAll("_", " ")}` : s.kind === FILE_KIND && s.status === "confirmed" ? "resolved, the registration file is written" : OUTCOME[s.status];
     lines.push(`${clean(s.id.slice(0, 8), 8)}  ${s.kind}  ${amount}${where ? `  ${where}` : ""}: ${outcome}. ${s.reason}`);
     if (s.kind === "x402") lines.push(`    ${x402FactsText(s)}`);
     if (s.kind === "bridge" && s.status === "sent") lines.push("    this is the source leg only; `sato-agent bridge status` shows whether it arrived");
   }
   const back = res.spends.filter((s) => s.status === "failed").length;
   const u = res.unfinished;
-  const left = [u.count ? `${spends(u.count)} ($${money(u.usd)}${u.unpriced ? `, ${u.unpriced} with no price` : ""})` : null, u.perps ? `${u.perps} perp order${u.perps === 1 ? "" : "s"}` : null].filter(Boolean).join(" and ");
-  const perps = res.resolved - res.settled - back;
-  const parts = [res.settled ? `${res.settled} settled` : null, back ? `${back} did not go through (not in the 24-hour total)` : null, perps ? `${perps} perp order${perps === 1 ? "" : "s"}` : null].filter(Boolean).join(", ");
+  const left = [u.count ? `${spends(u.count)} ($${money(u.usd)}${u.unpriced ? `, ${u.unpriced} with no price` : ""})` : null, u.perps ? `${u.perps} perp order${u.perps === 1 ? "" : "s"}` : null, u.registration_files ? filesOf(u.registration_files) : null].filter(Boolean).join(" and ");
+  const files = res.spends.filter((s) => s.kind === FILE_KIND && s.status === "confirmed").length;
+  const perps = res.resolved - res.settled - back - files;
+  const parts = [res.settled ? `${res.settled} settled` : null, back ? `${back} did not go through (not in the 24-hour total)` : null, perps ? `${perps} perp order${perps === 1 ? "" : "s"}` : null, files ? `${filesOf(files)} written` : null].filter(Boolean).join(", ");
   lines.push(`${res.resolved} resolved${parts ? `: ${parts}` : ""}; ${left || "none"} left. Nothing was signed or sent.`);
   const silent = [...new Set(res.spends.map((s) => s.skipped).filter(Boolean))];
   const were = (n) => `${n} ${n === 1 ? "was" : "were"} not looked at`;

@@ -680,7 +680,7 @@ test("maxBuilderFee unreadable: no builder only when this computer marks the fee
 });
 
 test("the owner's stop, at every moment of perps open and perps enable: before each signature, and between a signature and Hyperliquid", async () => {
-  const { sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  const { signedFirst, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
   const open = async () => {
     const { w } = await ready();
     const sent = () => w.exchange.length;
@@ -694,6 +694,7 @@ test("the owner's stop, at every moment of perps open and perps enable: before e
   assert.match(runs[5].err.message, /The Hyperliquid order action was signed, and the kit was stopped before it was sent\. It was not sent\. It stays counted/);
   assert.equal(orders(runs[4].w.w).length, 0, "the leverage update went out before the stop, the order did not");
   await stoppedThenResumed(open);
+  await signedFirst(open, [1]); // the leverage update goes out before the order, while the row says `reserved`: it moves nothing
   const setUp = async () => {
     newHome();
     const w = makeWorld();

@@ -121,6 +121,43 @@ export async function stoppedThenResumed(world) {
   return out;
 }
 
+/**
+ * The line first, then the bytes: every step of a spend is in the ledger as `signed` (or `approval_signed`) before anything of it leaves
+ * this computer, and when that line cannot be written nothing of it leaves. `at`: how much was already sent when each of those lines is
+ * written, for one whole run; one line for each step. Then the disk refuses the first of these lines, in a new run the second, and so on.
+ * `reset`: a swap or a bridge order that stops there still sends one thing, its approval set back to 0, with a line of its own first.
+ */
+export async function signedFirst(world, at = [0], { reset = false } = {}) {
+  const append = fs.appendFileSync;
+  const isSigned = (path, data) => String(path) === paths.ledger() && /"(status|allowance)":"(signed|approval_signed|reset_signed)"/.test(String(data));
+  const attempt = async (refuse) => {
+    unstop();
+    const w = await world();
+    const seen = [];
+    fs.appendFileSync = function (path, data, ...rest) {
+      if (isSigned(path, data) && seen.push(w.sent()) === refuse) throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+      return append.call(this, path, data, ...rest);
+    };
+    try {
+      const err = await w.run().then(() => null, (e) => e);
+      return { err, seen, sent: w.sent() };
+    } finally {
+      fs.appendFileSync = append;
+    }
+  };
+  const whole = await attempt(0);
+  assert.equal(whole.err, null, whole.err?.stack);
+  assert.deepEqual(whole.seen, at, "each line is written before its own step is sent");
+  assert.equal(whole.sent, at.at(-1) + 1, "and the last step is sent after its line");
+  for (let n = 1; n <= at.length; n++) {
+    const r = await attempt(n);
+    assert.ok(r.err, `line ${n} could not be written: the run ends with an error`);
+    const sent = at[n - 1];
+    const undone = reset && n > 1;
+    assert.deepEqual([r.seen, r.sent], [[...at.slice(0, n), ...(undone ? [sent] : [])], sent + (undone ? 1 : 0)], `line ${n} could not be written, so its step is not sent, and not signed again; ${r.err.message}`);
+  }
+}
+
 /** Count the signatures of a fake EVM client (test/swap-evm-helpers.js fakeChain): { signed, sent }. */
 export function counted(c, state) {
   let signed = 0;

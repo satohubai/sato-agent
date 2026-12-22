@@ -145,7 +145,7 @@ test("under the limits: pays with a valid EIP-3009 signature from the agent's ow
 });
 
 test("the owner's stop, at every moment of an x402 payment on Base, in both versions of the protocol", async (t) => {
-  const { inACopy, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  const { inACopy, signedFirst, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
   inACopy(t);
   setPolicy({ chains: "base", perTx: "1", perDay: "100" });
   for (const [path, got] of [["/cheap", seen], ["/v1/ok", seenV1]]) {
@@ -157,6 +157,7 @@ test("the owner's stop, at every moment of an x402 payment on Base, in both vers
     // The signature is made inside the x402 library, so it is counted here by what reached the server; "pending" is signed, not sent.
     assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 0/0", "ok 1/1"], path);
     await stoppedThenResumed(world);
+    await signedFirst(world);
   }
   setPolicy({ perTx: "1", perDay: "2" });
 });

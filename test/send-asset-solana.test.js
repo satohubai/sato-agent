@@ -109,7 +109,7 @@ const plan = (req, w, extra = {}) => send.planSend({ chain: "solana", to: TO, ..
 const confirm = { confirm: { sleep: async () => {}, pollMs: 0 } };
 
 test("the owner's stop, at every moment of a send of SOL and of USDC on Solana", async () => {
-  const { sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  const { signedFirst, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
   const usdc = await tokenAccount(USDC_MINT, 50_000_000n);
   for (const req of [{ amount: "0.5", asset: "SOL" }, { amount: "5" }]) {
     const world = async () => {
@@ -120,6 +120,7 @@ test("the owner's stop, at every moment of a send of SOL and of USDC on Solana",
     const { list } = await sweep(world, { usd: req.asset ? 75 : 5 });
     assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"], JSON.stringify(req));
     await stoppedThenResumed(world);
+    await signedFirst(world);
   }
 });
 

@@ -153,7 +153,7 @@ const evmChainName = (k) => (k === "solana" ? "Solana" : evmChain(k).hubName);
 const req = (o = {}) => ({ chain: "base", toChain: "arbitrum", asset: "USDC", amount: "1000", ...o });
 
 test("the owner's stop, at every moment of a bridge: before and after the approval, and between the approval and the order", async () => {
-  const { sweep, stoppedThenResumed, counted } = await import("./stop-helpers.js");
+  const { signedFirst, sweep, stoppedThenResumed, counted } = await import("./stop-helpers.js");
   setup({ perDay: "none" });
   const attempt = async () => {
     const w = world();
@@ -177,6 +177,7 @@ test("the owner's stop, at every moment of a bridge: before and after the approv
   assert.ok(BigInt(open.allowance_left_units) > 0n && open.allowance_token && open.allowance_spender, JSON.stringify(open));
   assert.equal(open.allowance_reason, "the order was signed and not sent, so it did not use the approval");
   await stoppedThenResumed(attempt);
+  await signedFirst(attempt, [0, 1], { reset: true });
   setup();
 });
 

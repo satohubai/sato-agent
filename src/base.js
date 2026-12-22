@@ -349,6 +349,8 @@ export function registeredIds(chain = DEFAULT_EVM_CHAIN) {
  * A `register` row says when an agent was REGISTERED only when this computer sent that registration. A --resume of an agent the ledger did
  * not know adds a row too, right after its `register_uri` row, whatever its age. And the `register_sent` rows of v0.6.7 and older do not
  * say that --again was typed: an agent registered after one that was never settled can be the first or another, so it is not known.
+ * A `register_uri` row counts as a file that was written by the LAST status of its id: `signed` is one whose outcome is open, `failed` one
+ * that was never written. v0.6.7 and older wrote one line for it, `confirmed`.
  */
 export function agentStanding(resume, { again = false, chain = DEFAULT_EVM_CHAIN, saved = null } = {}) {
   const id = /^\d+$/.test(String(resume)) ? BigInt(resume).toString() : null;
@@ -365,9 +367,14 @@ export function agentStanding(resume, { again = false, chain = DEFAULT_EVM_CHAIN
   const open = (e) => e.kind === "register_sent" && !settled.has(e.tx);
   const others = rows.some((e) => (registered(e) && String(e.agent_id) !== id) || (open(e) && e.another_agent === true));
   // The last file this computer wrote that links to the saved passport as that agent's own.
-  const linked = saved ? rows.findLast((e) => e.kind === "register_uri" && e.passport === saved && e.passport_only_here !== true) : undefined;
-  if (linked && String(linked.agent_id) === id) return { kind: "first", id };
-  const unknown = { kind: "unknown", id, others, linkedTo: linked ? String(linked.agent_id) : null };
+  const statusOf = lastStatus();
+  const links = (e) => saved && e.kind === "register_uri" && e.passport === saved && e.passport_only_here !== true;
+  const linked = rows.findLast((e) => links(e) && written(statusOf(e)));
+  // One of another agent, sent after that one, whose outcome is open: if it went through, the saved passport is that agent's.
+  const openOther = rows.slice(linked ? rows.indexOf(linked) : 0).some((e) => links(e) && statusOf(e) === "signed" && String(e.agent_id) !== id);
+  const ownLink = linked && String(linked.agent_id) === id;
+  if (ownLink && !openOther) return { kind: "first", id };
+  const unknown = { kind: "unknown", id, others, linkedTo: linked && !ownLink ? String(linked.agent_id) : null };
   if (at < 0) return unknown;
 
   const sent = sentBy(rows[at]);
@@ -378,8 +385,17 @@ export function agentStanding(resume, { again = false, chain = DEFAULT_EVM_CHAIN
   const registeredBy = (e) => (registered(e) ? e : e.kind === "register_sent" && e.tx ? rows.find((r) => registered(r) && r.tx === e.tx) : undefined);
   const first = before.map(registeredBy).find((r) => r && String(r.agent_id) !== id);
   if (first) return { kind: "another", why: "later", id, first: String(first.agent_id) };
-  return linked || before.some(open) ? unknown : { kind: "first", id };
+  return linked || openOther || before.some(open) ? unknown : { kind: "first", id };
 }
+
+/** For a ledger row, the last status its id has. `reconcile`'s own line names only the id, so it is looked for on every chain's lines. */
+function lastStatus() {
+  const last = new Map(entries().filter((e) => e.id && e.status).map((e) => [e.id, e.status]));
+  return (e) => last.get(e.id) ?? e.status;
+}
+
+/** Was the registration file of a `register_uri` row with this last status written? */
+const written = (status) => status !== "signed" && status !== "failed";
 
 /** After a `registerAgent` that wrote passport `r.passport`: does a plain --resume of the same agent write it again? From the ledger as it is now. */
 export function keepsPassport(r, chain = DEFAULT_EVM_CHAIN) {
@@ -393,7 +409,8 @@ export function keepsPassport(r, chain = DEFAULT_EVM_CHAIN) {
 
 /** The Sato Passport in the last registration file this computer wrote for agent `id` on `chain`, or null (none, or not recorded). */
 function lastPassportOf(id, chain) {
-  const row = entries().findLast((e) => e.kind === "register_uri" && (e.chain ?? DEFAULT_EVM_CHAIN) === chain && String(e.agent_id) === id);
+  const statusOf = lastStatus();
+  const row = entries().findLast((e) => e.kind === "register_uri" && written(statusOf(e)) && (e.chain ?? DEFAULT_EVM_CHAIN) === chain && String(e.agent_id) === id);
   return typeof row?.passport === "string" ? row.passport : null;
 }
 
@@ -547,26 +564,61 @@ export async function registerAgent({ name, description, image, services = [], x
   // signed is retried a few times while the node catches up. Nothing signed is ever retried.
   const fresh = resume === undefined && Number.isInteger(r1?.sentNonce);
   const sleep = c.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
-  let written = null; // step two's transaction, once its receipt says success: what fails after that is only the record of it
+  // Its ledger row. The passport in the file goes on it: `agentStanding` reads whose the saved one is from it. For another agent it is that
+  // file's only. It counts nothing towards the limits (`usd: 0`, and never `submitted`): gas only, as before.
+  const uri = { id: randomUUID(), kind: "register_uri", chain, usd: 0, agent_id: agentId.toString(), ...(pp.passport ? { passport: pp.passport } : {}), ...(pp.passport && pp.another ? { passport_only_here: true } : {}) };
+  const closeRow = (reason) => {
+    try {
+      release(uri, reason, { tx: signed2 });
+    } catch {
+      // the error this run ends with says what became of it; the row stays `signed`, and `reconcile` can still look it up
+    }
+  };
+  let filed = null; // step two's transaction, once its receipt says success: what fails after that is only the record of it
   let signed2 = null; // step two's transaction from the moment it is signed: from there on a failure without a receipt has no known outcome
+  let unrecorded = null; // why its signed line could not be written: then it was not sent
   let reverted = false; // step two's receipt says that it reverted
+  let never = false; // the chain already shows that it never went through and cannot any more
   try {
     let r2;
     for (let attempt = 1; ; attempt++) {
       try {
         await c.pub.call({ account: c.account, to: registry, data });
-        r2 = await signAndSend(c, { to: registry, data, ...(fresh ? { nonce: r1.sentNonce + 1 } : {}) }, (hash) => (signed2 = hash), { counted: false, chain, needs: REGISTERS });
+        r2 = await signAndSend(
+          c,
+          { to: registry, data, ...(fresh ? { nonce: r1.sentNonce + 1 } : {}) },
+          (hash, at) => {
+            signed2 = hash;
+            try {
+              record({ ...uri, status: "signed", tx: hash, ...at });
+            } catch (err) {
+              unrecorded = clean(err.shortMessage || err.message, 300);
+              throw err;
+            }
+          },
+          { counted: false, chain, needs: REGISTERS },
+        );
         break;
       } catch (err) {
+        // Sent, and refused or replaced: the chain may already say what became of it. A receipt that says success goes on like any other.
+        if (err instanceof Pending && err.details.sent !== false) {
+          r2 = await sendFailed(uri, err, c).catch((e) => {
+            never = !(e instanceof Pending);
+            throw e;
+          });
+          break;
+        }
         if (!fresh || signed2 || err instanceof Pending || err instanceof Refused || attempt >= REGISTER_STEP2_TRIES) throw err;
         await sleep(2_000);
       }
     }
     reverted = r2.status !== "success";
-    if (reverted) throw new Error(`setAgentURI reverted: ${explorer(chain, r2.transactionHash)}`);
-    written = r2.transactionHash;
-    // The passport in the file goes on its row: `agentStanding` reads whose the saved one is from it. For another agent it is that file's only.
-    record({ kind: "register_uri", status: "confirmed", chain, usd: 0, agent_id: agentId.toString(), tx: r2.transactionHash, ...(pp.passport ? { passport: pp.passport } : {}), ...(pp.passport && pp.another ? { passport_only_here: true } : {}) });
+    if (reverted) {
+      closeRow("the transaction reverted; the registration file was not changed; the network fee was still paid");
+      throw new Error(`setAgentURI reverted: ${explorer(chain, r2.transactionHash)}`);
+    }
+    filed = r2.transactionHash;
+    record({ ...uri, status: "confirmed", tx: r2.transactionHash });
     // A resume that finished step two also records the registration itself, so `proof` and a later `register` see it (the id was
     // checked above to be this wallet's own). It names step one's transaction only when that transaction registered this very id.
     if (resume !== undefined && !prior.done.includes(agentId.toString())) {
@@ -594,9 +646,11 @@ export async function registerAgent({ name, description, image, services = [], x
       ...(builderCode ? { builder_code: builderCode } : {}),
     };
   } catch (err) {
-    if (written) {
-      const e = new Error(`registered as agent ${agentId}, and its registration file is confirmed onchain (${explorer(chain, written)}), but that could not be fully recorded in this computer's ledger (${err.shortMessage || err.message}), so \`history\` and \`proof\` may not show it. Nothing is left to finish: do not register again and do not resume.`);
-      throw afterSigning(e, { step: "the transaction that writes the registration file", rest: "It is confirmed onchain.", verify: ["history", "--since", "24h"], confirmed: [...(r1 ? [r1.transactionHash] : []), written] });
+    // The transactions of this run whose outcome is known by the time one of the errors below is thrown with them.
+    const known = [r1?.transactionHash, signed2].filter(Boolean);
+    if (filed) {
+      const e = new Error(`registered as agent ${agentId}, and its registration file is confirmed onchain (${explorer(chain, filed)}), but that could not be fully recorded in this computer's ledger (${err.shortMessage || err.message}), so \`history\` and \`proof\` may not show it. Nothing is left to finish: do not register again and do not resume.`);
+      throw afterSigning(e, { step: "the transaction that writes the registration file", rest: "It is confirmed onchain.", verify: ["history", "--since", "24h"], confirmed: known });
     }
     const finish = finishWith(agentId);
     // The owner took identity away after step one. Stopping loses nothing: the agent is onchain and in the ledger, and a --resume writes its file.
@@ -612,29 +666,37 @@ export async function registerAgent({ name, description, image, services = [], x
         look: "Do not run the same command again: it could register a second agent.",
       });
     }
-    // Signed, and stopped before it was sent: it never left this computer. The agent exists, so the error still names what finishes it.
-    if (err instanceof Pending && err.details?.sent === false) {
-      throw afterSigning(new Error(`registered as agent ${agentId}; the transaction that writes its registration file was signed and not sent (${err.message}). Once the owner has ended the stop, finish with: ${finish}`), {
+    // Signed, and never sent: the kit was stopped in between, or its signed line could not be written. The agent exists, so the error still
+    // names what finishes it.
+    if (unrecorded !== null || (err instanceof Pending && err.details.sent === false)) {
+      if (unrecorded === null) closeRow("signed and not sent: the kit was stopped first");
+      const why = unrecorded === null ? ` (${err.message}). Once the owner has ended the stop` : `, because it could not be recorded in this computer's ledger first (${unrecorded}). Once the ledger can be written`;
+      throw afterSigning(new Error(`registered as agent ${agentId}; the transaction that writes its registration file was signed and not sent${why}, finish with: ${finish}`), {
         step: r1 ? "the registration transaction and the transaction that writes the registration file" : "the transaction that writes the registration file",
         rest: `${r1 ? `The registration is confirmed onchain (${explorer(chain, r1.transactionHash)}); the one that writes the file` : "It"} was not sent, so the file was not changed.`,
         verify: ["history", "--since", "24h"],
-        confirmed: r1 ? [r1.transactionHash] : [],
+        confirmed: known,
         look: r1 ? "Do not run the same command again: it could register a second agent. The command above finishes this one." : "The command above writes the file.",
       });
     }
-    // Signed and handed to an RPC: it can still land. Step two has no ledger line to say so, so the error does.
-    if (err instanceof Pending || (signed2 && !reverted)) throw unknownOutcome(new Error(`registered as agent ${agentId}; writing its registration file was signed but is not confirmed (${err.message}). Only if it did not go through, finish with: ${finish}`));
-    // Here nothing this run signed is open: step one, when this run sent it, has a receipt that says success, and step two was either not
-    // sent or has a receipt that says it reverted.
+    // Signed and handed to an RPC: it can still land, and its row stays `signed` until `reconcile` finds out.
+    const open = `registered as agent ${agentId}; the transaction that writes its registration file was signed and is not confirmed: ${err.message}\n\`sato-agent reconcile\` looks up what became of it (it signs and sends nothing).${r1 ? " Do not run a plain `register` again: it could register a second agent." : ""} Only if it did not go through, finish with: ${finish}`;
+    if (err instanceof Pending) {
+      err.message = open;
+      throw err;
+    }
+    if (signed2 && !reverted && !never) throw unknownOutcome(new Error(open));
+    // Here nothing this run signed is open: step one, when this run sent it, has a receipt that says success, and step two was not sent,
+    // reverted, or can never land.
     const e = new Error(`registered as agent ${agentId}, but writing its registration file failed (${clean(err.shortMessage || err.message, 300)}). Finish with: ${finish}`);
-    if (!r1 && !reverted) throw e; // a --resume that sent nothing
+    if (!r1 && !signed2) throw e; // a --resume that sent nothing
     const one = "the registration transaction";
     const two = "the transaction that writes the registration file";
     throw afterSigning(e, {
-      step: r1 && reverted ? `${one} and ${two}` : r1 ? one : two,
-      rest: [r1 ? `The registration is confirmed onchain (${explorer(chain, r1.transactionHash)})` : "", reverted ? `${r1 ? "the one that writes the file" : "it"} reverted, so the file was not changed` : "its registration file was not sent"].filter(Boolean).join("; ").replace(/^./, (l) => l.toUpperCase()) + ".",
+      step: r1 && signed2 ? `${one} and ${two}` : r1 ? one : two,
+      rest: [r1 ? `The registration is confirmed onchain (${explorer(chain, r1.transactionHash)})` : "", signed2 ? `${r1 ? "the one that writes the file" : "it"} ${reverted ? "reverted" : "did not go through"}, so the file was not changed` : "its registration file was not sent"].filter(Boolean).join("; ").replace(/^./, (l) => l.toUpperCase()) + ".",
       verify: ["history", "--since", "24h"],
-      confirmed: r1 ? [r1.transactionHash] : [],
+      confirmed: known,
       look: r1 ? "Do not run the same command again: it could register a second agent. The command above finishes this one." : "The command above writes the file again.",
     });
   }

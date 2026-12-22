@@ -532,7 +532,7 @@ for (const [name, { make, why }] of Object.entries(deviations)) {
 }
 
 test("the owner's stop, at every moment of an x402 payment on Solana, in both versions of the protocol", async () => {
-  const { sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  const { signedFirst, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
   reset();
   setPolicy({ chains: "solana", perTx: "1", perDay: "1000" });
   for (const [path, got] of [["/stop", payments], ["/v1/stop", payments1]]) {
@@ -543,6 +543,7 @@ test("the owner's stop, at every moment of an x402 payment on Solana, in both ve
     const { list } = await sweep(world, { usd: 0.01 });
     assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"], path);
     await stoppedThenResumed(world);
+    await signedFirst(world);
   }
 });
 

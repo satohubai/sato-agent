@@ -21,8 +21,9 @@
 //        nothing, so it also runs while the kit is stopped. Write it only after reading the form's code to its end
 // exits  the exit codes the command can end with
 // verify the read-only command that shows what happened when the outcome is unknown (none: tell the owner)
-// unread in its place when this agent's ledger cannot be read, for a `verify` that reads it
-// saved  in its place, a command that shows only what this computer saved: it cannot settle a lost answer
+// unread in its place when this agent's ledger cannot be read, for a `verify` that reads it (READS_LEDGER, below). Write one only when it
+//        works without the ledger; with none, the agent is told to stop and tell the owner
+// saved in its place, a command that shows only what this computer saved: it cannot settle a lost answer
 // look   how to use `verify`, for a command that needs its own words
 // writes what a read can still write
 
@@ -153,6 +154,20 @@ export const RUNS_WHILE_STOPPED = Object.freeze(["perps close", "perps close-all
 export function refusesWhileStopped(command, flags = {}) {
   if (Object.entries(command?.forms ?? {}).some(([flag, form]) => form.looks === true && flags[flag] === true)) return false;
   return (command?.kind === "spend" || command?.name === "passport pending") && !RUNS_WHILE_STOPPED.includes(command.name);
+}
+
+/** The commands named as a look that need this agent's ledger, and so show nothing when it cannot be read (test/dry-run.test.js runs each). */
+export const READS_LEDGER = Object.freeze(["history", "status", "bridge status", "orders", "perps orders", "passport pending"]);
+/** Said in place of a look when none works without the ledger. */
+export const LEDGER_GONE = "This agent's ledger cannot be read, so no command here can show what happened. Stop and tell the owner.";
+
+/**
+ * The look to name, `args` being the one that belongs there: itself, or with a ledger that cannot be read (`unread`) and a look that
+ * needs it, what `command` has in its place. null: there is none.
+ */
+export function lookAt(args, command = null, unread = false) {
+  if (!args || !unread || !READS_LEDGER.includes(findCommand(args.filter((a) => !a.startsWith("-")))?.name)) return args ?? null;
+  return command?.unread ?? null;
 }
 
 /** What a command named as the next step does to anything, as a sentence about "This command" or "That command". */

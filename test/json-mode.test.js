@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { COMMANDS, findCommand } from "../src/commands.js";
+import { COMMANDS, READS_LEDGER, findCommand } from "../src/commands.js";
 import * as errors from "../src/errors.js";
 import { NeedsApproval, Pending, PlainError, Refused, UsageError, errorShape, unknownOutcome } from "../src/errors.js";
 import { machineMode, wantsJson } from "../src/machine.js";
@@ -473,11 +473,13 @@ test("without --json too: a spend that breaks after it was written to the ledger
   assert.match(swap.stderr, /EACCES[^\n]*\n[^\n]*"signed"\.\nWhat this run sent may have gone through\. Do not run it again before you look: `sato-agent history --since 24h`/);
   // The ledger closed it as failed: nothing to add.
   assert.doesNotMatch(run(PAY, "x402", `record({ id: e.id, status: "failed" });`).stderr, /may have gone through/);
-  // Nor when it stopped before anything was signed: only the plan was written.
-  const planned = run(PAY, "x402", "", "submitted");
-  assert.equal(planned.status, 1);
-  assert.doesNotMatch(planned.stderr, /may have gone through|status "submitted"/);
-  assert.equal(machine(run([...PAY, "--json"], "x402", "", "submitted"), { dir }).sato_agent.result, "error");
+  // Nor when its row says that nothing left this computer: planned, reserved, or signed and stopped before it was sent.
+  for (const status of ["submitted", "reserved", "signed_not_sent"]) {
+    const kept = run(PAY, "x402", "", status);
+    assert.equal(kept.status, 1, status);
+    assert.doesNotMatch(kept.stderr, /gone through|before you look|The ledger shows/, status);
+    assert.equal(machine(run([...PAY, "--json"], "x402", "", status), { dir }).sato_agent.result, "error", status);
+  }
   // A dry run sent nothing, whatever else is in the ledger: its error is printed as it is.
   assert.doesNotMatch(run([...PAY, "--dry-run"], "x402").stderr, /gone through|before you look|from this run/);
   assert.equal(machine(run([...PAY, "--dry-run", "--json"], "x402"), { dir }).sato_agent.result, "error");
@@ -487,10 +489,12 @@ test("without --json too: a spend that breaks after it was written to the ledger
   const text = run(PAY, "x402", gone);
   back();
   assert.equal(text.status, 1);
-  assert.match(text.stderr, /cannot be read now, so this kit cannot say what this run sent\.\nIf this run sent anything, it may have gone through\. Do not run it again before you look/);
+  assert.match(text.stderr, /cannot be read now, so this kit cannot say what this run sent\.\nIf this run sent anything, it may have gone through\. Do not run it again\. This agent's ledger cannot be read, so no command here can show what happened\. Stop and tell the owner\./);
+  assert.doesNotMatch(text.stderr, /`sato-agent /, "`history` would fail too");
   const json = run([...PAY, "--json"], "x402", gone);
   back();
-  assert.deepEqual([json.status, machine(json, { dir }).sato_agent.result], [1, "unknown"]);
+  const doc = machine(json, { dir }).sato_agent;
+  assert.deepEqual([json.status, doc.result, doc.next.action, doc.next.args], [1, "unknown", "tell_owner", null]);
 });
 
 test("a folder with an unfinished spend: `status` names reconcile without a command to run, and `reconcile` never sends the agent in a circle", () => {
@@ -737,7 +741,39 @@ test("perps open with a ledger that cannot be read: `perps orders` would fail to
   assert.match(text(["perps", "open"]), /If this run sent anything, it may have gone through\. Do not run it again before you look: `sato-agent perps positions`\./);
   assert.deepEqual(jsonOf(["perps", "open"], new Error("x"), unread).sato_agent.next.args, ["perps", "positions", "--json"]);
   assert.deepEqual(jsonOf(["perps", "open"], new Pending("x", {}), { unread: true }).sato_agent.next.args, ["perps", "positions", "--json"]);
-  assert.match(text(["send"]), /`sato-agent history --since 24h`/);
+});
+
+test("with a ledger that cannot be read, no command that can sign names a look that would fail too: another one, or stop and tell the owner", () => {
+  const unread = { unsettled: "The ledger cannot be read.", unread: true };
+  const signed = (err, more = {}) => errors.afterSigning(err, { step: "the approval", rest: "The rest was not signed.", verify: ["history", "--since", "24h"], ...more });
+  const works = (args) => !READS_LEDGER.includes(findCommand(args.filter((a) => !a.startsWith("-"))).name);
+  const ends = [
+    () => new Error("x"),
+    () => unknownOutcome(new Error("x")),
+    () => new Pending("x", {}),
+    () => new Error("approval aaaaaaaa was already used"),
+    () => signed(new Error("x")),
+    () => signed(new Refused([{ rule: "plan_expired", message: "x" }])),
+  ];
+  for (const command of COMMANDS.filter((c) => c.kind === "spend")) {
+    const { name } = command;
+    const instead = [command.unread, command.verify].find((v) => v && works(v)) ?? null;
+    for (const end of ends) {
+      const { next } = jsonOf(name.split(" "), end(), unread).sato_agent;
+      if (next.args) assert.ok(works(next.args), `${name}: ${next.args.join(" ")}`);
+      else assert.match(next.message, /tell the owner/i, name);
+      const err = end();
+      if (err instanceof Pending) continue; // printed as it is: its own text names the explorer first
+      const text = errors.textOf(err, "error: x", { command, ...unread });
+      for (const [, named] of text.matchAll(/`sato-agent ([^`]+)`/g)) assert.ok(works(named.split(" ")), `${name}: ${named}`);
+      if (command.verify && !instead) assert.match(text, /Stop and tell the owner\.$/, name);
+    }
+    const { args } = jsonOf(name.split(" "), new Pending("x", {}), unread).sato_agent.next;
+    assert.deepEqual(args, instead && [...instead, "--json"], name);
+  }
+  // A receipt settled all that this run sent, and the error names what finishes it: that stays.
+  const done = signed(new Error("x"), { confirmed: ["0x1"], look: "The command above finishes it." });
+  assert.match(errors.textOf(done, "error: x", { command: findCommand(["register"]), unread: true }), /The command above finishes it\.$/);
 });
 
 test("perps close that did not close everything: positions first, then the close may be repeated", () => {

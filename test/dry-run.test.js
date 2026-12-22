@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -153,6 +153,22 @@ for (const approval of ["auto", "ask"]) {
     for (const c of [CLOSE, ["perps", "close-all"]]) assert.match((await run(home, ...c, "--dry-run")).stderr, /Without --dry-run it sends real orders/);
   });
 }
+
+test("with a ledger that cannot be read: the looks that fail are the ones src/commands.js lists, and what it names in their place works", async () => {
+  const { READS_LEDGER, findCommand } = await import("../src/commands.js");
+  const home = await tradingHome("auto");
+  const looks = [...new Set(COMMANDS.flatMap((c) => [c.verify, c.unread, c.saved]).filter(Boolean).map((a) => a.join(" ")))];
+  const failing = async () => {
+    const failed = [];
+    for (const look of looks) if ((await run(home, ...look.split(" "))).status !== 0) failed.push(findCommand(look.split(" ")).name);
+    return failed;
+  };
+  const signsItsRequest = ["passport pending"]; // needs a passport and Sato Hub even with a good ledger
+  assert.deepEqual((await failing()).filter((n) => !signsItsRequest.includes(n)), [], "with the ledger there");
+  rmSync(join(home, "ledger.jsonl"));
+  mkdirSync(join(home, "ledger.jsonl"));
+  assert.deepEqual((await failing()).sort(), [...READS_LEDGER].sort());
+});
 
 test("no spelling of the flag gets past the refusal", async () => {
   const home = await tradingHome("auto");

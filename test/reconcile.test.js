@@ -846,7 +846,7 @@ const run = async (...args) => promisify(execFile)(process.execPath, [BIN, ...ar
 test("status and reconcile, as text and as --json", async () => {
   closeAll();
   const none = ownFields((await run("status", "--json")).stdout);
-  assert.deepEqual(none.unfinished, { count: 0, usd: 0, counted_24h_usd: 0, unpriced: 0, perps: 0, run: null, spends: [] });
+  assert.deepEqual(none.unfinished, { count: 0, usd: 0, counted_24h_usd: 0, unpriced: 0, perps: 0, registration_files: 0, run: null, spends: [] });
   assert.doesNotMatch((await run("status")).stdout, /not finished/);
   assert.match((await run("reconcile")).stdout, /^Nothing is unfinished/);
 
@@ -891,6 +891,77 @@ test("the lines for settled spends", async () => {
     "2 resolved: 1 settled, 1 did not go through (not in the 24-hour total); none left. Nothing was signed or sent.",
   ]);
   assert.deepEqual([res.resolved, res.settled], [2, 1], "a payment that failed is resolved, never settled");
+});
+
+// ---------------------------------------------------------------- a registration file (`register`, step two)
+
+test("a registration file whose transaction has no known outcome: looked up like a spend, and never one", async () => {
+  closeAll();
+  const file = (tx, more = {}) => record({ kind: "register_uri", status: "signed", chain: "base", usd: 0, agent_id: "42", tx, tx_nonce: 70, ...more }).id;
+  /** The outcome of each case, from the chain alone. */
+  const [ok, bad, lost, taken, by] = [hash(), hash(), hash(), hash(), hash()];
+  const chain = evm({ [ok]: { status: "success" }, [bad]: { status: "reverted" }, [by]: { status: "success", nonce: 90 } });
+  const total = spent();
+  const id = file(ok);
+  assert.equal(spent(), total, "no money in it");
+  const u = unfinishedSummary();
+  assert.deepEqual(u, { count: 0, usd: 0, counted_24h_usd: 0, unpriced: 0, perps: 0, registration_files: 1, run: ["reconcile"], spends: [] });
+  assert.equal(unfinishedLine(u), "not finished: 1 registration file with an unknown outcome. Its outcome is not known: run `sato-agent reconcile` to look it up (it signs and sends nothing)");
+  assert.equal((await run("status")).stdout.match(/^not finished: .*$/m)[0], unfinishedLine(u));
+  assert.match((await run("history")).stdout, /register_uri signed +base +agent 42/);
+  await settles(id, { evm: chain }, "confirmed", "receipt_success", 0);
+
+  // No receipt, and nothing took its nonce: it may still land, so nothing is written.
+  const held = file(lost);
+  const seen = await holds(held, { evm: chain }, /has no receipt for the transaction.*it may still land/);
+  assert.deepEqual([seen.kind, seen.agent_id, seen.usd, seen.was], ["register_uri", "42", 0, "signed"]);
+
+  // One that landed is no part of what `settled` counts, which is payments.
+  const landed = file(ok);
+  const res = await reconcile({ evm: chain });
+  assert.deepEqual([only(res, landed).status, res.resolved, res.settled, res.unfinished.registration_files], ["confirmed", 1, 0, 1]);
+  assert.deepEqual(reconcileLines(res).filter((l) => !l.startsWith(held.slice(0, 8))), [
+    `${landed.slice(0, 8)}  register_uri  agent 42  Base: resolved, the registration file is written. confirmed on Base`,
+    "1 resolved: 1 registration file written; 1 registration file left. Nothing was signed or sent.",
+    "What is left changes nothing in the 24-hour total. Do not send any of it again.",
+  ]);
+
+  const reverted = await settles(file(bad), { evm: chain }, "failed", "receipt_reverted", 0);
+  assert.equal(reverted.reason, "the transaction reverted on Base; the registration file was not changed; the network fee was still paid");
+  // Another transaction of this wallet has its nonce, in a final block.
+  record({ kind: "register_uri", status: "confirmed", chain: "base", usd: 0, agent_id: "42", tx: by, tx_nonce: 90 });
+  await settles(file(taken, { tx_nonce: 90 }), { evm: chain }, "failed", "nonce_used_by_another", 0);
+
+  // Another wallet's, or a chain that cannot be asked: left alone, as with a spend.
+  record({ id: held, status: "failed" });
+  const other = file(hash());
+  await holds(other, { evm: evm({ [entries().at(-1).tx]: { status: "success", from: `0x${"9".repeat(40)}` } }) }, /sent by another wallet/);
+  await holds(other, { evm: () => { throw new Error("no answer"); } }, /could not be asked/);
+  record({ id: other, status: "failed" });
+  assert.equal(unfinishedSummary().run, null);
+});
+
+test("a registration file and spends together: each counted as what it is", async () => {
+  closeAll();
+  const [a, b] = [hash(), hash()];
+  const spend = open("send", [{ status: "signed", tx: a, tx_nonce: 3 }]);
+  const { id } = record({ kind: "register_uri", status: "signed", chain: "base", usd: 0, agent_id: "42", tx: b, tx_nonce: 4 });
+  const u = unfinishedSummary();
+  assert.deepEqual([u.count, u.usd, u.registration_files, u.spends.map((s) => s.id)], [1, 3, 1, [spend]]);
+  assert.equal(unfinishedLine(u), "not finished: 1 unfinished spend, $3 in all ($3 of it in the 24-hour total); 1 registration file with an unknown outcome. Their outcome is not known: run `sato-agent reconcile` to look it up (it signs and sends nothing)");
+  const res = await reconcile({ evm: evm({ [a]: { status: "success" }, [b]: { status: "reverted" } }) });
+  assert.deepEqual([only(res, spend).status, only(res, id).status, res.resolved, res.settled], ["confirmed", "failed", 2, 1]);
+  assert.equal(reconcileLines(res).at(-1), "2 resolved: 1 settled, 1 did not go through (not in the 24-hour total); none left. Nothing was signed or sent.");
+});
+
+test("an older kit's registration file rows (one confirmed line, sometimes no chain) are finished: nothing is asked about them", async () => {
+  closeAll();
+  record({ kind: "register_uri", status: "confirmed", usd: 0, agent_id: "7", tx: hash() });
+  record({ kind: "register_uri", status: "confirmed", chain: "base", usd: 0, agent_id: "7", tx: hash(), passport: "sato:agt:exmpexmpexmp" });
+  const text = ledgerText();
+  const res = await reconcile({ evm: () => assert.fail("asked a chain") });
+  assert.deepEqual([res.checked, res.unfinished.registration_files, res.unfinished.run], [0, 0, null]);
+  assert.equal(ledgerText(), text);
 });
 
 // Last: it damages this folder's ledger.

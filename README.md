@@ -2,7 +2,7 @@
 
 **Turn a Grok Bot into an onchain agent.** A Grok Bot already has its own always-on computer. Sato Agent gives it a wallet there (Base, BNB Chain, Arbitrum, Polygon and Solana), lets it trade tokens, buy gift cards and (once switched on) Amazon orders, pay checkouts and APIs (x402), register an onchain identity (ERC-8004), and send stablecoins, all inside spending limits its owner sets. Sato Hub checks tools, payments and recipients before the agent acts.
 
-It works on any always-on machine with Node 22.12+, not only Grok Bot. (A Grok Bot computer on an older Node 20 still installs it: see the Node note under "Quickstart (any machine)".)
+It works on any always-on machine with Node 20.18+, not only Grok Bot.
 
 ## Quickstart (Grok Bot)
 
@@ -56,11 +56,8 @@ npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-ag
 alias sato-agent=~/.sato-agent-cli/node_modules/.bin/sato-agent
 # npm may print "ERESOLVE overriding peer dependency" three times (the Solana x402
 # library's helpers ask for an older @solana/kit). That is expected; the tests run on these versions.
-#
-# Node: 22.12 is the minimum, because a Solana library the kit uses depends on commander@15, which
-# asks for it; `npm install --engine-strict` fails below that. On Node 20 (20.18 and newer), a plain
-# install prints "EBADENGINE" warnings and goes through: the kit never loads commander
-# (test/setup-docs.test.js checks that), and CI also runs the tests on Node 20.19.
+# On Node older than 22.12, npm may also print "EBADENGINE" for commander@15: it is the command-line
+# helper of a Solana library, and the kit never loads it (test/setup-docs.test.js checks that).
 
 # This agent's own wallet.
 sato-agent init

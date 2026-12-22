@@ -24,7 +24,7 @@
         "@x402/core": "2.28.0"
       },
       "engines": {
-        "node": ">=22.12"
+        "node": ">=20.18"
       }
     },
     "node_modules/@adraffy/ens-normalize": {

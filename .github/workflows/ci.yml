@@ -13,8 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        # 20.19 is what Grok Bot computers run today: it is below the stated floor (22.12, asked for by
-        # commander), npm warns there and installs, and the tests run so the kit keeps working. 22 is LTS.
+        # 20.19 is what Grok Bot computers run today; 22 is current LTS.
         node: ["20.19", "22"]
     steps:
       - uses: actions/checkout@v4

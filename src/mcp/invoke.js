@@ -106,6 +106,18 @@ export function commandLine(tool, input) {
 
 // ---------- the tools ----------
 
+/**
+ * The top-level `ok` and `error` of a command typed wrong are for a caller of the command line, and their hint names an option. A tool
+ * host types no options and reads `sato_agent`, so they are taken off.
+ */
+function withoutCommandLineFields(document) {
+  if (document.sato_agent.result === "usage_error") {
+    delete document.ok;
+    delete document.error;
+  }
+  return document;
+}
+
 /** A failure of this server's own, in the kit's own document. `next` takes the place of the step the command line would name. */
 function failure(words, err, { code, fields = {}, next } = {}) {
   let text = "";
@@ -113,7 +125,7 @@ function failure(words, err, { code, fields = {}, next } = {}) {
   m.fail(err, { text: err.message, code, extra: fields });
   const document = JSON.parse(text);
   if (next) document.sato_agent.next = next;
-  return document;
+  return withoutCommandLineFields(document);
 }
 
 const SELF = Object.freeze(["mcp"]);
@@ -226,7 +238,7 @@ function documentOf(stdout, tool) {
   try {
     const d = JSON.parse(stdout);
     if (typeof d?.sato_agent?.ok !== "boolean" || d.sato_agent.command !== tool.command.join(" ")) return null;
-    const document = withoutKeys(d);
+    const document = withoutCommandLineFields(withoutKeys(d));
     return d.sato_agent.result === "usage_error" ? forHost(document, tool) : document;
   } catch {
     return null;

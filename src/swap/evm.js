@@ -65,7 +65,7 @@ import { record, release, reserve } from "../ledger.js";
 import { withLock } from "../store.js";
 import { callTool as satoCallTool, gateView } from "../satohub.js";
 import { unitsToUsd } from "../amount.js";
-import { satoPausedMessage } from "../text.js";
+import { approvalLeftOpen, approvalMayLand, satoPausedMessage } from "../text.js";
 import { verifiedKitUpdate } from "../kit-update.js";
 import { userAgent } from "../version.js";
 import { FEE_CEILING_BPS, feePercent, feeTierRefusals, pairTier } from "./fee-tier.js";
@@ -1675,9 +1675,15 @@ async function executeLocked(plan, deps) {
     let note = "";
     if (a?.state === "reset") note = `The ${plan.from} approval granted for this swap was set back to 0 (${explorerOf(a.tx)}).`;
     else if (a?.state === "left_open") note = `The ${plan.from} approval granted for this swap could not be set back to 0 (${a.error}). The pinned KyberSwap router may still spend up to ${a.amount === null ? plan.amount_in : a.amount} base units of ${plan.from}; the owner can reset it with an approve(router, 0) transaction.`;
-    if (note) err.message += `\n${note}`;
+    if (note) {
+      err.message += `\n${note}`;
+      if (err.shortMessage) err.shortMessage += `\n${note}`; // the CLI prints this one, when an error has it
+    }
     return signedApproval(err, { rest, note, open: a?.state === "left_open" });
   };
+
+  /** The approval of this swap, for the owner's words about one that is open or may become so (src/text.js). */
+  const approval = { kind: "swap", spender: router, token: plan.token_in.address, symbol: plan.from, amount: display(plan.amount_in, plan.token_in) };
 
   // --- approval (exact amount, pinned router, only when the allowance is short)
   let current = plan.token_in.native ? null : undefined;
@@ -1691,6 +1697,11 @@ async function executeLocked(plan, deps) {
   }
   if (current !== null && current < plan.amount_in) {
     let r;
+    /** Held at the approval itself: say that it may still land, and stay open. */
+    const mayLand = (err) => {
+      if (err instanceof Pending) err.message += `\n${approvalMayLand(approval)}`;
+      throw err;
+    };
     try {
       const approveTx0 = { to: plan.token_in.address, data: approveData(plan.amount_in, chain) };
       const approveGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, approveTx0, SIM_GAS_APPROVE, { deps, what: "approval" }) } : {};
@@ -1698,10 +1709,10 @@ async function executeLocked(plan, deps) {
         approveTx = hash;
         record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_tx: hash, ...at });
       }, { chain });
-    } catch (err) {
-      throw await sendFailed(entry, err, c);
+    } catch (thrown) {
+      r = await sendFailed(entry, thrown, c).catch(mayLand);
     }
-    if (r.status !== "success") throw await revertFailed(entry, r, c, { chain, what: "the approval" });
+    if (r.status !== "success") r = await revertFailed(entry, r, c, { chain, what: "the approval" }).catch(mayLand);
     approvedHere = true;
     if (Number.isInteger(r.sentNonce)) nextNonce = r.sentNonce + 1;
     record({ id: entry.id, status: "approved", step: "approve", approve_tx: r.transactionHash });
@@ -1724,15 +1735,33 @@ async function executeLocked(plan, deps) {
     const swapGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, swapTx, swapGasLimit(plan), { deps, what: "swap" }) } : {};
     receipt = await signAndSend(c, { ...swapTx, ...afterApproval, ...swapGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "swap", tx: hash, ...at }), { chain });
   } catch (thrown) {
-    const err = await sendFailed(entry, thrown, c);
-    // may still land: stays counted, allowance untouched
-    if (err instanceof Pending) throw approvedHere ? signedApproval(err, { rest: "The swap's outcome is not known.", note: "The approval was left as it is, because the swap may still use it." }) : err;
-    throw approvedHere ? withNote(err, await resetAllowance({ force: true }), err instanceof Refused ? "The swap was not signed." : "The swap did not go through.") : err;
+    let err = null;
+    try {
+      receipt = await sendFailed(entry, thrown, c); // in a block after all: go on as with any other swap
+    } catch (e) {
+      err = e;
+    }
+    if (err instanceof Pending) {
+      if (!approvedHere) throw err;
+      // may still land: stays counted, allowance untouched
+      const note = approvalLeftOpen(approval);
+      record({ id: entry.id, allowance: "left_open", allowance_left_units: plan.amount_in.toString(), allowance_spender: router, allowance_token: approval.token, allowance_reason: "the swap may still use it" });
+      err.message += `\n${note}`;
+      throw signedApproval(err, { rest: "The swap's outcome is not known.", note });
+    }
+    if (err) {
+      // It was handed over and is proven never to land: that proof is a block that used its nonce. One that never left this machine left the nonce free.
+      if (thrown instanceof Pending && nextNonce !== undefined) nextNonce += 1;
+      throw approvedHere ? withNote(err, await resetAllowance({ force: true }), err instanceof Refused ? "The swap was not signed." : "The swap did not go through.") : err;
+    }
   }
   if (nextNonce !== undefined) nextNonce += 1; // the swap used it, whatever its outcome
   if (receipt.status !== "success") {
-    const err = await revertFailed(entry, receipt, c, { chain });
-    throw approvedHere ? withNote(err, await resetAllowance({ force: true }), "The swap was signed and reverted onchain.") : err;
+    try {
+      receipt = await revertFailed(entry, receipt, c, { chain });
+    } catch (err) {
+      throw approvedHere ? withNote(err, await resetAllowance({ force: true }), "The swap was signed and reverted onchain.") : err;
+    }
   }
 
   // --- the receipt: what actually arrived

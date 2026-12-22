@@ -230,6 +230,6 @@ export async function broadcastAndConfirm(entry, { wire, signature, expires_by_h
     }
     if (s && (s.confirmationStatus === "confirmed" || s.confirmationStatus === "finalized")) return confirmed();
   }
-  if (refused !== null) throw unknown(`the RPC refused ${signature} (${refused}), but it was handed the signed transaction, so that is not proof that it can never land.`);
+  if (refused !== null) throw unknown(`the RPC refused ${signature} (${refused}), but it was handed the signed transaction, so that is not proof that it can never land. One RPC can never prove that a payment expired: \`sato-agent reconcile\` needs the answers of two providers for that. To have two, the owner sets SATO_AGENT_SOLANA_RPC to another provider's RPC than ${new URL(PUBLIC_SOLANA_RPC).host}, which it asks as well.`);
   throw unknown(`${signature} was sent but not confirmed within ${Math.round((maxPolls * pollMs) / 1000)} s.`);
 }

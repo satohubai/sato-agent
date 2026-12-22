@@ -37,7 +37,7 @@ import { hyperliquidTime, readOrderStatus } from "./perps/run.js";
 import { chainTransport } from "./rpc.js";
 import { MAX_BLOCKHASH_LIFETIME_BLOCKS, PUBLIC_SOLANA_RPC, heightOf, rpc as solanaRpc } from "./solana.js";
 import { LockTimeout, paths, withLock } from "./store.js";
-import { clean } from "./text.js";
+import { clean, openApproval } from "./text.js";
 
 // ---------------------------------------------------------------- the one table of statuses
 
@@ -125,8 +125,8 @@ const outOfTime = (res) => res.spends.filter((s) => !s.looked_at && !s.skipped).
 
 /** The next step after `reconcile`, only when it can really move something forward: null otherwise, and each spend's `reason` says why. */
 export function reconcileNext(res) {
-  // Only when this run got somewhere: otherwise the next one could stop at the same spend again. A chain that did not answer is no
-  // reason to run again.
+  // Only when this run got somewhere: otherwise an agent could go round for nothing. A chain that did not answer is no reason to run
+  // again.
   if (outOfTime(res) && res.resolved) return { by: "agent", action: "reconcile", args: null, message: "The run stopped at its time limit. Run `sato-agent reconcile` again for the spends it did not look at; it signs and sends nothing. Do not send any of them again." };
   if (res.spends.some((s) => s.needs === SECOND_SOLANA_RPC)) return { by: "owner", action: "set_second_solana_rpc", args: null, message: "One Solana RPC's \"not found\" is not proof. Ask the owner to set SATO_AGENT_SOLANA_RPC to a second provider's RPC; then `sato-agent reconcile` can settle it." };
   return null;
@@ -185,8 +185,10 @@ const asking = (who, fn) => run.run({ ...run.getStore(), who }, fn);
 const isHung = (who) => run.getStore()?.hung?.has(who) ?? false;
 /**
  * One question to an RPC or a venue: `ask(signal)` is not started once the time is up, and is given up after `CALL_MS`. One that went
- * unanswered for HUNG_MS (given up here, or by the client itself) marks who was asked; a slow ANSWER does not.
+ * unanswered for HUNG_MS (given up here, or by the client itself) marks who was asked; a slow ANSWER does not, and "there is no such
+ * transaction" is one, although the client throws it.
  */
+const SAYS_NONE = /^(TransactionReceipt|Transaction|Block)NotFoundError$/;
 const bounded = (ask) =>
   new Promise((resolve, reject) => {
     const { hung, who, spendMs = SPEND_MS } = run.getStore() ?? {};
@@ -194,7 +196,7 @@ const bounded = (ask) =>
     if (ms <= 0) return reject(new Error("the time limit was reached"));
     const from = Date.now();
     const unanswered = (err) => {
-      if (who && Date.now() - from >= Math.min(HUNG_MS, spendMs / 4)) hung?.add(who);
+      if (who && Date.now() - from >= Math.min(HUNG_MS, spendMs / 4) && !SAYS_NONE.test(err?.name ?? "")) hung?.add(who);
       reject(err);
     };
     const stop = new AbortController();
@@ -327,7 +329,8 @@ async function judgeEvm(o, ledger, wallet, deps) {
     if (lc(receipt.from) !== lc(wallet)) return hold("the recorded transaction was sent by another wallet");
     if (receipt.status === "success") {
       if (!main.length) return hold("the token approval went through, and no transaction was recorded after it; that is not proof that none was sent");
-      return landed(o, `confirmed on ${labelOf(chain)}`, { proof: "receipt_success", tx: hash, block: Number(receipt.blockNumber) });
+      // `receipt`: for the command that sent it (src/base.js), which goes on with it; never written down.
+      return { ...landed(o, `confirmed on ${labelOf(chain)}`, { proof: "receipt_success", tx: hash, block: Number(receipt.blockNumber) }), receipt };
     }
     if (receipt.status !== "reverted") return hold("the RPC's receipt does not say whether the transaction went through");
     const final = await finalizedBlock(c);
@@ -610,6 +613,13 @@ export async function proveNow(id, { polls = 0, pollMs = 2_000, sleep = (ms) => 
   }
 }
 
+/** `list` from a place chosen anew each time, and round to it again. `inOrder` puts one result for each of them back in the list's order. */
+function goRound(list, { start = (n) => Math.floor(Math.random() * n) }) {
+  const from = list.length ? start(list.length) : 0;
+  const cut = list.length - from;
+  return { round: [...list.slice(from), ...list.slice(0, from)], inOrder: (out) => [...out.slice(cut), ...out.slice(0, cut)] };
+}
+
 // ---------------------------------------------------------------- perps
 
 async function settlePerps(open, wallet, deps) {
@@ -622,7 +632,8 @@ async function settlePerps(open, wallet, deps) {
     await withLock(
       async () => {
         // Read again under the perps lock: the command that placed one may have finished it meanwhile.
-        for (const o of perpOrders(trusted().ledger).filter((x) => PERP_UNRESOLVED.includes(x.status))) {
+        const { round, inOrder } = goRound(perpOrders(trusted().ledger).filter((x) => PERP_UNRESOLVED.includes(x.status)), deps);
+        for (const o of round) {
           if (o.status === "reserved") say(o, hold("no signed order was recorded; the next perps command settles it"));
           else if (o.network !== "mainnet" && o.network !== "testnet") say(o, hold("the ledger does not say which Hyperliquid network it was for"));
           else if (!wallet?.evm) say(o, hold("this folder has no sealed wallet, so there is no account to ask about"));
@@ -650,6 +661,7 @@ async function settlePerps(open, wallet, deps) {
             }
           }
         }
+        out.splice(0, out.length, ...inOrder(out));
       },
       { name: "perps", waitMs: deps.perpsWaitMs ?? 5_000 },
     );
@@ -664,22 +676,64 @@ async function settlePerps(open, wallet, deps) {
 
 /**
  * Look up every unfinished spend and record what is proven, each as soon as it is known: first those still inside the 24-hour total,
- * then the older ones, the oldest first in each group. One spend gets SPEND_MS, a chain whose RPC left a question unanswered is not
- * asked again, and the whole run stops after RUN_MS.
+ * then the older ones, then the perp orders. One spend gets SPEND_MS, a chain whose RPC left a question unanswered is not asked again,
+ * and the whole run stops after RUN_MS.
+ * Slow spends that do answer cannot keep the same others waiting on every run: a sixth of the time is kept for the older ones and a
+ * sixth for the perps, when there are any, and each run starts at another spend of a group and goes round (`start`). It asks nothing twice.
  * Returns { checked, resolved, settled, not_looked_at, unfinished, spends }: `resolved` spends got an outcome, `settled` are the payments
  * among them that went through, `not_looked_at` ran out of time or were skipped (`skipped` names the chain that did not answer).
- * `spends` has one entry per spend with `status` (what was written, or null when it is still open) and a plain `reason`; `unfinished` is
- * unfinishedSummary() after.
- * deps (tests): evm(chain) a public client, solana() a list of { name, r }, hl(network), perpsWaitMs, runMs, spendMs.
+ * `spends` has one entry per spend, the oldest first in each group, with `status` (what was written, or null when it is still open) and a
+ * plain `reason`; `unfinished` is unfinishedSummary() after.
+ * deps (tests): evm(chain) a public client, solana() a list of { name, r }, hl(network), perpsWaitMs, runMs, spendMs, start(n) the place
+ * of the spend to start at, of n.
  */
 export const reconcile = (deps = {}) => run.run({ until: Date.now() + (deps.runMs ?? RUN_MS), hung: new Set(), spendMs: deps.spendMs ?? SPEND_MS }, () => lookAll(deps));
 
+/** The part of a run kept for the older spends, and as much for the perps: 20 s of the 2 minutes each, one slow spend. */
+const KEPT = 1 / 6;
+
+/**
+ * For a swap or bridge just proven failed: its token approval, when one was signed for it and not seen set back to 0. "May": the kit does
+ * not read it here. The command itself does not say this (`proveNow`): it sets the approval back right after.
+ */
+function openApprovalNote(o, v) {
+  const { approve_tx, allowance, allowance_spender, to, token_in, asset_in, amount_in } = o.row;
+  if (v.status !== "failed" || (o.kind !== "swap" && o.kind !== "bridge") || !approve_tx || allowance === "reset") return "";
+  if (lc(v.proof.tx) === lc(approve_tx)) return ""; // the approval itself is what failed
+  const { left, reset } = openApproval({ kind: o.kind, spender: allowance_spender ?? to, token: token_in, symbol: asset_in, amount: amount_in });
+  return `; its token approval may still be open${left}. ${reset}.`;
+}
+
 async function lookAll(deps) {
   const { ledger, wallet } = trusted();
-  const spendsOut = [];
+  const { until: end } = run.getStore();
+  const kept = (end - Date.now()) * KEPT;
   const counts = (o) => Date.now() - Date.parse(o.first_ts) < DAY_MS;
   const open_ = unfinishedSpends(ledger);
-  for (const o of [...open_.filter(counts), ...open_.filter((x) => !counts(x))]) {
+  const [recent, older] = [open_.filter(counts), open_.filter((x) => !counts(x))];
+  const openPerps = perpOrders(ledger).filter((x) => PERP_UNRESOLVED.includes(x.status));
+  const forPerps = openPerps.length ? kept : 0;
+  const forOlder = older.length ? kept : 0;
+  const group = async (list, until) => {
+    const { round, inOrder } = goRound(list, deps);
+    return inOrder(await run.run({ ...run.getStore(), until }, () => lookThrough(round, { ledger, wallet }, deps)));
+  };
+  const spendsOut = [...(await group(recent, end - forPerps - forOlder)), ...(await group(older, end - forPerps)), ...(await settlePerps(openPerps, wallet, deps))];
+  const resolved = spendsOut.filter((s) => s.status);
+  return {
+    checked: spendsOut.filter((s) => s.looked_at).length,
+    resolved: resolved.length,
+    settled: resolved.filter((s) => s.kind !== PERP_KIND && s.status !== "failed").length,
+    not_looked_at: spendsOut.filter((s) => !s.looked_at).length,
+    unfinished: unfinishedSummary(),
+    spends: spendsOut,
+  };
+}
+
+/** Look up each of `list` in its order, until the time is up, and write down what is proven. */
+async function lookThrough(list, { ledger, wallet }, deps) {
+  const spendsOut = [];
+  for (const o of list) {
     let v = hold(OUT_OF_TIME);
     let looked_at = false;
     if (timeLeft() > 0) {
@@ -692,7 +746,7 @@ async function lookAll(deps) {
         if (!v.status && one.cut) v = hold(TOO_SLOW);
       }
     }
-    if (v.status) v = settle(o, v);
+    if (v.status) v = settle(o, { ...v, reason: `${v.reason}${openApprovalNote(o, v)}` });
     const after = { ...o.row, ...(v.status ? { status: v.status, reconciled: true } : {}) };
     spendsOut.push({
       id: o.id,
@@ -709,17 +763,7 @@ async function lookAll(deps) {
       ...(o.kind === "x402" ? x402Facts(after) : {}),
     });
   }
-  const open = perpOrders(ledger).filter((x) => PERP_UNRESOLVED.includes(x.status));
-  spendsOut.push(...(await settlePerps(open, wallet, deps)));
-  const resolved = spendsOut.filter((s) => s.status);
-  return {
-    checked: spendsOut.filter((s) => s.looked_at).length,
-    resolved: resolved.length,
-    settled: resolved.filter((s) => s.kind !== PERP_KIND && s.status !== "failed").length,
-    not_looked_at: spendsOut.filter((s) => !s.looked_at).length,
-    unfinished: unfinishedSummary(),
-    spends: spendsOut,
-  };
+  return spendsOut;
 }
 
 const OUTCOME = { failed: "resolved, did not go through", confirmed: "settled", sent: "settled, the money left this wallet" };
@@ -746,8 +790,7 @@ export function reconcileLines(res) {
   const were = (n) => `${n} ${n === 1 ? "was" : "were"} not looked at`;
   for (const where of silent) lines.push(`${were(res.spends.filter((s) => s.skipped === where).length)}: ${where} did not answer. Running this again does not help while it does not; try later${where.startsWith("Hyperliquid") ? "" : ", or the owner can set another RPC for it"}.`);
   const late = outOfTime(res);
-  // The next run starts with the same spends: it only gets further when this one settled some.
-  if (late) lines.push(`${were(late)}: the run stopped at its time limit. ${res.resolved ? "Run `sato-agent reconcile` again." : "It settled nothing, so running it again now can stop at the same place; try later."}`);
+  if (late) lines.push(`${were(late)}: the run stopped at its time limit. ${res.resolved ? "Run `sato-agent reconcile` again." : "It settled nothing, so running it again at once can end the same way; try later."} Each run starts at another spend, so a later one can reach the rest.`);
   if (left) lines.push("What is left changes nothing in the 24-hour total. Do not send any of it again.");
   return lines;
 }

@@ -34,7 +34,7 @@ import { callTool as satoCallTool } from "../satohub.js";
 import { verifyHubSignature } from "../hub-signature.js";
 import { addresses } from "../wallet.js";
 import { roundUsd, unitsToUsd } from "../amount.js";
-import { clean, satoPausedMessage } from "../text.js";
+import { approvalLeftOpen, approvalMayLand, clean, satoPausedMessage } from "../text.js";
 import { assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
 import { withLock } from "../store.js";
 import { userAgent } from "../version.js";
@@ -829,10 +829,16 @@ async function executeLocked(plan, deps) {
     let note = "";
     if (a?.state === "reset") note = `The ${plan.tokenIn.symbol} approval granted for this bridge was set back to 0 (${explorerOf(a.tx)}).`;
     else if (a?.state === "left_open") note = `The ${plan.tokenIn.symbol} approval granted for this bridge could not be set back to 0 (${a.error}). deBridge's DlnSource (${DLN_SOURCE}) may still spend up to ${a.amount === null ? plan.giveAmount : a.amount} base units of ${plan.tokenIn.symbol}; the owner can reset it with an approve(DlnSource, 0) transaction.`;
-    if (note) err.message += `\n${note}`;
+    if (note) {
+      err.message += `\n${note}`;
+      if (err.shortMessage) err.shortMessage += `\n${note}`; // the CLI prints this one, when an error has it
+    }
     return signedApproval(err, { rest, note, open: a?.state === "left_open" });
   };
   const pendingRow = (step, err) => record({ id: entry.id, status: "pending", step, reason: "outcome unknown", tx: err.details?.tx ?? undefined });
+
+  /** The approval of this bridge, for the owner's words about one that is open or may become so (src/text.js). */
+  const approval = { kind: "bridge", spender: DLN_SOURCE, token: plan.tokenIn.address, symbol: plan.tokenIn.symbol, amount: dec(plan.giveAmount, plan.tokenIn) };
 
   // --- approval (exact amount, DlnSource, only when the allowance is short)
   let current = plan.tokenIn.native ? null : undefined;
@@ -846,6 +852,11 @@ async function executeLocked(plan, deps) {
   }
   if (current !== null && current < plan.giveAmount) {
     let r;
+    /** Held at the approval itself: say that it may still land, and stay open. */
+    const mayLand = (err) => {
+      if (err instanceof Pending) err.message += `\n${approvalMayLand(approval)}`;
+      throw err;
+    };
     try {
       const approveTx0 = { to: plan.tokenIn.address, data: approveData(plan.giveAmount) };
       const approveGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, approveTx0, SIM_GAS_APPROVE, { deps, what: "approval" }) } : {};
@@ -854,11 +865,12 @@ async function executeLocked(plan, deps) {
         record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_tx: hash, ...at });
       }, { chain });
     } catch (thrown) {
-      const err = await sendFailed(entry, thrown, c);
-      if (err instanceof Pending) pendingRow("approve", err);
-      throw err;
+      r = await sendFailed(entry, thrown, c).catch((err) => {
+        if (err instanceof Pending) pendingRow("approve", err);
+        return mayLand(err);
+      });
     }
-    if (r.status !== "success") throw await revertFailed(entry, r, c, { chain, what: "the approval" });
+    if (r.status !== "success") r = await revertFailed(entry, r, c, { chain, what: "the approval" }).catch(mayLand);
     approvedHere = true;
     if (Number.isInteger(r.sentNonce)) nextNonce = r.sentNonce + 1;
     record({ id: entry.id, status: "approved", step: "approve", approve_tx: r.transactionHash });
@@ -877,18 +889,32 @@ async function executeLocked(plan, deps) {
     const orderGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, orderTx, swapGasLimit({ chain, simulation: { gas_used: plan.simulation.gas_used } }), { deps, what: "bridge order" }) } : {};
     receipt = await signAndSend(c, { ...orderTx, ...afterApproval, ...orderGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "order", tx: hash, ...at }), { chain });
   } catch (thrown) {
-    const err = await sendFailed(entry, thrown, c);
+    let err = null;
+    try {
+      receipt = await sendFailed(entry, thrown, c); // in a block after all: go on as with any other order
+    } catch (e) {
+      err = e;
+    }
     if (err instanceof Pending) {
       pendingRow("order", err);
+      if (!approvedHere) throw err;
       // may still land: stays counted, allowance untouched
-      throw approvedHere ? signedApproval(err, { rest: "The bridge order's outcome is not known.", note: "The approval was left as it is, because the order may still use it." }) : err;
+      const note = approvalLeftOpen(approval);
+      record({ id: entry.id, allowance: "left_open", allowance_left_units: plan.giveAmount.toString(), allowance_spender: DLN_SOURCE, allowance_token: approval.token, allowance_reason: "the order may still use it" });
+      err.message += `\n${note}`;
+      throw signedApproval(err, { rest: "The bridge order's outcome is not known.", note });
     }
-    throw approvedHere ? withNote(err, await resetAllowance({ force: true }), err instanceof Refused ? "The bridge order was not signed." : "The bridge order did not go through.") : err;
+    // Handed over and proven never to land: that proof is a block that used its nonce. One that never left this machine left the nonce free.
+    if (err && thrown instanceof Pending && nextNonce !== undefined) nextNonce += 1;
+    if (err) throw approvedHere ? withNote(err, await resetAllowance({ force: true }), err instanceof Refused ? "The bridge order was not signed." : "The bridge order did not go through.") : err;
   }
   if (nextNonce !== undefined) nextNonce += 1;
   if (receipt.status !== "success") {
-    const err = await revertFailed(entry, receipt, c, { chain });
-    throw approvedHere ? withNote(err, await resetAllowance({ force: true }), "The bridge order was signed and reverted onchain.") : err;
+    try {
+      receipt = await revertFailed(entry, receipt, c, { chain });
+    } catch (err) {
+      throw approvedHere ? withNote(err, await resetAllowance({ force: true }), "The bridge order was signed and reverted onchain.") : err;
+    }
   }
 
   // --- sent: the order exists on the source chain and waits for a solver. Its id comes from the receipt.

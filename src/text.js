@@ -27,6 +27,33 @@ export function cleanBody(value) {
   return String(value).replace(/\r\n?/g, "\n").replace(/(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "");
 }
 
+/**
+ * An open token approval, in the owner's words: who may spend how much of which token. `verb` is "may" or "could". `reset`: how to put
+ * it back to 0. No command of this kit does that, so it is the owner's transaction. A detail an old ledger row lacks is left out.
+ * a: { kind: "swap" | "bridge", spender, token, symbol, amount }.
+ */
+export function openApproval(a, verb = "may") {
+  const full = [a.spender, a.token, a.symbol, a.amount].every((v) => typeof v === "string" && v);
+  const who = `${a.kind === "bridge" ? "deBridge's DlnSource" : "the KyberSwap router"} (${clean(a.spender ?? "", 42)})`;
+  return {
+    left: full ? `: ${who} ${verb} spend up to ${clean(a.amount, 100)} ${clean(a.symbol, 20)} (token contract ${clean(a.token, 42)})` : "",
+    reset: `No command of this kit resets an approval. The owner can, with a transaction from this wallet that calls approve(${full ? clean(a.spender, 42) : "the spender"}, 0) on ${full ? "that token contract" : "the token's contract"}`,
+  };
+}
+
+/** For a swap or bridge that is held after its approval went through: the approval is left for it on purpose. */
+export function approvalLeftOpen(a) {
+  const what = a.kind === "bridge" ? "order" : "swap";
+  const { left, reset } = openApproval(a);
+  return `The ${clean(a.symbol, 20)} approval made for this ${a.kind} is still open, because the ${what} may still land and use it${left}. ${reset}; once that lands, ${what === "order" ? "an order" : "a swap"} still waiting can no longer go through.`;
+}
+
+/** For one that stopped at the approval itself, whose outcome is not known. */
+export function approvalMayLand(a) {
+  const { left, reset } = openApproval(a, "could");
+  return `This was the ${clean(a.symbol, 20)} approval for the ${a.kind}, not the ${a.kind === "bridge" ? "order" : "swap"} itself, which was not signed. The approval may still land, and would then stay open${left}. ${reset}.`;
+}
+
 /** How the owner updates the kit: the README's install line, for a given version tag. */
 export const kitUpdateCommand = (version) => `npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v${version}`;
 

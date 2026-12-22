@@ -321,9 +321,9 @@ export async function executeEvmSend(plan, deps = {}) {
   try {
     receipt = await signAndSend(c, { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value, gas: plan.gas.limit }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain });
   } catch (err) {
-    throw await sendFailed(entry, err, c);
+    receipt = await sendFailed(entry, err, c);
   }
-  if (receipt.status !== "success") throw await revertFailed(entry, receipt, c, { chain });
+  if (receipt.status !== "success") receipt = await revertFailed(entry, receipt, c, { chain });
   record({ id: entry.id, status: "confirmed", tx: receipt.transactionHash, ...(plan.received ? { received: plan.received.text } : {}) });
   return { tx: receipt.transactionHash, explorer: explorerTx(chain, receipt.transactionHash) };
 }

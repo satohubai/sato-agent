@@ -244,6 +244,33 @@ test("EVM: a revert is held until its block is final; one that is reorganised in
   }
 });
 
+test("EVM: a refusal, a replacement or a revert that turns out to be a payment in a block: the command reports it confirmed, still counted", async () => {
+  const lands = (at) => at.mined.set(at.sent[0], { status: "success" });
+  /** `then` happens once the command has stopped looking by itself and asks for proof: the first time it asks for the chain's id. */
+  const during = (s, then) => {
+    s.c.pub.getChainId = async () => (then(s), 8453);
+    return s;
+  };
+  const other = `0x${"ef".repeat(32)}`;
+  const cases = {
+    refused: () => during(chain({ onSend: () => { throw refusal("nonce too low"); } }), lands),
+    replaced: () => during(chain({ wait: () => ({ transactionHash: other, status: "success", from: ME }) }), lands),
+    reverted: () => during(chain({ onSend: (hash, at) => at.mined.set(hash, { status: "reverted", block: 1001n }) }), lands),
+  };
+  for (const [name, make] of Object.entries(cases)) {
+    for (const [payer, pay] of Object.entries(PAYERS)) {
+      const s = make();
+      const before = spent();
+      const out = await pay(s).catch((e) => assert.fail(`${name}, ${payer}: ${e.message}`));
+      assert.equal(out.tx, s.sent[0], `${name}, ${payer}`);
+      assert.equal(lastSpend().status, "confirmed");
+      assert.equal(round(spent() - before), 3, "still counted");
+      assert.equal(s.sent.length, 1, "sent once");
+      assert.deepEqual(inspect().problems, []);
+    }
+  }
+});
+
 test("EVM: on a chain that is final within seconds, the command waits for the proof; on a slow one it does not", async () => {
   const fast = chain({ onSend: (hash, at) => at.mined.set(hash, { status: "reverted", block: 1003n }), lagS: 2, chainKey: "bnb", chainId: 56 });
   let ticks = 0;
@@ -323,7 +350,8 @@ test("Solana: the simulation runs on unsigned bytes, before anything is signed; 
 test("Solana: a preflight refusal of signed bytes is held; the payment that lands after it was counted all along", async () => {
   for (const words of [undefined, "Blockhash not found", "insufficient lamports 5, need 10"]) {
     const s = solChain({ sendThrows: preflight(words) });
-    const { id } = await heldAs(() => solPay(s), 3);
+    const { id, err } = await heldAs(() => solPay(s), 3);
+    assert.match(err.message, /One RPC can never prove that a payment expired.*SATO_AGENT_SOLANA_RPC/s);
     assert.equal(s.sent.length, 1);
     s.status = { err: null, confirmationStatus: "finalized" };
     await landsLater(id, two(s));

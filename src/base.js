@@ -105,25 +105,29 @@ async function assertFeeCovered(c, { gas, maxFeePerGas, gasPrice, value = 0n }, 
  * A spend whose signAndSend threw `err`: the error the command ends with. Not Pending = the signed bytes never left this process, so the
  * spend is given back. After a refusal, or with another transaction in its place, the chain may already hold the proof that it can never
  * land: `reconcile`'s own judgement (src/reconcile.js) is asked, for a few seconds at most. Without that proof it stays `signed` and Pending.
+ * The chain can also answer that it went through after all: then there is no error, and the receipt is returned for the caller to go on with
+ * as with any other. So: throws, or returns the receipt of a transaction that succeeded.
  */
 export async function sendFailed(entry, err, c) {
   if (!(err instanceof Pending)) {
     release(entry, "failed before broadcast", { error: String(err.shortMessage || err.message) });
-    return err;
+    throw err;
   }
   const { refused, replaced_by, tx_nonce } = err.details;
   if (replaced_by) record({ id: entry.id, replaced_by, tx_nonce });
-  if (!refused && !replaced_by) return err;
+  if (!refused && !replaced_by) throw err;
   const v = await proofNow(entry, c);
-  return v.status === "failed" ? new Error(v.reason) : err;
+  if (v.receipt) return v.receipt;
+  throw v.status === "failed" ? new Error(v.reason) : err;
 }
 
 /** The same for a receipt that says "reverted": proof only once its block is final, because a reorganised chain can still land it. */
 export async function revertFailed(entry, receipt, c, { chain, what = "transaction" }) {
   const url = explorer(chain, receipt.transactionHash);
   const v = await proofNow(entry, c);
-  if (v.status === "failed") return new Error(`${what} reverted: ${url}`);
-  return new Pending(`${what} reverted (${url}), but that is not final yet as far as the RPC says, so it could still change.`, { tx: receipt.transactionHash, explorer: url, reverted: true });
+  if (v.receipt) return v.receipt;
+  if (v.status === "failed") throw new Error(`${what} reverted: ${url}`);
+  throw new Pending(`${what} reverted (${url}), but that is not final yet as far as the RPC says, so it could still change.`, { tx: receipt.transactionHash, explorer: url, reverted: true });
 }
 
 /** `reconcile`'s verdict on this one spend, asked again for about 12 s only while its block is seconds from final. */
@@ -261,9 +265,9 @@ export async function sendStable({ to, amount, checkout, chain = DEFAULT_EVM_CHA
   try {
     receipt = await signAndSend(c, { to: stable.address, data }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain });
   } catch (err) {
-    throw await sendFailed(entry, err, c);
+    receipt = await sendFailed(entry, err, c);
   }
-  if (receipt.status !== "success") throw await revertFailed(entry, receipt, c, { chain });
+  if (receipt.status !== "success") receipt = await revertFailed(entry, receipt, c, { chain });
   record({ id: entry.id, status: "confirmed", tx: receipt.transactionHash });
   return { tx: receipt.transactionHash, explorer: explorer(chain, receipt.transactionHash), usd, to };
 }

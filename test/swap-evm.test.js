@@ -14,7 +14,7 @@ const { Refused, Pending } = await import("../src/errors.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
 const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
 const { actions, entries, record, spentLast24h } = await import("../src/ledger.js");
-const { reconcile } = await import("../src/reconcile.js");
+const { reconcile, reconcileLines } = await import("../src/reconcile.js");
 await sealAs(SENDER);
 const { decodeFunctionData, encodeFunctionData, erc20Abi } = await import("viem");
 
@@ -776,11 +776,112 @@ test("swap refused by the node after an approval: held and the approval left for
   const { id } = record({ kind: "register", status: "sent", chain: "base", tx: other, tx_nonce: 2 });
   assert.ok(id);
   const last = reserved();
-  const taken = fakeChain({ address: SENDER, receipts: ["success", "reject", "success"], others: { [other]: 2 } });
+  const taken = fakeChain({ address: SENDER, receipts: ["success", "success"], others: { [other]: 2 } });
   await assert.rejects(executeBaseSwap(await planFor("usdc-to-eth"), { c: taken.c }), (e) => !(e instanceof Pending) && /can never land/.test(e.message) && /set back to 0/.test(e.message));
   assert.equal(taken.state.allowance, 0n);
   assert.deepEqual([lastSwap().status, lastSwap().proof], ["failed", "nonce_used_by_another"]);
   assert.equal(reserved(), last);
+});
+
+/** The kit's words about an approval it left open for a swap that may still land. The CLI prints `err.message` as it is for exit 4. */
+const OPEN = `The USDC approval made for this swap is still open, because the swap may still land and use it: the KyberSwap router (${KYBER_ROUTER_BASE}) may spend up to 100 USDC (token contract ${USDC}). No command of this kit resets an approval. The owner can, with a transaction from this wallet that calls approve(${KYBER_ROUTER_BASE}, 0) on that token contract; once that lands, a swap still waiting can no longer go through.`;
+
+test("a held swap says in its text which approval is open, for how much, to whom, and what the owner can do; the ledger row has it too", async () => {
+  for (const step of ["reject", "nonce"]) {
+    const { c } = fakeChain({ address: SENDER, receipts: ["success", step] });
+    const err = await executeBaseSwap(await planFor("usdc-to-eth"), { c }).catch((e) => e);
+    assert.ok(err instanceof Pending);
+    assert.equal(err.message.split("\n").at(-1), OPEN, step);
+    const row = lastSwap();
+    assert.deepEqual([row.status, row.allowance, row.allowance_left_units, row.allowance_spender, row.allowance_token], ["signed", "left_open", "100000000", KYBER_ROUTER_BASE, USDC]);
+    assert.ok(row.approve_tx);
+    // The same sentence once in --json, and the next step is still to look, not to touch the approval.
+    const doc = jsonOf(["swap"], err);
+    assert.equal(doc.sato_agent.error.message.split("may spend up to 100 USDC").length, 2);
+    assert.equal(doc.sato_agent.next.action, "check_outcome");
+  }
+  // No approval of ours, nothing to say.
+  const { c } = fakeChain({ address: SENDER, receipts: ["reject"] });
+  const err = await executeBaseSwap(await planFor("eth-to-usdc"), { c }).catch((e) => e);
+  assert.ok(err instanceof Pending);
+  assert.doesNotMatch(err.message, /approv/);
+  assert.equal(lastSwap().allowance, undefined);
+});
+
+test("an approval that is itself held says that it may still land and stay open", async () => {
+  for (const [step, over] of [["reject", {}], ["nonce", {}], ["revert", { finalized: 99n }]]) {
+    const { c, state } = fakeChain({ address: SENDER, receipts: [step], ...over });
+    const err = await executeBaseSwap(await planFor("usdc-to-eth"), { c }).catch((e) => e);
+    assert.ok(err instanceof Pending, step);
+    assert.equal(state.sent.length, 1);
+    assert.equal(
+      err.message.split("\n").at(-1),
+      `This was the USDC approval for the swap, not the swap itself, which was not signed. The approval may still land, and would then stay open: the KyberSwap router (${KYBER_ROUTER_BASE}) could spend up to 100 USDC (token contract ${USDC}). No command of this kit resets an approval. The owner can, with a transaction from this wallet that calls approve(${KYBER_ROUTER_BASE}, 0) on that token contract.`,
+      step,
+    );
+  }
+});
+
+test("a held swap that `reconcile` then proves failed: its text and --json say that the approval may still be open; after a reset they do not", async () => {
+  const other = `0x${"cd".repeat(32)}`;
+  record({ kind: "register", status: "sent", chain: "base", tx: other, tx_nonce: 2 });
+  const others = {};
+  const { c } = fakeChain({ address: SENDER, receipts: ["success", "reject"], others });
+  await assert.rejects(executeBaseSwap(await planFor("usdc-to-eth"), { c }), Pending);
+  const { id } = lastSwap();
+  others[other] = 2; // meanwhile that transaction is final, at the swap's nonce
+  const res = await reconcile({ evm: () => c.pub });
+  const spend = res.spends.find((s) => s.id === id);
+  const words = `; its token approval may still be open: the KyberSwap router (${KYBER_ROUTER_BASE}) may spend up to 100 USDC (token contract ${USDC}). No command of this kit resets an approval. The owner can, with a transaction from this wallet that calls approve(${KYBER_ROUTER_BASE}, 0) on that token contract.`;
+  assert.equal(spend.status, "failed");
+  assert.ok(spend.reason.endsWith(words), spend.reason);
+  assert.ok(reconcileLines(res).some((l) => l.startsWith(id.slice(0, 8)) && l.endsWith(words)), "in the text too");
+  assert.ok(lastSwap().reason.endsWith(words), "and on the ledger row");
+  // Held after a revert that is not final yet: the kit set that approval back to 0 itself.
+  const done = fakeChain({ address: SENDER, receipts: ["success", "revert", "success"], finalized: 99n });
+  await assert.rejects(executeBaseSwap(await planFor("usdc-to-eth"), { c: done.c }), Pending);
+  const at = done.c.pub.getBlock;
+  done.c.pub.getBlock = async (q) => ({ ...(await at(q)), ...(q.blockTag ? { number: 1000n } : {}) });
+  const after = (await reconcile({ evm: () => done.c.pub })).spends.find((s) => s.id === lastSwap().id);
+  assert.equal(after.status, "failed");
+  assert.doesNotMatch(after.reason, /approval/);
+});
+
+test("after a swap's nonce is proven taken, the reset takes the next one; a swap that never left this machine keeps its nonce for the reset", async () => {
+  const other = `0x${"ef".repeat(32)}`;
+  record({ kind: "register", status: "sent", chain: "base", tx: other, tx_nonce: 2 });
+  const taken = fakeChain({ address: SENDER, receipts: ["success"], others: { [other]: 2 } });
+  await assert.rejects(executeBaseSwap(await planFor("usdc-to-eth"), { c: taken.c }), /can never land.*set back to 0/s);
+  assert.deepEqual(taken.state.hashes.map((h) => h.nonce), [1, 2, 3]);
+  assert.equal(lastSwap().allowance, "reset");
+  const unsent = fakeChain({ address: SENDER, receipts: ["success", "success"] });
+  const sign = unsent.c.wallet.signTransaction;
+  unsent.c.wallet.signTransaction = async (p) => (p.data.startsWith("0x095ea7b3") ? sign(p) : Promise.reject(Object.assign(new Error("long text"), { shortMessage: "no key" })));
+  const err = await executeBaseSwap(await planFor("usdc-to-eth"), { c: unsent.c }).catch((e) => e);
+  assert.deepEqual(unsent.state.hashes.map((h) => h.nonce), [1, 2]);
+  assert.equal(lastSwap().allowance, "reset");
+  // The CLI prints `shortMessage` when an error has one: the note is on it as well.
+  assert.match(err.shortMessage, /^no key.*set back to 0/s);
+});
+
+test("a refused or reverted swap that turns out to be in a block while proof is looked for: an ordinary swap, still counted, its approval used", async () => {
+  for (const [step, over] of [["reject", { landed: true }], ["revert", { finalized: 99n }]]) {
+    const before = reserved();
+    const plan = await planFor("usdc-to-eth");
+    const { c, state } = fakeChain({ address: SENDER, receipts: ["success", step], ...over });
+    const real = c.pub.getTransactionReceipt;
+    let looks = 0;
+    c.pub.getTransactionReceipt = async (q) => {
+      if (step === "reject" && ++looks <= 3) throw Object.assign(new Error("could not be found"), { name: "TransactionReceiptNotFoundError" });
+      state.allowance = 0n; // the router used it
+      return { ...(await real(q)), status: "success" };
+    };
+    const out = await executeBaseSwap(plan, { c });
+    assert.equal(out.tx, state.hashes[1].hash);
+    assert.deepEqual([lastSwap().status, out.allowance], ["confirmed", "none_left"]);
+    assert.equal(reserved(), before + 100);
+    assert.equal(state.sent.length, 2, "nothing is sent again");
+  }
 });
 
 test("approval succeeds, swap fails, and the reset fails too: the ledger records the open allowance", async () => {

@@ -561,7 +561,7 @@ test("a run has a time limit: oldest first, what was decided is saved, and the r
   const ids = [a, b, c].map((tx, i) => open("send", [{ status: "signed", tx, tx_nonce: 90 + i }]));
   const done = evm({ [a]: { status: "success" }, [b]: { status: "success" }, [c]: { status: "success" } })("base");
   const asked = [];
-  const slow = { evm: () => ({ ...done, getTransactionReceipt: (q) => (asked.push(q.hash), q.hash === b ? new Promise(() => {}) : done.getTransactionReceipt(q)) }) };
+  const slow = { start: () => 0, evm: () => ({ ...done, getTransactionReceipt: (q) => (asked.push(q.hash), q.hash === b ? new Promise(() => {}) : done.getTransactionReceipt(q)) }) };
   const t0 = Date.now();
   const res = await reconcile({ ...slow, runMs: 150 });
   assert.ok(Date.now() - t0 < 5_000, "it stops at the limit, not at the RPC's");
@@ -570,7 +570,7 @@ test("a run has a time limit: oldest first, what was decided is saved, and the r
   assert.deepEqual([res.checked, res.resolved, res.settled, res.not_looked_at, res.unfinished.count], [1, 1, 1, 2, 2]);
   assert.match(res.spends[1].reason, /time limit/);
   assert.equal(entries().filter((e) => e.id === ids[0]).at(-1).status, "confirmed", "what was decided is saved");
-  assert.ok(reconcileLines(res).includes("2 were not looked at: the run stopped at its time limit. Run `sato-agent reconcile` again."));
+  assert.ok(reconcileLines(res).includes("2 were not looked at: the run stopped at its time limit. Run `sato-agent reconcile` again. Each run starts at another spend, so a later one can reach the rest."));
   assert.deepEqual([reconcileNext(res).by, reconcileNext(res).action, reconcileNext(res).args], ["agent", "reconcile", null], "running it again gets further");
   // Out of time before the first one was decided: running it again at once could go round in circles, so no step is named.
   const none = await reconcile({ ...slow, runMs: 0 });
@@ -607,7 +607,7 @@ test("one slow spend does not take the time of the others, and a chain that does
   const line = () => [{ status: "signed", tx: hash(), tx_nonce: 200 + n }];
   const [stuck, second, elsewhere] = [open("send", line()), open("send", line()), open("send", line(), { chain: "polygon" })];
   const asked = [];
-  const deps = { spendMs: 120, evm: (chain) => ({ ...evm({ [entries().find((e) => e.id === elsewhere && e.tx).tx]: { status: "success" } })(chain), ...(chain === "base" ? { getChainId: never, getTransactionReceipt: never } : {}), asked: asked.push(chain) }) };
+  const deps = { spendMs: 120, start: () => 0, evm: (chain) => ({ ...evm({ [entries().find((e) => e.id === elsewhere && e.tx).tx]: { status: "success" } })(chain), ...(chain === "base" ? { getChainId: never, getTransactionReceipt: never } : {}), asked: asked.push(chain) }) };
   const t0 = Date.now();
   const res = await reconcile(deps);
   assert.ok(Date.now() - t0 < 5_000);
@@ -629,8 +629,8 @@ test("one slow spend does not take the time of the others, and a chain that does
   // Hyperliquid too.
   const orders = [perp(), perp()];
   for (const id of orders) recordPerp({ id, status: "signed", expires_after: 1 });
-  const p = await reconcile({ spendMs: 120, hl: () => ({ clearinghouseState: never, orderStatus: never }) });
-  assert.deepEqual(p.spends.map((s) => s.looked_at), [true, false]);
+  const p = await reconcile({ spendMs: 120, start: () => 1, hl: () => ({ clearinghouseState: never, orderStatus: never }) });
+  assert.deepEqual(p.spends.map((s) => [s.id, s.looked_at]), [[orders[0], false], [orders[1], true]], "it started at the second one, and lists them in order");
   assert.match(reconcileLines(p).join("\n"), /1 was not looked at: Hyperliquid mainnet did not answer/);
   for (const id of orders) recordPerp({ id, status: "never_placed" });
 });
@@ -644,10 +644,79 @@ test("spends still in the 24-hour total are looked at first, the oldest first in
   // The run stops on the third one: the two that count were looked at. It settled nothing, and says that another run may not either.
   let looked = 0;
   const c = evm({})("base");
-  const cut = await reconcile({ runMs: 200, evm: () => (++looked > 2 ? { ...c, getTransactionReceipt: () => new Promise(() => {}) } : c) });
+  const cut = await reconcile({ runMs: 200, start: () => 0, evm:() => (++looked > 2 ? { ...c, getTransactionReceipt: () => new Promise(() => {}) } : c) });
   assert.deepEqual(cut.spends.map((s) => s.looked_at), [true, true, false, false]);
-  assert.ok(reconcileLines(cut).includes("2 were not looked at: the run stopped at its time limit. It settled nothing, so running it again now can stop at the same place; try later."));
+  assert.ok(reconcileLines(cut).includes("2 were not looked at: the run stopped at its time limit. It settled nothing, so running it again at once can end the same way; try later. Each run starts at another spend, so a later one can reach the rest."));
   assert.equal(reconcileNext(cut), null);
+  closeAll();
+});
+
+test("a slow \"not found\" is an answer: the chain is not taken for silent, and its other spends are looked at", async () => {
+  closeAll();
+  const ids = [410, 411].map((nonce) => open("send", [{ status: "signed", tx: hash(), tx_nonce: nonce }]));
+  const base = evm({})("base");
+  const late = (err) => ({ spendMs: 1_000, start: () => 0, evm: () => ({ ...base, getTransactionReceipt: () => new Promise((_, no) => setTimeout(() => no(err()), 300)) }) }); // silent = 250 ms here
+  const res = await reconcile(late(notFound));
+  assert.deepEqual(ids.map((id) => only(res, id).looked_at), [true, true]);
+  assert.match(only(res, ids[0]).reason, /has no receipt/);
+  // An error after as long says nothing: that is still a chain that did not answer.
+  const down = await reconcile(late(() => new Error("503")));
+  assert.deepEqual(ids.map((id) => only(down, id).skipped ?? null), [null, "Base"]);
+  closeAll();
+});
+
+test("slow spends that do answer never keep the older ones and the perps from being looked at, and each run starts at another spend", async () => {
+  closeAll();
+  const old = open("send", [{ status: "signed", tx: hash(), tx_nonce: 420 }], { ts: new Date(Date.now() - 30 * 3_600_000).toISOString() });
+  const ids = Array.from({ length: 11 }, (_, i) => open("send", [{ status: "signed", tx: hash(), tx_nonce: 421 + i }]));
+  const order = perp();
+  recordPerp({ id: order, status: "signed", expires_after: 1 });
+  const after = (fn) => async (q) => (await new Promise((r) => setTimeout(r, 100)), fn(q));
+  const base = evm({})("base");
+  // At least three questions a spend, 100 ms each: the eleven that count need more than the whole run.
+  const slow = { spendMs: 1_200, evm: () => ({ ...base, getChainId: after(base.getChainId), getTransactionReceipt: after(base.getTransactionReceipt), getBlock: after(base.getBlock) }) };
+  const res = await reconcile({ ...slow, runMs: 3_000, start: () => 0, hl: () => ({ clearinghouseState: async () => ({ time: T0 }), orderStatus: async () => null }) });
+  assert.deepEqual([only(res, old).looked_at, only(res, order).looked_at], [true, true], "each group has a share of the time");
+  const seen = ids.map((id) => only(res, id).looked_at);
+  assert.ok(seen[0] && !seen.at(-1), "the run did stop before the last one");
+  assert.ok(seen.filter(Boolean).length >= 3, `most of the time is still for those that count: ${seen}`);
+  assert.deepEqual(res.spends.map((s) => s.id), [...ids, old, order], "listed the oldest first in each group, wherever the run started");
+  assert.deepEqual(res.spends.filter((s) => s.skipped), [], "an RPC that answers is not taken for silent");
+  recordPerp({ id: order, status: "never_placed" });
+  record({ id: old, status: "confirmed", test: "closed" });
+  // Another run starts somewhere else, so the last one is reached too.
+  const { random } = Math;
+  Math.random = () => 0.999;
+  try {
+    const next = await reconcile({ ...slow, runMs: 500 });
+    assert.deepEqual([only(next, ids.at(-1)).looked_at, only(next, ids[0]).looked_at, only(next, ids[5]).looked_at], [true, false, false]);
+    assert.ok(reconcileLines(next).some((l) => /Each run starts at another spend, so a later one can reach the rest\.$/.test(l)));
+  } finally {
+    Math.random = random;
+  }
+  closeAll();
+});
+
+test("a token approval that may be left open: said only when the spend is proven failed after the approval was not", async () => {
+  closeAll();
+  const spender = "0x1111111111111111111111111111111111111111";
+  const row = { asset_in: "USDC", amount_in: "3", token_in: defaultStable("base").address, to: spender };
+  const make = (first, more = [], over = {}) => {
+    const [approve, tx] = [hash(), hash()];
+    const id = open("swap", [{ status: "approval_signed", step: "approve", tx: approve, approve_tx: approve, tx_nonce: 60 }, ...(over.stopped ? [] : [{ status: "approved", step: "approve", approve_tx: approve }, { status: "signed", step: "swap", tx, tx_nonce: 61 }]), ...more], first);
+    return { id, deps: { evm: evm({ [over.stopped ? approve : tx]: { status: "reverted", nonce: 61 } }) } };
+  };
+  const reasonOf = async ({ id, deps }) => (await settles(id, deps, "failed", "receipt_reverted", -3)).reason;
+  assert.match(await reasonOf(make(row)), /its token approval may still be open: the KyberSwap router \(0x1{40}\) may spend up to 3 USDC \(token contract 0x[0-9a-fA-F]{40}\)/);
+  // A reset that was signed but not seen in a block is not a reset.
+  assert.match(await reasonOf(make(row, [{ allowance: "reset_signed", allowance_tx: hash(), allowance_spender: spender }])), /may still be open/);
+  // What a failed reset recorded is what is left.
+  assert.match(await reasonOf(make(row, [{ allowance: "left_open", allowance_left_units: "1500000", allowance_spender: spender }])), /may still be open/);
+  assert.doesNotMatch(await reasonOf(make(row, [{ allowance: "reset", allowance_tx: hash() }])), /approval/);
+  // An older version's row can lack a detail: it says what it has.
+  assert.match(await reasonOf(make({ to: undefined })), /; its token approval may still be open\. No command of this kit resets an approval\. The owner can, with a transaction from this wallet that calls approve\(the spender, 0\) on the token's contract\.$/);
+  // The approval itself is what failed: there is none to be open.
+  assert.doesNotMatch(await reasonOf(make(row, [], { stopped: true })), /may still be open/);
   closeAll();
 });
 

@@ -127,10 +127,12 @@ export const transferLog = (token, from, to, value) => ({
  *
  * Every transaction is in block 100. `finalized` is the last final block (99n: none of them is final yet). `others`: transactions of
  * this wallet from before, { [hash]: nonce }, all in block 100 too. `landed`: a refused transaction is in a block all the same.
+ * A broadcast at a nonce one of these has is refused ("nonce too low") and takes no step of the script.
  */
 export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n, balanceAfter = 0n, stale = false, chainKey, estimate = 150_000n, finalized = 1000n, others = {}, landed = false } = {}) {
   const state = { allowance, sent: [], hashes: [], staleAllowance: allowance, estimated: [] };
   let n = 0;
+  const inBlock = (step) => step !== "nonce" && step !== "used" && (step !== "reject" || landed);
   const chainNo = ++chains;
   const account = { address };
   const wallet = {
@@ -148,8 +150,12 @@ export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n
   };
   const pub = {
     async sendRawTransaction({ serializedTransaction }) {
-      const step = receipts[n++] ?? "success";
-      state.hashes.push({ hash: keccak256(serializedTransaction), step, tx: state.sent[state.hashes.length] });
+      // As a real node: a nonce that a transaction in a block has is used up, whatever the script says about the next broadcast.
+      const nonce = Number(serializedTransaction.slice(10, 18));
+      const used = Object.values(others).includes(nonce) || state.hashes.some((h) => h.nonce === nonce && inBlock(h.step));
+      const step = used ? "used" : (receipts[n++] ?? "success");
+      state.hashes.push({ hash: keccak256(serializedTransaction), nonce, step, tx: state.sent[state.hashes.length] });
+      if (used) throw Object.assign(new Error("nonce too low"), { shortMessage: "nonce too low", details: `nonce too low: tx nonce ${nonce}` });
       if (step === "reject") throw Object.assign(new Error("insufficient funds for gas"), { shortMessage: "insufficient funds", details: "insufficient funds for gas * price + value" });
     },
     async waitForTransactionReceipt({ hash }) {
@@ -164,7 +170,7 @@ export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n
     // What proof is read from (src/reconcile.js).
     async getTransactionReceipt({ hash }) {
       const h = state.hashes.find((x) => x.hash === hash);
-      if (!(hash in others) && (!h || h.step === "nonce" || (h.step === "reject" && !landed))) throw Object.assign(new Error("could not be found"), { name: "TransactionReceiptNotFoundError" });
+      if (!(hash in others) && (!h || !inBlock(h.step))) throw Object.assign(new Error("could not be found"), { name: "TransactionReceiptNotFoundError" });
       const status = (h?.step.status ?? h?.step) === "revert" ? "reverted" : "success";
       return { transactionHash: hash, from: address, status, logs: h?.step.logs ?? [], blockNumber: 100n, blockHash: blockHash(100n) };
     },

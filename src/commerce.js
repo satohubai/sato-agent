@@ -311,9 +311,9 @@ export async function executeOrder(quote, check, { usd, payer, ...deps }) {
       // on a contract someone else chose.
       receipt = await (deps.signAndSend ?? signAndSend)(c, { to: check.prepared.to, data: check.prepared.data, gas: orderGasLimit(check.gas_used) }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain: quote.chain });
     } catch (err) {
-      throw await sendFailed(entry, err, c);
+      receipt = await sendFailed(entry, err, c);
     }
-    if (receipt.status !== "success") throw await revertFailed(entry, receipt, c, { chain: quote.chain, what: "the payment" });
+    if (receipt.status !== "success") receipt = await revertFailed(entry, receipt, c, { chain: quote.chain, what: "the payment" });
     record({ id: entry.id, status: "confirmed", tx: receipt.transactionHash });
     return { tx: receipt.transactionHash, explorer: explorerTx(quote.chain, receipt.transactionHash) };
   }

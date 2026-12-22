@@ -127,11 +127,20 @@ export function stopRefusals() {
   return [];
 }
 
-/** The first look, when a command that can sign starts: the refusals, and from here on a stop that was made and ended counts too. */
-export function startUnderStop() {
+/** What the refusal at the start of one command adds: something goes on outside this folder while that command is refused. */
+const GOES_ON = {
+  "passport keep": "A wallet removal already waiting on the passport keeps running out while the kit is stopped. To cancel it with `passport keep`, the owner has to end the stop first; a linked owner can also cancel it on satohub.ai.",
+};
+
+/**
+ * The first look, when a command that can sign starts: the refusals, and from here on a stop that was made and ended counts too.
+ * `command`: its name in src/commands.js.
+ */
+export function startUnderStop(command = "") {
   const refusals = stopRefusals();
   linesAtStart = readStop().lines ?? undefined;
-  return refusals;
+  const more = GOES_ON[command];
+  return more ? refusals.map((r) => ({ ...r, message: `${r.message} ${more}` })) : refusals;
 }
 
 /** For tests in one process: forget when this command started. */
@@ -167,12 +176,20 @@ function syncFolder() {
   }
 }
 
-/** The ledger line for `stop`, when the ledger takes one. A folder from before v0.6 is left as it is: a line would seal it. */
+/**
+ * The ledger line for `stop`, when the ledger takes one. A folder from before v0.6 is left as it is: a line would seal it. One lock
+ * around all of it, with the short wait: `peekIntegrity` and `appendRow` take the same lock, which inside it just runs (src/store.js).
+ */
 function writeLine(row) {
   try {
-    if (peekIntegrity().adoptable) return false;
-    withLockSync(() => appendRow(row), { name: "ledger", waitMs: LEDGER_WAIT_MS });
-    return true;
+    return withLockSync(
+      () => {
+        if (peekIntegrity().adoptable) return false;
+        appendRow(row);
+        return true;
+      },
+      { name: "ledger", waitMs: LEDGER_WAIT_MS },
+    );
   } catch {
     return false;
   }
@@ -207,6 +224,10 @@ export function setStop(now = Date.now()) {
 }
 
 const notEnded = (message) => Object.assign(new PlainError(`${message} The kit is still stopped.`), { code: "stop_not_ended" });
+
+/** approvals.json is damaged: `resume` cannot end the approvals from before the stop, so it does not end the stop. `path`: the file. */
+export const approvalsDamaged = (path) =>
+  notEnded(`${path} cannot be read as the kit wrote it, so \`resume\` cannot end the approval codes in it. No command of this kit repairs that file. The owner (not the agent) has to move it out of this folder, then run \`resume\` again. It holds only approval codes, and none of them works once it is gone.`);
 
 /** Why `resume` cannot end this stop, thrown before a code is handed out; nothing when it can. */
 export function assertStopCanEnd(s = readStop()) {

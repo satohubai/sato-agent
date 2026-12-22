@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { PlainError, UsageError } from "../errors.js";
 import { pauseCauseText, peekIntegrity } from "../integrity.js";
-import { assertStopCanEnd, endStop, readStop, setStop, stopShown } from "../stop.js";
+import { approvalsDamaged, assertStopCanEnd, endStop, readStop, setStop, stopShown } from "../stop.js";
 import { home, paths } from "../store.js";
 import { clean } from "../text.js";
 import { flags, out, untilText } from "./io.js";
@@ -75,10 +75,15 @@ export async function main(command, rest) {
       assertStopCanEnd(s);
       // Loaded here, so `stop` never depends on them.
       const { authorizeOwner } = await import("./sign.js");
-      const { voidApprovals } = await import("../approvals.js");
+      const { damagedApprovals, voidApprovals } = await import("../approvals.js");
+      const assertApprovals = () => {
+        const path = damagedApprovals();
+        if (path) throw approvalsDamaged(path);
+      };
+      assertApprovals(); // before a code is asked for or used, and again before the old ones are ended
       // The kit's usual owner approval: exit 5 and a one-time code for this exact stop; the same command with --approve ends it.
       await authorizeOwner({ cmd: "resume", stop: s.key, since: s.since }, resumeCard(s, left));
-      const r = endStop(s.key, { code: flags.approve, forget: voidApprovals });
+      const r = endStop(s.key, { code: flags.approve, forget: () => (assertApprovals(), voidApprovals()) });
       const now = remaining();
       return out(
         [

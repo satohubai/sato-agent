@@ -386,6 +386,17 @@ test("the owner's stop, at every moment of passport set-wallet: before the typed
   const { list, runs } = await sweep(world);
   assert.deepEqual(list, ["refused 0/0", "refused 1/0", "pending 2/0", "ok 2/1"]);
   assert.match(runs[1].err.message, /signed/, "the typed message was signed before the stop, and the refusal says so");
+  // The RPC node has seen that message (the simulation before the transaction). What is printed says so, and that no transaction exists.
+  const { Refused, afterSigning, textOf } = await import("../src/errors.js");
+  const { findCommand } = await import("../src/commands.js");
+  const print = (err) => textOf(err, err.message, { command: findCommand(["passport", "set-wallet"]) });
+  const said = print(runs[1].err);
+  assert.match(said, /had already signed the message that names this wallet as the agent's payment wallet\. No transaction was signed\./);
+  assert.match(said, /That message was shown to the RPC node for a simulation; no transaction was sent\. The registry takes that message for at most 4 minutes\./);
+  assert.doesNotMatch(said, /sent nowhere|nothing was sent|nothing to look up|nothing was signed/i);
+  // The same marks on the other refusal at that moment, the identity module taken away (src/modules.js): its own sentence changes too.
+  const gone = afterSigning(new Refused([{ rule: "module_not_enabled", message: "`passport set-wallet` needs the identity module. Nothing was signed or sent." }]), runs[1].err.signed);
+  assert.match(print(gone), /needs the identity module\. no transaction was signed or sent\./);
   await stoppedThenResumed(world);
 });
 
@@ -485,7 +496,7 @@ test("setAgentWallet: an owner who says no stops it before the signature; a dry 
   const somewhere = chainClient({ agentWallet: "0x00000000000000000000000000000000000000bb" });
   assert.equal((await setAgentWallet({ agentId: 9, dryRun: true }, somewhere.c)).current_wallet, "0x00000000000000000000000000000000000000bb");
   const bad = chainClient({ simulateFails: true });
-  await assert.rejects(setAgentWallet({ agentId: 9 }, bad.c, { deadline: DEADLINE }), (e) => e instanceof PlainError && /the registry would refuse this \(Execution reverted: invalid wallet sig\); nothing was sent\./.test(e.message));
+  await assert.rejects(setAgentWallet({ agentId: 9 }, bad.c, { deadline: DEADLINE }), (e) => e instanceof PlainError && /the registry would refuse this \(Execution reverted: invalid wallet sig\)\. The signed message was shown to the RPC node for this simulation; no transaction was signed or sent\./.test(e.message));
   assert.equal(bad.state.prepared.length, 0, "never sent");
   assert.equal(entries().filter((e) => e.kind === "set_agent_wallet").length, 0, "nothing in the ledger for a send that never happened");
 });

@@ -94,6 +94,15 @@ export function approvalMayLand(a) {
   return `This was the ${clean(a.symbol, 20)} approval for the ${a.kind}, not the ${a.kind === "bridge" ? "order" : "swap"} itself, which was not signed. The approval may still land, and would then stay open${left}. ${reset}.`;
 }
 
+/** The same two for a transaction that was signed and never sent, because the kit was stopped in between: nothing of it can land. */
+export function approvalLeftUnsent(a) {
+  const what = a.kind === "bridge" ? "order" : "swap";
+  const { left, reset } = openApproval(a);
+  return `The ${clean(a.symbol, 20)} approval made for this ${a.kind} is still open${left}. The ${what} was signed and not sent, so it did not use the approval. ${reset}. If the owner resets it outside this kit, \`sato-agent reconcile\` may not be able to prove that the ${what} can never land, so the ${a.kind} can count toward the limit for the full 24 hours.`;
+}
+export const approvalUnsent = (a) =>
+  `This was the ${clean(a.symbol, 20)} approval for the ${a.kind}, not the ${a.kind === "bridge" ? "order" : "swap"} itself, which was not signed. The approval was signed and not sent, so it opened no allowance.`;
+
 /** How the owner updates the kit: the README's install line, for a given version tag. */
 export const kitUpdateCommand = (version) => `npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v${version}`;
 

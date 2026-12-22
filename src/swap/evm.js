@@ -65,7 +65,7 @@ import { record, release, reserve } from "../ledger.js";
 import { withLock } from "../store.js";
 import { callTool as satoCallTool, gateView } from "../satohub.js";
 import { unitsToUsd } from "../amount.js";
-import { approvalLeftOpen, approvalMayLand, satoPausedMessage } from "../text.js";
+import { approvalLeftOpen, approvalLeftUnsent, approvalMayLand, approvalUnsent, satoPausedMessage } from "../text.js";
 import { verifiedKitUpdate } from "../kit-update.js";
 import { userAgent } from "../version.js";
 import { FEE_CEILING_BPS, feePercent, feeTierRefusals, pairTier } from "./fee-tier.js";
@@ -1710,9 +1710,9 @@ async function executeLocked(plan, deps) {
   }
   if (current !== null && current < plan.amount_in) {
     let r;
-    /** Held at the approval itself: say that it may still land, and stay open. */
+    /** Held at the approval itself: say that it may still land, and stay open; or that it was never sent (the kit was stopped). */
     const mayLand = (err) => {
-      if (err instanceof Pending) err.message += `\n${approvalMayLand(approval)}`;
+      if (err instanceof Pending) err.message += `\n${(err.details?.sent === false ? approvalUnsent : approvalMayLand)(approval)}`;
       throw err;
     };
     try {
@@ -1756,11 +1756,12 @@ async function executeLocked(plan, deps) {
     }
     if (err instanceof Pending) {
       if (!approvedHere) throw err;
-      // may still land: stays counted, allowance untouched
-      const note = approvalLeftOpen(approval);
-      noted({ allowance: "left_open", allowance_left_units: plan.amount_in.toString(), allowance_spender: router, allowance_token: approval.token, allowance_reason: "the swap may still use it" });
+      // may still land, or signed and stopped before it was sent: stays counted, allowance untouched
+      const unsent = err.details?.sent === false;
+      const note = (unsent ? approvalLeftUnsent : approvalLeftOpen)(approval);
+      noted({ allowance: "left_open", allowance_left_units: plan.amount_in.toString(), allowance_spender: router, allowance_token: approval.token, allowance_reason: unsent ? "the swap was signed and not sent, so it did not use the approval" : "the swap may still use it" });
       err.message += `\n${note}`;
-      throw signedApproval(err, { rest: "The swap's outcome is not known.", note });
+      throw signedApproval(err, { rest: unsent ? "The swap was signed and not sent." : "The swap's outcome is not known.", note });
     }
     if (err) {
       // It was handed over and is proven never to land: that proof is a block that used its nonce. One that never left this machine left the nonce free.

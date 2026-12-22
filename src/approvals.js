@@ -65,6 +65,17 @@ export async function requestApproval(intent, options = {}) {
   );
 }
 
+/** The path of approvals.json when it is there and cannot be read as the kit writes it, else null. Reads only. */
+export function damagedApprovals() {
+  const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+  try {
+    const all = readJson(file());
+    return all === null || (isObject(all) && Object.values(all).every(isObject)) ? null : file();
+  } catch {
+    return file();
+  }
+}
+
 /**
  * Every code that was asked for before now stops working: `resume` calls this, holding the "approvals" lock, so that nothing approved
  * before a stop can run after it. The intent is taken out too, so that a kit version that does not know `before_stop` refuses the code.

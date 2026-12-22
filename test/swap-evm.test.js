@@ -607,6 +607,18 @@ test("the owner's stop, at every moment of a swap: before and after the approval
   assert.match(between.err.message, /approv/i);
   assert.equal(between.counted, 0, "the swap itself was not signed, so it is not counted");
   assert.equal(runs[4].counted, 100, "a signed swap stays counted");
+  // Signed and not sent, the approval (2) or the swap (4): nothing says that it could still land or use the allowance.
+  const { textOf } = await import("../src/errors.js");
+  const { findCommand } = await import("../src/commands.js");
+  const print = (err) => textOf(err, err.message, { command: findCommand(["swap"]) });
+  for (const n of [2, 4]) assert.doesNotMatch(print(runs[n].err), /may still land|outcome is not known|may still use|may have gone through/, `run ${n}`);
+  assert.match(print(runs[2].err), /The approval was signed and not sent, so it opened no allowance\./);
+  assert.match(print(runs[4].err), /The swap was signed and not sent, so it did not use the approval\./);
+  // The approval that was sent stays on record as open, with everything `reconcile` and the owner need.
+  const open = runs[4].rows.filter((r) => r.allowance === "left_open").at(-1);
+  assert.ok(open, "the open approval is in the ledger");
+  assert.ok(BigInt(open.allowance_left_units) > 0n && open.allowance_token && open.allowance_spender, JSON.stringify(open));
+  assert.equal(open.allowance_reason, "the swap was signed and not sent, so it did not use the approval");
   await stoppedThenResumed(world);
 });
 

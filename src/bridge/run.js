@@ -34,7 +34,7 @@ import { callTool as satoCallTool } from "../satohub.js";
 import { verifyHubSignature } from "../hub-signature.js";
 import { addresses } from "../wallet.js";
 import { roundUsd, unitsToUsd } from "../amount.js";
-import { approvalLeftOpen, approvalMayLand, clean, openApprovalNote, satoPausedMessage, settledAllowance, withoutApprovalNote } from "../text.js";
+import { approvalLeftOpen, approvalLeftUnsent, approvalMayLand, approvalUnsent, clean, openApprovalNote, satoPausedMessage, settledAllowance, withoutApprovalNote } from "../text.js";
 import { assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
 import { withLock } from "../store.js";
 import { userAgent } from "../version.js";
@@ -848,7 +848,7 @@ async function executeLocked(plan, deps) {
     }
     return signedApproval(err, { rest, note, open: a?.state === "left_open" });
   };
-  const pendingRow = (step, err) => noted({ status: "pending", step, reason: "outcome unknown", tx: err.details?.tx ?? undefined });
+  const pendingRow = (step, err) => noted({ status: "pending", step, reason: err.details?.sent === false ? "signed, not sent" : "outcome unknown", tx: err.details?.tx ?? undefined });
 
   /** The approval of this bridge, for the owner's words about one that is open or may become so (src/text.js). */
   const approval = { kind: "bridge", spender: DLN_SOURCE, token: plan.tokenIn.address, symbol: plan.tokenIn.symbol, amount: dec(plan.giveAmount, plan.tokenIn) };
@@ -865,9 +865,9 @@ async function executeLocked(plan, deps) {
   }
   if (current !== null && current < plan.giveAmount) {
     let r;
-    /** Held at the approval itself: say that it may still land, and stay open. */
+    /** Held at the approval itself: say that it may still land, and stay open; or that it was never sent (the kit was stopped). */
     const mayLand = (err) => {
-      if (err instanceof Pending) err.message += `\n${approvalMayLand(approval)}`;
+      if (err instanceof Pending) err.message += `\n${(err.details?.sent === false ? approvalUnsent : approvalMayLand)(approval)}`;
       throw err;
     };
     try {
@@ -911,11 +911,12 @@ async function executeLocked(plan, deps) {
     if (err instanceof Pending) {
       pendingRow("order", err);
       if (!approvedHere) throw err;
-      // may still land: stays counted, allowance untouched
-      const note = approvalLeftOpen(approval);
-      noted({ allowance: "left_open", allowance_left_units: plan.giveAmount.toString(), allowance_spender: DLN_SOURCE, allowance_token: approval.token, allowance_reason: "the order may still use it" });
+      // may still land, or signed and stopped before it was sent: stays counted, allowance untouched
+      const unsent = err.details?.sent === false;
+      const note = (unsent ? approvalLeftUnsent : approvalLeftOpen)(approval);
+      noted({ allowance: "left_open", allowance_left_units: plan.giveAmount.toString(), allowance_spender: DLN_SOURCE, allowance_token: approval.token, allowance_reason: unsent ? "the order was signed and not sent, so it did not use the approval" : "the order may still use it" });
       err.message += `\n${note}`;
-      throw signedApproval(err, { rest: "The bridge order's outcome is not known.", note });
+      throw signedApproval(err, { rest: unsent ? "The bridge order was signed and not sent." : "The bridge order's outcome is not known.", note });
     }
     // Handed over and proven never to land: that proof is a block that used its nonce. One that never left this machine left the nonce free.
     if (err && thrown instanceof Pending && nextNonce !== undefined) nextNonce += 1;

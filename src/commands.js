@@ -17,7 +17,8 @@
 // words  how many words the command reads after its name; one more stops it, because it may be a mistyped --dry-run ("—dry-run",
 //        "dry run"). null: any number, for a search or a read where a leftover word changes nothing, and for `research`, which stops
 //        at a leftover word itself, without repeating it: it could be a word of a recovery phrase (src/research/index.js)
-// forms  a flag that makes the command another one, with its own `dry` and `words`
+// forms  a flag that makes the command another one, with its own `dry` and `words`. `looks: true`: that form signs, reserves and saves
+//        nothing, so it also runs while the kit is stopped. Write it only after reading the form's code to its end
 // exits  the exit codes the command can end with
 // verify the read-only command that shows what happened when the outcome is unknown (none: tell the owner)
 // unread in its place when this agent's ledger cannot be read, for a `verify` that reads it
@@ -90,7 +91,7 @@ export const COMMANDS = Object.freeze([
   { name: "giftcard detail", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "one gift card's values" },
   { name: "giftcard buy", kind: "spend", dry: "honoured", words: 1, exits: SPEND_EXITS, verify: HISTORY, summary: "buy a gift card in USDC" },
   { name: "giftcard status", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "a gift card's delivery, by invoice id" },
-  { name: "order", kind: "spend", dry: "honoured", words: 1, forms: { available: { dry: "same", words: 0 } }, exits: SPEND_EXITS, verify: ["orders"], summary: "order an Amazon product in USDC" },
+  { name: "order", kind: "spend", dry: "honoured", words: 1, forms: { available: { dry: "same", words: 0, looks: true } }, exits: SPEND_EXITS, verify: ["orders"], summary: "order an Amazon product in USDC" },
   { name: "orders", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "the orders placed here" },
   { name: "perps enable", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "status"], look: ENABLE, summary: "approve the trading key and the fee on Hyperliquid" },
   { name: "perps status", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "whether perps are ready, step by step" },
@@ -146,9 +147,13 @@ export const RUNS_WHILE_STOPPED = Object.freeze(["perps close", "perps close-all
 
 /**
  * Is this command refused at its start while the kit is stopped (src/stop.js)? Everything that can sign, and `passport pending`, a read
- * that signs its request. A gift card lookup is not: only a new sign-in to Bitrefill is refused, where it would be signed.
+ * that signs its request. A gift card lookup is not: only a new sign-in to Bitrefill is refused, where it would be signed. Nor is a form
+ * that only looks (`order --available`): `flags` are the ones that were typed.
  */
-export const refusesWhileStopped = (command) => (command?.kind === "spend" || command?.name === "passport pending") && !RUNS_WHILE_STOPPED.includes(command.name);
+export function refusesWhileStopped(command, flags = {}) {
+  if (Object.entries(command?.forms ?? {}).some(([flag, form]) => form.looks === true && flags[flag] === true)) return false;
+  return (command?.kind === "spend" || command?.name === "passport pending") && !RUNS_WHILE_STOPPED.includes(command.name);
+}
 
 /** What a command named as the next step does to anything, as a sentence about "This command" or "That command". */
 export function onlyLooks(args, which = "This") {

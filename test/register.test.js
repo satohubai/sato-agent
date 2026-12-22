@@ -100,6 +100,12 @@ test("the owner's stop, at every moment of register: before and after step one, 
   assert.match(printed(runs[2].err), /Agent 99046 is registered and confirmed onchain/, "between the steps: what step one did");
   assert.match(printed(runs[2].err), /--resume 99046/);
   assert.match(runs[3].err.message, /99046/);
+  // Step two signed and not sent: nothing says that it could still land or is waiting for a confirmation.
+  const unsent = printed(runs[3].err);
+  assert.match(unsent, /the transaction that writes its registration file was signed and not sent/);
+  assert.match(unsent, /Once the owner has ended the stop, finish with: .*--resume 99046/);
+  assert.match(unsent, /The registration is confirmed onchain .* the one that writes the file was not sent, so the file was not changed\./);
+  assert.doesNotMatch(unsent, /is not confirmed|may still land|may have gone through|Only if it did not go through/);
   await stoppedThenResumed(world);
 });
 

@@ -219,7 +219,8 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          --wallet another one: only the primary wallet may). Who can cancel depends on who asked:
                                          the linked owner's removal only the owner cancels (on satohub.ai); the primary wallet's only
                                          the primary wallet or the owner, never the wallet being removed; another wallet's, the
-                                         wallet itself, the primary or the owner. Moves no funds. Stops with exit 5 and a code
+                                         wallet itself, the primary or the owner. Moves no funds. Stops with exit 5 and a code.
+                                         Refused while the kit is stopped, and a waiting removal keeps running out meanwhile
   passport cancel-claim [--passport <id>] [--chain base|solana] [--approve <code>]
                                          cancel the NEW claim code that is waiting to start working (a new code on a passport with
                                          two or more wallets waits 72 hours); the code that works now keeps working. Any wallet on

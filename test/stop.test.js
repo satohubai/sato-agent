@@ -127,6 +127,95 @@ test("every command that can sign is refused at its start, before it asks a serv
   }
 });
 
+test("a form that only looks runs while stopped; every form of the same command that can sign or reserve does not", () => {
+  // The table: `looks` is written on one form, and only the flag as typed (true) opens it.
+  const looks = COMMANDS.flatMap((c) => Object.entries(c.forms ?? {}).filter(([, f]) => f.looks).map(([flag]) => `${c.name} --${flag}`));
+  assert.deepEqual(looks, ["order --available"], "read the code of a new one to its end before adding it here");
+  const order = COMMANDS.find((c) => c.name === "order");
+  assert.equal(refusesWhileStopped(order, { available: true }), false);
+  for (const flags of [undefined, {}, { available: false }, { available: undefined }, { "dry-run": true }]) assert.equal(refusesWhileStopped(order, flags), true, JSON.stringify(flags));
+  for (const c of COMMANDS.filter((x) => refusesWhileStopped(x) && x !== order)) assert.equal(refusesWhileStopped(c, { available: true }), true, c.name);
+
+  agent();
+  setStop();
+  const before = fs.readFileSync(at("ledger.jsonl"), "utf8");
+  // Nothing answers in this test, so the read fails: at the network, not at the stop.
+  const r = cli(["order", "--available"]);
+  assert.equal(r.status, 1, said(r));
+  assert.match(r.stderr, /Sato Hub did not answer .* whether Amazon orders are on is unknown/);
+  assert.doesNotMatch(r.stdout + r.stderr, /kit_stopped/);
+  assert.equal(fs.readFileSync(at("ledger.jsonl"), "utf8"), before, "it writes nothing");
+  refusedByStop(cli(["order", "B000000000"]));
+  assert.equal(cli(["order", "B000000000", "--available"]).status, 2, "an order with the flag added is a command typed wrong, not a way past the stop");
+  refusedByStop(cli(["checkout", "--available"]));
+  refusedByStop(cli(["passport", "pending"]));
+});
+
+test("`passport keep` while stopped says that a waiting removal keeps running out, and what the owner can do", () => {
+  agent();
+  setStop();
+  const r = cli(["passport", "keep"]);
+  refusedByStop(r);
+  assert.match(r.stderr, /A wallet removal already waiting on the passport keeps running out while the kit is stopped\./);
+  assert.match(r.stderr, /To cancel it with `passport keep`, the owner has to end the stop first; a linked owner can also cancel it on satohub\.ai\./);
+  assert.match(JSON.parse(cli(["passport", "keep", "--json"]).stdout).refused[0].message, /keeps running out .* satohub\.ai\.$/, "the whole sentence, not cut");
+  assert.doesNotMatch(cli(["passport", "issue-claim"]).stderr, /wallet removal/, "only there");
+});
+
+test("stop waits only a moment for a ledger that another live process holds", { timeout: 60_000 }, async () => {
+  agent();
+  const lock = at("ledger.lock");
+  // Another process of the kit that has the ledger and stays alive, so its lock is never taken for a left-over one.
+  const holder = spawn(process.execPath, ["-e", "require('fs').writeFileSync(process.argv[1], process.pid + ' ' + new Date().toISOString() + '\\n'); console.log('held'); setInterval(() => {}, 1000);", lock], { env: { PATH: process.env.PATH }, stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    await new Promise((resolve) => holder.stdout.once("data", resolve));
+    const t = Date.now();
+    const r = cli(["stop"]);
+    const took = Date.now() - t;
+    assert.equal(r.status, 0, said(r));
+    assert.match(r.stdout, /^STOPPED, since/);
+    assert.ok(took < 15_000, `stop took ${took} ms; one full wait for the ledger is 30 s`);
+    assert.equal(readStop().file, "there");
+    assert.equal(readStop().ledger, "not", "no line was written past the other process");
+    assert.ok(fs.existsSync(lock), "and its lock is left alone");
+    refusedByStop(cli(SEND));
+  } finally {
+    holder.kill("SIGKILL");
+    await new Promise((resolve) => (holder.exitCode !== null || holder.signalCode !== null ? resolve() : holder.once("exit", resolve)));
+    fs.rmSync(lock, { force: true });
+  }
+  // With the ledger free again the same command adds the line.
+  assert.deepEqual(JSON.parse(cli(["stop", "--json"]).stdout).recorded_in, ["stop.json", "ledger.jsonl"]);
+});
+
+test("a damaged approvals.json: resume changes nothing, the stop stays on, and it names the file and what the owner has to do", () => {
+  agent();
+  assert.equal(cli(["stop"]).status, 0);
+  const code = codeOf(cli(["resume"]));
+  const good = fs.readFileSync(at("approvals.json"), "utf8");
+  for (const [what, bytes] of [["cut short", good.slice(0, 20)], ["empty", ""], ["a list", "[]"], ["an entry that is no approval", '{"0a1b2c3d":null}']]) {
+    fs.writeFileSync(at("approvals.json"), bytes);
+    for (const args of [["resume"], ["resume", "--approve", code]]) {
+      const r = cli(args);
+      assert.equal(r.status, 1, `${what}: ${said(r)}`);
+      assert.ok(r.stderr.includes(at("approvals.json")), `${what}: it names the file: ${said(r)}`);
+      assert.match(r.stderr, /No command of this kit repairs that file\. The owner \(not the agent\) has to move it out of this folder, then run `resume` again\./);
+      assert.match(r.stderr, /The kit is still stopped\./);
+      assert.equal(codeOf(r), undefined);
+    }
+    assert.equal(fs.readFileSync(at("approvals.json"), "utf8"), bytes, `${what}: the file is not touched`);
+    assert.deepEqual([readStop().stopped, readStop().file, readStop().ledger], [true, "there", "stopped"], what);
+  }
+  assert.equal(JSON.parse(cli(["resume", "--json"]).stdout).sato_agent.error.code, "stop_not_ended");
+  refusedByStop(cli(SEND));
+  // The step it names works, and the code from the file that was moved away does not.
+  fs.renameSync(at("approvals.json"), `${at("approvals.json")}.moved`);
+  assert.notEqual(cli(["resume", "--approve", code]).status, 0);
+  assert.equal(readStop().stopped, true);
+  resume();
+  assert.equal(readStop().stopped, false);
+});
+
 test("a code the owner gave before the stop is refused while stopped and after resume, and the kit says why", async () => {
   agent({ chains: "base", perTx: "5", perDay: "20" });
   const { requestApproval, consumeApproval } = await import("../src/approvals.js");

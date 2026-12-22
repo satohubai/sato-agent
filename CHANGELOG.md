@@ -8,7 +8,8 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 - The kit looks for the stop at the start of every command that can sign, right before each signature, and between a signature and sending. Refused with exit 3 and the rule `kit_stopped`. Something signed and then not sent ends with exit 4, and a spend stays counted until `reconcile` finds proof.
 - What was previewed or approved before a stop cannot run after it: `resume` makes every earlier approval code unusable.
-- Still working while stopped: lookups, `reconcile`, `backup`, `policy set`, `policy cancel`, and closing perps positions (`perps close`, `perps close-all`, `perps revoke`), as while paused or frozen.
+- Still working while stopped: lookups (`order --available` too), `reconcile`, `backup`, `policy set`, `policy cancel`, and closing perps positions (`perps close`, `perps close-all`, `perps revoke`), as while paused or frozen.
+- A wallet removal already waiting on the Sato Passport keeps running out while the kit is stopped. `passport keep` signs, so the owner has to end the stop before it can cancel one; a linked owner can also cancel it on satohub.ai.
 - The stop is kept in `stop.json` and as a sealed ledger line; each one alone is a stop. `unpause`, `repair` and `restore` do not end it, and `resume` ends no pause and no freeze. `status`, `doctor`, `history` and the MCP tool `kit_status` show it; the MCP server cannot stop or resume.
 - **Versions of the kit without `stop` ignore it.** A process on an older version keeps running: end that process. The stop covers one folder on one computer. The kit cannot tell who types a command, and an agent that can write to the folder could remove the stop by hand or use the key without the kit. A transaction that was already sent cannot be taken back.
 

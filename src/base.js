@@ -612,6 +612,16 @@ export async function registerAgent({ name, description, image, services = [], x
         look: "Do not run the same command again: it could register a second agent.",
       });
     }
+    // Signed, and stopped before it was sent: it never left this computer. The agent exists, so the error still names what finishes it.
+    if (err instanceof Pending && err.details?.sent === false) {
+      throw afterSigning(new Error(`registered as agent ${agentId}; the transaction that writes its registration file was signed and not sent (${err.message}). Once the owner has ended the stop, finish with: ${finish}`), {
+        step: r1 ? "the registration transaction and the transaction that writes the registration file" : "the transaction that writes the registration file",
+        rest: `${r1 ? `The registration is confirmed onchain (${explorer(chain, r1.transactionHash)}); the one that writes the file` : "It"} was not sent, so the file was not changed.`,
+        verify: ["history", "--since", "24h"],
+        confirmed: r1 ? [r1.transactionHash] : [],
+        look: r1 ? "Do not run the same command again: it could register a second agent. The command above finishes this one." : "The command above writes the file.",
+      });
+    }
     // Signed and handed to an RPC: it can still land. Step two has no ledger line to say so, so the error does.
     if (err instanceof Pending || (signed2 && !reverted)) throw unknownOutcome(new Error(`registered as agent ${agentId}; writing its registration file was signed but is not confirmed (${err.message}). Only if it did not go through, finish with: ${finish}`));
     // Here nothing this run signed is open: step one, when this run sent it, has a receipt that says success, and step two was either not
@@ -687,13 +697,13 @@ export async function setAgentWallet({ agentId, chain = DEFAULT_EVM_CHAIN, dryRu
   try {
     await c.pub.call({ account: c.account, to: registry, data });
   } catch (err) {
-    throw new PlainError(`the registry would refuse this (${err.shortMessage || err.message}); nothing was sent.`);
+    throw new PlainError(`the registry would refuse this (${err.shortMessage || err.message}). The signed message was shown to the RPC node for this simulation; no transaction was signed or sent.`);
   }
   const ledgerId = randomUUID();
   const receipt = await signAndSend(c, { to: registry, data }, (hash) => record({ id: ledgerId, kind: "set_agent_wallet", status: "signed", chain, usd: 0, agent_id: id.toString(), tx: hash }), { counted: false, chain, needs }).catch((err) => {
     if (!(err instanceof Refused)) throw err;
-    // Stopped, or identity taken away, between the two signatures: the message stays on this computer and runs out by itself.
-    throw afterSigning(err, { step: "the message that names this wallet as the agent's payment wallet", rest: "Its transaction was not signed, and nothing was sent.", note: `That message was sent nowhere, and the registry takes it for at most ${Math.round(AGENT_WALLET_DEADLINE_S / 60)} minutes.`, look: "Nothing was sent, so there is nothing to look up." });
+    // Stopped, or identity taken away, between the two signatures. The RPC node has seen the message (the simulation above); it runs out by itself.
+    throw afterSigning(err, { step: "the message that names this wallet as the agent's payment wallet", rest: "No transaction was signed.", note: `That message was shown to the RPC node for a simulation; no transaction was sent. The registry takes that message for at most ${Math.round(AGENT_WALLET_DEADLINE_S / 60)} minutes.` });
   });
   if (receipt.status !== "success") throw new Error(`setAgentWallet reverted: ${explorer(chain, receipt.transactionHash)}`);
   record({ id: ledgerId, kind: "set_agent_wallet", status: "confirmed", tx: receipt.transactionHash });

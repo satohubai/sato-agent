@@ -201,9 +201,9 @@ if (typed?.kind === "spend" && !notGranted) {
 // The owner's stop (src/stop.js), read before anything is previewed, approved or asked of a server. Each signature reads it again.
 let stoppedAtStart = null;
 let stoppedDryRun = false;
-if (refusesWhileStopped(typed) && !notGranted) {
+if (refusesWhileStopped(typed, flags) && !notGranted) {
   const { startUnderStop } = await import("../src/stop.js");
-  const refusals = startUnderStop();
+  const refusals = startUnderStop(typed.name);
   if (refusals.length && isDryRun(typed, flags["dry-run"])) stoppedDryRun = true;
   else if (refusals.length) stoppedAtStart = new Refused(refusals);
 }

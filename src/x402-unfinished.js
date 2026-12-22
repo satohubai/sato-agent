@@ -15,6 +15,11 @@
 // purpose: some servers name a new address on every ask, and the second payment would then go through. The headers are left out too: a
 // new API key does not make it another purchase.
 //
+// WHEN THE LOCAL KEY WAS LOST OR REPLACED, every digest comes out different, and "different digest" no longer means "different request".
+// So each row also keeps a short id of the key it was made with (key_hmac). A row of another key is matched by its link alone (`unsure`):
+// it is in the way like any other, the refusal says that the kit cannot tell, and `--collect` never sends a payment on that match. It is
+// in the way until the chain proves that it can never settle, its answer arrived, or the owner gives it up.
+//
 // WHAT IS KEPT to ask again without signing again. One file per payment, <home>/x402-unfinished/<ledger id>.json (0600, in a 0700
 // folder): the name of the payment header and its value, and nothing else. The value is the signed payment. Whoever holds it can settle
 // that one payment, to that one payee, until it expires; it can never be used twice. The address, body and headers of the request can
@@ -24,7 +29,7 @@
 
 import fs from "node:fs";
 import { join } from "node:path";
-import { localHmac } from "./settings.js";
+import { localHmac, localKeyId } from "./settings.js";
 import { ensureHome, home, writePrivate } from "./store.js";
 import { isKnownChain, labelOf } from "./chains.js";
 import { clean } from "./text.js";
@@ -106,6 +111,8 @@ function sameThing({ method = "GET", url, body }) {
 export const requestDigest = (request) => localHmac(sameThing(request));
 export const headersDigest = (headers = {}) => localHmac(JSON.stringify(["x402 headers", ...Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))]));
 export const paymentDigest = (value) => localHmac(`x402 payment\n${value}`);
+/** What the ledger keeps of a request that is about to be paid for. */
+export const digestsOf = (request, headers) => ({ request_hmac: requestDigest(request), headers_hmac: headersDigest(headers), key_hmac: localKeyId() });
 
 /** Every x402 payment in the ledger, its lines merged, oldest first. `failed` stays failed whatever came after it. */
 export function x402Rows(ledger) {
@@ -129,49 +136,82 @@ function standsInTheWay(r, now) {
   return null;
 }
 
-/** The payment for this same request that is in the way ({ row, why }), or null. The newest one counts. */
-export function earlierPayment(ledger, request, now = Date.now()) {
+/** The link without its #fragment, or null when it is not one. */
+function linkOf(url) {
+  try {
+    const u = new URL(url);
+    u.hash = "";
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
+/** What an ask without `--header` pays with: nothing, or the content type the kit adds to a JSON body (src/cli/sign.js). */
+const PLAIN_HEADERS = [{}, { "content-type": "application/json" }];
+
+/**
+ * Was this row made with the key that is here now? Only then does another digest mean another request. A row with no key id (only
+ * unreleased builds wrote a digest without one) is vouched for by anything else on it that this key makes again: the digest of plain
+ * headers, or of the signed payment kept for it. Without that nobody can tell, and it is taken for a row of another key.
+ */
+function madeWithThisKey(r) {
+  if (r.key_hmac) return r.key_hmac === localKeyId();
+  return PLAIN_HEADERS.some((h) => r.headers_hmac === headersDigest(h)) || keptPayment(r) !== null;
+}
+
+/** How a row matches `request`: "same", "unsure" (the same link, and the kit cannot tell more), or null for another request. */
+function matcher(request) {
   const digest = requestDigest(request);
-  const u = new URL(request.url);
-  u.hash = "";
-  const same = (r) => {
-    if (r.request_hmac) return r.request_hmac === digest;
-    if (r.purchase || now - Date.parse(r.first_ts) >= OLD_ROW_MS) return false; // every gift card is paid at one address
-    try {
-      const old = new URL(r.url);
-      old.hash = "";
-      return old.href === u.href;
-    } catch {
-      return false;
-    }
+  const link = linkOf(request.url);
+  return (r, now) => {
+    if (r.request_hmac === digest) return "same";
+    const sameLink = linkOf(r.url) === link;
+    // A row of a kit that wrote no digest: by its link, for a while. Every gift card is paid at one address, so never one of those.
+    if (!r.request_hmac) return sameLink && !r.purchase && now - Date.parse(r.first_ts) < OLD_ROW_MS ? "same" : null;
+    if (!sameLink || madeWithThisKey(r)) return null;
+    // A gift card is told apart by its invoice, which is the whole body of its request.
+    if (r.purchase && r.invoice_id) return String(request.body ?? "").includes(JSON.stringify(r.invoice_id)) ? "same" : null;
+    return "unsure";
   };
-  for (const row of x402Rows(ledger).reverse()) {
-    if (!same(row)) continue;
-    const why = standsInTheWay(row, now);
-    if (why) return { row, why };
+}
+
+/** The payments that match this request ({ row, unsure }): the ones that are surely for it first, and the newest first among each. */
+function matches(ledger, request, now) {
+  const match = matcher(request);
+  const all = x402Rows(ledger).reverse().map((row) => ({ row, how: match(row, now) }));
+  return ["same", "unsure"].flatMap((how) => all.filter((m) => m.how === how).map(({ row }) => ({ row, unsure: how === "unsure" })));
+}
+
+/** The payment for this same request that is in the way ({ row, why, unsure }), or null. `unsure`: only the link is known to be the same. */
+export function earlierPayment(ledger, request, now = Date.now()) {
+  for (const m of matches(ledger, request, now)) {
+    const why = standsInTheWay(m.row, now);
+    if (why) return { ...m, why };
   }
   return null;
 }
 
-/** The newest payment for this request, whatever became of it: one that is in the way first. */
-export function paymentFor(ledger, request, now = Date.now()) {
-  const digest = requestDigest(request);
-  return earlierPayment(ledger, request, now)?.row ?? x402Rows(ledger).reverse().find((r) => r.request_hmac === digest) ?? null;
-}
+/** The newest payment for this request ({ row, unsure }) or null, whatever became of it: one that is in the way first. */
+export const paymentFor = (ledger, request, now = Date.now()) => earlierPayment(ledger, request, now) ?? matches(ledger, request, now).find((m) => m.row.request_hmac) ?? null;
 
 /** Is there a signed payment here to ask again with? Never for a gift card: its own check (`giftcard status`) speaks about the delivery. */
-export const collectable = (row) => !row.purchase && [...OPEN, "confirmed"].includes(row.status) && row.given_up !== true && deliveryOf(row) !== "delivered" && storedFile(row.id) !== null;
+export const collectable = (row) => !row.purchase && [...OPEN, "confirmed"].includes(row.status) && row.given_up !== true && deliveryOf(row) !== "delivered" && keptPayment(row) !== null;
 
 const refusal = (rule, limit, observed, message) => ({ rule, limit, observed, message });
 const SAME = "the same link, method, data and headers";
+/** Why nobody can tell, for a row that matches by its link alone. */
+const cannotTell = (row) => `the kit cannot tell whether it was for this same request: its local key (local-hmac.key) ${row.key_hmac ? "is not the one from then" : "may not be the one from then"}`;
 
 /**
- * Why `--collect` cannot ask for the answer of this row, or null. `row` is paymentFor()'s answer. It never invites another payment,
- * except after proof that this one can never move money.
+ * Why `--collect` cannot ask for the answer of this payment, or null. `found` is paymentFor()'s answer. It never invites another
+ * payment, except after proof that this one can never move money.
  */
-export function collectRefusal(row, { chain, headers = {} } = {}) {
+export function collectRefusal(found, { chain, headers = {} } = {}) {
+  const row = found?.row;
   const none = (message) => refusal("nothing_to_collect", "a signed payment that waits for its answer", row?.status ?? null, `${message} Nothing was signed or sent now.`);
   if (!row) return none(`the ledger has no payment for this request. --collect needs ${SAME} as the command that paid.`);
+  if (found.unsure) return none(`there is a payment at this same link (${paymentText(row)}), but ${cannotTell(row)}. A signed payment is never sent because the link is the same. ${found.why === "open" ? "`sato-agent reconcile` looks up whether the money moved, and the owner can give it up with --give-up." : found.why === "undelivered" ? "Only the owner can give it up, with --give-up." : "`sato-agent history` shows it."}`);
   if (row.purchase) return none(`this payment is a purchase with its own delivery check${row.purchase === "giftcard" && row.invoice_id ? `: \`sato-agent giftcard status ${clean(row.invoice_id, 100)}\`` : ""}.`);
   if (row.status === "submitted") return none(`the ledger shows no signature for this request (${paymentText(row)}).`);
   if (row.status === "signed_not_sent") return none(`this payment was signed and held back on purpose, so it is not sent (${paymentText(row)}).`);
@@ -179,27 +219,38 @@ export function collectRefusal(row, { chain, headers = {} } = {}) {
   if (row.given_up === true) return none(`the owner gave this payment up (${paymentText(row)}).`);
   if (deliveryOf(row) === "delivered") return none(`the answer to this payment already arrived (${paymentText(row)}), and the kit keeps no copy of it.`);
   if (chain !== undefined && String(chain).toLowerCase() !== row.chain) return none(`this request was paid on ${clean(row.chain, 20)}, not on ${clean(chain, 20)}.`);
+  if (!row.headers_hmac) return none(`no signed payment is kept here for this request (${paymentText(row)}): the version of the kit that signed it kept none. \`sato-agent reconcile\` looks up whether the money moved.`);
   if (row.headers_hmac !== headersDigest(headers)) return refusal("request_changed", SAME, "other headers", `the headers are not the ones this request was paid with. Give the same --header values again. Nothing was signed or sent now.`);
   if (!keptPayment(row)) return none(`the signed payment is not kept here any more (it is kept for ${KEEP_DAYS} days at most). \`sato-agent history\` shows what is known about it, and \`sato-agent reconcile\` looks up whether the money moved.`);
   return null;
 }
 
-/** What giving up the payment for this request needs: `{ row, why, card, intent }`, or `{ refusal }`. */
+/** A settled payment without its answer, in words: who says that it settled, and what is known about the answer. */
+function settledText(row) {
+  const f = x402Facts(row);
+  const paid = f.payment_basis === "the chain" ? "The chain shows that this payment is settled." : "The service's receipt says that this payment is settled. That is the service's word; the kit has not looked at the chain.";
+  const answer = { failed: "The service did not deliver.", awaiting: "No answer has arrived." }[f.delivery] ?? "Nobody knows whether the answer arrived.";
+  return `${paid} ${answer} Giving up does not bring the money back.`;
+}
+
+/** What giving up the payment for this request needs: `{ row, why, unsure, card, intent }`, or `{ refusal }`. */
 export function giveUpPlan(ledger, request, now = Date.now()) {
   const found = earlierPayment(ledger, request, now);
   const no = (message, observed = null) => ({ refusal: refusal("nothing_to_give_up", "a payment that waits for its answer", observed, `${message} Nothing was changed.`) });
   if (!found) return no("no earlier payment stands in the way of this request.");
-  const { row, why } = found;
-  if (why === "running") return no(`a run may still be paying for this request (${paymentText(row)}).`, row.status);
+  const { row, why, unsure } = found;
+  if (why === "running") return no(`a run may still be paying ${unsure ? "at this link" : "for this request"} (${paymentText(row)}).`, row.status);
   if (row.purchase) return no("this payment is a purchase with its own delivery check.", row.status);
   if (why === "open" && now - Date.parse(row.first_ts) < OPEN_GIVE_UP_MS) return no(`nobody knows yet whether this payment moved money (${paymentText(row)}). \`sato-agent reconcile\` looks it up. The owner can give it up from 30 minutes after it was signed.`, row.status);
   return {
     row,
     why,
+    unsure,
     card: [
       `Give up the answer to a payment: ${paymentText(row)}.`,
-      why === "open" ? "Nobody knows whether this payment moved money. It keeps counting as before, and `sato-agent reconcile` can still look it up." : "This payment is settled, and the service did not deliver. The money does not come back.",
-      "After this the same request can be paid for again. That is a second payment, on top of this one.",
+      ...(unsure ? [`It was made at this same link, but ${cannotTell(row)}.`] : []),
+      why === "open" ? "Nobody knows whether this payment moved money. It keeps counting as before, and `sato-agent reconcile` can still look it up." : settledText(row),
+      unsure ? "After this it is no longer in the way of a payment at this link. If that is for the same request, it is a second payment, on top of this one." : "After this the same request can be paid for again. That is a second payment, on top of this one.",
       "The signed payment kept here is deleted. Nothing is signed or sent.",
     ],
     intent: { cmd: "pay --give-up", payment: row.id, chain: row.chain, usd: row.usd, pay_to: row.to },
@@ -210,10 +261,16 @@ const at = (r) => clean(String(r.first_ts).slice(0, 19).replace("T", " "), 20) +
 /** "0.01 USDC on Base to 0x…, signed 2026-12-22 10:00:00 UTC" */
 export const paymentText = (r) => `${r.usd} USDC on ${isKnownChain(r.chain) ? labelOf(r.chain) : clean(r.chain, 20)} to ${clean(r.to, 60)}, ${r.status === "submitted" ? "started" : "signed"} ${at(r)}`;
 
-/** The ids of every payment for this request so far: what a run knew about when it started. */
-export function paymentsKnown(ledger, request) {
-  const digest = requestDigest(request);
-  return new Set(x402Rows(ledger).filter((r) => r.request_hmac === digest).map((r) => r.id));
+/** The ids of every x402 payment so far: what a run knew about when it started. */
+export const paymentsKnown = (ledger) => new Set(x402Rows(ledger).map((r) => r.id));
+
+/** The refusal for a payment that matches by its link alone: what is known, what is not, and the ways on. */
+function unsureText(row, why) {
+  if (why === "running") return `another run is paying at this same link (${paymentText(row)}), and the kit cannot tell whether it is for this same request: that run used another local key (local-hmac.key). Wait for it; \`sato-agent history --since 24h\` shows it.`;
+  if (why === "meanwhile") return `another run paid at this same link while this one was getting ready (${paymentText(row)}), and ${cannotTell(row)}. To pay on purpose, run the command again.`;
+  const what = why === "open" ? "has no known outcome" : "is settled and has no complete answer";
+  const look = why === "open" ? "looks up whether the money moved" : "has nothing left to look up for it";
+  return `a payment at this same link ${what} (${paymentText(row)}), and ${cannotTell(row)}. \`sato-agent reconcile\` ${look}. Only the owner can give it up, with --give-up; then this link can be paid again.`;
 }
 
 /**
@@ -224,18 +281,18 @@ export function paymentsKnown(ledger, request) {
 export function duplicateRefusals(ledger, request, now = Date.now(), known = null) {
   let found = earlierPayment(ledger, request, now);
   if (!found && known) {
-    const digest = requestDigest(request);
-    const row = x402Rows(ledger).findLast((r) => r.request_hmac === digest && r.status === "confirmed" && r.given_up !== true && !known.has(r.id));
-    if (row) found = { row, why: "meanwhile" };
+    const m = matches(ledger, request, now).find(({ row: r }) => r.request_hmac && r.status === "confirmed" && r.given_up !== true && !known.has(r.id));
+    if (m) found = { ...m, why: "meanwhile" };
   }
   if (!found) return [];
-  const { row, why } = found;
+  const { row, why, unsure } = found;
   const f = x402Facts(row);
-  const canCollect = !["running", "meanwhile"].includes(why) && collectable(row);
+  const canCollect = !unsure && !["running", "meanwhile"].includes(why) && collectable(row);
   const ask = canCollect ? ` ${COLLECT_HINT}` : "";
   const old = why === "open" && now - Date.parse(row.first_ts) >= OPEN_GIVE_UP_MS ? " If that cannot tell, the owner can give it up with --give-up." : "";
-  const says =
-    why === "running"
+  const says = unsure
+    ? unsureText(row, why)
+    : why === "running"
       ? `another run is paying for this same request (${paymentText(row)}). Wait for it; \`sato-agent history --since 24h\` shows it.`
       : why === "meanwhile"
         ? `another run paid for this same request while this one was getting ready (${paymentText(row)}). To buy it a second time on purpose, run the command again.`
@@ -250,7 +307,8 @@ export function duplicateRefusals(ledger, request, now = Date.now(), known = nul
       limit: "one payment for one request",
       observed: row.status,
       message: `${says} Nothing was signed now.`,
-      earlier: { id: row.id, first_ts: row.first_ts, status: row.status, chain: row.chain ?? null, usd: row.usd ?? null, pay_to: row.to ?? null, payment: f.payment, payment_basis: f.payment_basis, delivery: f.delivery, collect: canCollect },
+      // same_request: null when only the link is known to be the same.
+      earlier: { id: row.id, same_request: unsure ? null : true, first_ts: row.first_ts, status: row.status, chain: row.chain ?? null, usd: row.usd ?? null, pay_to: row.to ?? null, payment: f.payment, payment_basis: f.payment_basis, delivery: f.delivery, collect: canCollect },
     },
   ];
 }
@@ -288,7 +346,8 @@ export function keptPayment(row) {
   const file = storedFile(row.id);
   if (!file) return null;
   try {
-    const o = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (localKeyId() === null) return null; // the key is gone, so nothing shows that this is the one
+    const o =JSON.parse(fs.readFileSync(file, "utf8"));
     if (o?.v !== 1 || o.id !== row.id || !HEADER_NAMES.includes(o.header) || typeof o.value !== "string") return null;
     return paymentDigest(o.value) === row.payment_hmac ? { header: o.header, value: o.value } : null;
   } catch {

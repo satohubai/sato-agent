@@ -27,7 +27,8 @@ const hmacKeyFile = () => join(home(), "local-hmac.key");
 /**
  * A random 32-byte key made once on this computer (mode 600, beside the settings) and never sent anywhere. It keys the
  * HMAC that binds a private value (a top-up's phone number) into an approval intent, which is written to the ledger: a
- * plain hash of a phone number could be reversed by trying every number; this one cannot without the key.
+ * plain hash of a phone number could be reversed by trying every number; this one cannot without the key. It also keys the
+ * digests by which an x402 request that was already paid for is known again (src/x402-unfinished.js).
  */
 function hmacKey() {
   const p = hmacKeyFile();
@@ -46,12 +47,19 @@ function hmacKey() {
     }
   }
   const hex = fs.readFileSync(p, "utf8").trim();
-  if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error(`${p} is not a 32-byte key; it was changed by hand. Move it aside to make a new one.`);
+  if (!/^[0-9a-f]{64}$/.test(hex)) {
+    throw new Error(
+      `${p} is not a 32-byte key; it was changed by hand. Put the original back if there is one. Without it, move this file aside and the kit makes a new key. The kit can no longer tell which paid requests are the same then: a link with an unfinished x402 payment is refused until that payment is resolved or the owner gives it up, and a top-up that waits for the owner's code must be asked for again.`,
+    );
+  }
   return Buffer.from(hex, "hex");
 }
 
 /** HMAC-SHA256 (hex) of `value` under this computer's local key. */
 export const localHmac = (value) => createHmac("sha256", hmacKey()).update(String(value), "utf8").digest("hex");
+
+/** Which local key this is: a short HMAC of a fixed text under it, which says nothing about the key itself. Null while there is none; asking makes none. */
+export const localKeyId = () => (fs.existsSync(hmacKeyFile()) ? localHmac("sato-agent local key id").slice(0, 16) : null);
 
 /** The address fields, in the order they are shown, with the flag that sets each one. */
 export const SHIP_FIELDS = Object.freeze([

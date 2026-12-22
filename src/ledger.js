@@ -120,8 +120,8 @@ export async function reserve(policy, spend, also = null) {
 export const VALUE_KINDS = ["send", "x402", "swap", "bridge", "order", "checkout"];
 const SPEND_KINDS = [...VALUE_KINDS, "register", "register_sent", "register_uri", "set_agent_wallet"];
 
-/** Digests with this agent's own secret, by which the kit knows a paid request again (src/x402-unfinished.js): never part of an output. */
-const DIGEST_FIELDS = ["request_hmac", "headers_hmac", "payment_hmac"];
+/** Digests with this agent's own secret, by which the kit knows a paid request again (src/x402-unfinished.js), and the id of that secret: never part of an output. */
+const DIGEST_FIELDS = ["request_hmac", "headers_hmac", "payment_hmac", "key_hmac"];
 export const withoutDigests = (row) => Object.fromEntries(Object.entries(row).filter(([k]) => !DIGEST_FIELDS.includes(k)));
 
 /**

@@ -61,7 +61,7 @@ import { chainsWith, evmChain, evmChainKeys, explorerAddress, explorerTx, getCha
 import { assertNotStopped, assertNotStoppedBeforeSending } from "./stop.js";
 import { clean, cleanOrNull } from "./text.js";
 import { userAgent } from "./version.js";
-import { IN_FLIGHT_MS, collectRefusal, dropKept, duplicateRefusals, giveUpPlan, headersDigest, keepSigned, keptPayment, paymentDigest, paymentFor, paymentsKnown, readyToKeep, requestDigest, tidyKept, x402Facts, x402Rows } from "./x402-unfinished.js";
+import { IN_FLIGHT_MS, collectRefusal, digestsOf, dropKept, duplicateRefusals, giveUpPlan, keepSigned, keptPayment, paymentDigest, paymentFor, paymentsKnown, readyToKeep, tidyKept, x402Facts, x402Rows } from "./x402-unfinished.js";
 
 /** Base's x402 network name (CAIP-2), under its v0.3 name; every chain's is in src/chains.js. */
 export const BASE_NETWORK = evmChain("base").x402.caip2;
@@ -487,9 +487,9 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
 
   // An earlier payment for this same request is in the way: refused before anything is asked. `reserve` looks again under its locks.
   const request = { method, url, body };
-  const digests = { request_hmac: requestDigest(request), headers_hmac: headersDigest(headers) };
+  const digests = digestsOf(request, headers);
   const soFar = read();
-  const knownThen = known ?? paymentsKnown(soFar, request); // `known`: the same, from when the command started (it asked the price and the owner since)
+  const knownThen = known ?? paymentsKnown(soFar); // `known`: the same, from when the command started (it asked the price and the owner since)
   const before = duplicateRefusals(soFar, request, Date.now(), knownThen);
   if (before.length) throw new Refused(before);
   tidyKept(soFar);
@@ -739,7 +739,9 @@ export async function collect(url, { chain, method = "GET", body, headers = {}, 
   if (reservedHeaders.length) throw new Error(`header ${reservedHeaders.join(", ")} is reserved for the payment exchange`);
   const now = Date.now();
   const ledger = read();
-  const row = paymentFor(ledger, { method, url, body }, now);
+  const found = paymentFor(ledger, { method, url, body }, now);
+  // A payment that only has the same link is refused below, so the limits are not asked about it.
+  const row = found && !found.unsure ? found.row : null;
   // Its own amount is in the 24-hour total while it is less than a day old: it is not counted twice.
   const spent = spentLast24h(now);
   const own = row && now - Date.parse(row.first_ts) < 24 * 60 * 60 * 1000 ? Number(row.usd) || 0 : 0;
@@ -748,7 +750,7 @@ export async function collect(url, { chain, method = "GET", body, headers = {}, 
   const outside = kindRefusal(policy, "x402");
   if (outside) refused.push(outside);
   if (refused.length) throw new Refused(refused);
-  const why = collectRefusal(row, { chain, headers });
+  const why = collectRefusal(found, { chain, headers });
   if (why) throw new Refused([why]);
 
   const about = { chain: row.chain, usd: row.usd, pay_to: row.to, ledger_id: row.id, signed_at: row.first_ts };

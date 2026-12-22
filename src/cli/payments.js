@@ -59,7 +59,8 @@ async function giveUpPayment(request) {
   if (flags["dry-run"]) return out(`DRY RUN: nothing was changed.\n${plan.card.join("\n")}`, { dry_run: true, ledger_id: plan.row.id, card: plan.card });
   await authorizeOwner(plan.intent, plan.card);
   const row = giveUp(request, plan.row.id);
-  return out(`Given up: ${paymentText(row)}.\n  ${x402FactsText(row)}\nThe same request can be paid for again, as a second payment. Nothing was signed or sent.`, { given_up: true, ledger_id: row.id, ...x402Facts(row) });
+  const next = plan.unsure ? "It is no longer in the way of a payment at this link. If that is for the same request, it is a second payment." : "The same request can be paid for again, as a second payment.";
+  return out(`Given up: ${paymentText(row)}.\n  ${x402FactsText(row)}\n${next} Nothing was signed or sent.`, { given_up: true, ledger_id: row.id, ...x402Facts(row) });
 }
 
 export async function main(command, args) {
@@ -159,7 +160,7 @@ export async function main(command, args) {
       const soFar = read();
       const earlier = duplicateRefusals(soFar, request);
       if (earlier.length) throw new Refused(earlier);
-      const known = paymentsKnown(soFar, request);
+      const known = paymentsKnown(soFar);
       // Ask the server what it charges FIRST: one unpaid request, nothing reserved or
       // signed. The owner is then asked about a real price and payee, and a server that
       // only takes another chain or asset is refused before anyone is asked.

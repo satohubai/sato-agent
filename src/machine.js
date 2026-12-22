@@ -67,7 +67,7 @@ function afterRefusal(refusals, look) {
   // An x402 payment for the same request is in the way (src/x402-unfinished.js). Asking for its answer again signs nothing new.
   const earlier = refusals.length === 1 && rules[0] === "duplicate_request" ? refusals[0].earlier : null;
   if (earlier?.collect) return agent("collect", null, "This request already has a signed payment. Do not pay for it again. The same command with --collect asks for its answer with that payment and signs nothing new.");
-  if (earlier) return agent("check_outcome", [...HISTORY, "--json"], `This request already has a payment. Do not pay for it again. ${onlyLooks(HISTORY)} Tell the owner what it shows; the owner decides.`);
+  if (earlier) return agent("check_outcome", [...HISTORY, "--json"], `${earlier.same_request === null ? "There is an earlier payment at this same link, and the kit cannot tell whether it was for this same request. Do not pay before the owner decides." : "This request already has a payment. Do not pay for it again."} ${onlyLooks(HISTORY)} Tell the owner what it shows; the owner decides.`);
   if (rules.every((r) => RUN_AGAIN.has(r))) return look ?? agent("run_again_later", null, "This run did not sign what was asked for. The same command may be run again later. If an earlier run of it ended without a known result, look at that first.");
   return owner("read_refusal", "Tell the owner what was refused and why (`refused`), then stop. Do not look for another way to do it.");
 }

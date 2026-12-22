@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
@@ -338,7 +338,7 @@ test("two runs at once for the same request: one payment", async () => {
   assert.equal(JSON.parse(runs.find((r) => r.code === 3).stdout).refused[0].rule, "duplicate_request");
   // A run that starts after a finished one buys it again; one that was already getting ready does not.
   const request = { method: "GET", url: `${origin}/twins` };
-  assert.deepEqual(duplicateRefusals(read(), request, Date.now(), paymentsKnown(read(), request)), []);
+  assert.deepEqual(duplicateRefusals(read(), request, Date.now(), paymentsKnown(read())), []);
   const [late] = duplicateRefusals(read(), request, Date.now(), new Set());
   assert.match(late.message, /another run paid for this same request while this one was getting ready .* To buy it a second time on purpose, run the command again\./);
   assert.equal(late.earlier.collect, false);
@@ -360,6 +360,165 @@ test("a reservation of a run at work is in the way; one that ended without signi
   assert.deepEqual(duplicateRefusals(read(), request, now + 31 * 60_000), []);
   record({ id: old.id, status: "confirmed", http_status: 500 });
   assert.deepEqual(duplicateRefusals(read(), request, now), [], "an older kit called that finished");
+});
+
+// ---------------------------------------------------------------- the local key is lost
+
+const KEY = join(HOME, "local-hmac.key");
+/** Run `f` with the local key gone (the kit then makes another one), and put the first key back. */
+async function withoutKey(f) {
+  renameSync(KEY, `${KEY}.aside`);
+  try {
+    return await f();
+  } finally {
+    renameSync(`${KEY}.aside`, KEY);
+  }
+}
+const CANNOT_TELL = /cannot tell whether it was for this same request/;
+
+test("the local key is lost: an earlier payment at the same link stays in the way, and the refusal says what the kit cannot tell", async () => {
+  plays.set("/key-open", [play.reset, play.ok]);
+  plays.set("/key-settled", [play.status(500, true), play.ok]);
+  const open = { method: "POST", url: `${origin}/key-open#a`, body: "secret-body-a" };
+  const settled = { method: "GET", url: `${origin}/key-settled` };
+  await assert.rejects(pay(open.url, open), Pending);
+  const openId = lastId();
+  await pay(settled.url);
+  const settledId = lastId();
+  assert.match(row(openId).key_hmac, /^[0-9a-f]{16}$/);
+  let secondId;
+  await withoutKey(async () => {
+    const signatures = signedLines();
+    // The same request, and another one at the same link: the kit cannot tell them apart now, so neither is paid.
+    for (const over of [{}, { url: `${origin}/key-open` }, { body: "b" }, { method: "PUT" }]) {
+      const r = { ...open, ...over };
+      await assert.rejects(pay(r.url, r), (e) => rule("duplicate_request")(e) && CANNOT_TELL.test(e.refusals[0].message) && /`sato-agent reconcile` looks up whether the money moved/.test(e.refusals[0].message) && /--give-up/.test(e.refusals[0].message) && !/--collect/.test(e.refusals[0].message), JSON.stringify(over));
+    }
+    await assert.rejects(pay(settled.url), (e) => rule("duplicate_request")(e) && CANNOT_TELL.test(e.refusals[0].message) && /reconcile/.test(e.refusals[0].message) && /--give-up/.test(e.refusals[0].message));
+    for (const [request, id] of [[open, openId], [settled, settledId]]) {
+      const [r] = duplicateRefusals(read(), request);
+      assert.deepEqual([r.earlier.id, r.earlier.collect, r.earlier.same_request], [id, false, null]);
+      assert.ok(r.message.length <= 480, `${r.message.length}: Refused prints 500 characters`);
+      // A signed payment is never sent because a link is the same.
+      await assert.rejects(collect(request.url, request), (e) => rule("nothing_to_collect")(e) && CANNOT_TELL.test(e.message) && /never sent because the link is the same/.test(e.message) && e.refusals[0].message.length <= 480);
+    }
+    assert.deepEqual([at("/key-open").paid.length, at("/key-settled").paid.length, signedLines()], [1, 1, signatures], "nothing was signed or sent");
+    const doc = JSON.parse((await cli("pay", settled.url, "--skip-check", "--json")).stdout);
+    assert.deepEqual([doc.sato_agent.next.by, doc.sato_agent.next.action], ["agent", "check_outcome"]);
+    assert.match(doc.sato_agent.next.message, CANNOT_TELL);
+    // Another link is not in the way.
+    assert.deepEqual(duplicateRefusals(read(), { ...open, url: `${origin}/key-open?other` }), []);
+    assert.equal((await pay(`${origin}/key-other`)).settled, true);
+    assert.equal((await reconcile(chain(false, -3600))).spends.find((s) => s.id === openId).what_next, null, "no hint to an ask that would be refused");
+
+    // The owner's way out finds that same payment.
+    assert.match(giveUpPlan(read(), open).refusal.message, /from 30 minutes after it was signed/);
+    const later = giveUpPlan(read(), open, Date.now() + 31 * 60_000);
+    assert.equal(later.row.id, openId);
+    assert.match(later.card.join("\n"), CANNOT_TELL);
+    const asked = await cli("pay", settled.url, "--give-up");
+    assert.equal(asked.code, 5, asked.stderr);
+    assert.match(asked.stdout + asked.stderr, CANNOT_TELL);
+    const done = await cli("pay", settled.url, "--give-up", "--approve", codeAsked());
+    assert.equal(done.code, 0, done.stderr);
+    assert.equal(row(settledId).given_up, true);
+    assert.equal((await pay(settled.url)).delivery, "delivered");
+
+    plays.set("/key-new", [play.reset]);
+    await assert.rejects(pay(`${origin}/key-new`), Pending);
+    secondId = lastId();
+    assert.notEqual(row(secondId).key_hmac, row(openId).key_hmac);
+  });
+  // The first key is back: its own rows are known again, and those of the key in between are not.
+  assert.equal((await collect(open.url, open)).delivery, "delivered");
+  assert.deepEqual(duplicateRefusals(read(), { ...open, body: "b" }), []);
+  const [r] = duplicateRefusals(read(), { method: "GET", url: `${origin}/key-new` });
+  assert.deepEqual([r.earlier.id, r.earlier.same_request], [secondId, null]);
+});
+
+test("a run at work under another key, and one that finished meanwhile, are in the way by their link", async () => {
+  const { requestDigest } = await import("../src/x402-unfinished.js");
+  const request = { method: "GET", url: `${origin}/key-rows` };
+  const known = paymentsKnown(read());
+  const first = { kind: "x402", status: "submitted", chain: "base", asset: "USDC", usd: 0.01, to: PAY_TO, url: request.url };
+  const running = record({ ...first, request_hmac: "a".repeat(64), key_hmac: "b".repeat(16) });
+  assert.match(duplicateRefusals(read(), request)[0].message, /another run is paying at this same link.*cannot tell whether it is for this same request/);
+  record({ id: running.id, status: "confirmed", http_status: 200, delivery: "delivered" });
+  assert.deepEqual(duplicateRefusals(read(), request), [], "finished: another payment is as good as a first one");
+  assert.match(duplicateRefusals(read(), request, Date.now(), known)[0].message, /another run paid at this same link while this one was getting ready/);
+  assert.deepEqual(duplicateRefusals(read(), request, Date.now(), paymentsKnown(read())), []);
+  // A row of this same key keeps its exact match.
+  const own = record({ ...first, request_hmac: requestDigest(request) });
+  record({ id: own.id, status: "signed" });
+  assert.equal(duplicateRefusals(read(), request)[0].earlier.same_request, true);
+});
+
+test("a row with a digest and no key id: the same digest is the same request; a different one counts only when this key can vouch for the row", async () => {
+  const { headersDigest, requestDigest } = await import("../src/x402-unfinished.js");
+  const url = `${origin}/no-key-id`;
+  const [a, b] = [{ method: "GET", url }, { method: "GET", url: `${url}#x`, body: "b" }];
+  const open = (more) => {
+    const r = record({ kind: "x402", status: "submitted", chain: "base", asset: "USDC", usd: 0.01, to: PAY_TO, url, ...more });
+    record({ id: r.id, status: "signed_unconfirmed" });
+    return r.id;
+  };
+  const close = (id) => record({ id, given_up: true });
+  let id = open({ request_hmac: requestDigest(a), headers_hmac: headersDigest({}) });
+  assert.equal(duplicateRefusals(read(), a)[0].earlier.same_request, true);
+  assert.deepEqual(duplicateRefusals(read(), b), [], "this key made the row, so its digest is of another request");
+  close(id);
+  id = open({ request_hmac: requestDigest(a), headers_hmac: headersDigest({ "x-key": "1" }) });
+  assert.equal(duplicateRefusals(read(), a)[0].earlier.same_request, true);
+  const [r] = duplicateRefusals(read(), b, Date.now() + 40 * 60_000);
+  assert.deepEqual([r.earlier.id, r.earlier.same_request], [id, null], "nothing here shows which key made it");
+  assert.match(r.message, CANNOT_TELL);
+  assert.equal(giveUpPlan(read(), b, Date.now() + 31 * 60_000).row.id, id);
+  close(id);
+  assert.deepEqual(duplicateRefusals(read(), b), []);
+});
+
+test("a gift card is told apart by its invoice when the local key is lost, because all of them are paid at one address", async () => {
+  plays.set("/card-key", [play.reset]);
+  const request = (n) => ({ method: "POST", url: `${origin}/card-key`, body: JSON.stringify({ invoice_id: `inv-key-${n}` }) });
+  await assert.rejects(pay(request(1).url, { ...request(1), tag: { purchase: "giftcard", invoice_id: "inv-key-1" } }), Pending);
+  await withoutKey(() => {
+    assert.match(duplicateRefusals(read(), request(1))[0].message, /giftcard status inv-key-1/);
+    assert.deepEqual(duplicateRefusals(read(), request(2)), []);
+  });
+});
+
+test("a damaged local key: nothing is paid, the error says what a new key costs, and reconcile still works", async () => {
+  plays.set("/key-damaged", [play.reset]);
+  await assert.rejects(pay(`${origin}/key-damaged`), Pending);
+  await withoutKey(async () => {
+    writeFileSync(KEY, "junk\n");
+    await assert.rejects(pay(`${origin}/key-damaged`), (e) => /is not a 32-byte key/.test(e.message) && /Put the original back/.test(e.message) && /can no longer tell which paid requests are the same/.test(e.message) && !/junk/.test(e.message));
+    assert.ok((await reconcile(chain(false, -3600))).spends.length > 0);
+    assert.equal((await cli("status")).code, 0);
+  });
+  assert.equal(at("/key-damaged").paid.length, 1);
+});
+
+test("--collect for a payment of an older kit says that no signed payment is kept, not that the headers differ", async () => {
+  const url = `${origin}/older-kit`;
+  const old = record({ kind: "x402", status: "submitted", chain: "base", asset: "USDC", usd: 0.01, to: PAY_TO, url });
+  record({ id: old.id, status: "signed_unconfirmed" });
+  await assert.rejects(collect(url), (e) => rule("nothing_to_collect")(e) && /no signed payment is kept here/.test(e.message) && !/headers/.test(e.message));
+});
+
+test("the card of --give-up names who says that the payment is settled", async () => {
+  const card = (over, more = {}) => {
+    const url = `${origin}/card-${Math.random()}`;
+    const r = record({ kind: "x402", status: "submitted", chain: "base", asset: "USDC", usd: 0.01, to: PAY_TO, url, ...over });
+    record({ id: r.id, status: "confirmed", ...more });
+    return giveUpPlan(read(), { method: "GET", url }).card.join("\n");
+  };
+  const other = { request_hmac: "a".repeat(64), key_hmac: "b".repeat(16) };
+  const byServer = card(other, { http_status: 500, delivery: "failed" });
+  assert.match(byServer, /The service's receipt says that this payment is settled\. That is the service's word; the kit has not looked at the chain\. The service did not deliver\. Giving up does not bring the money back\./);
+  const byChain = card(other, { reconciled: true, delivery: "awaiting" });
+  assert.match(byChain, /The chain shows that this payment is settled\. No answer has arrived\. Giving up does not bring the money back\./);
+  assert.match(card(other, { http_status: 200, delivery: "unknown" }), /Nobody knows whether the answer arrived\./);
 });
 
 // ---------------------------------------------------------------- what the chain proves
@@ -426,7 +585,7 @@ test("the owner can give up: settled and not delivered at once, an open one from
   const total = micro();
   const plan = giveUpPlan(read(), request);
   assert.equal(plan.row.id, id);
-  assert.match(plan.card.join("\n"), /The money does not come back/);
+  assert.match(plan.card.join("\n"), /The service's receipt says that this payment is settled\. .* Giving up does not bring the money back\./);
   // The command: a preview, then the owner's one-time code. Without a code nothing changes.
   assert.equal((await cli("pay", url, "--give-up", "--dry-run")).code, 0);
   const asked = await cli("pay", url, "--give-up", "--json");
@@ -466,7 +625,7 @@ test("a kept payment is deleted when it has no use left, and after a week whatev
 });
 
 test("a folder that cannot take the signed payment stops it before anything is signed", async () => {
-  const { chmodSync, renameSync, rmSync } = await import("node:fs");
+  const { chmodSync, rmSync } = await import("node:fs");
   const dir = join(HOME, "x402-unfinished");
   const aside = `${dir}.aside`;
   if (existsSync(dir)) renameSync(dir, aside);

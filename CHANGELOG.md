@@ -11,6 +11,7 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 - `pay --give-up` lets the owner, with a one-time code, stop waiting for an answer, so that the same thing can be paid for again. An open payment can be given up 30 minutes after it was signed. It keeps counting against the limits as before.
 - When `reconcile` proves that a payment never moved money and no longer can, it says that the request can be paid for again.
 - The kit keeps the signed payment in `x402-unfinished/` (mode 600) until the answer arrives, the payment is proven never to settle, the owner gives up, or 7 days have passed. The request's data and headers are not kept; the ledger has keyed digests, and no command prints them.
+- If `local-hmac.key` is lost or replaced, the kit can no longer tell whether an earlier payment at the same link was for the same request. It then refuses to pay at that link while such a payment is open, or settled and not delivered, and says why (README, "Paid, but no answer").
 - An answer that breaks off halfway is a failed delivery that can be asked for again. Before, it was shown as delivered.
 - If the kit cannot write the signed payment to its folder, it does not send it.
 - Gift cards and orders keep their own delivery checks, and `--collect` refuses them.

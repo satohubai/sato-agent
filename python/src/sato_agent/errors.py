@@ -119,9 +119,11 @@ def check(document: dict[str, Any] | None, exit_code: int, command: str) -> dict
     if exit_code == 0 and head.get("ok") is True and result == "ok":
         return document  # type: ignore[return-value]
 
-    cls = _BY_EXIT_CODE.get(exit_code)
-    if cls is None:
-        cls = Unconfirmed if result == "unknown" or exit_code < 0 else KitError
+    # "unknown" comes first: whatever the exit code, it must not be sent again.
+    if result == "unknown" or exit_code < 0:
+        cls: type[KitError] = Unconfirmed
+    else:
+        cls = _BY_EXIT_CODE.get(exit_code, KitError)
     error = head.get("error")
     said = error.get("message") if isinstance(error, dict) else None
     raise cls(

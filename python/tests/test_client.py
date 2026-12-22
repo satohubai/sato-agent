@@ -56,7 +56,7 @@ def test_each_exit_code_raises_its_own_type_with_the_document(fake, exit_code, r
         assert error.refused == [{"rule": "r"}]
 
 
-@pytest.mark.parametrize("exit_code", [0, 1])
+@pytest.mark.parametrize("exit_code", [0, 1, 3])
 def test_a_result_of_unknown_is_unconfirmed_whatever_the_exit_code(fake, exit_code):
     fake.answers(exit=exit_code, result="unknown", error=ERROR)
     with pytest.raises(Unconfirmed):

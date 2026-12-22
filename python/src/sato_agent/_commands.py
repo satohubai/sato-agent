@@ -37,6 +37,15 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('passport set-wallet', 'spend', (0, 1, 2, 3, 4, 5,), "point an ERC-8004 agent's payment wallet at this wallet (gas only)"),
     ('check', 'read', (0, 1, 2, 3,), "build receipts and Sato Check's evidence for an install command"),
     ('recommend', 'read', (0, 1, 2, 3,), 'a stack for a build goal'),
+    ('search', 'read', (0, 1, 2,), "search Sato Hub's listings; needs no wallet"),
+    ('resource', 'read', (0, 1, 2,), "one listing's record; needs no wallet"),
+    ('skills', 'read', (0, 1, 2,), 'search agent skills and what they disclose; needs no wallet'),
+    ('preflight', 'read', (0, 1, 2,), "Sato Hub's dated evidence on one target, with what it did not read; needs no wallet"),
+    ('install-steps', 'read', (0, 1, 2,), "a listing's recorded install steps; runs none of them"),
+    ('plan', 'read', (0, 1, 2,), "Sato Hub's build plan for a goal; saves nothing"),
+    ('agents', 'read', (0, 1, 2,), 'search registered agents; needs no wallet'),
+    ('changes', 'read', (0, 1, 2,), "what changed in Sato Hub's listings since the last run; keeps its place in its own file"),
+    ('find-service', 'read', (0, 1, 2,), 'x402 services with their listed prices; calls and pays none'),
     ('research market', 'read', (0, 1, 2, 3,), 'agent-token listings and the ERC-8004 count, each with its gaps; needs no wallet'),
     ('research token', 'read', (0, 1, 2, 3,), "one token's market listing, dated; needs no wallet"),
     ('research economy', 'read', (0, 1, 2, 3,), 'agent venues by chain and stage; needs no wallet'),
@@ -49,6 +58,7 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('history', 'read', (0, 1, 2, 3,), 'every action, with its explorer link'),
     ('proof', 'read', (0, 1, 2, 3,), 'a shareable card of confirmed actions'),
     ('status', 'read', (0, 1, 2, 3,), 'choices, spend in the last 24 hours, unfinished spends, pauses, recent spends'),
+    ('overview', 'read', (0, 1, 2, 3,), 'one view of balances, limits, unfinished spends, open commitments and perps'),
     ('reconcile', 'local', (0, 1, 2, 3,), 'look up what became of unfinished spends and record it; signs and sends nothing'),
     ('settings show', 'read', (0, 1, 2, 3,), 'the shipping address, referral address and passport id saved here'),
     ('settings set', 'local', (0, 1, 2, 3, 5,), 'save a shipping address or a referral address'),
@@ -201,6 +211,42 @@ class CommandMethods:
         """`recommend` (read): a stack for a build goal"""
         return self.run('recommend', *args, timeout=timeout)
 
+    def search(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`search` (read): search Sato Hub's listings; needs no wallet"""
+        return self.run('search', *args, timeout=timeout)
+
+    def resource(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`resource` (read): one listing's record; needs no wallet"""
+        return self.run('resource', *args, timeout=timeout)
+
+    def skills(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`skills` (read): search agent skills and what they disclose; needs no wallet"""
+        return self.run('skills', *args, timeout=timeout)
+
+    def preflight(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`preflight` (read): Sato Hub's dated evidence on one target, with what it did not read; needs no wallet"""
+        return self.run('preflight', *args, timeout=timeout)
+
+    def install_steps(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`install-steps` (read): a listing's recorded install steps; runs none of them"""
+        return self.run('install-steps', *args, timeout=timeout)
+
+    def plan(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`plan` (read): Sato Hub's build plan for a goal; saves nothing"""
+        return self.run('plan', *args, timeout=timeout)
+
+    def agents(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`agents` (read): search registered agents; needs no wallet"""
+        return self.run('agents', *args, timeout=timeout)
+
+    def changes(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`changes` (read): what changed in Sato Hub's listings since the last run; keeps its place in its own file"""
+        return self.run('changes', *args, timeout=timeout)
+
+    def find_service(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`find-service` (read): x402 services with their listed prices; calls and pays none"""
+        return self.run('find-service', *args, timeout=timeout)
+
     def research_market(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`research market` (read): agent-token listings and the ERC-8004 count, each with its gaps; needs no wallet"""
         return self.run('research market', *args, timeout=timeout)
@@ -244,6 +290,10 @@ class CommandMethods:
     def status(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`status` (read): choices, spend in the last 24 hours, unfinished spends, pauses, recent spends"""
         return self.run('status', *args, timeout=timeout)
+
+    def overview(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`overview` (read): one view of balances, limits, unfinished spends, open commitments and perps"""
+        return self.run('overview', *args, timeout=timeout)
 
     def reconcile(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`reconcile` (local): look up what became of unfinished spends and record it; signs and sends nothing"""

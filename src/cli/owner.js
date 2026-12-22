@@ -10,7 +10,7 @@ import { inspect, pauseCauseText, repair, UNPAUSE_HINT } from "../integrity.js";
 import { record, spentLast24h } from "../ledger.js";
 import { cancelPending, endPause, loadPolicy, setPolicy, unpausePlan } from "../policy.js";
 import { stopLine, stopShown } from "../stop.js";
-import { describeStore } from "../keystore/index.js";
+import { describeStore, PREVIEW } from "../keystore/index.js";
 import { backupTarget, writeBackupFile } from "../keystore/backup-file.js";
 import { home, paths, readJson, withLock } from "../store.js";
 import { clean } from "../text.js";
@@ -84,7 +84,7 @@ export async function main(command, args) {
       }
       const a = initWallet();
       const { key_store } = describeStore(readJson(paths.wallet()), { check: false });
-      const kept = key_store === "keychain" ? "in the operating system's keychain" : "in wallet.json in this agent's folder";
+      const kept = key_store === "keychain" ? "in the operating system's keychain (preview; it must be unlocked for the agent to sign)" : "in wallet.json in this agent's folder";
       return out(
         `Created this agent's wallet. Fund only the address for your chain, with what you are willing to let it spend.\n  Base:   ${a.base}  (USDC for payments, a little ETH for gas)\n  Solana: ${a.solana}  (USDC, a little SOL for fees)\n${evmSameAddressLine()}Private keys: kept ${kept} (key_store: ${key_store}).\nNext: \`sato-agent policy set --chains <${CHAIN_SET}> --per-tx <usd|none> --per-day <usd|none>\`. After funding, offer the owner a backup once (\`backup\`).`,
         { created: true, ...a, key_store },
@@ -190,9 +190,10 @@ export async function main(command, args) {
           r.moved ? `Moved the private keys to ${where}. The addresses are unchanged.` : `The private keys are already in ${where}. Nothing changed.`,
           `  EVM:    ${r.evm_address}`,
           `  Solana: ${r.solana_address}`,
+          to === "keychain" ? `The keychain must be unlocked for the agent to sign. ${PREVIEW}` : null,
           r.old_copy_removed ? null : "A keychain entry for this wallet may be left over: it could not be checked or removed, or it belongs to another folder. The wallet does not use it. Running the same command again tries once more.",
         ].filter(Boolean).join("\n"),
-        r,
+        { ...r, ...(to === "keychain" ? { preview: true } : {}) },
       );
     }
     case "repair": {

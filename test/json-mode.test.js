@@ -164,6 +164,7 @@ const CASES = {
   "perps positions": { run: ["perps", "positions"], exit: 1, bad: ["perps", "positions", "--nope"] },
   doctor: { run: ["doctor"], exit: 0, bad: ["doctor", "--nope"] },
   help: { run: ["help"], exit: 0, bad: ["help", "--nope"] },
+  overview: { run: ["overview"], exit: 0, bad: ["overview", "--nope"] },
 };
 
 /** The commands bin/sato-agent.js really has: each `case` of main(), and the subcommands its body names. */

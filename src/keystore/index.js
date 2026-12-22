@@ -2,13 +2,15 @@
 //   file      in wallet.json itself (mode 600, in a folder of mode 700)
 //   keychain  one entry in the operating system's keychain; wallet.json then holds the addresses and the entry's name
 // wallet.json says which (`key_store`; absent means the file), so a wallet that exists is only ever read from its own store:
-// there is no fallback. SATO_AGENT_KEYSTORE=file|keychain|auto only chooses the store of a wallet that is being written by
-// `init` or `restore`. `keys migrate` moves an existing one.
+// there is no fallback. A new wallet goes in the file unless SATO_AGENT_KEYSTORE=keychain: an agent that runs from cron, over SSH
+// or in a container would stop signing at a locked keychain. `keys migrate` moves an existing wallet. The keychain store is a
+// preview: it has only run against stand-ins for the two tools.
 
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import fs from "node:fs";
+import { join, resolve } from "node:path";
 import { PlainError } from "../errors.js";
-import { home } from "../store.js";
+import { home, writePrivate } from "../store.js";
 import { get, keychainTool, KeystoreError, selfTest } from "./keychain.js";
 
 export { KeystoreError };
@@ -23,20 +25,35 @@ export function storeOf(wallet) {
 }
 
 export function requestedStore() {
-  const v = (process.env.SATO_AGENT_KEYSTORE || "auto").trim().toLowerCase();
-  if (v !== "auto" && !STORES.includes(v)) throw new PlainError("SATO_AGENT_KEYSTORE must be file, keychain or auto.");
+  const v = (process.env.SATO_AGENT_KEYSTORE || "file").trim().toLowerCase();
+  if (!STORES.includes(v)) throw new PlainError("SATO_AGENT_KEYSTORE must be file or keychain.");
   return v;
 }
 
-/** The store for a wallet that is being written. auto: the keychain when this computer has one that passes a write, read and delete, else the file. */
+/** The store for a wallet that is being written: the file, or the keychain when it was asked for and its write, read and delete test passes. */
 export function storeForNewWallet() {
-  const wanted = requestedStore();
-  if (wanted === "file") return "file";
-  if (wanted === "auto" && !keychainTool()) return "file";
+  if (requestedStore() === "file") return "file";
   const test = selfTest();
   if (test.ok) return "keychain";
-  if (wanted === "auto") return "file";
   throw new KeystoreError(`SATO_AGENT_KEYSTORE=keychain, and the keychain cannot be used here. ${test.reason} Nothing was written.`);
+}
+
+// A note that holds no secret, for readers that never open wallet.json (`overview`). Only a keychain wallet leaves one.
+const marker = () => join(home(), "keystore.json");
+
+/** Called with the store of each wallet.json that is written. */
+export function markStore(store) {
+  if (store === "keychain") writePrivate(marker(), `${JSON.stringify({ key_store: "keychain" })}\n`, { atomic: true });
+  else fs.rmSync(marker(), { force: true });
+}
+
+/** The store of this folder's wallet as that note tells it, without opening wallet.json. */
+export function notedStore() {
+  try {
+    return JSON.parse(fs.readFileSync(marker(), "utf8")).key_store === "keychain" ? "keychain" : null;
+  } catch (err) {
+    return err.code === "ENOENT" ? "file" : null;
+  }
 }
 
 /** The keychain entry for this folder's wallet: the address, so a person can recognise it, and a mark of the folder. */
@@ -73,6 +90,8 @@ export function keychainKeys(wallet) {
 }
 
 const NO_TOOL = "This computer has no keychain tool the kit uses, so the file is the store here (headless Linux and containers use the file).";
+export const PREVIEW = "Preview: the keychain store has not yet been run against the real tool on a real machine.";
+const IN_KEYCHAIN = `The private keys are in the operating system's keychain, and it must be unlocked for the agent to sign. ${PREVIEW}`;
 
 /** For `doctor` where there is no wallet yet: where `init` would put the keys. It writes and tests nothing. */
 export function newStoreNote() {
@@ -82,9 +101,9 @@ export function newStoreNote() {
   } catch (err) {
     return err.message;
   }
-  if (wanted === "file") return "A new wallet's private keys would go in wallet.json (SATO_AGENT_KEYSTORE=file).";
   if (!keychainTool()) return wanted === "keychain" ? "SATO_AGENT_KEYSTORE=keychain, and this computer has no keychain tool the kit uses: `init` would refuse." : NO_TOOL;
-  return `A new wallet's private keys would go in the operating system's keychain if a write, read and delete test there passes${wanted === "auto" ? ", else in wallet.json" : ""}.`;
+  if (wanted === "file") return "A new wallet's private keys would go in wallet.json (mode 600) in the agent folder.";
+  return `A new wallet's private keys would go in the operating system's keychain, which must be unlocked for the agent to sign. ${PREVIEW}`;
 }
 
 /** For `status` and `doctor`: `{ key_store, key_store_ok, key_store_note }` of a wallet file's contents. No key leaves it. */
@@ -96,13 +115,13 @@ export function describeStore(wallet, { check = true } = {}) {
     return { key_store: null, key_store_ok: false, key_store_note: err.message };
   }
   if (store === "file") {
-    const move = keychainTool() ? "`keys migrate --to keychain` moves them to the operating system's keychain." : NO_TOOL;
+    const move = keychainTool() ? "`keys migrate --to keychain` moves them to the operating system's keychain (preview)." : NO_TOOL;
     return { key_store: "file", key_store_ok: true, key_store_note: `The private keys are in wallet.json (mode 600) in the agent folder. ${move}` };
   }
-  if (!check) return { key_store: "keychain", key_store_ok: null, key_store_note: "The private keys are in the operating system's keychain." };
+  if (!check) return { key_store: "keychain", key_store_ok: null, key_store_note: IN_KEYCHAIN };
   try {
     keychainKeys(wallet);
-    return { key_store: "keychain", key_store_ok: true, key_store_note: "The private keys are in the operating system's keychain." };
+    return { key_store: "keychain", key_store_ok: true, key_store_note: IN_KEYCHAIN };
   } catch (err) {
     if (!(err instanceof KeystoreError)) throw err;
     return { key_store: "keychain", key_store_ok: false, key_store_note: err.message };

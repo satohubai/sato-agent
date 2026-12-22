@@ -15,7 +15,7 @@ import { home, paths, readJson, writePrivate } from "./store.js";
 import { isEvm } from "./chains.js";
 import { PlainError } from "./errors.js";
 import { PAUSE_MS, SEALED_WALLET_VERSION, commitWallet, expectedWallet, inspect, sameWallet, sealedWallet, withLedgerLock } from "./integrity.js";
-import { accountFor, keychainKeys, keysIn, KeystoreError, packKeys, storeForNewWallet, storeOf, STORES } from "./keystore/index.js";
+import { accountFor, keychainKeys, keysIn, KeystoreError, markStore, packKeys, storeForNewWallet, storeOf, STORES } from "./keystore/index.js";
 import * as keychain from "./keystore/keychain.js";
 
 const b58 = getBase58Decoder(); // bytes -> base58 string
@@ -77,6 +77,7 @@ function writeWallet(head, a, keys, store, how) {
   const account = store === "keychain" ? accountFor(a.evm) : null;
   if (account) keychain.put(account, packKeys(keys));
   writePrivate(paths.wallet(), walletText(head, a, keys, account), how);
+  markStore(store);
 }
 
 /** A folder whose spend record no longer matches its seal takes no wallet: the owner asks for `repair` first, or uses a new NAME. */
@@ -260,7 +261,9 @@ export function restoreWallet(text, { now = Date.now() } = {}) {
       if (sameWallet({ evm: here.evm?.address, solana: here.solana?.address }, a)) {
         if (storeOf(here) === "file" || keychainHolds(here)) return { restored: false, already: true, base: a.evm, solana: a.solana, paused_until: null };
         // The same wallet, whose keychain entry is gone or cannot be read: the owner's backup puts the keys back. The spend record is still here.
-        writeWallet(here, a, { private_key: k.evmKey, secret_key_b64: k.solSecret.toString("base64") }, storeForNewWallet(), { atomic: true });
+        // It goes back where this wallet's keys were kept, unless SATO_AGENT_KEYSTORE says otherwise.
+        const store = process.env.SATO_AGENT_KEYSTORE ? storeForNewWallet() : storeOf(here);
+        writeWallet(here, a, { private_key: k.evmKey, secret_key_b64: k.solSecret.toString("base64") }, store, { atomic: true });
         commitWallet(a, { id: randomUUID(), ts: new Date(now).toISOString(), kind: "wallet", status: "restored", evm: a.evm, solana: a.solana });
         return { restored: true, already: false, base: a.evm, solana: a.solana, paused_until: null };
       }
@@ -345,6 +348,7 @@ export function moveKeys(to, { at = () => {} } = {}) {
     at("read");
     const done = (moved, oldRemoved) => ({ moved, already: !moved, key_store: to, old_copy_removed: oldRemoved, evm_address: a.evm, solana_address: a.solana });
     if (to === from) {
+      markStore(to);
       removeLeftovers();
       return done(false, to === "file" ? removeOldEntry(a) !== false : true);
     }
@@ -359,12 +363,14 @@ export function moveKeys(to, { at = () => {} } = {}) {
       if (!back || !keysBelongTo(back, sealed)) throw new KeystoreError("The keychain did not give the keys back as they were. Nothing was moved: the keys are still in wallet.json.");
       at("verified");
       writePrivate(paths.wallet(), walletText(w, a, null, account), { atomic: true });
+      markStore("keychain");
       at("switched");
       removeLeftovers();
       return done(true, true);
     }
 
     writePrivate(paths.wallet(), walletText(w, a, keys, null), { atomic: true });
+    markStore("file");
     at("switched");
     const written = readJson(paths.wallet());
     if (!keysBelongTo({ private_key: written.evm.private_key, secret_key_b64: written.solana.secret_key_b64 }, sealed)) throw new PlainError("The wallet file did not take the keys as they were. The keychain entry was kept. Tell the owner.");

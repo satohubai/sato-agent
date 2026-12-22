@@ -45,10 +45,10 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          cannot see what it spent before). A folder that holds or held another wallet
                                          never takes this one. The key is read from the file or from standard input, never
                                          from the command line
-  keys migrate --to keychain|file        move the wallet's private keys into the operating system's keychain (macOS, or Linux
-                                         with secret-tool), or back into wallet.json (mode 600). The addresses stay; no key is
-                                         printed; running it again finishes a move that was cut off. SATO_AGENT_KEYSTORE
-                                         (file, keychain or auto, the default) chooses where init and restore put them
+  keys migrate --to keychain|file        (preview for the keychain) move the private keys into the keychain (macOS, or Linux
+                                         with secret-tool; it must be unlocked to sign), or back into wallet.json (mode 600).
+                                         The addresses stay; no key is printed; running it again finishes a move that was cut
+                                         off. New wallets use the file unless SATO_AGENT_KEYSTORE=keychain
   repair                                 after a freeze (ledger_tampered, policy_tampered): only when the owner asks. Puts
                                          back the last recorded limits, keeps every file it finds, and pauses spending for
                                          24 hours when the spend record could be missing lines (it never resets the total)
@@ -259,6 +259,10 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          up: no tool signs, pays, approves or changes a module or a limit. It needs no wallet
                                          and creates no file. It takes no options and runs until the host leaves
   status                                 choices, spend in the last 24 h, unfinished spends, changes, recent spends
+  overview [--chain <chain>]             one view: balances on your chains, limits used and left, unfinished spends,
+                                         open approvals, bridges, purchases and uncollected paid requests from the ledger, and
+                                         perps when enabled. It only looks: it opens no wallet file, signs and writes nothing,
+                                         and asks no seller. A USD value only where the kit has a price feed, else unknown
   reconcile                              looks up what became of each unfinished spend (a run that was cut off, a dropped
                                          connection) and records what the chain proves. It reads only: it signs, sends,
                                          retries and cancels nothing. What it cannot prove it leaves as it was, which

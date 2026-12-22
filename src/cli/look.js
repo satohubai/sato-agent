@@ -144,7 +144,7 @@ export async function main(command, args) {
       return out(
         [
           wallet ? `wallet:          ${wallet.base} (Base, BNB Chain, Arbitrum, Polygon) · Solana ${wallet.solana}${restoredRow ? ` (restored from a backup ${c(restoredRow.ts, 40)})` : ""}` : "wallet:          none here",
-          keyStore ? `private keys:    ${keyStore === "keychain" ? "in the operating system's keychain" : "in wallet.json in the agent folder"} (key_store: ${keyStore})` : null,
+          keyStore ? `private keys:    ${keyStore === "keychain" ? "in the operating system's keychain (preview)" : "in wallet.json in the agent folder"} (key_store: ${keyStore})` : null,
           stopped ? `⛔ STOPPED: ${stopLine(stopped)}` : null,
           ...seal.problems.map((x) => `⛔ FROZEN (${x.rule}): ${x.message}`),
           seal.paused ? `⏸ spending paused until ${seal.paused_until} (${untilText(seal.paused_until)}), after ${pauseCauseText(seal.pause_cause)}. ${UNPAUSE_HINT}` : null,

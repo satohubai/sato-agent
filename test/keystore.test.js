@@ -1,5 +1,6 @@
 // Where the private keys are kept (src/keystore/), moving them, and backing them up without showing them. The keychain tools are
-// stand-ins written by this file, first on PATH: no test reads or writes this computer's keychain.
+// stand-ins written by this file and named in SATO_TEST_KEYCHAIN_TOOL, which only test/approval-preload.js reads: no test reads or
+// writes this computer's keychain.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -14,6 +15,7 @@ import { freshHome } from "./helpers.js";
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const PRELOAD = new URL("./approval-preload.js", import.meta.url).href;
 const WALLET_JS = new URL("../src/wallet.js", import.meta.url).href;
+const KEYCHAIN_JS = new URL("../src/keystore/keychain.js", import.meta.url).href;
 
 const ROOT = mkdtempSync(join(tmpdir(), "sato-keystore-"));
 const FAKE = join(ROOT, "bin");
@@ -60,7 +62,11 @@ writeFileSync(
 esac`),
 );
 for (const f of ["security", "secret-tool"]) chmodSync(join(FAKE, f), 0o755);
-process.env.PATH = `${FAKE}${delimiter}${process.env.PATH}`;
+const STAND_IN = join(FAKE, process.platform === "linux" ? "secret-tool" : "security");
+process.env.SATO_TEST_KEYCHAIN_TOOL = STAND_IN;
+// This process calls the kit directly too, so it takes the same stand-in the preload would give it.
+const TEST_TOOL = Symbol.for("sato-agent.test.keychain-tool");
+globalThis[TEST_TOOL] = STAND_IN;
 
 /** A new agent home with its own empty fake keychain. `store` is SATO_AGENT_KEYSTORE. */
 function agent(store = "file") {
@@ -174,15 +180,15 @@ test("keychain store: the keys are only in the keychain, and signing reads them 
   assertNoLeak(a, keys);
 });
 
-test("auto takes the keychain when its write, read and delete test passes, else the file", () => {
-  let a = agent("auto");
-  ok(["init"]);
-  assert.equal(walletFile(a).key_store, "keychain");
-  assert.equal(entries(a).length, 1, "the test entry is gone");
-  for (const fail of ["store", "drop", "find", "delete"]) {
-    a = agent("auto");
-    ok(["init"], { env: { FAKE_KEYCHAIN_FAIL: fail } });
-    assert.equal(walletFile(a).key_store, undefined, fail);
+test("a new wallet goes in the file unless the keychain is asked for, on every platform", () => {
+  for (const platform of ["darwin", "linux", "win32"]) {
+    const a = agent("");
+    const as = join(a.out, "platform.mjs");
+    writeFileSync(as, `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });`);
+    ok(["init"], { env: { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${as}`, SATO_AGENT_KEYSTORE: "" } });
+    assert.equal(walletFile(a).key_store, undefined, platform);
+    assert.equal(entries(a).length, 0, platform);
+    assert.ok(!existsSync(join(a.chain, "argv.log")), `${platform}: the tool was not run`);
   }
 });
 
@@ -190,9 +196,76 @@ test("keychain asked for and unusable: init writes nothing; a wrong value is ref
   const a = agent("keychain");
   const r = cli(["init"], { env: { FAKE_KEYCHAIN_FAIL: "store" } });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /keychain cannot be used here.*Nothing was written/);
+  assert.match(r.stderr, /keychain cannot be used here.*storing a test entry.*ended with exit (36|1), expected exit 0.*Nothing was written/);
   assert.ok(!existsSync(join(a.home, "wallet.json")));
-  assert.match(cli(["init"], { env: { SATO_AGENT_KEYSTORE: "vault" } }).stderr, /must be file, keychain or auto/);
+  for (const value of ["vault", "auto"]) assert.match(cli(["init"], { env: { SATO_AGENT_KEYSTORE: value } }).stderr, /must be file or keychain\./);
+});
+
+test("the tool is never taken from PATH: a planted `security` or `secret-tool` is not run", () => {
+  const a = agent("");
+  const planted = join(a.out, "planted");
+  mkdirSync(planted);
+  const ran = join(a.out, "planted-ran");
+  for (const f of ["security", "secret-tool"]) writeFileSync(join(planted, f), `#!/bin/sh\necho "$0 $*" >> "${ran}"\nexit 1\n`, { mode: 0o755 });
+  const env = { PATH: `${planted}${delimiter}${process.env.PATH}`, SATO_AGENT_KEYSTORE: "" };
+
+  // Without the preload's stand-in the kit looks only at the system paths. These commands only look there; none runs a tool.
+  const probe = `const { keychainTool } = await import(${JSON.stringify(KEYCHAIN_JS)}); console.log(JSON.stringify([keychainTool({ platform: "darwin" }), keychainTool({ platform: "linux" }), keychainTool({ platform: "win32" })]));`;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", probe], { env: { ...process.env, ...env, NODE_OPTIONS: "", SATO_TEST_KEYCHAIN_TOOL: join(planted, "security") }, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const [darwin, linux, win32] = JSON.parse(r.stdout);
+  if (darwin) assert.equal(darwin.path, "/usr/bin/security");
+  if (linux) assert.ok(["/usr/bin/secret-tool", "/bin/secret-tool"].includes(linux.path), linux.path);
+  assert.equal(win32, null);
+  assert.doesNotMatch(readFileSync(fileURLToPath(KEYCHAIN_JS), "utf8"), /process\.env/);
+
+  // A whole `init` with no stand-in at all, as Linux, where this computer has no secret-tool to reach.
+  if (!existsSync("/usr/bin/secret-tool") && !existsSync("/bin/secret-tool")) {
+    const linux = join(a.out, "linux.mjs");
+    writeFileSync(linux, `Object.defineProperty(process, "platform", { value: "linux" });`);
+    const bare = spawnSync(process.execPath, ["--import", linux, BIN, "init"], { env: { ...process.env, ...env, NODE_OPTIONS: "", SATO_AGENT_KEYSTORE: "keychain", SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x" }, encoding: "utf8" });
+    assert.equal(bare.status, 1, bare.stdout);
+    assert.match(bare.stderr, /no keychain tool the kit uses.*Nothing was written/s);
+    assert.ok(!existsSync(ran), "a program on PATH was run");
+  }
+
+  // And every command that uses the store runs with the planted programs first on PATH.
+  ok(["init"], { env });
+  ok(["keys", "migrate", "--to", "keychain"], { env });
+  for (const command of ["status", "doctor"]) assert.equal(json([command], { env }).key_store, "keychain");
+  ok(["keys", "migrate", "--to", "file"], { env });
+  assert.ok(!existsSync(ran), "a program on PATH was run");
+});
+
+test("the keychain is opt-in and marked as a preview; the self-test uses a throwaway entry and its exit codes", () => {
+  const a = agent("file");
+  ok(["init"]);
+  assert.match(ok(["doctor"]), /key store:.*wallet\.json/);
+  const moved = ok(["keys", "migrate", "--to", "keychain"]);
+  assert.match(moved, /must be unlocked for the agent to sign/);
+  assert.match(moved, /Preview: /);
+  assert.match(ok(["doctor"]), /key store:.*keychain.*must be unlocked for the agent to sign.*Preview: /);
+  assert.equal(json(["keys", "migrate", "--to", "keychain"]).preview, true);
+  const calls = readFileSync(join(a.chain, "argv.log"), "utf8").split("\n").filter(Boolean);
+  const first = calls.findIndex((c) => c.includes(walletFile(a).keychain_item));
+  assert.ok(calls.slice(0, first).some((c) => c.includes("selftest:")), "the throwaway entry is tried before the wallet's");
+  assert.equal(entries(a).length, 1, "the throwaway entry is gone");
+});
+
+test("overview and a signer's description say where the key is kept, and overview opens no wallet file for it", async () => {
+  const a = agent("file");
+  ok(["init"]);
+  const { notedStore } = await import("../src/keystore/index.js");
+  const { createLocalEvmAdapter } = await import("../src/signers/local.js");
+  const { describeSigner } = await import("../src/signers/describe.js");
+  for (const to of ["keychain", "file"]) {
+    ok(["keys", "migrate", "--to", to]);
+    assert.equal(notedStore(), to);
+    assert.equal(existsSync(join(a.home, "keystore.json")), to === "keychain");
+    assert.equal(json(["overview"]).wallet.key_store, to);
+    assert.match(ok(["overview"]), new RegExp(`key_store: ${to}`));
+    assert.equal((await describeSigner(createLocalEvmAdapter())).key_store, to);
+  }
 });
 
 test("the chosen store stops working: a plain refusal, no fallback, and restore puts the keys back", async () => {
@@ -249,14 +322,14 @@ test("keys migrate moves both ways, keeps the addresses, and prints no key", asy
   for (const args of [["keys"], ["keys", "migrate"], ["keys", "migrate", "--to", "cloud"], ["keys", "show"], ["keys", "migrate", "--to", "file", "--dry-run"]]) assert.equal(cli(args).status, 2, args.join(" "));
 });
 
-test("keys migrate that cannot use the keychain leaves the file as it was", () => {
+test("keys migrate that cannot use the keychain leaves the file as it was, and names the exit code", () => {
   const a = agent("file");
   ok(["init"]);
   const before = readFileSync(join(a.home, "wallet.json"), "utf8");
-  for (const fail of ["store", "drop", "find"]) {
+  for (const fail of ["store", "drop", "find", "delete"]) {
     const r = cli(["keys", "migrate", "--to", "keychain"], { env: { FAKE_KEYCHAIN_FAIL: fail } });
     assert.equal(r.status, 1, fail);
-    assert.match(r.stderr, /Nothing was moved/);
+    assert.match(r.stderr, /self-test failed at .* ended with exit \d+, expected .*Nothing was moved/s);
     assert.equal(readFileSync(join(a.home, "wallet.json"), "utf8"), before);
   }
 });
@@ -439,7 +512,7 @@ test("Linux uses secret-tool, with the key on standard input", async () => {
   const a = agent("keychain");
   const linux = join(a.out, "linux.mjs");
   writeFileSync(linux, `Object.defineProperty(process, "platform", { value: "linux" });`);
-  const env = { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${linux}` };
+  const env = { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${linux}`, SATO_TEST_KEYCHAIN_TOOL: join(FAKE, "secret-tool") };
   ok(["init"], { env });
   assert.equal(walletFile(a).key_store, "keychain");
   assert.match(readFileSync(join(a.chain, "argv.log"), "utf8"), /secret-tool store --label sato-agent wallet service sato-agent account 0x/);
@@ -452,10 +525,10 @@ test("Linux uses secret-tool, with the key on standard input", async () => {
 });
 
 test("a computer with no keychain tool uses the file, and doctor says so", async () => {
-  const a = agent("auto");
+  const a = agent("");
   const windows = join(a.out, "windows.mjs");
   writeFileSync(windows, `Object.defineProperty(process, "platform", { value: "win32" });`);
-  const env = { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${windows}` };
+  const env = { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${windows}`, SATO_TEST_KEYCHAIN_TOOL: join(a.out, "none"), SATO_AGENT_KEYSTORE: "" };
   assert.match(json(["doctor"], { env }).key_store_note, /headless Linux and containers use the file/);
   ok(["init"], { env });
   assert.equal(walletFile(a).key_store, undefined);

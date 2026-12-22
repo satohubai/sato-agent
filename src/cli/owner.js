@@ -183,6 +183,7 @@ export async function main(command, args) {
               allowRecipients: allow,
               chains: flags.chains,
               modules: flags.modules,
+              unitCaps: flags["unit-cap"],
               checkGate: flags["check-gate"],
               approval: flags.approval,
               onCheckUnavailable: flags["on-check-unavailable"],

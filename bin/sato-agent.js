@@ -18,6 +18,7 @@ import { grantProblem } from "../src/grants.js";
 import { modulesFor } from "../src/modules.js";
 import { hideRpc } from "../src/rpc-redact.js";
 import { HUB_FLAGS } from "../src/hub/flags.js";
+import { JOB_COMMANDS, jobRefusals, notedSpend, reachedReserve, requestDigest, startJob, validJobId, wroteRow } from "../src/jobs.js";
 import { begin, errLine, kindLabel, scrub, scrubWith } from "../src/cli/io.js";
 
 /**
@@ -34,6 +35,7 @@ const LOADERS = [
   [["mcp"], () => import("../src/cli/mcp.js")],
   [["doctor"], () => import("../src/cli/doctor.js")],
   [["address", "balance", "history", "proof", "status", "reconcile"], () => import("../src/cli/look.js")],
+  [["job", "jobs", "holds", "authority"], () => import("../src/cli/jobs.js")],
   [["overview"], () => import("../src/overview/cli.js")],
   [["init", "backup", "restore", "repair", "unpause", "policy"], () => import("../src/cli/owner.js")],
   [["settings", "referral"], () => import("../src/cli/settings.js")],
@@ -76,6 +78,9 @@ try {
       "on-check-unavailable": { type: "string" },
       approval: { type: "string" },
       approve: { type: "string" },
+      "job-id": { type: "string" },
+      "unit-cap": { type: "string", multiple: true },
+      open: { type: "boolean" },
       collect: { type: "boolean" },
       "give-up": { type: "boolean" },
       method: { type: "string" },
@@ -194,12 +199,18 @@ for (const flag of ["from-decimals", "to-decimals"]) {
 // These two speak of an earlier `pay`. A command that ignored them would sign a new payment instead.
 for (const flag of ["collect", "give-up"]) if (flags[flag] && !["pay", "buy"].includes(cmd)) usageExit(`--${flag} is for \`pay\` only (and \`buy\` with an x402 link)`);
 if (flags.collect && flags["give-up"]) usageExit("--collect and --give-up are two different things: use one");
+if (flags.open && cmd !== "jobs") usageExit("--open is for `jobs` only");
 for (const flag of RESEARCH_FLAGS) if (cmd !== "research" && flags[flag] !== undefined) usageExit(`--${flag} is for \`research\` only`);
 for (const [flag, takers] of Object.entries(HUB_FLAGS)) if (!takers.includes(cmd) && flags[flag] !== undefined) usageExit(`--${flag} is for \`${takers.join("`, `")}\` only`);
 // JSON mode (src/machine.js): the commands hand their fields to `machine`, which writes ONE document when the run ends. Whatever else
 // would have been printed on standard output goes to stderr, so standard output holds that document and nothing more.
 const startedAt = Date.now();
 const typed = findCommand(positionals, { restore: Boolean(flags.import) });
+// The job of this run (src/jobs.js): every spending command has one. `--collect` and `--give-up` speak of an earlier payment.
+const takesJob = JOB_COMMANDS.includes(typed?.name) && !flags.collect && !flags["give-up"];
+if (flags["job-id"] !== undefined && !takesJob) usageExit(`--job-id is for a spend: ${JOB_COMMANDS.join(", ")}`);
+if (flags["job-id"] !== undefined && !validJobId(flags["job-id"])) usageExit("--job-id is 1 to 100 letters, digits, dots, underscores, colons or hyphens, starting with a letter or digit");
+let job = null;
 // The modules the owner chose (src/modules.js), asked before anything else is opened: a command outside them ends in main(), having read
 // the policy and its seal and nothing more. null when it may run, which it always may when no modules were chosen.
 const notGranted = await grantProblem(modulesFor(positionals, flags));
@@ -243,7 +254,45 @@ async function main() {
   const load = LOADERS.find(([commands]) => commands.includes(cmd))?.[1];
   if (!READS_NOTHING.includes(cmd)) scrubWith((await import("../src/settings.js")).scrubAddress);
   if (!load) throw new UsageError(`unknown command ${shownWord(cmd)}. Run \`sato-agent help\`.`);
+  if (takesJob && !flags["dry-run"]) {
+    job = startJob({ supplied: flags["job-id"], digest: requestDigest(positionals, flags) });
+    machine?.set({ job_id: job.id });
+    if (job.supplied && (await existingJob())) return;
+  }
   return (await load()).main(cmd, positionals.slice(1));
+}
+
+/**
+ * The caller's own job id is already on record: with another request it is refused; with this one, what is on record is given
+ * back and nothing is done. Exit 0 once settled, 1 when it moved nothing, 4 while its outcome is not known.
+ */
+async function existingJob() {
+  const { read } = await import("../src/ledger.js");
+  const rows = read().rows.filter((r) => r.job_id === job.id);
+  if (!rows.length) return false;
+  if (rows.some((r) => r.job_digest !== job.digest)) throw new Refused(jobRefusals(rows));
+  const { allJobs } = await import("../src/cli/jobs.js");
+  const found = allJobs().find((j) => j.job_id === job.id);
+  process.exitCode = found.state === "settled" ? 0 : ["failed", "refused"].includes(found.state) ? 1 : 4;
+  const next = found.state === "settled" ? "It happened once; nothing was done again." : process.exitCode === 1 ? "It moved nothing and was not tried again: a new attempt needs a new job id." : "Its outcome is not known and it was not sent again. Look it up with `sato-agent reconcile`.";
+  const text = [`existing: job ${job.id} is ${found.state}. ${next}`, ...found.references.map((r) => `  ${clean(r, 200)}`)].join("\n");
+  machine ? machine.set({ job_id: job.id, existing: true, job: found }) : console.log(text);
+  return true;
+}
+
+/** Without --json: name the job once something is on record under it (or the caller named it). */
+function announceJob() {
+  if (!flags.json && job && (job.supplied || wroteRow())) errLine(`Job: ${job.id}`);
+}
+
+/** A refusal made before the reservation, for the shadow log (the ledger's own refusals are logged where it decides). */
+async function shadowEarlyRefusal(err) {
+  if (!job || reachedReserve() || !(err instanceof Refused) || !["on", "shadow"].includes(process.env.SATO_AGENT_AUTHORITY)) return;
+  const rules = err.refusals.map((r) => r.rule);
+  if (rules.every((r) => r.startsWith("job_"))) return;
+  const { shadowRefusal } = await import("../src/authority/shadow.js");
+  const point = typed.name.startsWith("perps") ? "perp" : typed.name === "giftcard buy" ? "order" : typed.name;
+  shadowRefusal({ point, spend: notedSpend(), rules });
 }
 
 /**
@@ -292,7 +341,12 @@ function failJson(err, { kitUpdate = null, text, code } = {}) {
   return machine.fail(err, { text, code, scrub, ...ledgerSays(err) });
 }
 
-main().then(() => machine?.finish(process.exitCode ?? 0)).catch(async (err) => {
+main().then(() => {
+  announceJob();
+  machine?.finish(process.exitCode ?? 0);
+}).catch(async (err) => {
+  announceJob();
+  await shadowEarlyRefusal(err).catch(() => {});
   // A swap that ended without a swap leaves one note (exit code + rule ids, nothing else), sent once
   // with the next swap quote so Sato Hub can see why the kit stopped (src/last-outcome.js).
   // A signed swap that is not confirmed yet (exit 4) leaves no note: it may still land.

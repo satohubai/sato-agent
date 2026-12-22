@@ -46,6 +46,7 @@ import {
 import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda } from "@solana-program/token";
 import { loadPolicy } from "../policy.js";
 import { release, reserve } from "../ledger.js";
+import { assertJobMinimum } from "../jobs.js";
 import { Refused } from "../errors.js";
 import { usdcUnits, unitsToUsd } from "../amount.js";
 import { loadWallet, solanaSecret } from "../wallet.js";
@@ -1902,6 +1903,7 @@ export async function executeSolanaSwap(plan, deps = {}) {
     if (signer.address !== plan.agent) throw new Error("the signing key is not the agent the plan was built for");
     const expires_by_height = await expiryCeiling(r); // our own bound, for `reconcile`; Jupiter's height is a claim
     assertNotStopped();
+    assertJobMinimum(entry, plan.quote.min_out);
     const tx = await signTransaction([signer.keyPair], decodeTxBase64(plan.swap_transaction));
     signed = { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), expires_by_height };
   } catch (err) {

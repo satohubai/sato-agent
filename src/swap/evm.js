@@ -58,6 +58,7 @@
 
 import { decodeFunctionData, encodeFunctionData, erc20Abi, getAddress, isAddress, parseEventLogs, toHex } from "viem";
 import { Pending, Refused, afterSigning } from "../errors.js";
+import { assertJobMinimum } from "../jobs.js";
 import { assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
 import { DEFAULT_EVM_CHAIN, NATIVE_PLACEHOLDER, defaultStable, evmChain, explorerTx, isStableSymbol, isWrappedBtcId, kyberApiBase, lockName, majorTokens, orList, stableByAddress, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal, wrappedBtcSymbols } from "../chains.js";
 import { loadPolicy } from "../policy.js";
@@ -1746,6 +1747,7 @@ async function executeLocked(plan, deps) {
   try {
     const swapTx = { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value };
     const swapGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, swapTx, swapGasLimit(plan), { deps, what: "swap", ...(approvedHere ? { unsigned: "the approval was signed, the swap was not" } : {}) }) } : {};
+    assertJobMinimum(entry, plan.min_out);
     receipt = await signAndSend(c, { ...swapTx, ...afterApproval, ...swapGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "swap", tx: hash, ...at }), { chain });
   } catch (thrown) {
     let err = null;

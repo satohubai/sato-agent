@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { NeedsApproval, PlainError, Refused, UsageError } from "../errors.js";
 import { inspect, unsealedWallet } from "../integrity.js";
+import { noteSpend } from "../jobs.js";
 import { recordCheckEvent, spentLast24h } from "../ledger.js";
 import { evaluate, loadPolicy } from "../policy.js";
 import { purchaseGate } from "../purchase.js";
@@ -122,6 +123,7 @@ export async function beforeSpend({ chain, intent, checkArgs, expectKind, usd, t
   // The limits first (when the amount is known here), so the owner is never
   // asked to approve something the limits would refuse anyway. The spend is
   // checked again, and reserved, under the lock when it actually happens.
+  noteSpend({ kind: intent.cmd === "pay" ? "x402" : intent.cmd === "giftcard" ? "order" : intent.cmd, chain, usd, to });
   const early = evaluate(policy, { usd: usd ?? 0.000001, to, chain }, spentLast24h());
   if (early.length) throw new Refused(early);
   // The kit's own refusals (e.g. a Solana token account as recipient) also come before any approval.

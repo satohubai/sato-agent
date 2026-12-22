@@ -59,6 +59,11 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('proof', 'read', (0, 1, 2, 3,), 'a shareable card of confirmed actions'),
     ('status', 'read', (0, 1, 2, 3,), 'choices, spend in the last 24 hours, unfinished spends, pauses, recent spends'),
     ('overview', 'read', (0, 1, 2, 3,), 'one view of balances, limits, unfinished spends, open commitments and perps'),
+    ('job', 'read', (0, 1, 2, 3,), 'one job: its state, terms, references and what is still open'),
+    ('jobs', 'read', (0, 1, 2, 3,), 'the jobs on record, newest first (--open, --limit)'),
+    ('holds', 'read', (0, 1, 2, 3,), 'spends the spending authority holds because their outcome is not known'),
+    ('holds clear', 'owner', (0, 1, 2, 3, 5,), "stop counting one held spend, with the owner's approval; it proves nothing about the spend"),
+    ('authority shadow-report', 'read', (0, 1, 2, 3,), "how often the spending authority and today's limits agreed"),
     ('reconcile', 'local', (0, 1, 2, 3,), 'look up what became of unfinished spends and record it; signs and sends nothing'),
     ('settings show', 'read', (0, 1, 2, 3,), 'the shipping address, referral address and passport id saved here'),
     ('settings set', 'local', (0, 1, 2, 3, 5,), 'save a shipping address or a referral address'),
@@ -294,6 +299,26 @@ class CommandMethods:
     def overview(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`overview` (read): one view of balances, limits, unfinished spends, open commitments and perps"""
         return self.run('overview', *args, timeout=timeout)
+
+    def job(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`job` (read): one job: its state, terms, references and what is still open"""
+        return self.run('job', *args, timeout=timeout)
+
+    def jobs(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`jobs` (read): the jobs on record, newest first (--open, --limit)"""
+        return self.run('jobs', *args, timeout=timeout)
+
+    def holds(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`holds` (read): spends the spending authority holds because their outcome is not known"""
+        return self.run('holds', *args, timeout=timeout)
+
+    def holds_clear(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`holds clear` (owner): stop counting one held spend, with the owner's approval; it proves nothing about the spend"""
+        return self.run('holds clear', *args, timeout=timeout)
+
+    def authority_shadow_report(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`authority shadow-report` (read): how often the spending authority and today's limits agreed"""
+        return self.run('authority shadow-report', *args, timeout=timeout)
 
     def reconcile(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`reconcile` (local): look up what became of unfinished spends and record it; signs and sends nothing"""

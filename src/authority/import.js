@@ -43,6 +43,7 @@ export function grantFromPolicy(policy, now = Date.now()) {
       max_usd_per_day: p.max_usd_per_day,
       max_swaps_per_day: Number.isInteger(p.max_trades_per_day) ? p.max_trades_per_day : null,
       max_slippage_bps: Number.isInteger(p.max_slippage_bps) ? p.max_slippage_bps : null,
+      unit_caps: p.unit_caps ?? [],
       approval: p.approval,
       purchase_approval: p.purchase_approval,
     });
@@ -54,6 +55,11 @@ export function grantFromPolicy(policy, now = Date.now()) {
   const scheduled = times.map((t) => ({ effective_at: new Date(t).toISOString(), grant: one(fold(policy, t)) })).filter((s) => s.grant);
   return scheduled.length ? { ...base, scheduled } : base;
 }
+
+const minReceived = (spend) => {
+  const v = spend.min_out_units ?? (spend.chain === "solana" ? spend.min_out : null);
+  return spend.kind === "swap" && /^\d+$/.test(v ?? "") ? { min_received_units: String(v) } : {};
+};
 
 /** The terms of a ledger reservation line, or of the spend the kit is about to reserve: the same fields. */
 export function termsFromSpend(spend) {
@@ -70,6 +76,8 @@ export function termsFromSpend(spend) {
     usd: unpriced ? null : Math.max(0, Number(spend.usd) || 0),
     payee: text(spend.to),
     venue: text(spend.venue),
+    // A swap's minimum, in the output token's units: `min_out_units` on an EVM line, `min_out` itself on a Solana line.
+    ...minReceived(spend),
     slippage_bps: Number.isFinite(spend.slippage_bps) ? Math.max(0, spend.slippage_bps) : null,
   });
 }

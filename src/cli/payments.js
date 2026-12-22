@@ -12,6 +12,8 @@ import { COLLECT_HINT, NeedsApproval, Refused, UsageError } from "../errors.js";
 import { read, spentLast24h } from "../ledger.js";
 import { evaluate, loadPolicy } from "../policy.js";
 import { purchaseChain } from "../purchase.js";
+import { authorityMode, noteSendTerms, standingCapCovers } from "../authority/send.js";
+import { noteSpend } from "../jobs.js";
 import { approvalBound, executeSend, isAll, planSend, sendFields, sendIntent, sendLines, verifyBound } from "../send/index.js";
 import * as solana from "../solana.js";
 import { clean, cleanBody } from "../text.js";
@@ -88,12 +90,15 @@ export async function main(command, args) {
         const plan = await planSend({ chain, to: flags.to, amount: flags.amount, asset: flags.asset });
         // The limits again, now that the figure the limits see is known (a token with no price counts $0).
         const policy = loadPolicy();
+        noteSpend({ kind: "send", chain, usd: plan.usd, to: flags.to });
         const late = evaluate(policy, { usd: plan.usd, unpriced: plan.unpriced, to: flags.to, chain, kind: "send" }, spentLast24h());
         if (late.length) throw new Refused(late);
         const lines = sendLines(plan);
         // A token with no price is not measured by the USD limits, so its send always waits for the owner's yes, in "auto" mode too
         // (owner ruling 2026-10-15: an auto-mode bot could otherwise send any amount of it without asking).
-        const needsYes = policy?.approval === "ask" || plan.unpriced;
+        // With the spending authority deciding (SATO_AGENT_AUTHORITY=on), a standing cap in the token's own units is that yes.
+        const needsYes = policy?.approval === "ask" || (plan.unpriced && !(authorityMode() === "on" && standingCapCovers(policy, plan, read().rows)));
+        noteSendTerms({ amount_units: plan.units.toString(), decimals: plan.asset.decimals });
         if (flags["dry-run"]) {
           say(lines.join("\n"));
           const would = needsYes && plan.unpriced && policy?.approval !== "ask" ? " Run for real, it will stop for the owner's yes (exit 5): a token with no price always does." : "";
@@ -108,6 +113,7 @@ export async function main(command, args) {
             throw err;
           }
           await consumeApproval(flags.approve, intent, { verify: verifyBound(plan) });
+          noteSendTerms({ approved: true }); // for a token with no price: a cap of exactly these units, for this job alone
         }
         say(lines.join("\n"));
         const r = await executeSend(plan);

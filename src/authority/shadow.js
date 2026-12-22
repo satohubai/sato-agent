@@ -1,17 +1,17 @@
-// Shadow mode (SATO_AGENT_AUTHORITY=shadow): after today's ledger has decided a send, an x402 payment or a swap, ask the
-// authority the same question from the same lines, and write both answers to <kit home>/authority-shadow.jsonl. It decides
+// Shadow mode (SATO_AGENT_AUTHORITY=shadow, and =on for everything but `send`): after today's ledger has decided a spend, ask
+// the authority the same question from the same lines, and write both answers to <kit home>/authority-shadow.jsonl. It decides
 // nothing, reserves nothing and writes nowhere else. A fault here is swallowed: the spend goes exactly as the ledger said.
 
 import fs from "node:fs";
-import { join } from "node:path";
-import { ensureHome, home } from "../store.js";
+import { paths } from "../store.js";
 import { checkAgainstGrant } from "./check.js";
 import { grantFromPolicy, jobsFromRows, termsFromSpend } from "./import.js";
+import { appendShadow } from "./shadow-log.js";
 
-export const shadowFile = () => join(home(), "authority-shadow.jsonl");
+export { shadowFile } from "./shadow-log.js";
 
-/** The three decision points, by the ledger's kind of spend. */
-const POINTS = Object.freeze({ send: "send", x402: "pay", swap: "swap" });
+/** The decision points, by the ledger's kind of spend. Perp orders are logged where they are recorded (src/ledger.js). */
+const POINTS = Object.freeze({ send: "send", x402: "pay", swap: "swap", bridge: "bridge", order: "order", checkout: "checkout" });
 
 /**
  * The authority's refusals for one reservation the ledger just judged, from the same things it read. As in the ledger, the spend
@@ -67,9 +67,31 @@ export function shadowReserve(seen) {
     } catch (err) {
       line.error = String(err?.name ?? "Error"); // the name only: a message could quote a file
     }
-    ensureHome();
-    fs.appendFileSync(shadowFile(), `${JSON.stringify(line)}\n`, { mode: 0o600 });
-    return line;
+    return appendShadow(line);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A spend the kit refused before it got as far as the reservation. With what it was about to spend (`spend`), the authority is
+ * asked too; without it the line says it was not compared. Never throws.
+ */
+export function shadowRefusal({ point, spend = null, rules, now = Date.now() }) {
+  try {
+    const line = { ts: new Date(now).toISOString(), point, stage: "before_reserve", chain: spend?.chain ?? null, usd: spend?.usd ?? null, old_decision: "refuse", old_rules: [...new Set(rules)], new_decision: null, new_rules: [], agree: null };
+    if (spend && POINTS[spend.kind] && typeof spend.usd === "number") {
+      let policyText = null;
+      try {
+        policyText = fs.readFileSync(paths.policy(), "utf8");
+      } catch {
+        /* no limits file */
+      }
+      line.new_rules = [...new Set(shadowDecision({ spend, policyText, now }).map((r) => r.rule))];
+      line.new_decision = line.new_rules.length ? "refuse" : "allow";
+      line.agree = line.new_decision === "refuse";
+    }
+    return appendShadow(line);
   } catch {
     return null;
   }

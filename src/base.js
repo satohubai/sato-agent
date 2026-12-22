@@ -114,7 +114,13 @@ export async function sendFailed(entry, err, c) {
     throw err;
   }
   const { refused, replaced_by, tx_nonce } = err.details;
-  if (replaced_by) record({ id: entry.id, replaced_by, tx_nonce });
+  if (replaced_by) {
+    try {
+      record({ id: entry.id, replaced_by, tx_nonce });
+    } catch {
+      throw err; // the ledger could not be written; that is no proof about the transaction, so the outcome stays unknown (Pending)
+    }
+  }
   if (!refused && !replaced_by) throw err;
   const v = await proofNow(entry, c);
   if (v.receipt) return v.receipt;

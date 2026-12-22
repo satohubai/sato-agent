@@ -202,6 +202,33 @@ test("Solana Pay transaction request: a plain USDC payment is simulated, carded 
   await assert.rejects(prepareSolanaPayTransaction(LINK, { fetchImpl: merchantFetch(wire).f, rpc: rpc3 }), refused("purchase_tx.lingering_approval"));
 });
 
+test("Solana Pay transaction request: a last simulation that costs more, or pays someone else, than what was approved is refused before signing", async () => {
+  const { wire, keys } = await buildTx({ feePayer: agent, instructions: [await usdcTransferIx(agent, merchant, 2_000_000)] });
+  const agentAta = String(await ata(agent));
+  const merchantAta = String(await ata(merchant));
+  const at = (over = {}) => usdcSim({ keys, agent, agentAta, merchant, merchantAta, out: 2_000_000n, ...over });
+  const run = async (second) => {
+    let n = 0;
+    const rpc = fakeRpc({ sim: () => (n++ === 0 ? at() : second) });
+    const p = await prepareSolanaPayTransaction(LINK, { fetchImpl: merchantFetch(wire).f, rpc, broadcast: { sleep: async () => {}, pollMs: 0 } });
+    const before = entries().length;
+    const res = await p.execute().catch((e) => e);
+    assert.equal(n, 2);
+    return { res, rows: entries().slice(before).map((e) => e.status) };
+  };
+  const moreSol = at();
+  moreSol.postBalances[keys.indexOf(agent)] -= 1_000_000;
+  const stranger = String((await generateKeyPairSigner()).address);
+  for (const [what, second] of [["more USDC", at({ out: 2_000_001n })], ["more SOL", moreSol], ["another payee", at({ merchant: stranger })]]) {
+    const { res, rows } = await run(second);
+    assert.ok(refused("checkout_changed")(res), `${what}: ${res?.message}`);
+    assert.match(res.refusals[0].message, /nothing was signed/);
+    assert.deepEqual(rows, ["submitted", "failed"], `${what}: given back, never signed`);
+  }
+  // The same, or less, is what was approved.
+  for (const second of [at(), at({ out: 1_999_999n })]) assert.match((await run(second)).res.explorer, /solscan/);
+});
+
 // ---------------------------------------------------------------- EIP-681
 
 test("EIP-681: only a USDC transfer on Base, for an exact amount", () => {

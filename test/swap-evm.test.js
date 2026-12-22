@@ -3,7 +3,7 @@
 // chain is a stand-in that scripts receipts. Sato Hub is never called.
 
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync } from "node:fs";
 import test from "node:test";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce } from "./helpers.js";
 import { FIXTURES, SENDER, fakeChain, passes, recordedSimulation, replay, satoResponse, sealAs, topicAddr, transferLog } from "./swap-evm-helpers.js";
@@ -784,7 +784,7 @@ test("swap refused by the node after an approval: held and the approval left for
 });
 
 /** The kit's words about an approval it left open for a swap that may still land. The CLI prints `err.message` as it is for exit 4. */
-const OPEN = `The USDC approval made for this swap is still open, because the swap may still land and use it: the KyberSwap router (${KYBER_ROUTER_BASE}) may spend up to 100 USDC (token contract ${USDC}). No command of this kit resets an approval. The owner can, with a transaction from this wallet that calls approve(${KYBER_ROUTER_BASE}, 0) on that token contract; once that lands, a swap still waiting can no longer go through.`;
+const OPEN = `The USDC approval made for this swap may still be open, because the swap may still land and use it: the KyberSwap router (${KYBER_ROUTER_BASE}) may spend up to 100 USDC (token contract ${USDC}). No command of this kit resets an approval. The owner can, with a transaction from this wallet that calls approve(${KYBER_ROUTER_BASE}, 0) on that token contract; once that lands, a swap still waiting can no longer go through. If the owner resets it outside this kit, \`sato-agent reconcile\` may not be able to prove that the swap can never land, so the swap can count toward the limit for the full 24 hours.`;
 
 test("a held swap says in its text which approval is open, for how much, to whom, and what the owner can do; the ledger row has it too", async () => {
   for (const step of ["reject", "nonce"]) {
@@ -845,6 +845,53 @@ test("a held swap that `reconcile` then proves failed: its text and --json say t
   const after = (await reconcile({ evm: () => done.c.pub })).spends.find((s) => s.id === lastSwap().id);
   assert.equal(after.status, "failed");
   assert.doesNotMatch(after.reason, /approval/);
+});
+
+test("a held swap that `reconcile` then finds in a block: its row no longer says that the approval is open, and does not say that it is zero", async () => {
+  const { c } = fakeChain({ address: SENDER, receipts: ["success", "nonce"] });
+  await assert.rejects(executeBaseSwap(await planFor("usdc-to-eth"), { c }), Pending);
+  const held = lastSwap();
+  assert.equal(held.allowance, "left_open");
+  const pub = { ...c.pub, getTransactionReceipt: async ({ hash }) => ({ transactionHash: hash, from: SENDER, status: "success", logs: [], blockNumber: 100n, blockHash: `0x${100n.toString(16).padStart(64, "0")}` }) };
+  const spend = (await reconcile({ evm: () => pub })).spends.find((s) => s.id === held.id);
+  assert.equal(spend.status, "confirmed", spend.reason);
+  const row = lastSwap(); // what `history --json` prints
+  assert.deepEqual([row.id, row.status, row.allowance], [held.id, "confirmed", "not_checked"]);
+  assert.match(row.allowance_reason, /^the swap went through after its approval was left for it; the approval has not been read since/);
+  assert.match(row.allowance_reason, /allowance_left_units is from before that/);
+  assert.doesNotMatch(JSON.stringify([row.allowance, row.allowance_reason]), /left_open|may still use it|none_left|"reset"|zero/);
+});
+
+test("a replaced swap whose note cannot be written to the ledger is still held: exit 4, and its approval is not touched", async () => {
+  const other = `0x${"ab".repeat(32)}`;
+  for (const lasts of [false, true]) {
+    const { c, state } = fakeChain({ address: SENDER, receipts: ["success", "success"] });
+    const plan = await planFor("usdc-to-eth");
+    const wait = c.pub.waitForTransactionReceipt;
+    c.pub.waitForTransactionReceipt = async (q) => {
+      if (state.sent.length < 2) return wait(q);
+      chmodSync(paths.ledger(), 0o400); // the disk refuses the next line
+      return { transactionHash: other, status: "success", from: SENDER, blockNumber: 100n };
+    };
+    const prepare = c.wallet.prepareTransactionRequest;
+    c.wallet.prepareTransactionRequest = async (q) => {
+      if (!lasts) chmodSync(paths.ledger(), 0o600); // it was one bad write: a reset would go out
+      return prepare(q);
+    };
+    let err;
+    try {
+      err = await executeBaseSwap(plan, { c }).catch((e) => e);
+    } finally {
+      chmodSync(paths.ledger(), 0o600);
+    }
+    assert.ok(err instanceof Pending, `Pending, not ${err?.constructor?.name}: ${err?.message}`);
+    assert.equal(err.details.replaced_by, other);
+    assert.match(err.message, /may still be open/);
+    assert.doesNotMatch(err.message, /did not go through|set back to 0/);
+    assert.equal(state.sent.length, 2, "the approval and the swap: no reset");
+    assert.equal(lastSwap().status, "signed", "still counted");
+    record({ id: lastSwap().id, status: "confirmed", test: "closed" });
+  }
 });
 
 test("after a swap's nonce is proven taken, the reset takes the next one; a swap that never left this machine keeps its nonce for the reset", async () => {

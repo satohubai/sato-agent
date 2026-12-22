@@ -37,7 +37,7 @@ import { hyperliquidTime, readOrderStatus } from "./perps/run.js";
 import { chainTransport } from "./rpc.js";
 import { MAX_BLOCKHASH_LIFETIME_BLOCKS, PUBLIC_SOLANA_RPC, heightOf, rpc as solanaRpc } from "./solana.js";
 import { LockTimeout, paths, withLock } from "./store.js";
-import { clean, openApproval } from "./text.js";
+import { clean, openApprovalNote, settledAllowance } from "./text.js";
 
 // ---------------------------------------------------------------- the one table of statuses
 
@@ -575,8 +575,9 @@ function settle(o, v) {
   return withLedgerLock(() => {
     const now = trusted().ledger.rows.filter((r) => r?.id === o.id);
     if (now.length !== o.lines.length) return hold("its ledger row changed while it was being looked up; run this again");
-    if (v.status === "failed") release({ id: o.id }, v.reason, { ...v.proof, reconciled: true });
-    else record({ id: o.id, status: v.status, ...v.proof, reconciled: true });
+    const more = { ...v.proof, ...settledAllowance(o.row, v.status), reconciled: true };
+    if (v.status === "failed") release({ id: o.id }, v.reason, more);
+    else record({ id: o.id, status: v.status, ...more });
     return v;
   });
 }
@@ -696,12 +697,9 @@ const KEPT = 1 / 6;
  * For a swap or bridge just proven failed: its token approval, when one was signed for it and not seen set back to 0. "May": the kit does
  * not read it here. The command itself does not say this (`proveNow`): it sets the approval back right after.
  */
-function openApprovalNote(o, v) {
-  const { approve_tx, allowance, allowance_spender, to, token_in, asset_in, amount_in } = o.row;
-  if (v.status !== "failed" || (o.kind !== "swap" && o.kind !== "bridge") || !approve_tx || allowance === "reset") return "";
-  if (lc(v.proof.tx) === lc(approve_tx)) return ""; // the approval itself is what failed
-  const { left, reset } = openApproval({ kind: o.kind, spender: allowance_spender ?? to, token: token_in, symbol: asset_in, amount: amount_in });
-  return `; its token approval may still be open${left}. ${reset}.`;
+function approvalNote(o, v) {
+  if (v.status !== "failed" || (o.row.approve_tx && lc(v.proof.tx) === lc(o.row.approve_tx))) return ""; // the second: the approval itself is what failed
+  return openApprovalNote({ ...o.row, kind: o.kind });
 }
 
 async function lookAll(deps) {
@@ -746,7 +744,7 @@ async function lookThrough(list, { ledger, wallet }, deps) {
         if (!v.status && one.cut) v = hold(TOO_SLOW);
       }
     }
-    if (v.status) v = settle(o, { ...v, reason: `${v.reason}${openApprovalNote(o, v)}` });
+    if (v.status) v = settle(o, { ...v, reason: `${v.reason}${approvalNote(o, v)}` });
     const after = { ...o.row, ...(v.status ? { status: v.status, reconciled: true } : {}) };
     spendsOut.push({
       id: o.id,

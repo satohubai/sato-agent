@@ -34,7 +34,7 @@ import { callTool as satoCallTool } from "../satohub.js";
 import { verifyHubSignature } from "../hub-signature.js";
 import { addresses } from "../wallet.js";
 import { roundUsd, unitsToUsd } from "../amount.js";
-import { approvalLeftOpen, approvalMayLand, clean, satoPausedMessage } from "../text.js";
+import { approvalLeftOpen, approvalMayLand, clean, openApprovalNote, satoPausedMessage, settledAllowance, withoutApprovalNote } from "../text.js";
 import { assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
 import { withLock } from "../store.js";
 import { userAgent } from "../version.js";
@@ -835,7 +835,15 @@ async function executeLocked(plan, deps) {
     }
     return signedApproval(err, { rest, note, open: a?.state === "left_open" });
   };
-  const pendingRow = (step, err) => record({ id: entry.id, status: "pending", step, reason: "outcome unknown", tx: err.details?.tx ?? undefined });
+  /** A note on a row that is signed already, so it counts. A ledger that cannot be written must not hide that the outcome is unknown. */
+  const noted = (fields) => {
+    try {
+      record({ id: entry.id, ...fields });
+    } catch {
+      // the caller goes on to throw the Pending
+    }
+  };
+  const pendingRow = (step, err) => noted({ status: "pending", step, reason: "outcome unknown", tx: err.details?.tx ?? undefined });
 
   /** The approval of this bridge, for the owner's words about one that is open or may become so (src/text.js). */
   const approval = { kind: "bridge", spender: DLN_SOURCE, token: plan.tokenIn.address, symbol: plan.tokenIn.symbol, amount: dec(plan.giveAmount, plan.tokenIn) };
@@ -900,7 +908,7 @@ async function executeLocked(plan, deps) {
       if (!approvedHere) throw err;
       // may still land: stays counted, allowance untouched
       const note = approvalLeftOpen(approval);
-      record({ id: entry.id, allowance: "left_open", allowance_left_units: plan.giveAmount.toString(), allowance_spender: DLN_SOURCE, allowance_token: approval.token, allowance_reason: "the order may still use it" });
+      noted({ allowance: "left_open", allowance_left_units: plan.giveAmount.toString(), allowance_spender: DLN_SOURCE, allowance_token: approval.token, allowance_reason: "the order may still use it" });
       err.message += `\n${note}`;
       throw signedApproval(err, { rest: "The bridge order's outcome is not known.", note });
     }
@@ -1184,7 +1192,9 @@ async function refreshRow(row, deps) {
   const cancelFinal = status === "cancelled" && row.debridge_status === "ClaimedOrderCancel";
   if (TERMINAL.has(status) || cancelFinal) {
     view.state = status === "filled" ? "filled" : status === "failed" ? "not_sent" : "cancelled";
-    view.plain = status === "filled" ? `arrived on ${labelOf(row.chain_out)}` : status === "failed" ? `did not go out${row.reason ? ` (${clean(row.reason, 80)})` : ""}; nothing is left in flight` : describeStatus("ClaimedOrderCancel", row);
+    // The approval itself is what failed: `reconcile`'s judgement named its transaction. Anything else that failed may have left one open.
+    const note = row.reconciled && row.tx && lc(row.tx) === lc(row.approve_tx ?? "") ? "" : openApprovalNote(row);
+    view.plain = status === "filled" ? `arrived on ${labelOf(row.chain_out)}` : status === "failed" ? `did not go out${row.reason ? ` (${clean(withoutApprovalNote(row.reason), 80)})` : ""}; nothing is left in flight${note}` : describeStatus("ClaimedOrderCancel", row);
     return view;
   }
   if (status === "submitted" || status === "approval_signed" || status === "approved") {
@@ -1213,7 +1223,7 @@ async function refreshRow(row, deps) {
       view.order_id = orderId;
       view.order_id_source = "debridge_api";
       if (given && lc(given) !== orderId) view.plain_note = `deBridge lists ${orderId} for this transaction, not the ${clean(given, 80)} Sato Hub named; the one deBridge lists is used`;
-      if (row.id) record({ id: row.id, order_id: orderId, order_id_source: "debridge_api", ...(given && lc(given) !== orderId ? { order_id_hint: given, warnings: [view.plain_note] } : {}), ...(["signed", "pending"].includes(status) ? { status: "sent" } : {}) });
+      if (row.id) record({ id: row.id, order_id: orderId, order_id_source: "debridge_api", ...(given && lc(given) !== orderId ? { order_id_hint: given, warnings: [view.plain_note] } : {}), ...(["signed", "pending"].includes(status) ? { status: "sent", ...settledAllowance(row, "sent") } : {}) });
       if (["signed", "pending"].includes(status)) view.ledger_status = "sent";
     } else {
       view.state = "unconfirmed";
@@ -1254,7 +1264,7 @@ async function refreshRow(row, deps) {
   }
   // The ledger follows deBridge: only a change is written. A filled order is the one that stops being in flight.
   if (row.id && (s.status !== row.debridge_status || (known?.ledger && known.ledger !== status))) {
-    record({ id: row.id, debridge_status: s.status, ...(known?.ledger ? { status: known.ledger } : {}), status_checked_at: new Date().toISOString() });
+    record({ id: row.id, debridge_status: s.status, ...(known?.ledger ? { status: known.ledger, ...settledAllowance(row, known.ledger) } : {}), status_checked_at: new Date().toISOString() });
     if (known?.ledger) view.ledger_status = known.ledger;
   }
   return view;

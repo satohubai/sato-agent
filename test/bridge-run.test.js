@@ -2,7 +2,7 @@
 // here), the chain, the simulation and deBridge's status API are all fakes. Nothing signs for real and no network is touched.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { chmodSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { encodeAbiParameters, encodeEventTopics, getAddress } from "viem";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce, writeOldPolicy } from "./helpers.js";
@@ -456,7 +456,7 @@ test("a held order says in its text which approval is open, for how much, to who
   const w = world({ receipts: ["success", "reject"], chainOpts: { others } });
   const err = await (await B.runBridge(req(), {}, w.deps)).prepared.execute().catch((e) => e);
   assert.ok(err instanceof Pending);
-  assert.equal(err.message.split("\n").at(-1), `The USDC approval made for this bridge is still open, because the order may still land and use it: deBridge's DlnSource (${DLN_SOURCE}) may spend up to 1000 USDC (token contract ${USDC_BASE}). ${OWNER_CAN}; once that lands, an order still waiting can no longer go through.`);
+  assert.equal(err.message.split("\n").at(-1), `The USDC approval made for this bridge may still be open, because the order may still land and use it: deBridge's DlnSource (${DLN_SOURCE}) may spend up to 1000 USDC (token contract ${USDC_BASE}). ${OWNER_CAN}; once that lands, an order still waiting can no longer go through. If the owner resets it outside this kit, \`sato-agent reconcile\` may not be able to prove that the order can never land, so the bridge can count toward the limit for the full 24 hours.`);
   const row = lastBridge();
   assert.deepEqual([row.status, row.allowance, row.allowance_left_units, row.allowance_spender, row.allowance_token], ["pending", "left_open", "1000000000", DLN_SOURCE, USDC_BASE]);
   assert.equal(jsonOf(["bridge"], err).sato_agent.next.action, "check_outcome");
@@ -467,6 +467,84 @@ test("a held order says in its text which approval is open, for how much, to who
   assert.equal(spend.status, "failed", spend.reason);
   assert.ok(spend.reason.endsWith(words), spend.reason);
   assert.ok(reconcileLines(res).some((l) => l.endsWith(words)));
+  // `bridge status` says it too, once, however long the reason on the row is.
+  const status = await B.bridgeStatus({ id: row.id }, { fetch: async () => assert.fail("a finished row is not asked about") });
+  assert.match(status.bridges[0].plain, /^did not go out \(.+\); nothing is left in flight; its token approval may still be open: /);
+  assert.ok(status.bridges[0].plain.endsWith(words), status.bridges[0].plain);
+  assert.equal(status.bridges[0].plain.split("approval").length, words.split("approval").length, "said once");
+  assert.ok(B.bridgeStatusLines(status).some((l) => l.endsWith(words)));
+  // The bridge is over: nothing "may still use" the approval, and nothing has read it.
+  assert.deepEqual([lastBridge().status, lastBridge().allowance], ["failed", "left_open"]);
+  assert.match(lastBridge().allowance_reason, /^the order moved no money, so it did not use the approval; the approval has not been read since/);
+});
+
+test("`bridge status` names the approval of a failed bridge only when one was signed for it, landed, and was not set back to 0", async () => {
+  const mk = (more) => {
+    const { id } = record({ kind: "bridge", status: "submitted", chain: "base", chain_out: "arbitrum", asset_in: "USDC", amount_in: "10", token_in: USDC_BASE, asset_out: "USDC", take_amount: "9.5", usd: 10, to: DLN_SOURCE });
+    for (const l of more) record({ id, ...l });
+    return id;
+  };
+  const plain = async (more) => (await B.bridgeStatus({ id: mk(more) }, { fetch: async () => assert.fail("not asked") })).bridges[0].plain;
+  const approve = { status: "approved", step: "approve", tx: "0xa1", approve_tx: "0xa1" };
+  const signed = { status: "signed", step: "order", tx: "0xb2" };
+  const failed = { status: "failed", reason: "x".repeat(200) };
+  assert.match(await plain([approve, signed, failed]), /its token approval may still be open: deBridge's DlnSource/);
+  assert.match(await plain([approve, signed, failed, { allowance: "reset_signed", allowance_tx: "0xc3" }]), /may still be open/, "a reset that was not seen in a block");
+  assert.match(await plain([approve, failed, { allowance: "left_open", allowance_error: "no" }]), /may still be open/, "never signed, and the reset did not work");
+  assert.doesNotMatch(await plain([approve, signed, failed, { allowance: "reset", allowance_tx: "0xc3" }]), /approval/);
+  assert.doesNotMatch(await plain([failed]), /approval/, "none was signed");
+  assert.doesNotMatch(await plain([{ status: "approval_signed", tx: "0xa1", approve_tx: "0xa1" }, { ...failed, tx: "0xa1", proof: "receipt_reverted", reconciled: true }]), /approval/, "the approval itself is what failed");
+});
+
+test("a held bridge that turns out to have gone through: `reconcile` and `bridge status` both stop calling its approval open, and neither calls it zero", async () => {
+  const landed = async ({ hash }) => ({ transactionHash: hash, from: MAKER, status: "success", logs: [], blockNumber: 100n, blockHash: `0x${100n.toString(16).padStart(64, "0")}` });
+  const settle = {
+    reconcile: (w) => reconcile({ evm: () => ({ ...w.c.pub, getTransactionReceipt: landed }) }),
+    "bridge status": (_w, id) => B.bridgeStatus({ id }, { fetch: async (url) => ({ status: 200, json: async () => (url.endsWith("/order-ids") ? { orderIds: [ORDER_ID] } : { status: "Fulfilled", orderId: ORDER_ID }) }) }),
+  };
+  for (const [name, run] of Object.entries(settle)) {
+    const w = world({ receipts: ["success", "nonce"] });
+    await assert.rejects((await B.runBridge(req(), {}, w.deps)).prepared.execute(), Pending);
+    const { id, allowance } = lastBridge();
+    assert.equal(allowance, "left_open");
+    await run(w, id);
+    const row = lastBridge();
+    assert.ok(["sent", "filled"].includes(row.status), `${name}: ${row.status}`);
+    assert.equal(row.allowance, "not_checked", name);
+    assert.match(row.allowance_reason, /^the order went through after its approval was left for it; the approval has not been read since/, name);
+  }
+});
+
+test("a replaced bridge order whose note cannot be written to the ledger is still held: exit 4, and its approval is not touched", async () => {
+  const other = `0x${"ac".repeat(32)}`;
+  for (const lasts of [false, true]) {
+    const w = world({ receipts: ["success", "success"] });
+    const { prepared } = await B.runBridge(req(), {}, w.deps);
+    const wait = w.c.pub.waitForTransactionReceipt;
+    w.c.pub.waitForTransactionReceipt = async (q) => {
+      if (w.state.sent.length < 2) return wait(q);
+      chmodSync(paths.ledger(), 0o400); // the disk refuses the next line
+      return { transactionHash: other, status: "success", from: MAKER, blockNumber: 100n };
+    };
+    const prepare = w.c.wallet.prepareTransactionRequest;
+    w.c.wallet.prepareTransactionRequest = async (q) => {
+      if (!lasts) chmodSync(paths.ledger(), 0o600); // it was one bad write: a reset would go out
+      return prepare(q);
+    };
+    let err;
+    try {
+      err = await prepared.execute().catch((e) => e);
+    } finally {
+      chmodSync(paths.ledger(), 0o600);
+    }
+    assert.ok(err instanceof Pending, `Pending, not ${err?.constructor?.name}: ${err?.message}`);
+    assert.equal(err.details.replaced_by, other);
+    assert.match(err.message, /may still be open/);
+    assert.doesNotMatch(err.message, /did not go through|set back to 0/);
+    assert.equal(w.state.sent.length, 2, "the approval and the order: no reset");
+    assert.equal(lastBridge().status, "signed", "still counted");
+    record({ id: lastBridge().id, status: "filled", test: "closed" });
+  }
 });
 
 test("a bridge's approval that is itself held says that it may still land and stay open", async () => {

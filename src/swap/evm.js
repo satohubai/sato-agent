@@ -1746,7 +1746,11 @@ async function executeLocked(plan, deps) {
       if (!approvedHere) throw err;
       // may still land: stays counted, allowance untouched
       const note = approvalLeftOpen(approval);
-      record({ id: entry.id, allowance: "left_open", allowance_left_units: plan.amount_in.toString(), allowance_spender: router, allowance_token: approval.token, allowance_reason: "the swap may still use it" });
+      try {
+        record({ id: entry.id, allowance: "left_open", allowance_left_units: plan.amount_in.toString(), allowance_spender: router, allowance_token: approval.token, allowance_reason: "the swap may still use it" });
+      } catch {
+        // The row is `signed` already, so it counts. A ledger that cannot be written must not hide that the outcome is unknown.
+      }
       err.message += `\n${note}`;
       throw signedApproval(err, { rest: "The swap's outcome is not known.", note });
     }

@@ -14,7 +14,7 @@ freshHome();
 const { initWallet, addresses } = await import("../src/wallet.js");
 const { setPolicy } = await import("../src/policy.js");
 const { Pending } = await import("../src/errors.js");
-const { entries, perpOrders, recordPerp, reserve, spentLast24h } = await import("../src/ledger.js");
+const { entries, perpOrders, record, recordPerp, reserve, spentLast24h } = await import("../src/ledger.js");
 const { loadPolicy } = await import("../src/policy.js");
 const { sendStable, signAndSend } = await import("../src/base.js");
 const { broadcastAndConfirm, sendUsdc } = await import("../src/solana.js");
@@ -361,6 +361,28 @@ test("Solana: a preflight refusal of signed bytes is held; the payment that land
   const { id } = await heldAs(() => solPay(s), 3);
   s.height = EXPIRES + 1000;
   assert.equal(only(await reconcile(two(s)), id).status, "failed");
+});
+
+test("Solana: a refused payment's message asks the owner for a second RPC only when there is none", async () => {
+  const was = process.env.SATO_AGENT_SOLANA_RPC;
+  const said = async (url) => {
+    if (url === undefined) delete process.env.SATO_AGENT_SOLANA_RPC;
+    else process.env.SATO_AGENT_SOLANA_RPC = url;
+    const { id, err } = await heldAs(() => solPay(solChain({ sendThrows: preflight() })), 3);
+    record({ id, status: "confirmed", test: "closed" });
+    return err.message;
+  };
+  try {
+    const set = await said("https://rpc.example/secret-key");
+    assert.match(set, /One RPC can never prove that a payment expired: `sato-agent reconcile` needs the answers of two providers for that\. It asks rpc\.example \(SATO_AGENT_SOLANA_RPC\) and api\.mainnet-beta\.solana\.com\./);
+    assert.doesNotMatch(set, /the owner sets|secret-key/);
+    for (const url of [undefined, "", "https://api.mainnet-beta.solana.com/", "not a url"]) {
+      assert.match(await said(url), /To have two, the owner sets SATO_AGENT_SOLANA_RPC to another provider's RPC than api\.mainnet-beta\.solana\.com, which it asks as well\./, String(url));
+    }
+  } finally {
+    if (was === undefined) delete process.env.SATO_AGENT_SOLANA_RPC;
+    else process.env.SATO_AGENT_SOLANA_RPC = was;
+  }
 });
 
 test("Solana: a preflight that refuses because the transaction was already processed: found, confirmed", async () => {

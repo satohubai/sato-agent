@@ -52,6 +52,15 @@ export const PUBLIC_SOLANA_RPC = "https://api.mainnet-beta.solana.com";
 /** The clients made here: for a spend sent through one of them, `reconcile`'s own list of RPCs is asked for proof. */
 const ownRpcs = new WeakSet();
 
+/** Which two RPCs `reconcile` asks, or how the owner gives it a second one. Only the host is shown: an RPC's path often holds a key. */
+function secondRpcAdvice() {
+  const open = new URL(PUBLIC_SOLANA_RPC).host;
+  const url = process.env.SATO_AGENT_SOLANA_RPC ?? "";
+  const own = URL.canParse(url) ? new URL(url).host : null;
+  if (own && own !== open) return `It asks ${own} (SATO_AGENT_SOLANA_RPC) and ${open}.`;
+  return `To have two, the owner sets SATO_AGENT_SOLANA_RPC to another provider's RPC than ${open}, which it asks as well.`;
+}
+
 export function rpc(url = process.env.SATO_AGENT_SOLANA_RPC || PUBLIC_SOLANA_RPC) {
   const r = createSolanaRpc(url, { headers: { "user-agent": userAgent() } });
   ownRpcs.add(r);
@@ -230,6 +239,6 @@ export async function broadcastAndConfirm(entry, { wire, signature, expires_by_h
     }
     if (s && (s.confirmationStatus === "confirmed" || s.confirmationStatus === "finalized")) return confirmed();
   }
-  if (refused !== null) throw unknown(`the RPC refused ${signature} (${refused}), but it was handed the signed transaction, so that is not proof that it can never land. One RPC can never prove that a payment expired: \`sato-agent reconcile\` needs the answers of two providers for that. To have two, the owner sets SATO_AGENT_SOLANA_RPC to another provider's RPC than ${new URL(PUBLIC_SOLANA_RPC).host}, which it asks as well.`);
+  if (refused !== null) throw unknown(`the RPC refused ${signature} (${refused}), but it was handed the signed transaction, so that is not proof that it can never land. One RPC can never prove that a payment expired: \`sato-agent reconcile\` needs the answers of two providers for that. ${secondRpcAdvice()}`);
   throw unknown(`${signature} was sent but not confirmed within ${Math.round((maxPolls * pollMs) / 1000)} s.`);
 }

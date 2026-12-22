@@ -45,7 +45,35 @@ export function openApproval(a, verb = "may") {
 export function approvalLeftOpen(a) {
   const what = a.kind === "bridge" ? "order" : "swap";
   const { left, reset } = openApproval(a);
-  return `The ${clean(a.symbol, 20)} approval made for this ${a.kind} is still open, because the ${what} may still land and use it${left}. ${reset}; once that lands, ${what === "order" ? "an order" : "a swap"} still waiting can no longer go through.`;
+  return `The ${clean(a.symbol, 20)} approval made for this ${a.kind} may still be open, because the ${what} may still land and use it${left}. ${reset}; once that lands, ${what === "order" ? "an order" : "a swap"} still waiting can no longer go through. If the owner resets it outside this kit, \`sato-agent reconcile\` may not be able to prove that the ${what} can never land, so the ${a.kind} can count toward the limit for the full 24 hours.`;
+}
+
+/** How the note below starts; it is also how a reason that already has one is told apart from the note. */
+const OPEN_NOTE = "; its token approval may still be open";
+
+/**
+ * For the ledger row of a swap or bridge that failed: its token approval, when one was signed for it and not seen set back to 0. "May":
+ * nothing read it for this. Empty when there is nothing to say. The caller leaves out a row whose approval itself is what failed.
+ */
+export function openApprovalNote({ kind, approve_tx, allowance, allowance_spender, to, token_in, asset_in, amount_in }) {
+  if ((kind !== "swap" && kind !== "bridge") || !approve_tx || allowance === "reset") return "";
+  const { left, reset } = openApproval({ kind, spender: allowance_spender ?? to, token: token_in, symbol: asset_in, amount: amount_in });
+  return `${OPEN_NOTE}${left}. ${reset}.`;
+}
+
+/** A ledger row's reason without that note (`reconcile` writes the two together). */
+export const withoutApprovalNote = (reason) => String(reason).split(OPEN_NOTE)[0];
+
+/**
+ * What the ledger says about an approval that was left for a held swap or bridge, once that one is settled as `status`: the fields to
+ * write with it. Nobody reads the allowance at that point, so no value here says that it is zero. Nothing for any other row: one whose
+ * reset did not work (`allowance_error`) keeps what was seen then.
+ */
+export function settledAllowance({ kind, allowance, allowance_reason, allowance_error }, status) {
+  if (allowance !== "left_open" || !allowance_reason || allowance_error) return {};
+  const what = kind === "bridge" ? "order" : "swap";
+  if (status === "failed") return { allowance: "left_open", allowance_reason: `the ${what} moved no money, so it did not use the approval; the approval has not been read since` };
+  return { allowance: "not_checked", allowance_reason: `the ${what} went through after its approval was left for it; the approval has not been read since, so a part that the ${what} did not use may still be open; allowance_left_units is from before that` };
 }
 
 /** For one that stopped at the approval itself, whose outcome is not known. */

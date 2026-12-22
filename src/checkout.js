@@ -373,7 +373,11 @@ export async function prepareSolanaPayTransaction(link, deps = {}) {
       try {
         if (!(await blockhashValid(facts.blockhash, r))) throw refuse("checkout_expired", "the merchant's transaction expired before it was signed; ask for the payment again (nothing was signed)");
         // Simulated once more, still unsigned: a refusal after signing would leave the spend counted.
-        await simulatePurchaseTx(tx, facts, { agent }, { rpc: r });
+        // The accounts it touches can have changed since the approval, so what it would do now is held against what was approved.
+        const now = await simulatePurchaseTx(tx, facts, { agent }, { rpc: r });
+        if (now.usdc_out > sim.usdc_out || now.lamports_out > sim.lamports_out || now.payees.some((x) => !payees.includes(x))) {
+          throw refuse("checkout_changed", "simulated again just before signing, the merchant's transaction costs more than what was approved, or pays someone else; nothing was signed. Ask for the payment again");
+        }
         const expires_by_height = await expiryCeiling(r); // read after the check above, so it is never too low
         built = { ...(await signWithAgent(tx, d.signer)), expires_by_height };
       } catch (err) {

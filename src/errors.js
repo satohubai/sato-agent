@@ -61,7 +61,7 @@ export const unknownOutcome = (err, says = null) => Object.assign(err, { outcome
  *   verify  the read-only command that shows what happened
  */
 export function afterSigning(err, { step, rest, note = "", open = false, verify = null }) {
-  if (err && typeof err === "object") err.signed ??= { step, rest, note: clean(note, 800), open, verify };
+  if (err && typeof err === "object") err.signed ??= { step, rest, note: clean(note, 1200), open, verify };
   return err;
 }
 

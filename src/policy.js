@@ -22,6 +22,7 @@ import { randomUUID } from "node:crypto";
 import { paths, readJson } from "./store.js";
 import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChainKeys, hasFeature, isEvm, labelList, labelOf, orList, pipeList } from "./chains.js";
 import { PlainError, Refused } from "./errors.js";
+import { RAISE_DELAY_MS } from "./facts.js";
 import { PAUSE_ENDED, appendRow, commitPolicy, folderHasHistory, lastLedgerRepair, lastRecordedPolicy, pauseRefusal, policyFileText, sha256, snapshot, withLedgerLock } from "./integrity.js";
 
 export { Refused } from "./errors.js";
@@ -34,7 +35,7 @@ export { Refused } from "./errors.js";
  * could type to skip it, the agent could type too. (`unpause` ends a 24-hour integrity pause, never this wait: it only brings
  * forward the limits the upgrade itself queued from the owner's older policy; see unpausePlan.)
  */
-export const RAISE_DELAY_MS = 24 * 60 * 60 * 1000;
+export { RAISE_DELAY_MS };
 
 export const POLICY_SCHEMA = "sato-agent.policy/v2";
 // The chains an owner can choose: every chain in the registry (src/chains.js).

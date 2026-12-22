@@ -16,9 +16,10 @@ import * as errors from "../src/errors.js";
 import { NeedsApproval, Pending, PlainError, Refused, UsageError, errorShape, unknownOutcome } from "../src/errors.js";
 import { machineMode, wantsJson } from "../src/machine.js";
 import { NOTHING_HAPPENED, codeAsked, jsonOf } from "./helpers.js";
+import { cliSource } from "./cli-source.js";
 
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
-const SOURCE = readFileSync(BIN, "utf8");
+const SOURCE = `${cliSource()}/** Every error line passes here`;
 const stub = (f) => pathToFileURL(fileURLToPath(new URL(`./stubs/${f}`, import.meta.url))).href;
 const DEAD = "0x000000000000000000000000000000000000dEaD";
 

@@ -27,29 +27,13 @@
 import { keccak256, concatHex, toHex, isAddress, getAddress } from "viem";
 import { Refused } from "../errors.js";
 import { packb } from "./msgpack.js";
+import { HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, tenthsBpsToPercent } from "./terms.js";
 
-/**
- * Mainnet writes: on since v0.6.5 (the owner's go, 2026-12-19; docs/perps-mainnet-flip.md). The one switch: false refuses every
- * mainnet signature and send (hl_mainnet_disabled), reads are never affected. Testnet is chosen with SATO_AGENT_HL_TESTNET=1.
- */
-export const HL_MAINNET_ENABLED = true;
+// Kept in src/perps/terms.js, which `help` can read without loading this file: the mainnet switch and the builder fee.
+export { HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, tenthsBpsToPercent };
 
 /** Sato Hub's builder address (the same pinned recipient as src/swap/evm.js SATO_FEE_RECIPIENT; a test keeps them equal). */
 export const HL_BUILDER_ADDRESS = "0xcEE53Eb001d4d1743EF9df333Dcf45bC38622bE9";
-/**
- * THE builder fee (owner ruling 2026-12-07: 5 bps), in tenths of a basis point: Hyperliquid's order `f` ("f is the size of
- * the fee in tenths of a basis point", exchange-endpoint docs; "a value of 10 means 1 basis point", builder-codes docs).
- * Every other fee value here is derived from this one.
- */
-export const HL_BUILDER_TENTHS_BPS = 50;
-
-/** Tenths of a basis point → Hyperliquid's percent string (1 bp = 0.01%, so tenths / 1000 percent): 50 → "0.05%", 10 → "0.01%". */
-export function tenthsBpsToPercent(tenths) {
-  if (!Number.isSafeInteger(tenths) || tenths < 0) throw new TypeError("tenths of a bp must be a whole number ≥ 0");
-  const digits = String(tenths).padStart(4, "0");
-  const frac = digits.slice(-3).replace(/0+$/, "");
-  return `${Number(digits.slice(0, -3))}${frac ? `.${frac}` : ""}%`;
-}
 
 /** Hyperliquid's percent string → tenths of a basis point, or null when it is not a plain, exact percent ("0.05%" → 50). */
 export function percentToTenthsBps(rate) {
@@ -58,8 +42,6 @@ export function percentToTenthsBps(rate) {
   return Number(m[1]) * 1000 + Number((m[2] ?? "").padEnd(3, "0"));
 }
 
-/** The exact rate the owner approves (Hyperliquid's `maxFeeRate`, "a percent string; e.g. "0.001%""): "0.05%". "0%" revokes. */
-export const HL_BUILDER_MAX_FEE_RATE = tenthsBpsToPercent(HL_BUILDER_TENTHS_BPS);
 export const HL_BUILDER_REVOKE_RATE = "0%";
 /** An order's expiresAfter may be at most this far past its nonce. */
 export const HL_MAX_EXPIRES_MS = 60_000;

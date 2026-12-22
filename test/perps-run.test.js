@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { recoverTypedDataAddress } from "viem";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesTakeEffect, writeOldPolicy } from "./helpers.js";
 import { JWKS, signHub } from "./purchase-helpers.js";
+import { cliSource } from "./cli-source.js";
 
 freshHome();
 const { setPolicy, loadPolicy } = await import("../src/policy.js");
@@ -922,8 +923,7 @@ test("a close where a target did not fill is never exit 0: all_closed false for 
   assert.deepEqual(none.closed, []);
   assert.equal(none.all_closed, true);
   // The CLI sets the exit code from it, in --json mode too.
-  const bin = readFileSync(new URL("../bin/sato-agent.js", import.meta.url), "utf8");
-  assert.match(bin, /const r = await perpsClose\([^\n]*\n[^\n]*\n\s*process\.exitCode = perpsCloseExitCode\(r\) \|\| process\.exitCode;\n\s*return out\(perpsCloseLines\(r\)/);
+  assert.match(cliSource(), /const r = await perpsClose\([^\n]*\n[^\n]*\n\s*process\.exitCode = perpsCloseExitCode\(r\) \|\| process\.exitCode;\n\s*return out\(perpsCloseLines\(r\)/);
 });
 
 test("close band: the kit never picks one; --slippage-bps narrow-only; over 1000 refused", async () => {

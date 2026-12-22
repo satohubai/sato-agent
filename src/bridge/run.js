@@ -40,6 +40,7 @@ import { withLock } from "../store.js";
 import { userAgent } from "../version.js";
 import { MAX_AGE_MS, SATO_FEE_RECIPIENT, assetDeltas, decimalToUnits, defaultSimulate, exactGasLimit, simGasSwap, swapGasLimit, unitsToDecimal } from "../swap/evm.js";
 import { PUBLISHED_FEE_BPS, feePercent } from "../swap/fee-tier.js";
+import { BRIDGE_SOURCES } from "../facts.js";
 import { encodeDestAddress } from "./dln.js";
 
 // ---------------------------------------------------------------- pinned values
@@ -47,7 +48,7 @@ import { encodeDestAddress } from "./dln.js";
 /** deBridge's DlnSource, the same address on Base, Arbitrum and Polygon (Sourcify exact match on Base, 2026-10-16): the registry's pin. */
 export const DLN_SOURCE = dlnSourceOf("base");
 /** The chains this version bridges FROM. */
-export const BRIDGE_SOURCES = Object.freeze(["base", "arbitrum", "polygon"]);
+export { BRIDGE_SOURCES };
 /** The source chains whose own coin deBridge takes through DlnSource itself (ETH). Polygon's POL goes through an unread contract. */
 export const NATIVE_SOURCE_CHAINS = Object.freeze(["base", "arbitrum"]);
 /** Why a chain that is not a source is refused, in plain words. */

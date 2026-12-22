@@ -18,6 +18,7 @@
 // stored onchain, so the link in it must be the canonical one and never follow an environment variable.
 
 import { Refused } from "./errors.js";
+import { PASSPORT_UNDECIDED } from "./facts.js";
 import { clean, shellWord } from "./text.js";
 import { loadSettings, patchSettings } from "./settings.js";
 import { record } from "./ledger.js";
@@ -35,7 +36,7 @@ export const PASSPORT_SERVICE_NAME = "SatoPassport";
 export const PASSPORT_SERVICE_VERSION = "1";
 
 /** The rule of the refusal that asks the owner whether an agent's file links to the saved passport. */
-export const PASSPORT_UNDECIDED = "passport_undecided";
+export { PASSPORT_UNDECIDED };
 
 /**
  * A passport id as written (surrounding spaces ignored), or a plain Error naming the flag. The id is never changed to fit:

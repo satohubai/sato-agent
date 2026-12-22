@@ -1,0 +1,251 @@
+// The words of `sato-agent help`, and the chains each command takes. Nothing here reads a file or can sign.
+
+import { chainKeys, chainsWith, getChain, labelList, labelOf, majorSymbols, orList, pipeList } from "../chains.js";
+import { BRIDGE_SOURCES, RAISE_DELAY_MS, REFERRAL_SHARE_PERCENT } from "../facts.js";
+import { PERPS_HELP } from "../perps/terms.js";
+import { PRICE_USAGE } from "../price-preview.js";
+import { RESEARCH_HELP } from "../research/index.js";
+import { home } from "../store.js";
+import { VERSION } from "../version.js";
+
+// The chains a command takes, as `a|b` in its usage line: from the registry's feature flags (src/chains.js).
+export const CHAIN_ALL = pipeList(chainKeys());
+export const CHAIN_SEND = pipeList(chainsWith("send"));
+export const CHAIN_SWAP = pipeList(chainsWith("swap"));
+export const CHAIN_PAY = pipeList(chainsWith("x402"));
+export const CHAIN_BRIDGE_FROM = pipeList(BRIDGE_SOURCES);
+export const CHAIN_BUY = pipeList(chainsWith("checkout"));
+export const CHAIN_ORDER = pipeList(chainsWith("amazon"));
+export const CHAIN_SET = `${CHAIN_ALL}|${chainKeys().join(",")}`;
+
+ // policy set --chains: one chain, or a comma-separated list
+export const CHAIN_REGISTER = pipeList(chainsWith("register"));
+export const SWAP_MAJORS = chainsWith("swap").map((k) => `${orList(majorSymbols(k))} on ${labelOf(k)}`).join("; ");
+
+ // "USDC, ETH or WETH on Base; …"
+// The stablecoin a send uses where it is not USDC: "USDC (USDT on BNB Chain)".
+export const SEND_STABLE = `USDC${chainsWith("send").filter((k) => getChain(k).defaultStable !== "USDC").map((k) => ` (${getChain(k).defaultStable} on ${labelOf(k)})`).join("")}`;
+
+/** "ETH, BNB, POL, SOL": the coin each chain sends natively, for the help text. */
+export function nativeSymbols() {
+  return [...new Set(chainsWith("send").map((k) => getChain(k).native.symbol))].join(", ");
+}
+
+export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, with the owner's limits
+
+  init                                   create this agent's own wallet (never replaces one)
+  backup [--reveal]                      the wallet's two private keys and addresses, for the owner to keep OUTSIDE this
+                                         computer. Without --reveal it only explains; with it, the keys are printed once
+                                         (they then sit in the chat history too) and the showing is recorded in the ledger.
+                                         Never in --json output: --reveal --json is refused (exit 3) with the text command
+  restore  (backup on standard input)    put a wallet back from the owner's backup: the same wallet into its own folder,
+  init --import                          or into a new folder (then spending is paused for 24 hours, because the kit
+                                         cannot see what it spent before). A folder that holds or held another wallet
+                                         never takes this one. The key is read from standard input, never the command line
+  repair                                 after a freeze (ledger_tampered, policy_tampered): only when the owner asks. Puts
+                                         back the last recorded limits, keeps every file it finds, and pauses spending for
+                                         24 hours when the spend record could be missing lines (it never resets the total)
+  unpause [--approve <code>]             end a 24-hour pause (after the upgrade that sealed this folder, a repair or a restore)
+                                         now, with the owner's approval. Without --approve it changes nothing: it prints the
+                                         plan (until when, why, the limits in force after it: after the upgrade, the ones the
+                                         folder's older record shows, never looser and at most $25 per transaction and $100 per
+                                         24 hours before their time) and stops with exit 5 and a one-time code; the
+                                         same command with --approve <code> ends the pause. Never while frozen (repair first);
+                                         the 24-hour total is kept; it never shortens a raise's 24 hours, nor the wait of
+                                         limits set after a restore or a repair
+  address                               the wallet address(es) for this agent's chain(s)
+  balance                                stablecoin + gas balance on this agent's chain(s)
+  policy show
+  policy set --chains <${CHAIN_SET}> --per-tx <usd|none> --per-day <usd|none>
+             [--allow <addr,addr> | --allow any] [--check-gate off|no|caution]
+             [--on-check-unavailable allow|refuse] [--approval auto|ask]
+             [--swaps on|off] [--swap-slippage-bps <1-500>|none] [--max-trades-per-day <n|none>]
+             [--bridges on|off]
+             [--purchases ask|auto]
+             [--perps on|off --perp-markets <BTC,ETH> --perp-max-order <usd|none> --perp-max-day <usd|none>
+              --perp-max-leverage <n> --perp-max-orders-per-day <n|none>]
+                                         the owner's choices; nothing is spent until chains and both limits are set.
+                                         --purchases: gift cards, Amazon orders, checkouts and links paid through buy ask
+                                         the owner first unless BOTH --purchases and --approval are auto (auto is a raise).
+                                         A raise (anything that lets the agent do more) takes effect ${RAISE_DELAY_MS / 3_600_000} hours later and
+                                         shows as pending in status; a tightening takes effect at once
+  policy cancel                          cancel every raise that is still pending
+  settings show | settings set --stdin  (a JSON object of name, line1, line2, city, state, postalCode, country, email)
+               | settings set --ship-name <n> --ship-line1 <l> [--ship-line2 <l>] --ship-city <c> --ship-state <XX>
+                              --ship-zip <z> --ship-country US --ship-email <e> | settings set --ship-clear
+               | settings set --referrer <name|address|none> [--approve <code>]    (or a "referrer" key with --stdin)
+                                         the shipping address for Amazon orders. It stays on this computer (mode 600) and
+                                         is sent only inside an order request to Sato Hub; never logged. --stdin keeps it
+                                         out of the command line.
+                                         --referrer: the referral name (like sunny-otter) or the payout address (a Base or
+                                         Solana address) of whoever shared this kit with the owner. A name is checked with
+                                         Sato Hub before it is saved. Setting or changing it needs the owner's approval (exit 5 and a one-time code;
+                                         the same command with --approve <code> saves it); "none" is free. Sato Hub pays it ${REFERRAL_SHARE_PERCENT}% of its swap fee on this agent's swaps,
+                                         weekly in USDC. It does not change what the owner pays. With one set, each swap request
+                                         carries it, and after a confirmed swap the kit reports the transaction to Sato Hub
+                                         (once, never retried; Sato Hub keeps it private). "none" clears it
+  referral create --chain ${CHAIN_ALL} [--payout <address>] [--approve <code>]
+  referral set-payout <address> [--approve <code>]
+  referral show | referral share-text
+  referral offer --when setup|swap | referral decline
+                                         share this bot: Sato Hub gives it a referral name (sunny-otter). Bots copied from the
+                                         owner's share are referred by that name, and ${REFERRAL_SHARE_PERCENT}% of Sato Hub's swap fee on their swaps
+                                         is paid to the payout address weekly in USDC (they pay the same fee). create signs
+                                         one message with this bot's own key on that chain (no payment, no gas); the payout
+                                         defaults to that wallet's address. Any other payout address (create --payout, set-payout)
+                                         always stops with exit 5 and a code, whatever the approval mode: the owner checks the
+                                         full address, then the same command with --approve <code> signs it. share-text prints the three texts a share carries.
+                                         offer prints the one-time offer (once per setup / swap) when this bot has no name
+                                         and has not said no; decline records the no. Nothing here posts or sends anything
+  buy <request|link|ASIN> [--chain ${CHAIN_BUY}] [--approve <code>] [--dry-run]
+                                         reads what it is given and hands it to checkout, order or pay; changes nothing itself.
+                                         A link it pays (x402, a Coinbase checkout) is a purchase: price card, owner's yes
+  giftcard search <words> [--country US] [--kind giftcard|esim|topup]   (shows the values on offer)
+  giftcard detail <product id>           the exact values a product can be bought for
+  giftcard buy <product id> --value <n> [--refill <number>] [--wait <0-240 s>] [--approve <code>] [--dry-run]
+  giftcard status <invoice id>
+                                         gift cards, eSIMs and top-ups from Bitrefill, paid in USDC on ${labelList(chainsWith("giftcards"))} (x402; --chain
+                                         says which when the owner chose more than one; not on the other chains). The price
+                                         card comes first; the code is shown once delivered, and kept in a private file.
+                                         Paid but not delivered within --wait (default 240 s) exits 4: do not buy again.
+                                         all four (a dry run too) sign in to Bitrefill when needed: a sign-in message, not a payment
+  order --available                      whether Sato Hub has switched Amazon orders on ("on" or "off")
+  order <amazon.com link|ASIN> [--chain ${CHAIN_ORDER}] [--approve <code>] [--dry-run]
+  orders [order id]
+                                         Amazon US, shipped to the owner's address, through Sato Hub (when Sato Hub has switched
+                                         it on). Shows item, tax, shipping and total; the payment is decoded and simulated first
+  checkout <solana:...|ethereum:...> [--approve <code>] [--dry-run]
+  checkout --to <address> --amount <usdc> --chain ${CHAIN_SEND} [--approve <code>] [--dry-run]
+                                         pay a Solana Pay request (USDC or SOL), a stablecoin payment link on an EVM chain (EIP-681), or an
+                                         exact amount to a deposit address (a Stripe crypto deposit address)
+  swap --chain ${CHAIN_SWAP} --from <asset> --to <asset> --amount <n|all> [--slippage-bps <n>] [--no-referrer] [--approve <code>] [--dry-run]
+                                         (--no-referrer: leave the saved referral address out of this one swap)
+                                         swap with a major on one side: ${SWAP_MAJORS}. The other
+                                         side can be any token, by its 0x address (on --chain), its mint (Solana) or a link; Sato Hub's
+                                         resolver reads a link and the chain is re-read for decimals and program. A stablecoin <-> the
+                                         chain's coin (ETH, SOL, BNB, POL) is checked against an independent price; a token has none, so its size is
+                                         measured from the quote. --amount all sells the whole balance of a token. Slippage is picked
+                                         per trade (50 bps between majors, 150 with a token; --slippage-bps overrides, at most 500).
+                                         A trade with high slippage, a large price impact, a poor sell-back test or an issuer power
+                                         over the token needs the owner's approval (exit 5) even when the agent acts on its own.
+  ${PRICE_USAGE}
+                                         an estimate of what a swap on Base would give, from Sato Hub, before there is a wallet:
+                                         it reads no wallet or settings, writes nothing, and sends the chain, the tokens and the amount,
+                                         with the kit's name and version as its user agent (or the one SATO_AGENT_UA sets).
+                                         Shows the source, the Sato Hub fee and how old the quote is. Nothing is signed or sent; a
+                                         real swap gets a new quote. A token the kit does not know needs --from-decimals or
+                                         --to-decimals (the token's page on a block explorer shows the number). No price: exit 1;
+                                         an answer that is not signed by Sato Hub, is too old, or is about something else: exit 3
+  bridge --chain ${CHAIN_BRIDGE_FROM} --to-chain ${CHAIN_ALL} --asset <USDC|USDT|ETH|address> --amount <n|all> [--receive <asset>] [--approve <code>] [--dry-run]
+  bridge status [--id <ledger id|order id>]
+                                         move this bot's OWN funds from one of its chains to another through deBridge (always to its
+                                         own address on the other chain). From ${labelList(BRIDGE_SOURCES)}; to any chain in the policy. The
+                                         asset is the chain's stablecoin or its coin (ETH, POL); --receive picks what arrives (default: the
+                                         destination's stablecoin; a coin only to the same coin unless --receive says). The order shows what
+                                         leaves the wallet, the fixed fee, the exact amount that arrives and the total cost; a bridge that
+                                         costs over 3% of what it moves needs the owner's approval (exit 5) even in auto mode, and one that
+                                         would deliver less than half is refused. The order is checked field by field before it is signed.
+                                         "Sent" is not "arrived": a solver fills the order (usually under a minute) and \`bridge status\`
+                                         asks deBridge. --amount all moves the whole balance of a stablecoin. Sato Hub fee: up to 0.25%,
+                                         taken from the amount sent
+  token <address|mint|link> [--chain ${CHAIN_ALL}]
+                                         what is at an address: name, decimals, program, price and liquidity (dated), a Solana token's
+                                         authorities and extensions, and Sato Hub's token check. Read-only; spends nothing.
+  send --chain ${CHAIN_SEND} --to <address> --amount <n|all> [--asset <symbol|0xToken|mint>] [--approve <code>] [--dry-run]
+                                         send anything in the wallet: ${SEND_STABLE} by default, or --asset: the chain's coin
+                                         (${nativeSymbols()}), a stablecoin, the wrapped coin, or ANY token by its 0x contract
+                                         address (or Solana mint). Sato Hub checks the recipient first. No Sato Hub fee;
+                                         network gas only. --amount all sends the whole balance of a token; of the chain's
+                                         coin it keeps a reserve for gas and says how much. A token with no price counts $0
+                                         against the USD limits (the output says so); the simulation shows what the recipient
+                                         would receive, and a transfer that would revert is refused. On Solana the recipient's
+                                         token account is created only if missing (its rent is shown)
+  pay <url> [--chain ${CHAIN_PAY}] [--method POST --data <body> --header 'k: v' ...] [--approve <code>] [--dry-run]
+                                         pay for an x402 resource in USDC on this agent's chain (--chain is
+                                         needed when the owner chose more than one chain; x402 runs on ${labelList(chainsWith("x402"))}). It asks the server's price
+                                         first (one unpaid request); the owner approves that price and payee,
+                                         and a higher price at pay time is refused. A server that does not
+                                         ask for payment is not paid.
+  register --name <name> --description <text> [--image <url>] [--service name=endpoint ...]
+           [--x402-support] [--passport <sato:agt:id|none>] [--again] [--resume <agent id>] [--chain ${CHAIN_REGISTER}]
+                                         register in the ERC-8004 registry on this agent's EVM chain (gas only; --chain is needed
+                                         when the owner chose more than one). --passport adds a services entry to the registration
+                                         file that links it to this agent's Sato Passport (satohub.ai/passport/<id>): the agent's own
+                                         declaration, not checked here and not a verification. It is saved on this computer, so a
+                                         later --resume keeps it; --passport none drops it. Another agent (--again) never takes
+                                         the saved one: it gets a passport only from its own --passport. --resume <agent id>
+                                         finishes or rewrites the file of an agent that is registered already, and registers
+                                         none; add --again when it is another agent. When this computer's ledger does not
+                                         show whether the saved passport is that agent's, --resume stops before it signs:
+                                         --passport <saved id> includes it, --passport none leaves it out. With a passport, a
+                                         registration also writes the registry tag satohub.passport (the id) and, on Base when
+                                         SATO_BUILDER_CODE is set, the Base Builder Code (ERC-8021) on each transaction
+  join [--name "<name>"] [--via kit|sato-bot] [--no-solana] [--again] [--approve <code>]
+                                         make this agent's Sato Passport public on satohub.ai. Free. The bot signs one message with
+                                         its own EVM key (the primary wallet) and its Solana key (--no-solana leaves that one off):
+                                         no payment, no gas. Joining proves control of the wallet key and lists the agent publicly; it
+                                         says nothing else about it. It always stops with exit 5 and a one-time code, whatever the
+                                         approval mode: the owner reads the wallets and name it lists, then the same command with
+                                         --approve <code> joins. It prints a claim code ONCE and never saves it, with a one-click
+                                         claim link (https://satohub.ai/agents/claim#code=...): the owner opens the link, signs in on
+                                         satohub.ai and presses one button to link the passport (or, signed in, enters the code).
+                                         Send them only to the owner. The passport id is saved on this computer, so register links
+                                         to it. A bot with a passport saved refuses to join again
+                                         unless --again (the new id then replaces the saved one)
+  passport status                        the saved Sato Passport id and its page on satohub.ai (no network call)
+  passport issue-claim [--passport <id>] [--chain base|solana] [--approve <code>]
+                                         a new claim code for the passport, signed by this bot's wallet. On a passport with one wallet
+                                         it works at once and the earlier unused codes stop working; with more than one wallet it
+                                         waits 72 hours before it works (the code that works now keeps working until then, and
+                                         passport cancel-claim cancels the waiting one). Prints the code and its one-click claim
+                                         link ONCE and never saves them. Stops with exit 5 and a code, like join
+  passport pending [--passport <id>] [--chain base|solana]
+                                         what is waiting to take effect on the passport, read with a signature from this bot's
+                                         wallet: each wallet (the primary marked), a removal and who asked for it and who can cancel
+                                         it, a change of primary wallet, a new claim code, an owner unlink, and whether this bot's
+                                         wallet is under removal. A read: it changes nothing and needs no approval code
+  passport keep [--wallet <address>] [--passport <id>] [--chain base|solana] [--approve <code>]
+                                         cancel a REMOVAL of a wallet that is waiting to take effect (this bot's wallet, or with
+                                         --wallet another one: only the primary wallet may). Who can cancel depends on who asked:
+                                         the linked owner's removal only the owner cancels (on satohub.ai); the primary wallet's only
+                                         the primary wallet or the owner, never the wallet being removed; another wallet's, the
+                                         wallet itself, the primary or the owner. Moves no funds. Stops with exit 5 and a code
+  passport cancel-claim [--passport <id>] [--chain base|solana] [--approve <code>]
+                                         cancel the NEW claim code that is waiting to start working (a new code on a passport with
+                                         two or more wallets waits 72 hours); the code that works now keeps working. Any wallet on
+                                         the passport can. Stops with exit 5 and a code, like join
+  passport prove [--passport <id>] [--chain base|solana] [--approve <code>]
+                                         for a bot that did not join, with a passport made before joins existed that lists this
+                                         bot's wallet without proof: the wallet signs to prove it (Sato Hub allows it only while
+                                         the wallet is on no other passport). Stops with exit 5 and a code, like join
+  passport set-wallet --agent-id <n> [--chain ${CHAIN_REGISTER}] [--dry-run] [--approve <code>]
+                                         after Sato Hub hands an ERC-8004 agent to this wallet, point the agent's payment wallet back
+                                         at this wallet (the registry clears it when an agent is transferred). Spends this wallet's own
+                                         gas on that chain (Base unless --chain says another): it runs only when the wallet owns the
+                                         agent and holds some of the chain's coin, and with approval "ask" it needs a code like register
+  check "<install command>" [--cluster mainnet-beta|devnet] [--skip-check]
+                                         Solana build receipts for the npm packages in an install command (read
+                                         from the chain, no call to Sato Hub), then what the install does with
+                                         keys and money (Sato Check). It describes; it never blocks.
+  recommend "<goal>" [--chain <chain>]   a stack for a build goal, from Sato Hub
+  ${RESEARCH_HELP}
+  status                                 choices, spend in the last 24 h, unfinished spends, changes, recent spends
+  reconcile                              looks up what became of each unfinished spend (a run that was cut off, a dropped
+                                         connection) and records what the chain proves. It reads only: it signs, sends,
+                                         retries and cancels nothing. What it cannot prove it leaves as it was, which
+                                         changes nothing in the 24-hour total. Spends still in that total first. At most 20 s
+                                         for each spend and 2 minutes in all; it keeps what it found and says how many spends
+                                         it did not look at, and whether running it again helps
+  doctor                                 health check: kit version, pause, chains, last swap note, perps. No network call;
+                                         reads the wallet file only for its two addresses, as status does; never prints a
+                                         key; holds the ledger lock briefly; changes no record
+  history [--since 24h|7d|30d|all]       every action, one row each, with its explorer link
+  proof                                  a shareable card: this agent's wallet, onchain id and every action with its tx link
+${PERPS_HELP}
+
+--dry-run works only on send, pay, swap, bridge, buy, checkout, order, giftcard buy and passport set-wallet: it runs every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. Perps have no dry run: perps open, close, close-all, enable and revoke refuse the flag (exit 2), as does every other command that signs, spends, saves or registers something. Read-only commands ignore it, and so do two that can write a little with or without it: giftcard search, detail and status (sign in to Bitrefill when needed) and bridge status (updates its own ledger row). A command that acts also refuses a word it does not know (exit 2): it may be a mistyped --dry-run. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.
+
+Add --json for machine-readable output. Files: ${home()} (SATO_AGENT_HOME to move).
+Exit codes: 3 refused (nothing signed) · 4 signed but not confirmed (do NOT retry) · 5 needs the owner's approval (nothing spent).
+The key never leaves this machine; only \`backup --reveal\` prints it. The limits stop mistakes, bad quotes and oversized
+trades; they do not stop someone who takes full control of this computer. Fund the wallet like a spending account.`;

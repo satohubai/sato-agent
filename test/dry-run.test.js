@@ -13,6 +13,7 @@ import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { raisesTakeEffect } from "./helpers.js";
+import { cliSource } from "./cli-source.js";
 
 const dir = mkdtempSync(join(tmpdir(), "sato-agent-dry-run-"));
 const LOG = join(dir, "requests.log");
@@ -30,7 +31,7 @@ const { RESEARCH_TOPICS } = await import("../src/research/index.js");
 
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const STUB = new URL("./stubs/only-local.mjs", import.meta.url).href;
-const SRC = readFileSync(BIN, "utf8");
+const SRC = cliSource();
 const TO = "0x1111111111111111111111111111111111111111";
 const USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const WORD = /has no dry run/;

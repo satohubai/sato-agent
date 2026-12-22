@@ -17,6 +17,7 @@ import { getBase58Encoder } from "@solana/kit";
 import { ed25519 } from "@noble/curves/ed25519";
 import { hashMessage, recoverMessageAddress, verifyMessage } from "viem";
 import { codeAsked, freshHome, ownFields } from "./helpers.js";
+import { cliSource } from "./cli-source.js";
 
 const home = freshHome();
 const names = await import("../src/referral-names.js");
@@ -675,7 +676,7 @@ test("in process: takeOffer / swapOffer are once-ever, never throw from swapOffe
 // ---------------------------------------------------------------- where the offer may and may not appear (the wiring)
 
 test("the swap prints the offer only after a confirmed swap; no other command can print it", () => {
-  const src = readFileSync(ROOT("bin/sato-agent.js"), "utf8");
+  const src = cliSource();
   // exactly one call site, and it is in the swap case, after execute() and after the dry-run return
   assert.equal([...src.matchAll(/swapOffer\(/g)].length, 1, "one call site");
   assert.equal([...src.matchAll(/takeOffer\(/g)].length, 1, "and one for the explicit `referral offer`");

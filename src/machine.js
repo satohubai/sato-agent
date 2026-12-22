@@ -13,7 +13,7 @@
 
 import { COMMANDS, HISTORY, findCommand, isDryRun, onlyLooks } from "./commands.js";
 import { EXIT_CODES, errorShape } from "./errors.js";
-import { PASSPORT_UNDECIDED } from "./passport.js";
+import { PASSPORT_UNDECIDED } from "./facts.js";
 import { hideRpc } from "./rpc-redact.js";
 
 export const SCHEMA = 1;

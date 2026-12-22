@@ -1,0 +1,49 @@
+// Trading: `perps` (Hyperliquid).
+
+import { UsageError } from "../errors.js";
+import { perpsClose, perpsCloseExitCode, perpsCloseLines, perpsOpen, perpsOpenLines, perpsOrders, perpsOrdersLines, perpsPositions, perpsPositionsLines } from "../perps/run.js";
+import { perpsEnable, perpsEnableLines, perpsRevoke, perpsRevokeLines, perpsStatus, perpsStatusLines } from "../perps/setup.js";
+import { flags, out } from "./io.js";
+
+export async function main(command, args) {
+  const rest = args;
+  switch (command) {
+    case "perps": {
+      // Perps on Hyperliquid (opt-in, any agent running the kit, a Grok Bot included, at its owner's request): owner setup, status and revoke (src/perps/setup.js); open, close,
+      // close-all and the read-only orders and positions (src/perps/run.js).
+      if (rest[0] === "enable") {
+        const r = await perpsEnable({ approve: flags.approve ?? null, keyDays: flags["key-days"] });
+        return out(perpsEnableLines(r).join("\n"), r);
+      }
+      if (rest[0] === "status") {
+        const s = await perpsStatus();
+        return out(perpsStatusLines(s).join("\n"), s);
+      }
+      if (rest[0] === "revoke") {
+        const r = await perpsRevoke();
+        // Every step is tried and reported, and the exit code stays 0: in JSON, a step Hyperliquid did not confirm is never `ok`.
+        const open = r.problems.length > 0 || [r.builder_fee, r.venue_key].some((s) => /^not confirmed/i.test(s ?? ""));
+        return out(perpsRevokeLines(r).join("\n"), r, open ? { unconfirmed: true, code: "not_all_confirmed", message: "Not every step of the revoke is confirmed. `builder_fee`, `venue_key` and `problems` say which.", next: { by: "agent", action: "check_outcome", args: ["perps", "status", "--json"], message: "This command only looks. Tell the owner which steps are not confirmed." } } : undefined);
+      }
+      if (rest[0] === "open") {
+        const r = await perpsOpen({ market: flags.market, side: flags.side, size: flags.size, leverage: flags.leverage, slippageBps: flags["slippage-bps"] }, { approve: flags.approve ?? null });
+        return out(perpsOpenLines(r).join("\n"), r);
+      }
+      if (rest[0] === "close" || rest[0] === "close-all") {
+        const r = await perpsClose({ market: flags.market ?? null, all: rest[0] === "close-all", slippageBps: flags["slippage-bps"] });
+        // A target that did not fill (not sent, refused, rejected, partly filled) is never exit 0, in --json mode too.
+        process.exitCode = perpsCloseExitCode(r) || process.exitCode;
+        return out(perpsCloseLines(r).join("\n"), r, { code: "not_all_closed", message: "Not every position was closed. `closed` says what happened to each one." });
+      }
+      if (rest[0] === "orders") {
+        const r = await perpsOrders();
+        return out(perpsOrdersLines(r).join("\n"), r);
+      }
+      if (rest[0] === "positions") {
+        const r = await perpsPositions();
+        return out(perpsPositionsLines(r).join("\n"), r);
+      }
+      throw new UsageError("perps enable --key-days <1-180> [--approve <code>] | perps status | perps revoke | perps open --market <BTC> --side <buy|sell> --size <n> --leverage <n> [--slippage-bps <n>] | perps close --market <BTC> | perps close-all | perps orders | perps positions");
+    }
+  }
+}

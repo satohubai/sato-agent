@@ -19,12 +19,13 @@ import { userAgent } from "./version.js";
 import { clean } from "./text.js";
 import { PlainError, unknownOutcome } from "./errors.js";
 import { record } from "./ledger.js";
+import { REFERRAL_SHARE_PERCENT } from "./facts.js";
 import { evmAccount, solanaSecret } from "./wallet.js";
 import { chainKeys, isEvm, isKnownChain, orList, pipeList } from "./chains.js";
 import { isReferralName, loadSettings, normalizeAddress, normalizeReferralName, patchSettings, shortReferrer } from "./settings.js";
 
-/** The referrer's share of Sato Hub's swap fee, in percent. The ONE place the kit says it (BOT.md repeats it in words). */
-export const REFERRAL_SHARE_PERCENT = 30;
+/** The referrer's share of Sato Hub's swap fee, in percent: said once, in src/facts.js. */
+export { REFERRAL_SHARE_PERCENT };
 
 export const NAME_PATH = "/api/referral/name";
 export const NAME_TIMEOUT_MS = 10_000;

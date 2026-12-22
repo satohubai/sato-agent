@@ -19,7 +19,6 @@
 
 import {
   address,
-  createKeyPairSignerFromBytes,
   decompileTransactionMessage,
   fetchAddressesForLookupTables,
   getAddressDecoder,
@@ -31,15 +30,13 @@ import {
   getSignatureFromTransaction,
   getTransactionDecoder,
   isSignerRole,
-  signTransaction,
   verifySignature,
 } from "@solana/kit";
 import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda } from "@solana-program/token";
 import { Refused } from "./errors.js";
 import { TOKEN_2022_PROGRAM, USDC_MINT } from "./solana.js";
-import { assertNotStopped } from "./stop.js";
+import { signSolanaTx, solanaAdapter } from "./signers/sign.js";
 import { PRIORITY_MAX_LAMPORTS, balanceDeltas } from "./swap/solana.js";
-import { solanaSecret } from "./wallet.js";
 
 export const SYSTEM_PROGRAM = "11111111111111111111111111111111";
 export const COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111";
@@ -296,11 +293,11 @@ export async function blockhashValid(blockhash, rpc) {
  * the FEE PAYER's signature. When that is not the agent, the fee payer can sign the same message again and land it under another id, so
  * the agent's own signature and who pays the fee are returned too, for the ledger.
  */
-export async function signWithAgent(tx, signer) {
-  const s = signer ?? (await createKeyPairSignerFromBytes(solanaSecret()));
-  assertNotStopped();
-  const signed = await signTransaction([s.keyPair], tx);
+export async function signWithAgent(tx, signer, { requestId, adapter: given } = {}) {
+  const adapter = await solanaAdapter({ given, signer });
+  const agent = await adapter.address();
+  const signed = await signSolanaTx(adapter, tx, { purpose: "purchase_payment", requestId });
   const signature = getSignatureFromTransaction(signed);
-  const payer_signature = getBase58Decoder().decode(signed.signatures[s.address]);
+  const payer_signature = getBase58Decoder().decode(signed.signatures[agent]);
   return { wire: getBase64EncodedWireTransaction(signed), signature, payer_signature, agent_pays_fee: payer_signature === signature };
 }

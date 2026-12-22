@@ -56,6 +56,7 @@ import { withLedgerLock } from "./integrity.js";
 import { kindRefusal } from "./modules.js";
 import { Pending, Refused } from "./errors.js";
 import { evmAccount } from "./wallet.js";
+import { SignerAwaiting, SignerUnknown, holdOpen } from "./signers/sign.js";
 import { USDC_DECIMALS, unitsToUsd, usdToUnits } from "./amount.js";
 import { chainsWith, evmChain, evmChainKeys, explorerAddress, explorerTx, getChain, isEvm, isKnownChain, labelList, labelOf, stableByAddress } from "./chains.js";
 import { assertNotStopped, assertNotStoppedBeforeSending } from "./stop.js";
@@ -207,12 +208,13 @@ const stopAware = (signer, method, held) => ({
   ...signer,
   [method]: async (...args) => {
     try {
-      assertNotStopped();
+      if (!signer.looksForStop) assertNotStopped(); // a signer behind an adapter looks itself, right before the signature
+      return await signer[method](...args);
     } catch (err) {
-      held.refused = err;
+      // The kit's own errors (a stop at any point before the signature, or what a signer adapter answered) are thrown as they are.
+      if (err instanceof Refused || err instanceof SignerAwaiting || err instanceof SignerUnknown) held.refused = err;
       throw err;
     }
-    return signer[method](...args);
   },
 });
 
@@ -604,6 +606,7 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
     // Nothing was signed, or the line of its signature could not be written, so it never left this process: the reservation can be released.
     if (entry) {
       dropKept(entry.id);
+      if (holdOpen(entry, chain.held.refused)) return; // still open at the signer: it stays counted
       release(entry, "payment could not be created; nothing signed");
     }
     entry = null;
@@ -648,7 +651,8 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
         collect: keeps,
       });
     }
-    if (!entry && chain.held.refused) throw chain.held.refused; // stopped right before the signature; released above
+    // Stopped or refused right before the signature (released above), or still open at the signer (kept, above).
+    if (chain.held.refused && (!entry || chain.held.refused instanceof SignerAwaiting || chain.held.refused instanceof SignerUnknown)) throw chain.held.refused;
     if (!entry && seen.length) throw new Refused(seen);
     // Solana: x402 drops offers on networks other than mainnet before the guard sees them.
     if (!entry && chain.name === "solana" && /No network\/scheme registered/.test(err.message)) {

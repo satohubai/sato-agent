@@ -1,8 +1,10 @@
-// The kit's own wallet as a signer adapter: the same key, loaded the same way (src/wallet.js), signing the same bytes as the kit's
-// commands do today. One adapter per family. It signs only; the kit broadcasts. The key never leaves the operation that uses it.
+// The kit's own wallet as a signer adapter: the same key, loaded the same way (src/wallet.js), signing the same bytes as before the
+// commands went through this interface. One adapter per family, plus two over objects a command already holds. It signs only; the
+// kit broadcasts. The key never leaves the operation that uses it.
 //
-// Not used by any command yet. The limits it reports are the ones the kit's commands apply when they reserve a spend (src/ledger.js);
-// this adapter counts nothing by itself. It does look for the owner's stop before every signature.
+// The limits it reports are the ones the kit's commands apply when they reserve a spend (src/ledger.js); this adapter counts nothing
+// by itself. It looks for the owner's stop before every signature, except for a request whose purpose is exempt
+// (src/signers/purposes.js EXEMPTIONS).
 
 import { createKeyPairSignerFromBytes, getTransactionDecoder, getTransactionEncoder, partiallySignTransaction, signBytes } from "@solana/kit";
 import { evmChainById, evmChainKeys, getChain } from "../chains.js";
@@ -43,57 +45,68 @@ function approvalMode() {
   }
 }
 
-const shared = { id: "local", custody: "local", approval: approvalMode, limits: kitLimits, status: () => (walletExists() && addresses() ? "ready" : "unavailable"), timeoutMs: null }; // a wallet that cannot be read throws: unavailable
+const shared = { id: "local", custody: "local", approval: approvalMode, limits: kitLimits, status: () => (walletExists() && addresses() ? "ready" : "unavailable"), timeoutMs: null, ownErrors: true }; // a wallet that cannot be read throws: unavailable
+/** A key or a signer object the caller already holds: there is no wallet file to ask about. */
+const held = { status: () => "ready" };
+const evmChains = () => evmChainKeys().map((k) => getChain(k).caip2);
 
-/** `deps.account` (tests): what gives the viem account that signs. */
-export function createLocalEvmAdapter({ deps = {} } = {}) {
+const evmOps = (account) => ({
+  // The serializer is the chain's own, as viem's wallet client passes it (src/base.js).
+  tx: async (tx, { exempt }) => {
+    const signer = account();
+    const serializer = evmChainById(tx.chainId).viem.serializers?.transaction;
+    if (!exempt) assertNotStopped();
+    return signer.signTransaction(tx, { serializer });
+  },
+  typed: async (data, { exempt }) => {
+    const signer = account();
+    if (!exempt) assertNotStopped();
+    return signer.signTypedData(data);
+  },
+  message: async (message, { exempt }) => {
+    const signer = account();
+    if (!exempt) assertNotStopped();
+    return signer.signMessage({ message });
+  },
+});
+
+/** `deps.account`: what gives the viem account that signs. `deps.address`: its address, when it is not the wallet file's. */
+export function createLocalEvmAdapter({ deps = {}, id = "local" } = {}) {
   const account = deps.account ?? (() => evmAccount());
   return createAdapter({
     ...shared,
+    ...(deps.address ? held : {}),
+    id,
     family: "evm",
-    address: () => addresses().base,
-    chains: evmChainKeys().map((k) => getChain(k).caip2),
-    ops: {
-      // The serializer is the chain's own, as viem's wallet client passes it (src/base.js).
-      tx: async (tx) => {
-        const signer = account();
-        const serializer = evmChainById(tx.chainId).viem.serializers?.transaction;
-        assertNotStopped();
-        return signer.signTransaction(tx, { serializer });
-      },
-      typed: async (data) => {
-        const signer = account();
-        assertNotStopped();
-        return signer.signTypedData(data);
-      },
-      message: async (message) => {
-        const signer = account();
-        assertNotStopped();
-        return signer.signMessage({ message });
-      },
-    },
+    address: deps.address ?? (() => addresses().base),
+    chains: evmChains(),
+    ops: evmOps(account),
   });
 }
 
-/** `deps.secret` (tests): what gives the 64-byte Solana secret that signs. */
+/**
+ * `deps.secret`: what gives the 64-byte Solana secret that signs. `deps.signer`: a @solana/kit key pair signer the caller already
+ * holds, instead. `deps.address`: the address, when it is not the wallet file's.
+ */
 export function createLocalSvmAdapter({ deps = {} } = {}) {
-  const secret = deps.secret ?? (() => solanaSecret());
+  const load = deps.signer ?? (async () => createKeyPairSignerFromBytes((deps.secret ?? solanaSecret)()));
   return createAdapter({
     ...shared,
+    ...(deps.address ? held : {}),
     family: "svm",
-    address: () => addresses().solana,
+    address: deps.address ?? (() => addresses().solana),
     chains: [getChain("solana").caip2],
     ops: {
-      tx: async ({ transaction }) => {
-        const signer = await createKeyPairSignerFromBytes(secret());
+      tx: async ({ transaction }, { exempt }) => {
+        const signer = await load();
         const unsigned = getTransactionDecoder().decode(transaction);
-        assertNotStopped();
+        if (!exempt) assertNotStopped();
         const signed = await partiallySignTransaction([signer.keyPair], unsigned);
         return new Uint8Array(getTransactionEncoder().encode(signed));
       },
-      message: async (message) => {
-        const signer = await createKeyPairSignerFromBytes(secret());
-        assertNotStopped();
+      message: async (message, { exempt }) => {
+        const signer = await load();
+        if (!exempt) assertNotStopped();
         return new Uint8Array(await signBytes(signer.keyPair.privateKey, message));
       },
     },

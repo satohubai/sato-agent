@@ -13,7 +13,6 @@ import {
   address,
   appendTransactionMessageInstructions,
   compileTransaction,
-  createKeyPairSignerFromBytes,
   createNoopSigner,
   createSolanaRpc,
   createTransactionMessage,
@@ -24,7 +23,6 @@ import {
   pipe,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
-  signTransactionMessageWithSigners,
 } from "@solana/kit";
 import {
   TOKEN_PROGRAM_ADDRESS,
@@ -36,8 +34,9 @@ import { loadPolicy } from "./policy.js";
 import { record, release, reserve } from "./ledger.js";
 import { Pending, Refused } from "./errors.js";
 import { usdcUnits, unitsToUsd } from "./amount.js";
-import { loadWallet, solanaSecret } from "./wallet.js";
-import { assertNotStopped, assertNotStoppedBeforeSending } from "./stop.js";
+import { loadWallet } from "./wallet.js";
+import { assertNotStoppedBeforeSending } from "./stop.js";
+import { holdOpen, signSolanaTx, solanaAdapter } from "./signers/sign.js";
 import { userAgent } from "./version.js";
 
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -140,13 +139,13 @@ async function usdcTransferMessage({ signer, to, units, blockhash }) {
   );
 }
 
-/** Build and sign a USDC transfer. Pure apart from the blockhash it is given. */
-export async function buildUsdcTransfer({ secret, to, units, blockhash }) {
-  const signer = await createKeyPairSignerFromBytes(secret);
-  const message = await usdcTransferMessage({ signer, to, units, blockhash });
-  assertNotStopped();
-  const tx = await signTransactionMessageWithSigners(message);
-  return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), from: signer.address, expires_by_height: heightOf(blockhash.lastValidBlockHeight) };
+/** Build and sign a USDC transfer. Pure apart from the blockhash it is given. `adapter` or `secret`: src/signers/sign.js. */
+export async function buildUsdcTransfer({ secret, adapter: given, requestId, to, units, blockhash }) {
+  const adapter = await solanaAdapter({ given, secret });
+  const from = await adapter.address();
+  const message = await usdcTransferMessage({ signer: createNoopSigner(address(from)), to, units, blockhash });
+  const tx = await signSolanaTx(adapter, compileTransaction(message), { purpose: "solana_transfer", requestId });
+  return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), from, expires_by_height: heightOf(blockhash.lastValidBlockHeight) };
 }
 
 /** The same transfer with NO signature at all (a noop signer for the wallet's address): all a dry run ever hands to an RPC. */
@@ -188,8 +187,9 @@ export async function sendUsdc({ to, amount, checkout }, r = rpc(), opts = {}) {
     const wire = await unsignedUsdcTransferWire({ owner: loadWallet().solana.address, to, units, blockhash });
     const sim = await withTimeout(r.simulateTransaction(wire, { encoding: "base64", sigVerify: false, commitment: "confirmed" }).send());
     if (sim.value.err) throw new Error(`simulation failed: ${JSON.stringify(sim.value.err, (_k, v) => (typeof v === "bigint" ? v.toString() : v))}`);
-    built = await buildUsdcTransfer({ secret: solanaSecret(), to, units, blockhash });
+    built = await buildUsdcTransfer({ adapter: opts.signer, requestId: entry.id, to, units, blockhash });
   } catch (err) {
+    if (holdOpen(entry, err)) throw err;
     release(entry, "failed before broadcast; nothing sent", { error: String(err.message) });
     throw err;
   }

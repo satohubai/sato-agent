@@ -283,6 +283,9 @@ const withLook = (err, text, says = {}) => textOf(err, text, { command: typed, d
 function failJson(err, { kitUpdate = null, text, code } = {}) {
   if (err instanceof Refused) return machine.fail(err, { extra: { refused: refusalsOf(err), ...(kitUpdate ? { kit_update: kitUpdate } : {}) }, scrub, unread: ledgerSays(err).unread });
   if (err instanceof Pending) return machine.fail(err, { text: err.message, extra: { pending: err.details, message: err.message, ...(err.result ? { result: err.result } : {}) }, scrub, unread: ledgerSays(err).unread });
+  // A signer outside the kit holds the request: there is no code of the kit's, only the signer's reference.
+  // Told by its field, not its class: the class lives with the signing code, which a command that only reads never loads.
+  if (err instanceof NeedsApproval && err.signer) return machine.fail(err, { extra: { needs_approval: { signer: err.signer, ref: err.ref, code: null } } });
   if (err instanceof NeedsApproval) {
     // The one-time code works for whoever holds it, so it stays out of JSON: the owner's text output is the one place that prints it.
     machine.hide(err.approval.code);

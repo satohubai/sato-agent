@@ -101,6 +101,7 @@ function nextStep({ shape, command, dryRun, fields, verify, coded, unread }) {
   if (shape.code === "file_damaged" && command?.kind !== "recovery") return owner("decide_repair", "A file in this agent's folder is damaged. Show the owner the sentence in `sato_agent.error` and stop. What happens next is the owner's decision.");
   if (signed?.open) return allowanceOpen("sato_agent.error");
   if (shape.result === "needs_approval") {
+    if (fields.needs_approval?.signer) return owner("approve_or_decline", "The request is waiting in the signer named in `needs_approval`, and the kit sent nothing. Do not run the command again: that asks a second time. The owner approves or declines it there.");
     return owner("approve_or_decline", "Show the owner what is asked (`needs_approval`). The one-time code is not in JSON output: the same command without --json prints the request and the code. Only the owner's own yes in chat counts.");
   }
   if (shape.code === "approval_may_be_used") return afterUsedCode(args, at, "This code may already have been used: an earlier run of this command may have gone through. Do not ask the owner for a new code yet.");

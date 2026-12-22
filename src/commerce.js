@@ -25,6 +25,7 @@ import { MCP_URL } from "./satohub.js";
 import { canonicalJson, pinnedFromJwks, verifyHubSignature } from "./hub-signature.js";
 import { loadPolicy } from "./policy.js";
 import { actions, record, release, reserve } from "./ledger.js";
+import { holdOpen } from "./signers/sign.js";
 import { Refused } from "./errors.js";
 import { addressFor } from "./wallet.js";
 import { chainsWith, explorerTx, isEvm, labelOf, stableBySymbol } from "./chains.js";
@@ -326,8 +327,9 @@ export async function executeOrder(quote, check, { usd, payer, ...deps }) {
     // spend counted, because this wallet's signature would then be outside this machine.
     await simulateOrder(check.prepared.tx, check.prepared.facts, { payer, max: quote.price.total_base_units, rpc });
     const expires_by_height = await expiryCeiling(rpc); // read after the check above, so it is never too low
-    built = { ...(await signWithAgent(check.prepared.tx, deps.signer)), expires_by_height };
+    built = { ...(await signWithAgent(check.prepared.tx, deps.signer, { requestId: entry.id, adapter: deps.adapter })), expires_by_height };
   } catch (err) {
+    if (holdOpen(entry, err)) throw err;
     release(entry, "failed before signing; nothing sent", { error: clean(err.message, 300) });
     throw err;
   }

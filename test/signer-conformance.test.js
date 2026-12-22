@@ -22,7 +22,7 @@ const { createExternalEvmAdapter } = await import("../src/signers/external-evm.j
 const { createExternalSvmAdapter } = await import("../src/signers/external-svm.js");
 const { isRefusal, resolveSigner } = await import("../src/signers/select.js");
 const { describeSigner } = await import("../src/signers/describe.js");
-const { CTX, SECRET_LIKE, TO, evmTx, typedData, svmTransfer, runSignerConformance, stoppedHome } = await import("./signer-fixtures.js");
+const { ctxFor, note, SECRET_LIKE, TO, evmTx, typedData, svmTransfer, runSignerConformance, stoppedHome } = await import("./signer-fixtures.js");
 const { setPolicy } = await import("../src/policy.js");
 const { raisesInForce } = await import("./helpers.js");
 
@@ -54,7 +54,7 @@ function fakeAccount(fault, { key = generatePrivateKey(), count = () => {} } = {
   return {
     address: mine.address,
     signTransaction: call((tx) => signs.signTransaction(altered ? { ...tx, value: tx.value + 1n } : tx)),
-    signTypedData: call((d) => signs.signTypedData(altered ? { ...d, message: { ...d.message, amount: 8n } } : d)),
+    signTypedData: call((d) => signs.signTypedData(altered ? { ...d, message: { ...d.message, source: "b" } } : d)),
     signMessage: call(({ message }) => signs.signMessage({ message: altered ? `${message}!` : message })),
     sendTransaction: call(() => HASH),
   };
@@ -137,7 +137,7 @@ runSignerConformance({
           return {
             address: own.address,
             signTransaction: (tx, o) => own.signTransaction({ ...tx, value: tx.value + 1n }, o),
-            signTypedData: (d) => own.signTypedData({ ...d, message: { ...d.message, amount: 8n } }),
+            signTypedData: (d) => own.signTypedData({ ...d, message: { ...d.message, source: "b" } }),
             signMessage: ({ message }) => own.signMessage({ message: `${message}!` }),
           };
         },
@@ -182,7 +182,7 @@ test("local evm: the signed bytes are the ones the kit's wallet client makes tod
   const client = createWalletClient({ account: evmAccount(), chain, transport: custom({ request: async ({ method }) => (method === "eth_chainId" ? "0x2105" : null) }) });
   const prepared = evmTx({ type: "eip1559" });
   const today = await client.signTransaction(prepared);
-  const result = await createLocalEvmAdapter().signTx(prepared, CTX);
+  const result = await createLocalEvmAdapter().signTx(prepared, ctxFor("signTx"));
   assert.deepEqual(result, { status: "signed", payload: today });
 });
 
@@ -190,7 +190,7 @@ test("local svm: the signed bytes are the ones the kit's USDC send makes today (
   const blockhash = { blockhash: "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N", lastValidBlockHeight: 1000n };
   const today = await buildUsdcTransfer({ secret: solanaSecret(), to: "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM", units: 1_000_000n, blockhash });
   const adapter = createLocalSvmAdapter();
-  const result = await adapter.signTx({ transaction: await svmTransfer(await adapter.address()) }, CTX);
+  const result = await adapter.signTx({ transaction: await svmTransfer(await adapter.address()) }, ctxFor("signTx", "svm"));
   assert.equal(result.status, "signed", result.reason);
   assert.equal(getBase64EncodedWireTransaction(getTransactionDecoder().decode(result.payload)), today.wire);
   assert.deepEqual(new Uint8Array(getBase64Encoder().encode(today.wire)), result.payload);
@@ -199,7 +199,7 @@ test("local svm: the signed bytes are the ones the kit's USDC send makes today (
 test("local svm: a transaction this wallet is not a signer of is refused before the key is read", async () => {
   let read = 0;
   const adapter = createLocalSvmAdapter({ deps: { secret: () => ((read += 1), solanaSecret()) } });
-  const result = await adapter.signTx({ transaction: await svmTransfer("9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM") }, CTX);
+  const result = await adapter.signTx({ transaction: await svmTransfer("9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM") }, ctxFor("signTx", "svm"));
   assert.equal(result.status, "refused");
   assert.match(result.reason, /not a signer/);
   assert.equal(read, 0);
@@ -220,7 +220,7 @@ test("a chain the adapter is not set up for, an incomplete transaction and kinds
     ["signMessage", 42, /message/],
   ];
   for (const [op, payload, why] of cases) {
-    const result = await adapter[op](payload, CTX);
+    const result = await adapter[op](payload, ctxFor(op));
     assert.equal(result.status, "refused", why.source);
     assert.match(result.reason, why);
   }
@@ -235,7 +235,7 @@ test("an account that changed after set-up is refused before the signer is asked
   const wallet = fakeAccount(undefined, { count: () => (asked += 1) });
   const adapter = createExternalEvmAdapter(wallet);
   wallet.address = privateKeyToAccount(generatePrivateKey()).address;
-  const result = await adapter.signMessage("hi", CTX);
+  const result = await adapter.signMessage(note(TO, "hi"), ctxFor("signMessage"));
   assert.equal(result.status, "refused");
   assert.match(result.reason, /different account/);
   assert.equal(asked, 0);
@@ -250,7 +250,7 @@ test("a signer that changes the request it was given is caught", async () => {
       return account.signTransaction(tx);
     },
   });
-  const result = await adapter.signTx(evmTx(), CTX);
+  const result = await adapter.signTx(evmTx(), ctxFor("signTx"));
   assert.equal(result.status, "refused");
   assert.match(result.reason, /not what was asked/);
 });
@@ -259,14 +259,14 @@ test("sendTx: no answer in time, a lost connection and an answer that is not a h
   for (const answer of [() => new Promise(() => {}), () => Promise.reject(new Error("socket hang up")), () => Promise.resolve("ok"), () => Promise.resolve(undefined), () => Promise.resolve({ status: "signed", payload: "0x00" })]) {
     let asked = 0;
     const adapter = createExternalEvmAdapter({ address: TO, sendTransaction: () => ((asked += 1), answer()) }, { timeoutMs: 20 });
-    assert.equal((await adapter.sendTx(evmTx(), CTX)).status, "dispatch_unknown");
+    assert.equal((await adapter.sendTx(evmTx(), ctxFor("sendTx"))).status, "dispatch_unknown");
     assert.equal(asked, 1);
   }
 });
 
 test("signing that gets no answer in time is refused: a signature alone sends nothing", async () => {
   const adapter = createExternalEvmAdapter({ address: TO, signMessage: () => new Promise(() => {}) }, { timeoutMs: 20 });
-  const result = await adapter.signMessage("hi", CTX);
+  const result = await adapter.signMessage(note(TO, "hi"), ctxFor("signMessage"));
   assert.equal(result.status, "refused");
   assert.match(result.reason, /did not answer/);
 });
@@ -277,14 +277,14 @@ test("a viem wallet client: it signs on its chain, another chain sends nothing, 
   const transport = (chainId, on = () => null) => custom({ request: async (r) => (r.method === "eth_chainId" ? chainId : on(r)) }, { retryCount: 0 });
 
   const local = createExternalEvmAdapter(createWalletClient({ account, chain, transport: transport("0x2105") }));
-  assert.equal((await local.signTx(evmTx(), CTX)).status, "signed");
+  assert.equal((await local.signTx(evmTx(), ctxFor("signTx"))).status, "signed");
 
   const asked = [];
   const browser = (chainId, on) => createExternalEvmAdapter(createWalletClient({ account: account.address, chain, transport: transport(chainId, (r) => (asked.push(r.method), on?.(r))) }));
   const wrongChain = browser("0x1");
   assert.deepEqual([(await wrongChain.capabilities()).custody, (await wrongChain.capabilities()).approval], ["owner-device", "per-tx"]);
   for (const op of ["sendTx", "signTx"]) {
-    const result = await wrongChain[op](evmTx(), CTX);
+    const result = await wrongChain[op](evmTx(), ctxFor(op));
     assert.equal(result.status, "refused", `${op}: ${JSON.stringify(result)}`);
     assert.match(result.reason, /different chain/);
   }
@@ -293,27 +293,28 @@ test("a viem wallet client: it signs on its chain, another chain sends nothing, 
   const no = browser("0x2105", () => {
     throw Object.assign(new Error("User rejected the request."), { code: 4001 });
   });
-  const result = await no.signTypedData(typedData(), CTX);
+  const result = await no.signTypedData(typedData(), ctxFor("signTypedData"));
   assert.deepEqual([result.status, result.by], ["refused", "person"]);
 });
 
 test("a signer's own refusal and reference are passed on without anything key-like", async () => {
   const answers = [{ status: "refused", by: "policy", reason: `over the cap ${SECRET_LIKE.join(" ")}\u001b[31m` }, { status: "refused", by: "somebody" }, { status: "awaiting_approval", ref: "line one\nline two" }];
   const adapter = createExternalEvmAdapter({ address: TO, signMessage: async () => answers.shift() });
-  const first = await adapter.signMessage("a", CTX);
+  const first = await adapter.signMessage(note(TO, "a"), ctxFor("signMessage"));
   assert.equal(first.by, "policy");
   assert.equal(first.reason, "over the cap [removed] [removed] [31m");
-  assert.deepEqual(await adapter.signMessage("b", CTX), { status: "refused", by: "adapter", reason: "the wallet refused" });
-  assert.match((await adapter.signMessage("c", CTX)).reason, /no reference/);
+  assert.deepEqual(await adapter.signMessage(note(TO, "b"), ctxFor("signMessage")), { status: "refused", by: "adapter", reason: "the wallet refused" });
+  assert.match((await adapter.signMessage(note(TO, "c"), ctxFor("signMessage"))).reason, /no reference/);
 });
 
 test("lookup: only where the signer has it, and a signature it returns is checked against what was asked", async () => {
   const account = privateKeyToAccount(generatePrivateKey());
-  const good = await account.signMessage({ message: "approved later" });
-  const other = await privateKeyToAccount(generatePrivateKey()).signMessage({ message: "approved later" });
+  const later = note(account.address, "approved later");
+  const good = await account.signMessage({ message: later });
+  const other = await privateKeyToAccount(generatePrivateKey()).signMessage({ message: later });
   let answer;
   const adapter = createExternalEvmAdapter({ address: account.address, signMessage: async () => ({ status: "awaiting_approval", ref: "req-9" }), lookup: async () => answer });
-  const asked = { op: "signMessage", payload: "approved later" };
+  const asked = { op: "signMessage", payload: later };
 
   answer = { status: "awaiting_approval", ref: "req-9" };
   assert.deepEqual(await adapter.lookup("req-9", asked), answer);

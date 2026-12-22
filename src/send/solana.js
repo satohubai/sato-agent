@@ -18,7 +18,6 @@ import {
   address,
   appendTransactionMessageInstructions,
   compileTransaction,
-  createKeyPairSignerFromBytes,
   createNoopSigner,
   createTransactionMessage,
   getAddressEncoder,
@@ -29,7 +28,6 @@ import {
   pipe,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
-  signTransactionMessageWithSigners,
 } from "@solana/kit";
 import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda, getCreateAssociatedTokenIdempotentInstruction, getTransferCheckedInstruction } from "@solana-program/token";
 import { Refused } from "../errors.js";
@@ -37,11 +35,11 @@ import { loadPolicy } from "../policy.js";
 import { release, reserve } from "../ledger.js";
 import { PriceUnavailable, oraclePrice } from "../price.js";
 import { unitsToText, unitsToUsd } from "../amount.js";
-import { loadWallet, solanaSecret } from "../wallet.js";
+import { loadWallet } from "../wallet.js";
+import { holdOpen, signSolanaTx, solanaAdapter } from "../signers/sign.js";
 import { isWrappedBtcId, otherStableByMint, otherStablesOf, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal } from "../chains.js";
 import { TOKEN_2022_PROGRAM, USDC_MINT, broadcastAndConfirm, explorer, heightOf, rpc as defaultRpc } from "../solana.js";
 import { WSOL_MINT, parseMintAccount, solLamports, tokenUnits } from "../swap/solana.js";
-import { assertNotStopped } from "../stop.js";
 import { clean } from "../text.js";
 import { ledgerSpend, refuse, tokenLabel, usdUp } from "./common.js";
 
@@ -239,12 +237,12 @@ export async function buildSolanaMessage({ signer, to, asset, units, blockhash, 
 export const unsignedWire = (message) => getBase64EncodedWireTransaction(compileTransaction(message));
 
 /** Build and sign the send. Only `executeSolanaSend` calls this, after the limits, the approval and the reservation. */
-export async function buildSolanaSend({ secret, signer: given, ...spec }) {
-  const signer = given ?? (await createKeyPairSignerFromBytes(secret));
-  const message = await buildSolanaMessage({ ...spec, signer });
-  assertNotStopped();
-  const tx = await signTransactionMessageWithSigners(message);
-  return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), from: signer.address, expires_by_height: heightOf(spec.blockhash?.lastValidBlockHeight) };
+export async function buildSolanaSend({ secret, adapter: given, requestId, ...spec }) {
+  const adapter = await solanaAdapter({ given, secret });
+  const from = await adapter.address();
+  const message = await buildSolanaMessage({ ...spec, signer: createNoopSigner(address(from)) });
+  const tx = await signSolanaTx(adapter, compileTransaction(message), { purpose: "solana_transfer", requestId });
+  return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), from, expires_by_height: heightOf(spec.blockhash?.lastValidBlockHeight) };
 }
 
 /**
@@ -444,13 +442,15 @@ export async function executeSolanaSend(plan, deps = {}) {
   let built;
   try {
     // The key must be the wallet the plan was made for: the plan checked THAT wallet's balances and simulated ITS transfer.
-    const signer = await createKeyPairSignerFromBytes(deps.secret ?? solanaSecret());
-    if (signer.address !== plan.from) {
-      throw new Error(`the signing key's address (${shortMint(signer.address)}) is not the wallet this send was planned for (${shortMint(plan.from)}); nothing was signed`);
+    const adapter = await solanaAdapter({ given: deps.signer, secret: deps.secret });
+    const from = await adapter.address();
+    if (from !== plan.from) {
+      throw new Error(`the signing key's address (${shortMint(from)}) is not the wallet this send was planned for (${shortMint(plan.from)}); nothing was signed`);
     }
     const { value: blockhash } = await withTimeout(r.getLatestBlockhash({ commitment: "confirmed" }).send());
-    built = await buildSolanaSend({ signer, blockhash, ...plan.spec });
+    built = await buildSolanaSend({ adapter, requestId: entry.id, blockhash, ...plan.spec });
   } catch (err) {
+    if (holdOpen(entry, err)) throw err;
     release(entry, "failed before signing; nothing sent", { error: String(err.message) });
     throw err;
   }

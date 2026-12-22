@@ -1,0 +1,152 @@
+{
+ "usdc": {
+  "wire": "ATHQRmY9vfgSyeRAvb+xlNTS+9odcCPKkWijSAXaL/slkmQpdWTYq4yiED+GABSNjIqCoSphnZoMoEja4THXTA2AAQAFCOpKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIsZzAuSRiU10kupr5PkU6k9F+hQuZFhnyRZKJ21d128HbT6oz1rKyozQUgdRIXXEPO9Upd2Z7eIKFrVSU3OPOX3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfowIh2C/3h3dzzLBfyCbgkLuUqrxMfrNiNDqLG0LBvKMlyWPTiSJ8bs9ECkUjg2DC1oTmdr/EIQEjnvY2+n4Wcb6evO+2606PWXzaqvJdDGxu+TC0vbg5HymAgNFL11hBt324ddloZPZy+FGzut5rBy0he1fWzeROoz1hX7/AKnMSQ6SjNLjhzuzQ/yV2jMXnKYPTb9GwsNukSmdVdTmuQIFBgACBAYDBwEBBwQBBgIACgxg4xYAAAAAAAYA",
+  "signature": "zmKTfrtxqEAtUK6xvDFy1VNn2ti1rW9bSSCAGxYyfhewUbsrFNbbr87Yc6S2cSPjF1LTs6LvQmhCGWzBKiCUmfz",
+  "from": "GmaDrppBC7P5ARKV8g3djiwP89vz1jLK23V2GBjuAEGB",
+  "expires_by_height": 1000
+ },
+ "sendSol": {
+  "wire": "AZEH6Uhea6dyXBs2lslxwCaSCV5f2SEDiMa4fOBzlqYK7/X8aXZpt4nhks9tGDGFZPYC/n8aA/2lmlNm8W1LoQyAAQABA+pKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIsfowIh2C/3h3dzzLBfyCbgkLuUqrxMfrNiNDqLG0LBvIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMxJDpKM0uOHO7ND/JXaMxecpg9Nv0bCw26RKZ1V1Oa5AQICAAEMAgAAAIgTAAAAAAAAAA==",
+  "signature": "3uBN4AcnknFh8RWH3p5xyN1iXq1Ld7Ss43SJeHwGV6qjaZae1bch8qpCxdcpyuphbehztyq55XTYWpUbFYbKtzqH",
+  "from": "GmaDrppBC7P5ARKV8g3djiwP89vz1jLK23V2GBjuAEGB",
+  "expires_by_height": 1000
+ },
+ "unsigned": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAQAFCOpKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIsZzAuSRiU10kupr5PkU6k9F+hQuZFhnyRZKJ21d128HbT6oz1rKyozQUgdRIXXEPO9Upd2Z7eIKFrVSU3OPOX3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfowIh2C/3h3dzzLBfyCbgkLuUqrxMfrNiNDqLG0LBvKMlyWPTiSJ8bs9ECkUjg2DC1oTmdr/EIQEjnvY2+n4Wcb6evO+2606PWXzaqvJdDGxu+TC0vbg5HymAgNFL11hBt324ddloZPZy+FGzut5rBy0he1fWzeROoz1hX7/AKnMSQ6SjNLjhzuzQ/yV2jMXnKYPTb9GwsNukSmdVdTmuQIFBgACBAYDBwEBBwQBBgIACgxg4xYAAAAAAAYA",
+ "withAgent": {
+  "wire": "ATHQRmY9vfgSyeRAvb+xlNTS+9odcCPKkWijSAXaL/slkmQpdWTYq4yiED+GABSNjIqCoSphnZoMoEja4THXTA2AAQAFCOpKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIsZzAuSRiU10kupr5PkU6k9F+hQuZFhnyRZKJ21d128HbT6oz1rKyozQUgdRIXXEPO9Upd2Z7eIKFrVSU3OPOX3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfowIh2C/3h3dzzLBfyCbgkLuUqrxMfrNiNDqLG0LBvKMlyWPTiSJ8bs9ECkUjg2DC1oTmdr/EIQEjnvY2+n4Wcb6evO+2606PWXzaqvJdDGxu+TC0vbg5HymAgNFL11hBt324ddloZPZy+FGzut5rBy0he1fWzeROoz1hX7/AKnMSQ6SjNLjhzuzQ/yV2jMXnKYPTb9GwsNukSmdVdTmuQIFBgACBAYDBwEBBwQBBgIACgxg4xYAAAAAAAYA",
+  "signature": "zmKTfrtxqEAtUK6xvDFy1VNn2ti1rW9bSSCAGxYyfhewUbsrFNbbr87Yc6S2cSPjF1LTs6LvQmhCGWzBKiCUmfz",
+  "payer_signature": "zmKTfrtxqEAtUK6xvDFy1VNn2ti1rW9bSSCAGxYyfhewUbsrFNbbr87Yc6S2cSPjF1LTs6LvQmhCGWzBKiCUmfz",
+  "agent_pays_fee": true
+ },
+ "evmSigned": "0x02f86c82210503830186a0830f424082ea6094222222222222222222222222222222222222222280821234c001a0b77785b2ce2094ced3c1ae515c46c95037ce19099787a2ecb024a0fc20a6f15fa043ddecbd7a02d2e43f47880111e21d60b8793d84044e465eab9341e785aefe0f",
+ "join": {
+  "wallets": [
+   {
+    "address": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+    "signature": "0x507ca32478b3bb8aab16d5de64d8ffd7832f37c3b5855e6bbb5e71805cde69a1646e60a01e85b4fa1df517c6d3a128e17fa5e39b6e67c8c8e4be875b3ce3f1ba1c"
+   },
+   {
+    "address": "GmaDrppBC7P5ARKV8g3djiwP89vz1jLK23V2GBjuAEGB",
+    "signature": "2cuYYMHAkZ61tUoaTRoc7YD7Y7W1FiQeffzG6xCBrhwUwnyTmYZNJr81oCxVPY4LbW5Znvmi2tUZRLyJQszf3HeJ"
+   }
+  ],
+  "primary": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+  "issued_at": "2026-12-01T00:00:00.000Z",
+  "via": "kit",
+  "claim_sha256": "c2d6492096e2bfa4f7a1df61e4b805439bf459d3f5df1bd47573152dfb7339d1"
+ },
+ "action": {
+  "action": "cancel_claim",
+  "passport_id": "abcdef123456",
+  "wallet": {
+   "address": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+   "signature": "0x622890acadac05bddbd32d4cca6c8922e81fff4fd493fa4abc305af7b6f8fb5f0cf13619f7b2d61bf6d7a997602c6f7eb4d58ba0179311e616382d9ae97b56061b"
+  },
+  "issued_at": "2026-12-01T00:00:00.000Z"
+ },
+ "referral": "iRmSNGJi3aFCkBpdbxmwUfehy3hbA2JmYiAYb1eoHmp7rpZJEQT7he7hG1EYwnTjJQK14wVAPc3EoDZmzsVZZFT",
+ "agentWallet": "0x0be21be9b30a11b53177eded26201c04531f7336ff56bc3e12820cfabfa66eeb58ffcdcc06231fa271f7e4b538744a59f1dfcad667ec5f57244e7368b0d9bdb11c",
+ "hlCancel": {
+  "action": {
+   "type": "cancel",
+   "cancels": [
+    {
+     "a": 0,
+     "o": 123
+    }
+   ]
+  },
+  "nonce": 1790000000000,
+  "signature": {
+   "r": "0x157407654e8abba22620734e49c9a5d1ee32d9ac401fc91c1c32e56a40067564",
+   "s": "0xb5aea8fff81f33f97c8e8d7eb416eb2755692abbd7aee1400607e3ead9a11cc",
+   "v": 28
+  }
+ },
+ "hlRevoke": {
+  "action": {
+   "maxFeeRate": "0%",
+   "builder": "0xcEE53Eb001d4d1743EF9df333Dcf45bC38622bE9",
+   "nonce": 1790000000000,
+   "type": "approveBuilderFee",
+   "signatureChainId": "0x66eee",
+   "hyperliquidChain": "Testnet"
+  },
+  "nonce": 1790000000000,
+  "signature": {
+   "r": "0xdf1c8292470994cad817515f2e2696a5dd181e9c77fa03748384f668b3904f83",
+   "s": "0x752a69c0a02c7aab6612bca7c66424f03d935a736050ad796959039e7de02488",
+   "v": 27
+  }
+ },
+ "address": {
+  "evm": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A",
+  "svm": "GmaDrppBC7P5ARKV8g3djiwP89vz1jLK23V2GBjuAEGB",
+  "secret": [
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   7,
+   234,
+   74,
+   108,
+   99,
+   226,
+   156,
+   82,
+   10,
+   190,
+   245,
+   80,
+   123,
+   19,
+   46,
+   197,
+   249,
+   149,
+   71,
+   118,
+   174,
+   190,
+   190,
+   123,
+   146,
+   66,
+   30,
+   234,
+   105,
+   20,
+   70,
+   210,
+   44
+  ]
+ }
+}

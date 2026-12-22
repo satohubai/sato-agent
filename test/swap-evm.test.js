@@ -592,6 +592,24 @@ async function planFor(name, opts) {
   return (await verifyCase(name, opts)).plan;
 }
 
+test("the owner's stop, at every moment of a swap: before and after the approval, and between the approval and the swap", async (t) => {
+  const { inACopy, sweep, stoppedThenResumed, counted } = await import("./stop-helpers.js");
+  inACopy(t);
+  const world = async () => {
+    const plan = await planFor("usdc-to-eth");
+    const { c, state } = fakeChain({ address: SENDER, receipts: ["success", { status: "success", spends: plan.amount_in }], balance: 10n ** 18n, balanceAfter: 2n * 10n ** 18n });
+    return { run: () => executeBaseSwap(plan, { c }), ...counted(c, state) };
+  };
+  const { list, runs } = await sweep(world);
+  assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "refused 1/1", "pending 2/1", "ok 2/2"]);
+  // Between the two steps: the approval happened, and the refusal says what it left open.
+  const between = runs[3];
+  assert.match(between.err.message, /approv/i);
+  assert.equal(between.counted, 0, "the swap itself was not signed, so it is not counted");
+  assert.equal(runs[4].counted, 100, "a signed swap stays counted");
+  await stoppedThenResumed(world);
+});
+
 test("will not sign a plan that did not come out of verify, or an old one, or for another wallet", async () => {
   const { c } = fakeChain({ address: SENDER });
   const real = await planFor("usdc-to-eth");

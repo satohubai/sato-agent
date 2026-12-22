@@ -34,6 +34,7 @@ import { Pending, Refused } from "./errors.js";
 import { evmAccount } from "./wallet.js";
 import { USDC_DECIMALS, unitsToUsd, usdToUnits } from "./amount.js";
 import { chainsWith, evmChain, evmChainKeys, explorerAddress, explorerTx, getChain, isEvm, isKnownChain, labelList, labelOf, stableByAddress } from "./chains.js";
+import { assertNotStopped, assertNotStoppedBeforeSending } from "./stop.js";
 import { clean, cleanOrNull } from "./text.js";
 import { userAgent } from "./version.js";
 
@@ -173,13 +174,31 @@ const evmPreSign = (key) => (v) => {
   return out;
 };
 
-const evmX402Chain = (key, account, scheme, windowS = MAX_AUTH_WINDOW_S, c = evmChain(key), stable = c.stables[c.defaultStable]) => ({
+/**
+ * A signer for the x402 library whose `method` looks for the local stop as its last step before the signature (the library does its own
+ * reads in between). The library wraps what is thrown, so the refusal is kept in `held` for `pay` to throw as it is.
+ */
+const stopAware = (signer, method, held) => ({
+  ...signer,
+  [method]: async (...args) => {
+    try {
+      assertNotStopped();
+    } catch (err) {
+      held.refused = err;
+      throw err;
+    }
+    return signer[method](...args);
+  },
+});
+
+const evmX402Chain = (key, account, scheme, windowS = MAX_AUTH_WINDOW_S, held = {}, c = evmChain(key), stable = c.stables[c.defaultStable]) => ({
   name: key,
   maxWindowS: windowS,
   decimals: stable.decimals,
   assetSymbol: stable.symbol,
-  scheme: scheme ?? new ExactEvmScheme(account),
-  schemeV1: scheme ?? new ExactEvmSchemeV1(account),
+  held,
+  scheme: scheme ?? new ExactEvmScheme(stopAware(account, "signTypedData", held)),
+  schemeV1: scheme ?? new ExactEvmSchemeV1(stopAware(account, "signTypedData", held)),
   v1Network: c.x402.v1Name,
   networkPattern: c.x402.caip2,
   walletUrl: explorerAddress(key, account.address),
@@ -221,13 +240,16 @@ async function solanaChain({ signer, scheme, rpc, rpcTimeoutMs }) {
   const sol = await import("./x402-solana.js");
   const s = signer ?? (await sol.solanaSigner());
   const owner = s.address;
+  const held = {};
+  const stoppable = stopAware(s, "signTransactions", held);
   return {
     name: "solana",
     decimals: USDC_DECIMALS,
     assetSymbol: "USDC",
+    held,
     // A hung RPC while the scheme builds the transaction aborts the payment (nothing sent, released).
-    scheme: scheme ?? sol.solanaScheme(s, rpcTimeoutMs ? { timeoutMs: rpcTimeoutMs } : {}),
-    schemeV1: scheme ?? sol.solanaSchemeV1(s, rpcTimeoutMs ? { timeoutMs: rpcTimeoutMs } : {}),
+    scheme: scheme ?? sol.solanaScheme(stoppable, rpcTimeoutMs ? { timeoutMs: rpcTimeoutMs } : {}),
+    schemeV1: scheme ?? sol.solanaSchemeV1(stoppable, rpcTimeoutMs ? { timeoutMs: rpcTimeoutMs } : {}),
     v1Network: "solana",
     networkPattern: sol.SOLANA_NETWORK,
     asset: sol.USDC_MINT,
@@ -468,6 +490,7 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
   let units = null; // atomic USDC reserved for the payment being created
   let signedInfo = null; // Solana: the payer signature etc. of the transaction that was signed
   let rejected = null; // the signed payload that did not match; it stays counted
+  let stoppedAfter = null; // the kit was stopped between the signature and the request; it stays counted
   let signed = false; // the payload was built AND passed the checks: it may be sent, so it must stay counted
   let version = 2; // x402 protocol version of the payment being made
   client.onBeforePaymentCreation(async ({ paymentRequired, selectedRequirements: raw }) => {
@@ -502,12 +525,20 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
       }
       throw err;
     }
+    // The last look before the request that carries it: signed, so it stays counted, and it is not sent.
+    try {
+      assertNotStoppedBeforeSending(`A payment of ${entry?.usd} USDC to ${entry?.to}`, { chain: chain.name, usd: entry?.usd, pay_to: entry?.to, ...signedInfo, explorer: chain.walletUrl });
+    } catch (err) {
+      stoppedAfter = err;
+      if (entry) record({ id: entry.id, status: "signed_not_sent", chain: chain.name, reason: "kit_stopped", ...signedInfo });
+      throw err;
+    }
     // Record the signature BEFORE the request that carries the payment is sent.
     if (entry) record({ id: entry.id, status: "signed", chain: chain.name, x402_version: version, ...signedInfo });
     signed = true;
   });
   client.onPaymentCreationFailure(async () => {
-    if (rejected) return; // something was signed: it stays counted
+    if (rejected || stoppedAfter) return; // something was signed: it stays counted
     // Nothing was signed: the reservation can be released.
     if (entry) release(entry, "payment could not be created; nothing signed");
     entry = null;
@@ -529,6 +560,7 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
         explorer: chain.walletUrl,
       });
     }
+    if (stoppedAfter) throw stoppedAfter;
     if (signed && entry) {
       // Signed and (possibly) sent, then the request failed: a reset connection, a timeout,
       // a dropped answer. The server may have the payment and may still settle it. It stays
@@ -543,6 +575,7 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
         explorer: chain.walletUrl,
       });
     }
+    if (!entry && chain.held.refused) throw chain.held.refused; // stopped right before the signature; released above
     if (!entry && seen.length) throw new Refused(seen);
     // Solana: x402 drops offers on networks other than mainnet before the guard sees them.
     if (!entry && chain.name === "solana" && /No network\/scheme registered/.test(err.message)) {

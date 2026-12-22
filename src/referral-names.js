@@ -16,6 +16,7 @@ import { getBase58Decoder } from "@solana/kit";
 import { privateKeyToAccount } from "viem/accounts";
 import { MCP_URL } from "./satohub.js";
 import { userAgent } from "./version.js";
+import { assertNotStopped, assertNotStoppedBeforeSending } from "./stop.js";
 import { clean } from "./text.js";
 import { PlainError, unknownOutcome } from "./errors.js";
 import { record } from "./ledger.js";
@@ -66,16 +67,20 @@ export function signSolana(message, secret) {
 
 /**
  * This bot's signer for a chain: { chain, address, sign(message) }. By default the wallet's own key; `keys` ({ evmKey,
- * solanaSecret }) swaps in another key (the tests sign the contract's vectors this way). The key is never returned.
+ * solanaSecret }) swaps in another key (the tests sign the contract's vectors this way). The key is never returned. It signs nothing
+ * while the kit is stopped, unless `whileStopped` (only `passport cancel-claim` asks for that).
  */
-export function makeSigner(chain, keys = {}) {
+export function makeSigner(chain, keys = {}, { whileStopped = false } = {}) {
+  const guard = () => {
+    if (!whileStopped) assertNotStopped();
+  };
   if (chain === "base") {
     const account = keys.evmKey ? privateKeyToAccount(keys.evmKey) : evmAccount();
-    return { chain, address: account.address.toLowerCase(), sign: (message) => account.signMessage({ message }) };
+    return { chain, address: account.address.toLowerCase(), sign: async (message) => (guard(), account.signMessage({ message })) };
   }
   if (chain === "solana") {
     const secret = keys.solanaSecret ?? solanaSecret();
-    return { chain, address: solanaSignerAddress(secret), sign: async (message) => signSolana(message, secret) };
+    return { chain, address: solanaSignerAddress(secret), sign: async (message) => (guard(), signSolana(message, secret)) };
   }
   throw new PlainError("--chain must be base or solana");
 }
@@ -236,6 +241,7 @@ const maybeTaken = (what) => unknownOutcome(new PlainError(`${what} Try again.`)
  * message for a refusal, and for no answer. Nothing is saved by this function.
  */
 async function postSigned(payload, deps) {
+  assertNotStoppedBeforeSending("The message for Sato Hub", { counted: false });
   let res;
   let text;
   try {

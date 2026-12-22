@@ -19,6 +19,7 @@ import { withLock } from "./store.js";
 import { evaluate, fold } from "./policy.js";
 import { Refused } from "./errors.js";
 import { kindRefusal } from "./modules.js";
+import { stopRefusals } from "./stop.js";
 import { DEFAULT_EVM_CHAIN, explorerTx, isKnownChain } from "./chains.js";
 import { appendRow, lastLedgerRepair, ledgerLines, snapshot, withLedgerLock } from "./integrity.js";
 
@@ -101,7 +102,7 @@ export async function reserve(policy, spend) {
       } catch {
         throw new Refused([{ rule: "policy_unreadable", limit: null, observed: null, message: "the limits file (policy.json) cannot be read; nothing is spent until the owner looks" }]);
       }
-      const refusals = [...evaluate(policy, spend, spent)];
+      const refusals = [...stopRefusals(), ...evaluate(policy, spend, spent)];
       if (s.policyText !== null || policy) for (const r of evaluate(onDisk, spend, spent)) if (!refusals.some((x) => x.rule === r.rule)) refusals.push(r);
       // The module this kind of spend belongs to, in both policies again: a choice narrowed since the command started counts.
       const outside = kindRefusal(onDisk, spend.kind) ?? kindRefusal(policy, spend.kind);

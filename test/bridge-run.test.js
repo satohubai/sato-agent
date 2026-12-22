@@ -152,6 +152,23 @@ function world(o = {}) {
 const evmChainName = (k) => (k === "solana" ? "Solana" : evmChain(k).hubName);
 const req = (o = {}) => ({ chain: "base", toChain: "arbitrum", asset: "USDC", amount: "1000", ...o });
 
+test("the owner's stop, at every moment of a bridge: before and after the approval, and between the approval and the order", async () => {
+  const { sweep, stoppedThenResumed, counted } = await import("./stop-helpers.js");
+  setup({ perDay: "none" });
+  const attempt = async () => {
+    const w = world();
+    const { prepared } = await B.runBridge(req(), {}, w.deps);
+    return { run: () => prepared.execute(), ...counted(w.c, w.state) };
+  };
+  const { list, runs } = await sweep(attempt);
+  assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "refused 1/1", "pending 2/1", "ok 2/2"]);
+  assert.match(runs[3].err.message, /approv/i, "the refusal says what the first step did");
+  assert.equal(runs[3].counted, 0);
+  assert.ok(runs[4].counted >= 1000, "a signed order stays counted");
+  await stoppedThenResumed(attempt);
+  setup();
+});
+
 test("the bridge is a value kind; a new policy carries bridges on explicitly; a policy from before v0.5 reads as off", () => {
   assert.ok(VALUE_KINDS.includes("bridge"));
   const p = loadPolicy();

@@ -37,6 +37,7 @@ import { record, release, reserve } from "./ledger.js";
 import { Pending, Refused } from "./errors.js";
 import { usdcUnits, unitsToUsd } from "./amount.js";
 import { loadWallet, solanaSecret } from "./wallet.js";
+import { assertNotStopped, assertNotStoppedBeforeSending } from "./stop.js";
 import { userAgent } from "./version.js";
 
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -142,7 +143,9 @@ async function usdcTransferMessage({ signer, to, units, blockhash }) {
 /** Build and sign a USDC transfer. Pure apart from the blockhash it is given. */
 export async function buildUsdcTransfer({ secret, to, units, blockhash }) {
   const signer = await createKeyPairSignerFromBytes(secret);
-  const tx = await signTransactionMessageWithSigners(await usdcTransferMessage({ signer, to, units, blockhash }));
+  const message = await usdcTransferMessage({ signer, to, units, blockhash });
+  assertNotStopped();
+  const tx = await signTransactionMessageWithSigners(message);
   return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), from: signer.address, expires_by_height: heightOf(blockhash.lastValidBlockHeight) };
 }
 
@@ -212,6 +215,7 @@ export async function broadcastAndConfirm(entry, { wire, signature, expires_by_h
   };
   // The last two, for a transaction someone else built (signWithAgent, src/purchase-solana.js): `reconcile` needs them.
   record({ id: entry.id, status: "signed", tx: signature, ...(expires_by_height ? { expires_by_height } : {}), ...(payer_signature ? { payer_signature } : {}), ...(typeof agent_pays_fee === "boolean" ? { agent_pays_fee } : {}) });
+  assertNotStoppedBeforeSending(`transaction ${signature}`, { tx: signature, explorer: url });
   let refused = null;
   try {
     await withTimeout(r.sendTransaction(wire, { encoding: "base64", preflightCommitment: "confirmed" }).send());

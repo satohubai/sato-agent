@@ -23,6 +23,8 @@ const LOOK = Object.freeze({
   register: ["history"],
   referral: ["referral show"],
   unpause: ["status"],
+  stop: ["status"],
+  resume: ["status"],
   repair: ["status"],
   reconcile: ["status", "history"],
   init: ["address"],

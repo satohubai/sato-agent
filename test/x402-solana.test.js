@@ -531,6 +531,21 @@ for (const [name, { make, why }] of Object.entries(deviations)) {
   });
 }
 
+test("the owner's stop, at every moment of an x402 payment on Solana, in both versions of the protocol", async () => {
+  const { sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  reset();
+  setPolicy({ chains: "solana", perTx: "1", perDay: "1000" });
+  for (const [path, got] of [["/stop", payments], ["/v1/stop", payments1]]) {
+    const world = async () => {
+      const n = got.length;
+      return { run: () => pay(`${origin}${path}`, { chain: "solana" }), sent: () => got.length - n };
+    };
+    const { list } = await sweep(world, { usd: 0.01 });
+    assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"], path);
+    await stoppedThenResumed(world);
+  }
+});
+
 test("a payload signed by someone else's key is not accepted as this wallet's", async () => {
   const stranger = await generateKeyPairSigner();
   // Built so the stranger is the token owner; the agent is not a signer at all.

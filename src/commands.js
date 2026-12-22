@@ -38,6 +38,8 @@ export const COMMANDS = Object.freeze([
   { name: "restore", kind: "recovery", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "put a wallet back from the owner's backup, read from standard input" },
   { name: "repair", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "rebuild a frozen folder's seal; only when the owner asks" },
   { name: "unpause", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["status"], summary: "end a 24-hour pause early, with the owner's approval" },
+  { name: "stop", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2], verify: ["status"], summary: "end every new spend from this folder at once; needs no approval and no network" },
+  { name: "resume", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["status"], summary: "end a stop, with the owner's approval" },
   { name: "address", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "the wallet's addresses on the owner's chains" },
   { name: "balance", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "balances on the owner's chains" },
   { name: "policy show", kind: "read", dry: "same", words: null, bare: true, exits: [0, 1, 2, 3], summary: "the owner's choices and limits" },
@@ -138,6 +140,15 @@ export function formOf(row, typed, flags = {}) {
  * must never have its failures told as those of a dry run.
  */
 export const isDryRun = (command, asked) => Boolean(asked) && command?.dry === "honoured";
+
+/** What still runs while the owner's stop is on, although it signs: each only closes a position or takes something back. */
+export const RUNS_WHILE_STOPPED = Object.freeze(["perps close", "perps close-all", "perps revoke", "passport cancel-claim"]);
+
+/**
+ * Is this command refused at its start while the kit is stopped (src/stop.js)? Everything that can sign, and `passport pending`, a read
+ * that signs its request. A gift card lookup is not: only a new sign-in to Bitrefill is refused, where it would be signed.
+ */
+export const refusesWhileStopped = (command) => (command?.kind === "spend" || command?.name === "passport pending") && !RUNS_WHILE_STOPPED.includes(command.name);
 
 /** What a command named as the next step does to anything, as a sentence about "This command" or "That command". */
 export function onlyLooks(args, which = "This") {

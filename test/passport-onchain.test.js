@@ -371,6 +371,24 @@ const walletSetup = () => {
   setPolicy({ chains: "base", perTx: "1", perDay: "2" });
 };
 
+test("the owner's stop, at every moment of passport set-wallet: before the typed message, before the transaction, before it is sent", async () => {
+  const { sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  walletSetup();
+  const world = async () => {
+    const { c, state } = chainClient();
+    let signed = 0;
+    let sent = 0;
+    const sign = c.wallet.signTransaction;
+    c.wallet.signTransaction = async (p) => ((signed += 1), sign(p));
+    c.pub.sendRawTransaction = async () => void (sent += 1);
+    return { run: () => setAgentWallet({ agentId: "4242" }, c, { deadline: DEADLINE, authorize: async () => {} }), signed: () => signed + state.typed.length, sent: () => sent };
+  };
+  const { list, runs } = await sweep(world);
+  assert.deepEqual(list, ["refused 0/0", "refused 1/0", "pending 2/0", "ok 2/1"]);
+  assert.match(runs[1].err.message, /signed/, "the typed message was signed before the stop, and the refusal says so");
+  await stoppedThenResumed(world);
+});
+
 test("setAgentWallet: read-only checks, then the owner's approval, then the signature, a simulation of the exact calldata, and one transaction to the registry (pinned bytes)", async () => {
   walletSetup();
   const { c, state } = chainClient();

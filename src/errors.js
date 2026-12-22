@@ -20,7 +20,7 @@ export class Pending extends Error {
     const counted = details.counted === false ? "" : " It stays counted against the limits.";
     const land = details.sent === false ? "" : "\nIt may still land."; // sent:false = signed but never sent
     // reduce_only: a closing order can only shrink a position, so running the close again cannot open or flip one.
-    const next = details.reduce_only === true ? ` A reduce-only order cannot open or flip a position, so running the close again is fine while the position is still open; ${details.explorer ?? "the explorer"} shows what is left. Not if the position was opened again on purpose: the close would close that too.` : ` Do NOT retry; check ${details.explorer ?? "the explorer"} first.`;
+    const next = details.reduce_only === true ? ` A reduce-only order cannot open or flip a position, so running the close again is fine while the position is still open; ${details.explorer ?? "the explorer"} shows what is left. Not if the position was opened again on purpose: the close would close that too.` : details.stopped === true && counted === "" ? "" : ` Do NOT retry; check ${details.explorer ?? "the explorer"} first.`; // stopped + not counted: a message the stop kept here, so there is nothing to look up
     // opens_held: an unknown perp close does not count against the limits, but no new perp order is opened until its outcome is known.
     const held = details.opens_held === true ? " Until its outcome is known, no new perp order is opened (`sato-agent perps orders` checks it)." : "";
     // Only for a spend that is in the total: a gas-only transaction has no row for `reconcile` to settle.

@@ -55,6 +55,7 @@ const allowanceOpen = (where) => owner("allowance_open", `An approval this run s
 function afterRefusal(refusals, look) {
   const rules = refusals.map((r) => String(r.rule));
   if (rules.includes("backup_keys_not_in_json")) return owner("show_backup", "Only when the owner asks for the backup: the command in `refused[0].command` prints it as text, for the owner to read.");
+  if (rules.includes("kit_stopped")) return owner("decide_stop", "The kit is stopped in this folder. Tell the owner, and do not look for another way to do it. Ending the stop is the owner's decision.");
   if (rules.some((r) => FROZEN.has(r))) return owner("decide_repair", "The folder does not match its seal. Show the owner every line of `refused` and stop. What happens next is the owner's decision.");
   if (rules.includes(PASSPORT_UNDECIDED)) {
     const { include, leave_out } = refusals.find((r) => r.rule === PASSPORT_UNDECIDED).choices;

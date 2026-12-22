@@ -99,6 +99,8 @@ const CASES = {
   restore: { run: ["restore"], exit: 1, bad: ["restore", "--nope"] },
   repair: { run: ["repair"], exit: 0, bad: ["repair", "--nope"] },
   unpause: { run: ["unpause"], exit: 0, bad: ["unpause", "--nope"] },
+  stop: { run: ["stop"], exit: 0, bad: ["stop", "now"], own: "stopped" }, // in a folder of its own: it would stop every case after it
+  resume: { run: ["resume"], exit: 0, bad: ["resume", "--nope"] },
   address: { run: ["address"], exit: 0, bad: ["address", "--nope"] },
   balance: { run: ["balance"], exit: 0, bad: ["balance", "--nope"] },
   "policy show": { run: ["policy", "show"], exit: 0, bad: ["policy", "nope"], badCommand: null },
@@ -192,7 +194,7 @@ for (const command of COMMANDS) {
   const c = CASES[command.name];
   if (!c) continue; // the test above fails
   test(`--json: ${command.name}`, () => {
-    const r = cli(home, [...c.run, "--json"]);
+    const r = cli(c.own ? join(home, c.own) : home, [...c.run, "--json"]);
     const doc = machine(r, { exits: command.exits, command: command.name });
     assert.equal(r.status, c.exit, r.stdout + r.stderr);
     if (c.result) assert.equal(doc.sato_agent.result, c.result);

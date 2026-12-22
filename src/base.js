@@ -29,6 +29,7 @@ import { Pending, PlainError, Refused, afterSigning, unknownOutcome } from "./er
 import { requireModules } from "./grants.js";
 import { passportNotes, passportUrl, resolveForRegister, savePassport, savedPassport, undecidedPassport, withPassportService } from "./passport.js";
 import { AGENT_WALLET_DEADLINE_S, PASSPORT_METADATA_KEY, agentWalletTypedData, builderCodeFromEnv, passportMetadata, registryPassportAbi, setAgentWalletData, withBuilderSuffix } from "./passport-onchain.js";
+import { assertNotStopped, assertNotStoppedBeforeSending } from "./stop.js";
 import { withLock } from "./store.js";
 import { clean, shellWord } from "./text.js";
 import { evmAccount, loadWallet } from "./wallet.js";
@@ -188,10 +189,12 @@ export async function signAndSend(c, { to, data, value = 0n, gas, nonce }, onSig
       });
       await assertFeeCovered(c, prepared, chain);
       await requireModules(needs);
+      assertNotStopped();
       const signedTx = await c.wallet.signTransaction(prepared);
       const h = keccak256(signedTx);
       // The nonce goes on the ledger line next to the hash: `reconcile` needs it to prove that another transaction took its place.
       onSigned?.(h, { tx_nonce: prepared.nonce });
+      assertNotStoppedBeforeSending(`transaction ${h}`, { tx: h, explorer: explorer(chain, h), counted });
       let words = null;
       try {
         await c.pub.sendRawTransaction({ serializedTransaction: signedTx });
@@ -599,7 +602,7 @@ export async function registerAgent({ name, description, image, services = [], x
     // The owner took identity away after step one. Stopping loses nothing: the agent is onchain and in the ledger, and a --resume writes its file.
     if (err instanceof Refused) {
       if (!r1) throw err; // a --resume that signed nothing
-      const e = new Refused(err.refusals.map((r) => ({ ...r, message: r.message.replace("Nothing was signed or sent.", "Its registration file was not signed or sent.") })));
+      const e = new Refused(err.refusals.map((r) => ({ ...r, message: r.message.replace(/(Nothing was|This step was not) signed or sent\./, "Its registration file was not signed or sent.") })));
       throw afterSigning(e, {
         step: "the registration transaction",
         rest: `Agent ${agentId} is registered and confirmed onchain (${explorer(chain, r1.transactionHash)}); its registration file was not sent.`,
@@ -678,6 +681,7 @@ export async function setAgentWallet({ agentId, chain = DEFAULT_EVM_CHAIN, dryRu
   const deadline = deps.deadline !== undefined ? BigInt(deps.deadline) : BigInt(nowS) + BigInt(AGENT_WALLET_DEADLINE_S);
   const needs = [{ name: "passport set-wallet", module: "identity" }];
   await requireModules(needs);
+  assertNotStopped();
   const signature = await c.account.signTypedData(agentWalletTypedData({ chain, agentId: id, newWallet: wallet, owner: wallet, deadline }));
   const data = setAgentWalletData({ chain, agentId: id, newWallet: wallet, deadline, signature }, env);
   try {
@@ -686,7 +690,11 @@ export async function setAgentWallet({ agentId, chain = DEFAULT_EVM_CHAIN, dryRu
     throw new PlainError(`the registry would refuse this (${err.shortMessage || err.message}); nothing was sent.`);
   }
   const ledgerId = randomUUID();
-  const receipt = await signAndSend(c, { to: registry, data }, (hash) => record({ id: ledgerId, kind: "set_agent_wallet", status: "signed", chain, usd: 0, agent_id: id.toString(), tx: hash }), { counted: false, chain, needs });
+  const receipt = await signAndSend(c, { to: registry, data }, (hash) => record({ id: ledgerId, kind: "set_agent_wallet", status: "signed", chain, usd: 0, agent_id: id.toString(), tx: hash }), { counted: false, chain, needs }).catch((err) => {
+    if (!(err instanceof Refused)) throw err;
+    // Stopped, or identity taken away, between the two signatures: the message stays on this computer and runs out by itself.
+    throw afterSigning(err, { step: "the message that names this wallet as the agent's payment wallet", rest: "Its transaction was not signed, and nothing was sent.", note: `That message was sent nowhere, and the registry takes it for at most ${Math.round(AGENT_WALLET_DEADLINE_S / 60)} minutes.`, look: "Nothing was sent, so there is nothing to look up." });
+  });
   if (receipt.status !== "success") throw new Error(`setAgentWallet reverted: ${explorer(chain, receipt.transactionHash)}`);
   record({ id: ledgerId, kind: "set_agent_wallet", status: "confirmed", tx: receipt.transactionHash });
   return { ...base, tx: receipt.transactionHash, explorer: explorer(chain, receipt.transactionHash) };

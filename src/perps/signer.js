@@ -26,6 +26,7 @@
 
 import { keccak256, concatHex, toHex, isAddress, getAddress } from "viem";
 import { Refused } from "../errors.js";
+import { assertNotStopped } from "../stop.js";
 import { packb } from "./msgpack.js";
 import { HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, tenthsBpsToPercent } from "./terms.js";
 
@@ -266,6 +267,16 @@ export function splitSignature(sig) {
 
 // ---------- the one entry point ----------
 /**
+ * What is still signed and sent while the kit is stopped (src/stop.js): what a pause or a freeze lets through too, so an owner can
+ * always get out. Closing orders, cancels, and what `perps revoke` sends (the 0% fee, and `standIn`: the key that is erased at once).
+ */
+export const goesOnWhileStopped = (action, { standIn = false } = {}) =>
+  (action?.type === "order" && Array.isArray(action.orders) && action.orders.length > 0 && action.orders.every((o) => o?.r === true && o?.t?.limit?.tif === "Ioc")) ||
+  action?.type === "cancel" ||
+  (action?.type === "approveBuilderFee" && action.maxFeeRate === HL_BUILDER_REVOKE_RATE) ||
+  (action?.type === "approveAgent" && standIn === true);
+
+/**
  * Check an action against the closed list for `role`, rebuild it canonically and sign it.
  * Returns the /exchange body: { action, nonce, signature[, expiresAfter] } (never a vaultAddress).
  *
@@ -274,9 +285,10 @@ export function splitSignature(sig) {
  *  account: a viem local account ({ address, signTypedData })
  *  nonce: L1 actions only (user-signed actions carry their own nonce/time field)
  *  expectedAgent: approveAgent only, the address of the trading key the kit made; any other agentAddress is refused
+ *  standIn: `perps revoke` only, the approveAgent for the key it erases at once (it goes on while the kit is stopped)
  *  now: the clock for valid_until checks (tests)
  */
-export async function signAction({ account, role, network, action, nonce, expiresAfter = null, expectedAgent = null, now = Date.now() }) {
+export async function signAction({ account, role, network, action, nonce, expiresAfter = null, expectedAgent = null, standIn = false, now = Date.now() }) {
   if (network !== "testnet" && network !== "mainnet") throw refuse("hl_network_unknown", 'network must be "testnet" or "mainnet"', "testnet|mainnet", String(network));
   if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "Hyperliquid mainnet is switched off in this kit build; nothing was signed", "testnet only", "mainnet");
   if (role !== "trading" && role !== "main") throw refuse("hl_role_unknown", 'role must be "trading" or "main"', "trading|main", String(role));
@@ -302,6 +314,7 @@ export async function signAction({ account, role, network, action, nonce, expire
       }
     }
     const hash = actionHash(wire, nonce, { expiresAfter });
+    if (!goesOnWhileStopped(wire)) assertNotStopped();
     const sig = await account.signTypedData(l1TypedData(hash, isMainnet));
     const body = { action: wire, nonce, signature: splitSignature(sig) };
     if (expiresAfter !== null && expiresAfter !== undefined) body.expiresAfter = expiresAfter;
@@ -313,6 +326,7 @@ export async function signAction({ account, role, network, action, nonce, expire
   if (expiresAfter !== null && expiresAfter !== undefined) throw notAllowed(`${type} is a user-signed action and takes no expiresAfter`);
   const wire = spec.build(action, { signer, expectedAgent, now });
   const signed = { ...wire, signatureChainId: HL_SIGNATURE_CHAIN_ID, hyperliquidChain: isMainnet ? "Mainnet" : "Testnet" };
+  if (!goesOnWhileStopped(wire, { standIn })) assertNotStopped();
   const sig = await account.signTypedData(userTypedData(type, signed));
   return { action: spec.post ? spec.post(signed) : signed, nonce: signed[spec.nonceField], signature: splitSignature(sig) };
 }

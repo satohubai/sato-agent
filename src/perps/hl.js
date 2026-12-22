@@ -6,7 +6,8 @@
 
 import { userAgent } from "../version.js";
 import { Refused } from "../errors.js";
-import { HL_MAINNET_ENABLED, HL_BUILDER_ADDRESS, signAction } from "./signer.js";
+import { assertNotStoppedBeforeSending } from "../stop.js";
+import { HL_MAINNET_ENABLED, HL_BUILDER_ADDRESS, goesOnWhileStopped, signAction } from "./signer.js";
 
 export const HL_API = Object.freeze({
   mainnet: "https://api.hyperliquid.xyz",
@@ -125,10 +126,12 @@ export function hlClient({ network, fetchImpl = globalThis.fetch, timeoutMs = HL
     },
 
     /** Sign (closed list) and send. Returns Hyperliquid's answer as given: { status: "ok"|"err", response }. */
-    async send({ account, role, action, nonce, expiresAfter = null, expectedAgent = null, now = undefined }) {
+    async send({ account, role, action, nonce, expiresAfter = null, expectedAgent = null, standIn = false, now = undefined }) {
       if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "Hyperliquid mainnet is switched off in this kit build; nothing was signed", "testnet only", "mainnet");
       // `now`: the clock the caller used to choose a valid_until, so both checks read the same time (signAction validates it).
-      const body = await signAction({ account, role, network, action, nonce, expiresAfter, expectedAgent, ...(now !== undefined ? { now } : {}) });
+      const body = await signAction({ account, role, network, action, nonce, expiresAfter, expectedAgent, standIn, ...(now !== undefined ? { now } : {}) });
+      // A close, a cancel and what `perps revoke` sends go on while the kit is stopped; anything else is not sent.
+      if (!goesOnWhileStopped(action, { standIn })) assertNotStoppedBeforeSending(`The Hyperliquid ${action.type} action`, action.type === "order" ? { explorer: "`sato-agent perps orders` (it asks Hyperliquid by client order id)" } : { counted: false });
       return this.exchange(body);
     },
   };

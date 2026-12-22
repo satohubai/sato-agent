@@ -218,6 +218,30 @@ after(async () => {
   for (const h of hubs) await h.close();
 });
 
+test("the owner's stop, at every moment of referral create and set-payout, on both kinds of wallet", async () => {
+  const { sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  const { rmSync } = await import("node:fs");
+  const world = (run) => async () => {
+    let sent = 0;
+    const fetchImpl = async (_url, init) => {
+      if (init.method === "POST") sent += 1;
+      return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ ok: true, name: "sunny-otter", created: true, changed: true }) };
+    };
+    const deps = { keys: { evmKey: EVM_KEY, solanaSecret: SOL_SEED }, fetchImpl, origin: "https://hub.test", authorize: async () => {} };
+    return { run: () => run(deps), signed: () => sent, sent: () => sent };
+  };
+  for (const chain of ["base", "solana"]) {
+    rmSync(join(process.env.SATO_AGENT_HOME, "settings.json"), { force: true });
+    const create = world((deps) => names.createReferralName({ chain }, deps));
+    assert.deepEqual((await sweep(create)).list, ["refused 0/0", "pending 0/0", "ok 1/1"], chain);
+    await stoppedThenResumed(create);
+    const payout = world((deps) => names.setReferralPayout(OTHER_BASE, deps));
+    assert.deepEqual((await sweep(payout)).list, ["refused 0/0", "pending 0/0", "ok 1/1"], chain);
+    await stoppedThenResumed(payout);
+  }
+  rmSync(join(process.env.SATO_AGENT_HOME, "settings.json"), { force: true });
+});
+
 // ---------------------------------------------------------------- settings set --referrer <name>
 
 test("lookup: 200 saves, 404 refuses, no answer / a timeout / another status refuse with 'try again'", async () => {

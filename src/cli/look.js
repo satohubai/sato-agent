@@ -13,6 +13,7 @@ import { reconcile, RECONCILE_NEXT, reconcileLines, reconcileNext, unfinishedLin
 import { ownReferral } from "../referral-names.js";
 import { isReferralName, referrer as savedReferrer, shipToStatus } from "../settings.js";
 import * as solana from "../solana.js";
+import { stopLine, stopShown } from "../stop.js";
 import { clean } from "../text.js";
 import { VERSION } from "../version.js";
 import { addresses, addressFor, walletExists } from "../wallet.js";
@@ -69,8 +70,13 @@ export async function main(command, args) {
         e.status === PAUSE_ENDED
           ? `${c(e.ts, 40)}  unpause  ${PAUSE_ENDED.padEnd(16)} ended the pause until ${c(e.ended_pause_until, 40)} early, with the owner's approval${e.approved_with ? ` (code ${c(e.approved_with, 20)})` : ""}`
           : `${c(e.ts, 40)}  pause    ${c(e.status, 16).padEnd(16)} spending paused until ${c(e.paused_until, 40)}`;
-      const rows = [...list.map((a) => ({ ts: a.first_ts, text: line(a) })), ...pauses.map((e) => ({ ts: e.ts, text: pauseLine(e) }))].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
-      return out(rows.map((r) => r.text).join("\n") || "(no actions yet)", { since, actions: list, pauses });
+      const stops = ledger.rows.filter((e) => e.kind === "stop" && Date.parse(e.ts) >= cutoff);
+      const stopRow = (e) =>
+        e.status === "resumed"
+          ? `${c(e.ts, 40)}  resume   ${c(e.status, 16).padEnd(16)} ended the stop, with the owner's approval${e.approved_with ? ` (code ${c(e.approved_with, 20)})` : ""}`
+          : `${c(e.ts, 40)}  stop     ${c(e.status, 16).padEnd(16)} nothing new was signed or sent from here on`;
+      const rows = [...list.map((a) => ({ ts: a.first_ts, text: line(a) })), ...pauses.map((e) => ({ ts: e.ts, text: pauseLine(e) })), ...stops.map((e) => ({ ts: e.ts, text: stopRow(e) }))].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+      return out(rows.map((r) => r.text).join("\n") || "(no actions yet)", { since, actions: list, pauses, stops });
     }
     case "proof": {
       // A card the owner can post: everything on it links to the chain, so anyone can check it.
@@ -97,6 +103,7 @@ export async function main(command, args) {
       return out(card, { addresses: Object.fromEntries(chains.map((c) => [c, addressFor(c, a)])), agent_id: agentId, confirmed_actions: onchain, usdc_moved: roundUsd(spent) });
     }
     case "status": {
+      const stopped = stopShown();
       const seal = inspect(); // first: an older folder is sealed (and its policy queued) by the first read
       const p = loadPolicy({ unverified: true }); // shown even when frozen (the FROZEN line says why)
       const ledger = read();
@@ -129,6 +136,7 @@ export async function main(command, args) {
       return out(
         [
           wallet ? `wallet:          ${wallet.base} (Base, BNB Chain, Arbitrum, Polygon) · Solana ${wallet.solana}${restoredRow ? ` (restored from a backup ${c(restoredRow.ts, 40)})` : ""}` : "wallet:          none here",
+          stopped ? `⛔ STOPPED: ${stopLine(stopped)}` : null,
           ...seal.problems.map((x) => `⛔ FROZEN (${x.rule}): ${x.message}`),
           seal.paused ? `⏸ spending paused until ${seal.paused_until} (${untilText(seal.paused_until)}), after ${pauseCauseText(seal.pause_cause)}. ${UNPAUSE_HINT}` : null,
           pauseEnded ? `pause ended early: ${c(pauseEnded.ts, 40)}, with the owner's approval${pauseEnded.approved_with ? ` (code ${c(pauseEnded.approved_with, 20)})` : ""}; it was until ${c(pauseEnded.ended_pause_until, 40)}, after ${pauseCauseText(pauseEnded.cause)}` : null,
@@ -157,6 +165,7 @@ export async function main(command, args) {
           unfinished,
           unreadable_lines: spent.unreadable,
           wallet,
+          stopped,
           frozen: seal.problems,
           paused_until: seal.paused ? seal.paused_until : null,
           pause_cause: seal.paused ? seal.pause_cause : null,

@@ -108,6 +108,21 @@ function decode(plan) {
 const plan = (req, w, extra = {}) => send.planSend({ chain: "solana", to: TO, ...req }, { rpc: w.rpc, oraclePrice: oracle(), ...extra });
 const confirm = { confirm: { sleep: async () => {}, pollMs: 0 } };
 
+test("the owner's stop, at every moment of a send of SOL and of USDC on Solana", async () => {
+  const { sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  const usdc = await tokenAccount(USDC_MINT, 50_000_000n);
+  for (const req of [{ amount: "0.5", asset: "SOL" }, { amount: "5" }]) {
+    const world = async () => {
+      const w = chain({ accounts: { [TO]: { owner: SYSTEM, lamports: 1_000_000n, data: ["", "base64"] } }, held: [usdc] });
+      const p = await plan(req, w);
+      return { run: () => send.executeSend(p, { rpc: w.rpc, ...confirm }), sent: () => w.calls.filter(([n]) => n === "send").length };
+    };
+    const { list } = await sweep(world, { usd: req.asset ? 75 : 5 });
+    assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"], JSON.stringify(req));
+    await stoppedThenResumed(world);
+  }
+});
+
 // ------------------------------------------------------------------ SOL
 
 test("SOL --amount all keeps the rent-exempt minimum and twice the network fee, says what stays, priced from Chainlink", async () => {

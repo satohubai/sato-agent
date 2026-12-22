@@ -40,6 +40,7 @@ import { Refused } from "./errors.js";
 import { addresses, solanaSecret } from "./wallet.js";
 import { roundUsd, usdcUnits, unitsToText, unitsToUsd } from "./amount.js";
 import { chainsWith, evmChain, isEvm, orList } from "./chains.js";
+import { assertNotStopped } from "./stop.js";
 import { clean } from "./text.js";
 import { userAgent } from "./version.js";
 import { USDC_MINT, assertWalletRecipient, broadcastAndConfirm, expiryCeiling, heightOf, rpc as solanaRpc } from "./solana.js";
@@ -224,7 +225,9 @@ async function transferMessage(req, signer, blockhash) {
 }
 
 async function buildTransfer(req, signer, blockhash) {
-  const tx = await signTransactionMessageWithSigners(await transferMessage(req, signer, blockhash));
+  const message = await transferMessage(req, signer, blockhash);
+  assertNotStopped();
+  const tx = await signTransactionMessageWithSigners(message);
   return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), expires_by_height: heightOf(blockhash.lastValidBlockHeight) };
 }
 

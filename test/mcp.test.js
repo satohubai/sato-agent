@@ -233,7 +233,8 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   await s.client.close();
 
   // The policy and its seal say which modules are chosen, as for `help`. A failed lookup asks for a shipping address to keep out of its error.
-  assert.deepEqual(s.touched(), ["existsSync settings.json", "readFileSync integrity.json", "readFileSync policy.json"]);
+  // kit_status looks in the two places a stop is kept (src/stop.js).
+  assert.deepEqual(s.touched(), ["existsSync settings.json", "lstatSync stop.json", "readFileSync integrity.json", "readFileSync ledger.jsonl", "readFileSync policy.json"]);
   assert.deepEqual(snapshot(home), before, "the folder is as it was");
   assert.deepEqual(s.lines("net").filter((l) => !/^fetch https:\/\/(satohub\.ai|registry\.npmjs\.org|api\.mainnet-beta\.solana\.com|[\w.-]*base[\w.-]*)\//.test(`${l}/`)), []);
 });
@@ -262,7 +263,24 @@ test("no wallet, no folder: the server starts, answers, and makes no file", asyn
   await s.client.close();
   assert.equal(fs.existsSync(s.home), false);
   assert.deepEqual(fs.readdirSync(s.env.HOME), []);
-  assert.deepEqual(s.touched().filter((l) => !/^(readFileSync|existsSync) /.test(l)), []);
+  assert.deepEqual(s.touched().filter((l) => !/^(readFileSync|existsSync|lstatSync) /.test(l)), []);
+});
+
+test("kit_status says whether the kit is stopped, and no tool here stops or resumes it", async (t) => {
+  const home = freshHome();
+  initWallet();
+  const { setStop, stopShown } = await import("../src/stop.js");
+  const s = await connect(t, { home });
+  assert.equal((await s.call(STATUS_TOOL)).stopped, null);
+  setStop();
+  const d = await s.call(STATUS_TOOL);
+  assert.deepEqual([d.stopped.since, d.stopped.reason, d.stopped.recorded_in], [stopShown().since, "owner", ["stop.json", "ledger.jsonl"]]);
+  assert.match(d.stopped.message, /only the owner does/);
+  assert.deepEqual((await s.names()).filter((n) => /stop|resume/.test(n)), []);
+  assert.ok(["stop", "resume"].every((c) => d.not_offered.always_on_the_command_line.includes(c)));
+  fs.rmSync(join(home, "stop.json"));
+  assert.deepEqual((await s.call(STATUS_TOOL)).stopped.recorded_in, ["ledger.jsonl"], "read again each time");
+  await s.client.close();
 });
 
 test("an unknown stays null, dates and labels stay, and other people's text stays under its own label", async (t) => {

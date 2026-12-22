@@ -32,6 +32,8 @@ export const COMMAND_MODULES = Object.freeze({
   restore: UPKEEP,
   repair: UPKEEP,
   unpause: UPKEEP,
+  stop: LOWERS,
+  resume: UPKEEP,
   address: LOOKS,
   balance: LOOKS,
   "policy show": LOOKS,

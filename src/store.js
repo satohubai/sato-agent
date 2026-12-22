@@ -12,6 +12,8 @@
 //   perps.json    only after `perps enable` (opt-in): the Hyperliquid trading key (0600),
 //                 the owner's jurisdiction confirmation and the builder-fee approval.
 //                 A hand edit stops perps (perps_tampered) until `perps revoke`.
+//   stop.json     only after `stop`: being there is the stop (src/stop.js). The ledger
+//                 holds a line about it too. `resume` ends it, with the owner's approval.
 //   spend.lock    held while a spend is checked and reserved, so two commands
 //                 running at once cannot both fit under the same limit.
 //
@@ -34,6 +36,8 @@ export const paths = {
   integrity: () => join(home(), "integrity.json"),
   // Perps (Hyperliquid, opt-in): the trading key, the owner's jurisdiction confirmation and the builder-fee approval (0600, sealed).
   perps: () => join(home(), "perps.json"),
+  // The local stop (src/stop.js).
+  stop: () => join(home(), "stop.json"),
   lock: (name = "spend") => join(home(), `${name}.lock`),
 };
 

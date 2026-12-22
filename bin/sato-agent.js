@@ -6,7 +6,7 @@
 
 import { format, parseArgs } from "node:util";
 import { NeedsApproval, Pending, PlainError, Refused, UsageError, refusalsOf, textOf } from "../src/errors.js";
-import { findCommand, isDryRun } from "../src/commands.js";
+import { findCommand, isDryRun, refusesWhileStopped } from "../src/commands.js";
 import { machineMode, wantsJson } from "../src/machine.js";
 import { VERSION } from "../src/version.js";
 import { clean, kitUpdateLine } from "../src/text.js";
@@ -36,9 +36,10 @@ const LOADERS = [
   [["perps"], () => import("../src/cli/perps.js")],
   [["send", "pay", "buy", "checkout", "giftcard", "order", "orders"], () => import("../src/cli/payments.js")],
   [["register", "join", "passport"], () => import("../src/cli/identity.js")],
+  [["stop", "resume"], () => import("../src/cli/stop.js")],
 ];
-/** These read none of this agent's files, not even to word an error. */
-const READS_NOTHING = [...LOADERS[0][0], "mcp"];
+/** These read none of this agent's files, not even to word an error (`stop` reads the stop itself, and must work when the rest is damaged). */
+const READS_NOTHING = [...LOADERS[0][0], "mcp", "stop"];
 
 // Every line this process prints passes here, on both outputs: an RPC address the owner set is shown as its host only, because the rest
 // of it often holds an access key and error texts repeat it (src/rpc-redact.js). With --json the lines go to stderr by way of `machine`.
@@ -197,6 +198,15 @@ if (typed?.kind === "spend" && !notGranted) {
     /* the command itself reports it */
   }
 }
+// The owner's stop (src/stop.js), read before anything is previewed, approved or asked of a server. Each signature reads it again.
+let stoppedAtStart = null;
+let stoppedDryRun = false;
+if (refusesWhileStopped(typed) && !notGranted) {
+  const { startUnderStop } = await import("../src/stop.js");
+  const refusals = startUnderStop();
+  if (refusals.length && isDryRun(typed, flags["dry-run"])) stoppedDryRun = true;
+  else if (refusals.length) stoppedAtStart = new Refused(refusals);
+}
 const machine = flags.json
   ? machineMode({ words: positionals, version: VERSION, write: (text) => process.stdout.write(text), dryRun: Boolean(flags["dry-run"]), restore: Boolean(flags.import), secrets: [flags.approve], typed: process.argv.slice(2) })
   : null;
@@ -212,6 +222,8 @@ begin({ flags, machine });
 
 async function main() {
   if (notGranted) throw notGranted;
+  if (stoppedAtStart) throw stoppedAtStart;
+  if (stoppedDryRun) errLine("The kit is stopped in this folder. This dry run signs no payment; without --dry-run the same command is refused until the owner runs `sato-agent resume`.");
   const load = LOADERS.find(([commands]) => commands.includes(cmd))?.[1];
   if (!READS_NOTHING.includes(cmd)) scrubWith((await import("../src/settings.js")).scrubAddress);
   if (!load) throw new UsageError(`unknown command ${shownWord(cmd)}. Run \`sato-agent help\`.`);
@@ -264,7 +276,7 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch(async (err) => {
   // A swap that ended without a swap leaves one note (exit code + rule ids, nothing else), sent once
   // with the next swap quote so Sato Hub can see why the kit stopped (src/last-outcome.js).
   // A signed swap that is not confirmed yet (exit 4) leaves no note: it may still land.
-  if (cmd === "swap" && !(err instanceof Pending) && err !== notGranted) {
+  if (cmd === "swap" && !(err instanceof Pending) && err !== notGranted && err !== stoppedAtStart) {
     const exit = err instanceof Refused ? 3 : err instanceof PlainError ? 1 : err instanceof NeedsApproval ? 5 : err instanceof UsageError ? 2 : 1;
     const rules = err instanceof Refused ? err.refusals.map((r) => r.rule) : err instanceof NeedsApproval ? (err.reason_codes ?? []) : [];
     if (typeof err?.code === "string") rules.push(err.code); // e.g. solana_swap.route_unbuildable; anything not a plain rule id is dropped

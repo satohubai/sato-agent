@@ -47,6 +47,7 @@ import { userAgent, userAgentOverride } from "../version.js";
 import { LockTimeout, holdsLock, withLock } from "../store.js";
 import { NeedsApproval, Pending, PlainError, Refused, afterSigning, unknownOutcome } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
+import { assertNotStopped } from "../stop.js";
 import { clean } from "../text.js";
 
 export const PLAN_PATH = "/api/route/perp";
@@ -612,6 +613,7 @@ async function openLocked(req, opts, deps) {
   const { network } = deps;
   const now = deps.now ?? Date.now();
   const notes = [];
+  assertNotStopped();
   // 1. This computer first: a frozen folder, the spending pause, the owner's perps limits IN FORCE (never ones still waiting).
   const integ = inspect({ now });
   if (integ.problems.length) throw new Refused(integ.problems);
@@ -686,6 +688,7 @@ async function openLocked(req, opts, deps) {
   // checked again against the ledger as it is now.
   const cloid = newCloid();
   const reserved = withLedgerLock(() => {
+    assertNotStopped();
     const s = snapshot();
     if (s.problems.length) throw new Refused(s.problems);
     const p = pauseRefusal({ paused_until: s.paused_until, pause_cause: s.pause_cause }, now);
@@ -741,6 +744,7 @@ async function openLocked(req, opts, deps) {
       throw e; // the closed list refused it: nothing was signed
     }
     release(`leverage not set: ${clean(e?.message, 120)}`);
+    if (e instanceof Pending) throw leverageSigned(e); // the kit was stopped after the signature: nothing was sent
     // The update was signed. With no answer, or an HTTP error (no proof either), it may have been taken: --json says `unknown`, and its
     // next step is to look at the positions.
     const unconfirmed = `Hyperliquid did not confirm the leverage update (${clean(e?.message, 200)}). No order was sent.`;
@@ -752,7 +756,8 @@ async function openLocked(req, opts, deps) {
     throw leverageSigned(refuse("hl_refused", `Hyperliquid refused isolated ${req.leverage}x on ${coin}: ${clean(typeof levAnswer?.response === "string" ? levAnswer.response : JSON.stringify(levAnswer ?? null), 300)}. No order was sent.`));
   }
   const done = await placeOrder({ hl, signer: { account: trading, role: "trading" }, user, reserved, network }).catch((e) => {
-    throw leverageSigned(e, ["perps", "orders"], e?.outcome === "unknown" ? "The order was signed too and may have been sent." : undefined);
+    const unsent = e instanceof Pending && e.details?.sent === false;
+    throw leverageSigned(e, ["perps", "orders"], unsent ? "The order was signed too, and it was not sent." : e?.outcome === "unknown" ? "The order was signed too and may have been sent." : undefined);
   });
 
   // 8. Report to Sato Hub (a failure is a note) and return.

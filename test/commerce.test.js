@@ -35,6 +35,32 @@ const refused = (rule) => (e) => e instanceof Refused && e.refusals.some((r) => 
 const recipient = C.recipientOf(SHIP);
 const recipientSha = C.recipientSha256(recipient);
 
+test("the owner's stop, at every moment of paying for an order, on Base and on Solana", async () => {
+  const { sweep, stoppedThenResumed, counted } = await import("./stop-helpers.js");
+  const { fakeChain } = await import("./swap-evm-helpers.js");
+  setPolicy({ chains: "base,solana", perTx: "100", perDay: "1000", purchases: "auto" });
+  const quote = (chain, payment) => ({ chain, order_id: "ord_stop", title: "Test item", expires_at: new Date(Date.now() + 600_000).toISOString(), price: { total_base_units: 1_000_000n }, payment });
+  const base = async () => {
+    const { c, state } = fakeChain({ address: agentBase });
+    return { run: () => C.executeOrder(quote("base"), { payees: [MERCHANT], prepared: { to: MERCHANT, data: "0x" }, gas_used: 50_000n }, { usd: 1, payer: agentBase, c }), ...counted(c, state) };
+  };
+  const merchant = (await generateKeyPairSigner()).address;
+  const { wire, keys } = await buildTx({ feePayer: agentSol, instructions: [await usdcTransferIx(agentSol, merchant, 1_000_000)] });
+  const sim = { keys, agent: agentSol, agentAta: String(await ata(agentSol)), merchant, merchantAta: String(await ata(merchant)), out: 1_000_000n };
+  const solana = async () => {
+    const rpc = fakeRpc({ sim: () => usdcSim(sim) });
+    const q = quote("solana", { encoding: "base64", serialized_transaction: wire });
+    const check = await C.checkOrderPayment(q, { payer: agentSol, rpc });
+    return { run: () => C.executeOrder(q, check, { usd: 1, payer: agentSol, rpc, broadcast: { sleep: async () => {}, pollMs: 0 } }), sent: () => rpc.calls.filter((c) => c.m === "send").length };
+  };
+  for (const world of [base, solana]) {
+    const { list } = await sweep(world, { usd: 1 });
+    assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"]);
+    await stoppedThenResumed(world);
+  }
+  setPolicy({ chains: "base,solana", perTx: "100", perDay: "200", purchases: "auto" });
+});
+
 test("recipient_sha256: SHA-256 of the merchant form { email, physicalAddress }, canonical JSON (keys sorted at every level, no whitespace, absent keys left out)", () => {
   const expected = `{"email":"ada.quartermaine@example.com","physicalAddress":{"city":"Springfield","country":"US","line1":"1729 Ramanujan Street","line2":"Apt 42","name":"Ada Quartermaine","postalCode":"62704","state":"IL"}}`;
   assert.equal(C.canonicalRecipient(recipient), expected);

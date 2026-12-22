@@ -87,6 +87,26 @@ const run = async (req, w, extra = {}) => {
 };
 const lastRow = () => actions().filter((a) => a.kind === "send").at(-1);
 
+test("the owner's stop, at every moment of a send of the native coin and of a token (Base, Polygon)", async () => {
+  const { sweep, stoppedThenResumed, counted } = await import("./stop-helpers.js");
+  const cases = [
+    { req: { amount: "0.001", asset: "ETH" }, w: {}, sim: { native: true, units: wei(0.001) } },
+    { req: { amount: "5", asset: PEPE, chain: "polygon" }, w: { chainKey: "polygon", tokens: { [PEPE]: { balance: wei(50), decimals: 18 } } }, sim: { units: wei(5) } },
+  ];
+  for (const { req, w: opts, sim } of cases) {
+    // The plan is made (previewed) first, so every stop here comes after a preview.
+    const world_ = async () => {
+      const w = world(opts);
+      const { plan, deps } = await run(req, w, { simulate: simulation(sim) });
+      return { run: () => send.executeSend(plan, deps), ...counted(w.c, w.state) };
+    };
+    const { list, runs } = await sweep(world_);
+    assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"], JSON.stringify(req));
+    assert.match(runs[2].err.message, /was signed, and the kit was stopped before it was sent\. It was not sent\./);
+    await stoppedThenResumed(world_);
+  }
+});
+
 // ------------------------------------------------------------------ native coin
 
 test("native ETH: priced from the Chainlink feed, sent as a plain value transfer, recorded with symbol, USD and no address", async () => {

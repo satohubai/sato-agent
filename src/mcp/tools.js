@@ -46,7 +46,7 @@ function tool(name, command, { title, description, fields = {}, required = [], c
 export const TOOLS = Object.freeze([
   tool(STATUS_TOOL, null, {
     title: "Kit status",
-    description: "This kit's version, the modules its owner chose, the tools offered now, and the commands this server does not offer, with the owner's command that changes the modules. Shows no wallet address, balance, limit or history.",
+    description: "This kit's version, whether it is stopped, the modules its owner chose, the tools offered now, and the commands this server does not offer, with the owner's command that changes the modules. Shows no wallet address, balance, limit or history.",
   }),
   tool("price", "price", {
     title: "Price estimate for a swap on Base",

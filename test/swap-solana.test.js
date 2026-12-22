@@ -1519,6 +1519,19 @@ const policyAllow = (perTx = "50", perDay = "100") => setPolicy({ perTx, perDay,
 const rowsOf = (id) => entries().filter((e) => e.id === id);
 const lastRows = () => entries().filter((e) => e.kind === "swap" || e.status);
 
+test("the owner's stop, at every moment of a Solana swap", async (t) => {
+  const { inACopy, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  inACopy(t);
+  policyAllow("50", "1000");
+  const world = async () => {
+    const { plan, rig, deps } = await setup();
+    return { run: () => S.executeSolanaSwap(plan, deps), sent: () => rig.sent.length };
+  };
+  const { list } = await sweep(world, { usd: 25 });
+  assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"]);
+  await stoppedThenResumed(world);
+});
+
 test("execute: reserve, sign, record the signature, broadcast, confirm, record the real amount out", async () => {
   policyAllow();
   const before = entries().length;

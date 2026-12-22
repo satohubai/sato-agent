@@ -36,6 +36,7 @@ import { evmAccount } from "./wallet.js";
 import { home, ensureHome, readJson, writePrivate } from "./store.js";
 import { usdcUnits, unitsToText, unitsToUsd } from "./amount.js";
 import { chainKeys, chainsWith, evmChain, isKnownChain, labelList, labelOf, orList } from "./chains.js";
+import { assertNotStopped, assertNotStoppedBeforeSending } from "./stop.js";
 import { clean } from "./text.js";
 import { userAgent } from "./version.js";
 import { GIFTCARD_AUTH_WINDOW_S, pay } from "./x402.js";
@@ -246,14 +247,17 @@ export async function signIn(deps = {}, { fresh = false } = {}) {
   // Searching, a card's detail and `giftcard status` reach this with no reserve() before it: only the wallet the seal names signs in.
   const wrong = walletNotSealed();
   if (wrong.length) throw new Refused(wrong);
+  assertNotStopped(); // a saved token above keeps reads working while the kit is stopped; a new signature is refused
   const first = await request(d, "POST", "/x402/connect", { body: {} });
   if (first.status !== 402) throw new Error(`Bitrefill's sign-in answered HTTP ${first.status} instead of asking for a signature${reasonOf(first)}; nothing was signed`);
   const challenge = challengeOf(first);
   if (!challenge) throw refuse("siwx_refused", "Bitrefill's sign-in did not include a sign-in-with-x challenge; nothing was signed");
   const { message, payload } = checkSiwxChallenge(challenge, { address, now: d.now(), chain: g.key });
   // The kit's only message signature: an EIP-4361 sign-in that passed every check above.
+  assertNotStopped();
   const signature = await account.signMessage({ message });
   const header = Buffer.from(JSON.stringify({ ...payload, signature }), "utf8").toString("base64");
+  assertNotStoppedBeforeSending("The sign-in message for Bitrefill", { counted: false });
   const second = await request(d, "POST", "/x402/connect", { body: {}, siwx: header });
   const token = second.json?.token;
   const ttl = Number(second.json?.expires_in);

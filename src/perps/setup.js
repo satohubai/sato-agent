@@ -36,6 +36,7 @@ import { PERPS_SET_COMMAND, fold, loadPolicy, perpsOn, perpsRefusals, setPolicy 
 import { evmAccount, loadWallet } from "../wallet.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { NeedsApproval, PlainError, Refused, afterSigning, unknownOutcome } from "../errors.js";
+import { assertNotStopped } from "../stop.js";
 import { LockTimeout, withLock } from "../store.js";
 import { clean } from "../text.js";
 
@@ -233,7 +234,7 @@ async function sendMain(hl, main, action, extra = {}) {
  * Approve the trading key that is SEALED in perps.json for this network, and only that one: the address comes from the file,
  * checked against its own private key, never from an argument (signAction refuses any other agentAddress: hl_agent_key_mismatch).
  */
-async function approveSealedAgent(hl, main, network, now) {
+async function approveSealedAgent(hl, main, network, now, { standIn = false } = {}) {
   const { state } = readState();
   const a = state.networks?.[network]?.agent;
   if (!a?.private_key) throw refuse("hl_agent_key_missing", "there is no sealed trading key to approve; nothing was signed");
@@ -244,7 +245,7 @@ async function approveSealedAgent(hl, main, network, now) {
     derived = null;
   }
   if (!derived || !same(derived, a.address)) throw refuse("perps_tampered", "the sealed trading key does not match its own address; nothing was signed. Tell the owner; only the owner can ask for `sato-agent perps revoke`.", a.address, derived);
-  return sendMain(hl, main, { type: "approveAgent", agentAddress: derived, agentName: a.name, nonce: nextNonce() }, { expectedAgent: derived, now });
+  return sendMain(hl, main, { type: "approveAgent", agentAddress: derived, agentName: a.name, nonce: nextNonce() }, { expectedAgent: derived, now, ...(standIn ? { standIn } : {}) });
 }
 
 async function ownerYes(intent, card, ctx) {
@@ -279,6 +280,7 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
   checkNow(now);
   if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "perps on Hyperliquid mainnet are switched off in this kit build; nothing was stored or signed", "testnet only", "mainnet");
   hl ??= hlClient({ network });
+  assertNotStopped();
   // A frozen folder (ledger, policy or wallet not matching its seal) sets nothing up. A pause after a repair or a restore does not
   // stop setup, which spends nothing (like `join` and `passport prove`); opening a position respects it.
   const frozen = inspect({ now }).problems;
@@ -753,7 +755,7 @@ async function revokeLocked({ network = perpsNetwork(), hl = null, now = Date.no
     writeState(s3, { status: "standin_key_created", network, address, valid_until: until }, now);
     let answer;
     try {
-      answer = await approveSealedAgent(hl, main, network, now);
+      answer = await approveSealedAgent(hl, main, network, now, { standIn: true });
     } finally {
       const s4 = readState().state;
       const n4 = netOf(s4, network);

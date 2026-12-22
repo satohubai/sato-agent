@@ -233,8 +233,13 @@ function documentOf(stdout, tool) {
   }
 }
 
-/** kit_status: the version, the owner's modules and what is not here. It opens the policy and its seal, as `help` does, and nothing else. */
+/**
+ * kit_status: the version, the owner's stop, the modules and what is not here. It opens the policy and its seal, as `help` does, and
+ * the two places a stop is kept (src/stop.js), and nothing else.
+ */
 async function status(tools, now) {
+  const { stopShown } = await import("../stop.js");
+  const stop = stopShown();
   const { chosen, waiting, unreadable } = await moduleState({ look: true });
   const bound = new Set(tools.filter((t) => t.command).map((t) => t.command.join(" ")));
   const missing = COMMANDS.filter((c) => !bound.has(c.name) && c.name !== "mcp");
@@ -243,6 +248,7 @@ async function status(tools, now) {
   const m = machineMode({ words: SELF, version: VERSION, write: (t) => (text += t) });
   m.set({
     kit: { name: "sato-agent", version: VERSION },
+    stopped: stop && { ...stop, message: stop.reason === "owner" ? "The kit is stopped in this folder: the command line signs and sends nothing new. This server cannot end that; only the owner does, on the command line." : "The kit cannot tell whether this folder was stopped, so it counts as stopped. Tell the owner." },
     modules: {
       in_force: unreadable ? null : (chosen ?? [...KIT_MODULES]),
       chosen_by_owner: unreadable ? null : chosen !== null,

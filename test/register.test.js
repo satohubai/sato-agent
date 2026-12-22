@@ -79,6 +79,30 @@ function staleClient({ staleCalls }) {
   return { c, state };
 }
 
+test("the owner's stop, at every moment of register: before and after step one, and between its two transactions", async (t) => {
+  const { inACopy, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  const world = async () => {
+    const { c, state } = staleClient({ staleCalls: 0 });
+    let signed = 0;
+    let sent = 0;
+    const sign = c.wallet.signTransaction;
+    c.wallet.signTransaction = async (p) => ((signed += 1), sign(p));
+    c.pub.sendRawTransaction = async () => void (sent += 1);
+    // again: a registration that an earlier run left unknown stops the next one (tested further down).
+    return { run: () => registerAgent({ name: "Sato Base Agent", description: "test", again: true }, c), signed: () => signed, sent: () => sent };
+  };
+  inACopy(t);
+  const { list, runs } = await sweep(world);
+  // "error": how register answers any unknown result of step two, because the agent exists by then (exit 1, with what finishes it).
+  assert.deepEqual(list, ["refused 0/0", "pending 1/0", "refused 1/1", "error 2/1", "ok 2/2"]);
+  assert.match(runs[3].err.message, /was signed, and the kit was stopped before it was sent\. It was not sent\./);
+  assert.match(runs[2].err.message, /Its registration file was not signed or sent/);
+  assert.match(printed(runs[2].err), /Agent 99046 is registered and confirmed onchain/, "between the steps: what step one did");
+  assert.match(printed(runs[2].err), /--resume 99046/);
+  assert.match(runs[3].err.message, /99046/);
+  await stoppedThenResumed(world);
+});
+
 test("step two waits for a node that has not seen the new agent, then sends with the next nonce", async () => {
   const { c, state } = staleClient({ staleCalls: 2 });
   const r = await registerAgent({ name: "Sato Base Agent", description: "test" }, c);

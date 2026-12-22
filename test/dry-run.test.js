@@ -394,6 +394,8 @@ const REFUSES = {
   mcp: [], // it takes no option at all: an MCP host starts it
   reconcile: [], // signs nothing, but what it writes in the ledger can take a spend out of the 24-hour total
   unpause: [],
+  stop: [],
+  resume: [],
   "policy set": ["--per-tx", "1"],
   "policy cancel": [],
   "settings set": ["--referrer", "none"],

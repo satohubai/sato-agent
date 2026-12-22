@@ -53,7 +53,17 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          same command with --approve <code> ends the pause. Never while frozen (repair first);
                                          the 24-hour total is kept; it never shortens a raise's 24 hours, nor the wait of
                                          limits set after a restore or a repair
-  address                               the wallet address(es) for this agent's chain(s)
+  stop                                   end every new spend from this folder at once: anyone may run it, it needs no approval
+                                         and no network, and it works with damaged files. Nothing new is signed or sent, also
+                                         not what was previewed or approved before. Lookups, reconcile, backup, policy set and
+                                         closing perps positions keep working. It covers this folder on this computer only. A
+                                         process on a version from before \`stop\` existed does not see it: end that process. What
+                                         was already sent cannot be taken back; reconcile shows what became of it
+  resume [--approve <code>]              end the stop, with the owner's approval. Without --approve it changes nothing: it prints
+                                         what it would do and stops with exit 5 and a one-time code. Approval codes from before
+                                         it no longer work. It never ends a pause or a freeze. The kit cannot tell who types a
+                                         command, and whoever can write to this folder could take the stop away by hand
+  address                             the wallet address(es) for this agent's chain(s)
   balance                                stablecoin + gas balance on this agent's chain(s)
   policy show
   policy set --chains <${CHAIN_SET}> --per-tx <usd|none> --per-day <usd|none>

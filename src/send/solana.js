@@ -41,6 +41,7 @@ import { loadWallet, solanaSecret } from "../wallet.js";
 import { isWrappedBtcId, otherStableByMint, otherStablesOf, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal } from "../chains.js";
 import { TOKEN_2022_PROGRAM, USDC_MINT, broadcastAndConfirm, explorer, heightOf, rpc as defaultRpc } from "../solana.js";
 import { WSOL_MINT, parseMintAccount, solLamports, tokenUnits } from "../swap/solana.js";
+import { assertNotStopped } from "../stop.js";
 import { clean } from "../text.js";
 import { ledgerSpend, refuse, tokenLabel, usdUp } from "./common.js";
 
@@ -241,6 +242,7 @@ export const unsignedWire = (message) => getBase64EncodedWireTransaction(compile
 export async function buildSolanaSend({ secret, signer: given, ...spec }) {
   const signer = given ?? (await createKeyPairSignerFromBytes(secret));
   const message = await buildSolanaMessage({ ...spec, signer });
+  assertNotStopped();
   const tx = await signTransactionMessageWithSigners(message);
   return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), from: signer.address, expires_by_height: heightOf(spec.blockhash?.lastValidBlockHeight) };
 }

@@ -679,6 +679,57 @@ test("maxBuilderFee unreadable: no builder only when this computer marks the fee
   });
 });
 
+test("the owner's stop, at every moment of perps open and perps enable: before each signature, and between a signature and Hyperliquid", async () => {
+  const { sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  const open = async () => {
+    const { w } = await ready();
+    const sent = () => w.exchange.length;
+    return { run: () => perpsOpen(BUY, {}, w.deps), signed: sent, sent, w };
+  };
+  const { list, runs } = await sweep(open);
+  // The start, the reservation, the leverage update (before its signature, before it is sent), then the order the same way.
+  assert.deepEqual(list, ["refused 0/0", "refused 0/0", "refused 0/0", "pending 0/0", "refused 1/1", "pending 1/1", "ok 2/2"]);
+  const left = runs.map((r) => r.rows.filter((x) => x.kind !== "stop").map((x) => x.status));
+  assert.deepEqual(left.slice(2), [["reserved", "released"], ["reserved", "released"], ["reserved", "signed", "released"], ["reserved", "signed"], ["reserved", "signed", "filled"]]);
+  assert.match(runs[5].err.message, /The Hyperliquid order action was signed, and the kit was stopped before it was sent\. It was not sent\. It stays counted/);
+  assert.equal(orders(runs[4].w.w).length, 0, "the leverage update went out before the stop, the order did not");
+  await stoppedThenResumed(open);
+  const setUp = async () => {
+    newHome();
+    const w = makeWorld();
+    raisesTakeEffect();
+    const sent = () => w.exchange.length;
+    return { run: () => enable(w), signed: sent, sent };
+  };
+  const s = await sweep(setUp);
+  // Two actions, the trading key's approval and the builder fee's: each is looked at before its signature and before it is sent.
+  assert.deepEqual(s.list, ["refused 0/0", "refused 0/0", "refused 0/0", "refused 0/0", "pending 0/0", "refused 1/1", "refused 1/1", "pending 1/1", "ok 2/2"]);
+  await stoppedThenResumed(setUp);
+});
+
+test("while stopped: close, close-all (with its cancels) and revoke still go out, with the trading key and with the wallet's own; opening does not", async () => {
+  const { setStop, stopShown } = await import("../src/stop.js");
+  const { w, main } = await ready();
+  await perpsOpen(BUY, {}, w.deps);
+  await perpsOpen({ ...BUY, market: "ETH", size: "0.03", leverage: "2" }, {}, w.deps);
+  setStop();
+  w.exchange.length = 0;
+  assert.equal(await rules(() => perpsOpen(BUY, {}, w.deps)), "kit_stopped");
+  assert.equal(w.exchange.length, 0);
+  const one = await perpsClose({ market: "BTC" }, w.deps);
+  assert.deepEqual(one.closed.map((c) => [c.market, c.outcome]), [["BTC", "filled"]]);
+  assert.equal(orders(w)[0].action.orders[0].r, true, "reduce-only");
+  assert.notEqual(orders(w)[0].signer, main);
+  await perpsRevoke({ network: "testnet", hl: w.hl });
+  w.exchange.length = 0;
+  w.openOrders = [{ coin: "ETH", side: "B", limitPx: "2900.0", sz: "0.01", oid: 42, timestamp: Date.now(), origSz: "0.01" }];
+  const all = await perpsClose({ all: true }, w.deps);
+  assert.deepEqual(w.exchange.map((x) => [x.action.type, x.signer]), [["cancel", main], ["order", main]]);
+  assert.deepEqual(all.closed.map((c) => c.outcome), ["filled"]);
+  assert.equal(w.positions.length, 0);
+  assert.ok(stopShown(), "none of it ended the stop");
+});
+
 test("after a revoke, close-all cancels with the wallet's own key, then closes without the builder field", async () => {
   const { w, main } = await revokedWithPosition();
   w.positions.push({ coin: "ETH", szi: "-0.03", positionValue: "90.0", leverage: { type: "isolated", value: 2 } });

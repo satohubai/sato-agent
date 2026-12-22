@@ -13,6 +13,7 @@ import { peekIntegrity, pauseCauseText } from "./integrity.js";
 import { loadPolicy, perpsOn } from "./policy.js";
 import { labelOf } from "./chains.js";
 import { peekSwapOutcome } from "./last-outcome.js";
+import { stopLine, stopShown } from "./stop.js";
 import { clean } from "./text.js";
 
 /** Plain words for the rule ids a stopped swap most often leaves; any other id is shown as it is. */
@@ -26,6 +27,7 @@ const RULE_TEXT = {
   limits_not_set: "the owner has not set spending limits yet",
   swaps_not_enabled: "swaps are off in the owner's choices",
   spending_paused: "spending was paused (after an upgrade, a repair or a restore)",
+  kit_stopped: "the kit was stopped (`stop`)",
   signature_unverified: "Sato Hub's answer could not be shown to be signed by Sato Hub",
   signature_stale: "Sato Hub's signed answer was too old",
   sato_paused: "Sato Hub had paused swaps",
@@ -70,6 +72,7 @@ export function doctorReport({ now = Date.now() } = {}) {
     latest: { checked: false, note: "not checked: the kit has no update check of its own; a Sato Hub swap answer says when a route needs a newer kit" },
     folder: hasHome ? "present" : "none",
     wallet: hasHome && fs.existsSync(paths.wallet()) ? "present" : "none",
+    stopped: stopShown(), // also without a folder to look into: a way to it that cannot be read counts as stopped
     frozen: [],
     pause: { paused: false, until: null, cause: null, sealed: null },
     chains: null,
@@ -112,6 +115,7 @@ export function doctorReport({ now = Date.now() } = {}) {
 export function doctorLines(r) {
   const lines = [];
   lines.push(`kit version:  ${r.version} (whether a newer one exists is not checked here; a Sato Hub swap answer says when a route needs one)`);
+  if (r.stopped) lines.push(`⛔ stopped:    ${stopLine(r.stopped)}`);
   if (r.folder === "none") {
     lines.push("agent folder: none here (run `sato-agent init` to create a wallet)");
     return lines;

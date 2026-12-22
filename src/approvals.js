@@ -66,6 +66,17 @@ export async function requestApproval(intent, options = {}) {
 }
 
 /**
+ * Every code that was asked for before now stops working: `resume` calls this, holding the "approvals" lock, so that nothing approved
+ * before a stop can run after it. The intent is taken out too, so that a kit version that does not know `before_stop` refuses the code.
+ */
+export function voidApprovals() {
+  const all = prune(readJson(file()) ?? {});
+  if (!Object.keys(all).length) return;
+  for (const a of Object.values(all)) Object.assign(a, { intent: "asked for before a stop", before_stop: true });
+  writePrivate(file(), JSON.stringify(all, null, 2) + "\n", { atomic: true });
+}
+
+/**
  * Consume an approval for exactly this intent, or throw with the reason. An approval that carries a `bound` is used only when the caller
  * passes `verify(bound)` and it does not throw: a code with a ceiling is never spent by a command that does not check it. A refused
  * verify leaves the code unused, and so does an intent outside the modules the owner chose (src/modules.js): a code asked for before
@@ -80,6 +91,7 @@ export async function consumeApproval(code, intent, { verify } = {}) {
       if (!a) throw new Error(`approval ${code} not found (it may have been used already or expired)`);
       if (a.used) throw new Error(`approval ${code} was already used`);
       if (Date.now() > a.expires_at) throw new Error(`approval ${code} expired; ask the owner again`);
+      if (a.before_stop) throw new Error(`approval ${code} was given for a run from before the kit was stopped, and a stop ends every approval given before it. Nothing was spent. Ask the owner again`);
       if (a.intent !== canonical(intent)) throw new Error(`approval ${code} was given for a different intent; ask the owner again for this one`);
       const age = Date.now() - a.created_at;
       if (age < approvalTiming.minWaitMs) {

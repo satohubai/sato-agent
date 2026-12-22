@@ -152,6 +152,28 @@ function merchantFetch(wire, { label = "Example Shop" } = {}) {
   return { f, seen };
 }
 
+test("the owner's stop, at every moment of a Solana Pay checkout, for both kinds of request", async () => {
+  const { sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  setPolicy({ chains: "base,solana", perTx: "50", perDay: "1000" });
+  const { wire, keys } = await buildTx({ feePayer: agent, instructions: [await usdcTransferIx(agent, merchant, 2_000_000)] });
+  const agentAta = String(await ata(agent));
+  const merchantAta = String(await ata(merchant));
+  const broadcast = { sleep: async () => {}, pollMs: 0 };
+  const transfer = (rpc) => prepareSolanaPayTransfer(parseSolanaPay(`solana:${merchant}?amount=3&spl-token=${USDC_MINT}`), { rpc, broadcast });
+  const transaction = (rpc) => prepareSolanaPayTransaction(LINK, { fetchImpl: merchantFetch(wire).f, rpc, broadcast });
+  for (const [prepare, sim, usd] of [[transfer, () => ({ err: null }), 3], [transaction, () => usdcSim({ keys, agent, agentAta, merchant, merchantAta, out: 2_000_000n }), 2]]) {
+    const world = async () => {
+      const rpc = fakeRpc({ sim });
+      const p = await prepare(rpc); // the preview: every stop here comes after it
+      return { run: () => p.execute(), sent: () => rpc.calls.filter((c) => c.m === "send").length };
+    };
+    const { list } = await sweep(world, { usd });
+    assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"]);
+    await stoppedThenResumed(world);
+  }
+  setPolicy({ chains: "base,solana", perTx: "50", perDay: "100" });
+});
+
 test("Solana Pay transaction request: a merchant transaction that calls a program outside the list is refused, nothing signed", async () => {
   const foreign = { programAddress: address("Stake11111111111111111111111111111111111111"), accounts: [{ address: address(agent), role: AccountRole.WRITABLE }], data: new Uint8Array([2, 0, 0, 0]) };
   const { wire } = await buildTx({ feePayer: agent, instructions: [await usdcTransferIx(agent, merchant, 1_000_000), foreign] });

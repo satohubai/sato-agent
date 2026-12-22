@@ -517,6 +517,41 @@ test("join: the owner's approval comes first (nothing posted, signed or saved wi
   assert.ok(entries().some((e) => e.kind === "settings" && e.status === "passport_set" && e.to === ID));
 });
 
+test("the owner's stop, at every moment of join (two wallets), prove, issue-claim, keep and pending; cancel-claim goes on", async () => {
+  const { sweep, stoppedThenResumed, unstop } = await import("./stop-helpers.js");
+  const { setStop } = await import("../src/stop.js");
+  const act = (json) => async (run) => {
+    fresh();
+    const hub = hubFetch((call) => (json ? { status: 200, json: { ok: true, passport_id: ID, ...json } } : joined(call)));
+    const sent = () => hub.calls.length;
+    return { run: () => run({ keys: KEYS, fetchImpl: hub.fetchImpl, origin: ORIGIN, authorize: owner() }), signed: sent, sent };
+  };
+  const join = () => act(null)((deps) => pj.joinPassport({ name: "Trading Bot" }, deps));
+  const { list, runs } = await sweep(join);
+  // One look before each wallet's signature, one before the request leaves.
+  assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 0/0", "ok 1/1"]);
+  assert.equal(savedPassport(), ID);
+  assert.match(runs[2].err.message, /was not sent/);
+  await stoppedThenResumed(join);
+  const one = {
+    prove: () => act({})((deps) => pj.proveWallet({ passport: ID }, deps)),
+    "issue-claim": () => act({ claim: { expires_at: "2026-10-28T18:00:00.000Z" } })((deps) => pj.issueClaim({ passport: ID }, deps)),
+    keep: () => act({})((deps) => pj.keepWallet({ passport: ID }, deps)),
+    pending: () => act({})((deps) => pj.readPending({ passport: ID }, deps)),
+  };
+  for (const [name, world] of Object.entries(one)) {
+    assert.deepEqual((await sweep(world)).list, ["refused 0/0", "pending 0/0", "ok 1/1"], name);
+    await stoppedThenResumed(world);
+  }
+  // Cancelling a waiting claim code is one of the kit's own "lowering" actions: it goes out while the kit is stopped.
+  const cancel = await act({})((deps) => pj.cancelClaim({ passport: ID }, deps));
+  setStop();
+  await cancel.run();
+  assert.equal(cancel.sent(), 1);
+  unstop();
+  fresh();
+});
+
 test("join: an owner who says no (authorize throws) stops it before anything is posted or saved", async () => {
   const dir = fresh();
   const hub = hubFetch((call) => joined(call));

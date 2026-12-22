@@ -9,6 +9,7 @@ import { RAISE_DELAY_MS } from "../facts.js";
 import { inspect, pauseCauseText, repair, UNPAUSE_HINT } from "../integrity.js";
 import { record, spentLast24h } from "../ledger.js";
 import { cancelPending, endPause, loadPolicy, setPolicy, unpausePlan } from "../policy.js";
+import { stopLine, stopShown } from "../stop.js";
 import { home, withLock } from "../store.js";
 import { clean } from "../text.js";
 import { addresses, backupKeys, initWallet, restoreWallet, walletExists } from "../wallet.js";
@@ -26,6 +27,12 @@ function evmSameAddressLine() {
   if (!others.length) return "";
   const fund = (k) => `${labelOf(k)} (${getChain(k).defaultStable}, a little ${getChain(k).native.symbol} for gas)`;
   return `  The Base address is the same address on ${orList(others.map(fund))}.\n`;
+}
+
+/** A stop outlives `unpause`, `repair` and `restore`, so each says so when there is one: [the line] or []. */
+function stillStopped() {
+  const s = stopShown();
+  return s ? [`⛔ STILL STOPPED: ${stopLine(s)}`] : [];
 }
 
 export async function main(command, args) {
@@ -110,7 +117,7 @@ export async function main(command, args) {
       if (r.already) return out(`This wallet is already here (Base ${r.base}, Solana ${r.solana}). Nothing changed.`, r);
       const next = loadPolicy({ unverified: true }) ? "" : `Next: the owner's limits: \`sato-agent policy set --chains <${CHAIN_SET}> --per-tx <usd|none> --per-day <usd|none>\`.\n`;
       return out(
-        `Restored this agent's wallet from the owner's backup.\n  Base:   ${r.base}\n  Solana: ${r.solana}\n${r.paused_until ? `Spending is paused until ${r.paused_until} (24 hours): the kit cannot see what this wallet spent before it came to this folder. ${UNPAUSE_HINT}\n` : ""}${next}Tell the owner: "I restored your wallet ${r.base} / ${r.solana} from your backup${r.paused_until ? `; I can't spend until ${r.paused_until}, unless you approve \`unpause\` to end that pause now (the limits you set here still take effect 24 hours after you set them)` : ""}." These must be the addresses the owner funded.`,
+        `Restored this agent's wallet from the owner's backup.\n  Base:   ${r.base}\n  Solana: ${r.solana}\n${stillStopped().map((l) => `${l}\n`).join("")}${r.paused_until ? `Spending is paused until ${r.paused_until} (24 hours): the kit cannot see what this wallet spent before it came to this folder. ${UNPAUSE_HINT}\n` : ""}${next}Tell the owner: "I restored your wallet ${r.base} / ${r.solana} from your backup${r.paused_until ? `; I can't spend until ${r.paused_until}, unless you approve \`unpause\` to end that pause now (the limits you set here still take effect 24 hours after you set them)` : ""}." These must be the addresses the owner funded.`,
         r,
       );
     }
@@ -125,7 +132,8 @@ export async function main(command, args) {
           ...r.problems.map((p) => `  ${p.rule}${p.observed ? `: ${clean(p.observed, 300)}` : ""}`),
           "What repair did:",
           ...r.actions.map((x) => `  ${x}`),
-          r.paused_until ? `Spending is paused until ${r.paused_until}. ${UNPAUSE_HINT}` : "Spending works again.",
+          ...stillStopped(),
+          r.paused_until ? `Spending is paused until ${r.paused_until}. ${UNPAUSE_HINT}` : stopShown() ? "The folder is no longer frozen." : "Spending works again.",
           "Tell the owner what was wrong and what repair did, as printed here.",
         ].join("\n"),
         r,
@@ -146,6 +154,7 @@ export async function main(command, args) {
               return out(
                 [
                   `Pause ended at ${r.ended_at}, with the owner's approval (code ${flags.approve}). It was until ${r.paused_until}, after ${pauseCauseText(r.cause)}.`,
+                  ...stillStopped(),
                   r.after ? "Limits in force now:" : "No limits are set: nothing is spent until the owner sets them (`policy set`), and in this folder they take effect 24 hours later, like a raise.",
                   ...(r.after ? policyText(r.after).split("\n").map((l) => `  ${l}`) : []),
                   ...pendingLines(r.after),

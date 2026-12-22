@@ -25,6 +25,7 @@
 import { createHash, randomBytes as nodeRandomBytes } from "node:crypto";
 import { MCP_URL } from "./satohub.js";
 import { userAgent } from "./version.js";
+import { assertNotStoppedBeforeSending } from "./stop.js";
 import { clean } from "./text.js";
 import { PlainError, unknownOutcome } from "./errors.js";
 import { record } from "./ledger.js";
@@ -182,8 +183,8 @@ export const claimCodeDigest = (code) => createHash("sha256").update(`sato-passp
 // ---------------------------------------------------------------- signers and requests
 
 /** This bot's signer for `chain` ("base" = its EVM key, "solana"), as { chain: "evm"|"solana", address, sign }. The key is never returned. */
-function signerFor(chain, keys) {
-  const s = makeSigner(chain, keys);
+function signerFor(chain, keys, opts) {
+  const s = makeSigner(chain, keys, opts);
   return { chain: chain === "base" ? "evm" : "solana", address: s.address, sign: s.sign };
 }
 
@@ -330,9 +331,11 @@ const parse = (text) => {
 
 /**
  * POST a JSON body. Returns { status, body } (body a plain object or null). No answer or a timeout is a PlainError that says what to do,
- * because the request may have reached Sato Hub even when its answer did not reach here.
+ * because the request may have reached Sato Hub even when its answer did not reach here. Every payload here is signed, so it is not sent
+ * once the kit is stopped, unless `whileStopped` (only `passport cancel-claim`).
  */
-async function postJson(path, payload, deps, { what }) {
+async function postJson(path, payload, deps, { what, whileStopped = false }) {
+  if (!whileStopped) assertNotStoppedBeforeSending("The passport message for Sato Hub", { counted: false });
   let res;
   let text;
   try {
@@ -753,11 +756,11 @@ function passportForAction(given) {
 }
 
 /** `--chain base|solana` for issue-claim and prove: which of the bot's keys signs (default: its EVM key). */
-function actionSigner(chain, keys) {
+function actionSigner(chain, keys, opts) {
   const c = chain === undefined ? "base" : String(chain).toLowerCase();
   if (c !== "base" && c !== "solana") throw new PlainError("--chain must be base (this agent's EVM key) or solana here");
   if (c === "solana" && !hasSolanaKey(keys)) throw new PlainError("This bot has no Solana key to sign with.");
-  return signerFor(c, keys);
+  return signerFor(c, keys, opts);
 }
 
 /** A date Sato Hub gave, kept only when it is an ISO 8601 UTC time that parses (it is shown to the owner), else null. */
@@ -874,12 +877,13 @@ export function keepWalletLines(r) {
 /**
  * `passport cancel-claim`: this bot's wallet signs `cancel_claim`, which cancels the NEW claim code that is waiting to start working (a
  * code issued on a passport with 2 or more wallets). Any wallet on the passport can; the code that works now keeps working. The owner's
- * approval first (any approval mode). Returns { passport_id, wallet, claim_cancelled }.
+ * approval first (any approval mode). It only takes something away, so it goes on while the kit is stopped, as it does while paused.
+ * Returns { passport_id, wallet, claim_cancelled }.
  * deps: authorize (required), fetchImpl, origin, keys, now, timeoutMs.
  */
 export async function cancelClaim({ passport, chain } = {}, deps = {}) {
   const passportId = passportForAction(passport);
-  const signer = actionSigner(chain, deps.keys);
+  const signer = actionSigner(chain, deps.keys, { whileStopped: true });
   const intent = { cmd: "passport cancel-claim", passport: passportId, wallet: walletLabel(signer), ...hostIntent(customHost(deps)) };
   const card = [
     ...hostCard(customHost(deps)),
@@ -888,7 +892,7 @@ export async function cancelClaim({ passport, chain } = {}, deps = {}) {
   ];
   await authorize(deps, intent, card);
   const body = await buildActionRequest({ action: "cancel_claim", passportId, signer, issuedAt: issuedAtOf(deps.now ?? new Date()) });
-  const res = await postJson(ACTION_PATH, body, deps, { what: NETWORK_HINT.action });
+  const res = await postJson(ACTION_PATH, body, deps, { what: NETWORK_HINT.action, whileStopped: true });
   if (res.status !== 200 && res.status !== 201) throw refusal(res, { saved: "Nothing was changed." });
   if (res.body?.ok === false) throw refusal({ ...res, status: 400 }, { saved: "Nothing was changed." });
   record({ kind: "passport", status: "claim_cancelled", passport: passportId, wallet_chain: signer.chain });

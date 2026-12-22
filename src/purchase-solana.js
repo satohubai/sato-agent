@@ -37,6 +37,7 @@ import {
 import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda } from "@solana-program/token";
 import { Refused } from "./errors.js";
 import { TOKEN_2022_PROGRAM, USDC_MINT } from "./solana.js";
+import { assertNotStopped } from "./stop.js";
 import { PRIORITY_MAX_LAMPORTS, balanceDeltas } from "./swap/solana.js";
 import { solanaSecret } from "./wallet.js";
 
@@ -297,6 +298,7 @@ export async function blockhashValid(blockhash, rpc) {
  */
 export async function signWithAgent(tx, signer) {
   const s = signer ?? (await createKeyPairSignerFromBytes(solanaSecret()));
+  assertNotStopped();
   const signed = await signTransaction([s.keyPair], tx);
   const signature = getSignatureFromTransaction(signed);
   const payer_signature = getBase58Decoder().decode(signed.signatures[s.address]);

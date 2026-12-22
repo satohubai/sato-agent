@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -133,6 +133,28 @@ test("buy (ask): the price card first, exit-5 semantics, nothing paid; the owner
   assert.equal(row.invoice_id, INVOICE);
   const ledger = readFileSync(join(home, "ledger.jsonl"), "utf8");
   assert.ok(!ledger.includes(CODE) && !ledger.includes(PIN), "the code is never in the ledger");
+});
+
+test("the owner's stop, at every moment of the Bitrefill sign-in and of buying a gift card", async () => {
+  const { sweep, stoppedThenResumed } = await import("./stop-helpers.js");
+  setPolicy({ chains: "base", perTx: "50", perDay: "1000", purchases: "auto" });
+  const signIn = async () => {
+    rmSync(join(home, "bitrefill-session.json"), { force: true });
+    const w = bitrefillWorld();
+    const sent = () => w.log.filter((l) => l.siwx).length;
+    return { run: () => B.signIn({ fetchImpl: w.fetch }), signed: sent, sent };
+  };
+  assert.deepEqual((await sweep(signIn)).list, ["refused 0/0", "refused 0/0", "pending 0/0", "ok 1/1"]);
+  await stoppedThenResumed(signIn);
+  // With the session saved: nothing left to sign but the payment itself.
+  const buy = async () => {
+    const w = bitrefillWorld();
+    const sent = () => w.log.filter((l) => l.paid).length;
+    return { run: () => B.buyGiftcard({ product: "amazon-us", value: "25" }, { fetchImpl: w.fetch, sleep: async () => {}, pollMs: 0 }), signed: sent, sent };
+  };
+  assert.deepEqual((await sweep(buy, { usd: 25.5 })).list, ["refused 0/0", "refused 0/0", "pending 0/0", "ok 1/1"]);
+  await stoppedThenResumed(buy);
+  setPolicy({ chains: "base", perTx: "50", perDay: "1000", purchases: "ask" });
 });
 
 test("buy: the price counts against the limits before the owner is asked; a package Bitrefill does not offer is refused", async () => {

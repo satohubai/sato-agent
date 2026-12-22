@@ -56,8 +56,6 @@ npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-ag
 alias sato-agent=~/.sato-agent-cli/node_modules/.bin/sato-agent
 # npm may print "ERESOLVE overriding peer dependency" three times (the Solana x402
 # library's helpers ask for an older @solana/kit). That is expected; the tests run on these versions.
-# On Node older than 22.12, npm may also print "EBADENGINE" for commander@15: it is the command-line
-# helper of a Solana library, and the kit never loads it (test/setup-docs.test.js checks that).
 
 # This agent's own wallet.
 sato-agent init

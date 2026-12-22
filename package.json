@@ -16,6 +16,7 @@
     "BOT.md",
     "README.md",
     "LICENSE",
+    "CHANGELOG.md",
     "TRADEMARKS.md",
     "npm-shrinkwrap.json"
   ],
@@ -50,8 +51,8 @@
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
-    "@solana-program/token": "0.17.0",
-    "@solana/kit": "8.4.0",
+    "@solana-program/token": "0.13.0",
+    "@solana/kit": "6.9.0",
     "@x402/evm": "2.28.0",
     "@x402/fetch": "2.28.0",
     "@x402/svm": "2.28.0",
@@ -59,10 +60,5 @@
   },
   "devDependencies": {
     "@x402/core": "2.28.0"
-  },
-  "overrides": {
-    "@solana/errors": {
-      "commander": "14.0.2"
-    }
   }
 }

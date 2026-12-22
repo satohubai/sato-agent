@@ -244,17 +244,18 @@ test("README states the same Node floor as package.json", () => {
   assert.match(read("README.md"), new RegExp(`with Node ${floor.replaceAll(".", "\\.")}\\+`));
 });
 
-test("commander is pinned to a line that supports the floor (the override that keeps the shrinkwrap at Node 20.18)", () => {
-  // @solana/errors pins commander 15.0.0 (Node >=22.12) for its own command-line tool; the override puts 14.0.2 (Node >=20) there.
-  assert.deepEqual(pkg.overrides, { "@solana/errors": { commander: "14.0.2" } });
+test("every commander pinned is one that supports the floor, with no override to make it look so", () => {
+  // @solana/errors 6.10 and later ask for commander 15 (Node >=22.12) for their own command-line tool, which is why @solana/kit stays
+  // at 6.9.0. An `overrides` entry would not help: npm does not apply the overrides of a package that someone else installs.
+  assert.equal(pkg.overrides, undefined);
   const copies = Object.entries(lock.packages).filter(([p]) => p.endsWith("node_modules/commander"));
   assert.ok(copies.length > 0);
-  for (const [p, e] of copies) assert.equal(e.version, "14.0.2", `${p} is commander ${e.version}`);
+  for (const [p, e] of copies) assert.match(e.version, /^14\./, `${p} is commander ${e.version}`);
 });
 
 test("the kit never loads commander: not from any of its modules, `help` or `doctor`", () => {
-  // A `github:` install does not use npm-shrinkwrap.json, so it still gets commander 15 (Node >=22.12) next to @solana/errors.
-  // That is harmless only while nothing the kit runs imports it; this holds the kit to that.
+  // commander is only the command-line helper of @solana/errors, and an install may resolve another version of it than this repo
+  // does. That is harmless only while nothing the kit runs imports it; this holds the kit to that.
   const preload = pathToFileURL(join(root, "test", "no-commander-preload.js")).href;
   const files = [];
   const walk = (dir) => {

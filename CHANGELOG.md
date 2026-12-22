@@ -4,7 +4,7 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 ## Unreleased
 
-**Packaging.** The stated Node minimum is now 22.12 (was 20.18): a Solana library the kit uses depends on `commander` 15, which asks for it, so `npm install --engine-strict` failed below that. On Node 20 a plain install still goes through, with "EBADENGINE" warnings, and the kit never loads `commander`. The changelog is now part of the package.
+**Packaging.** `npm install --engine-strict` failed below Node 22.12 although the kit states 20.18, because `@solana/kit` 8 depends on `commander` 15. The kit now uses `@solana/kit` 6.9.0 and `@solana-program/token` 0.14.0, whose dependencies accept Node 20.18. The changelog is now part of the package.
 
 - With `--json`, a command typed wrong also has `ok: false` and `error: { code, message, hint }` at the top of the document; the exit code stays 2 and `sato_agent` is unchanged.
 - A key-shaped value typed behind two dashes is no longer repeated in the "unknown option" sentence.

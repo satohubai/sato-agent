@@ -5,9 +5,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { raisesTakeEffect } from "./helpers.js";
@@ -100,6 +100,41 @@ test("no file in the package holds key-shaped text", () => {
 test("the package stays under its recorded size", () => {
   assert.ok(listed.size <= MAX_PACKED, `packed ${listed.size} bytes, limit ${MAX_PACKED}`);
   assert.ok(listed.unpackedSize <= MAX_UNPACKED, `unpacked ${listed.unpackedSize} bytes, limit ${MAX_UNPACKED}`);
+});
+
+// A user's install does not take the versions from this repo's lock: npm resolves the ranges again. So the tarball is installed as a
+// user would, from npm's cache alone (no network), by an npm that is told it runs on the oldest Node the package states.
+test("a strict install of the package on the stated Node floor: no package in the installed tree excludes it", (t) => {
+  const floor = `${pkg.engines.node.match(/^>=(\d+\.\d+)$/)[1]}.0`;
+  const cache = process.env.SATO_TEST_NPM_CACHE || process.env.npm_config_cache;
+  const npmCli = process.env.npm_execpath || join(dirname(process.execPath), "..", "lib", "node_modules", "npm", "bin", "npm-cli.js");
+  if (!cache) return t.skip("no npm cache was named, so there is nothing to install from: run `npm test`, or set SATO_TEST_NPM_CACHE");
+  if (!existsSync(npmCli)) return t.skip("npm's own program file was not found next to this Node");
+
+  const preload = fileURLToPath(new URL("./stubs/fake-node-version.cjs", import.meta.url));
+  const install = (tarball) => {
+    const into = mkdtempSync(join(dir, "install-"));
+    return spawnSync(process.execPath, ["--require", preload, npmCli, "install", "--engine-strict", "--ignore-scripts", "--no-audit", "--no-fund", "--offline", tarball], {
+      cwd: into,
+      encoding: "utf8",
+      timeout: 180_000,
+      env: { PATH: process.env.PATH, HOME: into, TMPDIR: process.env.TMPDIR, SATO_FAKE_NODE: floor, npm_config_cache: cache, npm_config_update_notifier: "false" },
+    });
+  };
+
+  // First a package that asks for more than the floor, to see that npm does refuse here: without that, a pass would show nothing.
+  const newer = mkdtempSync(join(dir, "newer-"));
+  writeFileSync(join(newer, "package.json"), JSON.stringify({ name: "sato-test-needs-newer-node", version: "1.0.0", engines: { node: ">=999" } }));
+  const made = spawnSync("npm", ["pack", "--json", "--ignore-scripts"], { cwd: newer, encoding: "utf8", env: { PATH: process.env.PATH, HOME: dir, npm_config_cache: join(dir, "npm-cache"), npm_config_offline: "true" } });
+  assert.equal(made.status, 0, made.stderr);
+  const refused = install(join(newer, Object.values(JSON.parse(made.stdout))[0].filename));
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /EBADENGINE/);
+
+  const r = install(join(dir, npmPack("--pack-destination", dir).filename));
+  if (/ENOTCACHED/.test(r.stderr)) return t.skip("offline, and npm's cache does not hold every package of the tree");
+  assert.equal(r.status, 0, `on node ${floor}:\n${r.stderr}`);
+  assert.doesNotMatch(r.stderr + r.stdout, /EBADENGINE/);
 });
 
 /** The packed kit's CLI. `preload` is one test stub; NODE_OPTIONS is cleared so that nothing else is loaded into it. */

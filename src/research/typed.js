@@ -1,7 +1,11 @@
 // `research`: what was typed, looked at before anything is sent. Key material in any of its usual forms is refused, in every argument and
 // every option, and is never repeated. A name that only happens to have such a form is refused as well: research can do without it.
 
-/** 64 hex characters in a row, alone or inside something longer; or a long run of base58, or base64 of 32 or 64 bytes. */
+/**
+ * 64 hex characters in a row, alone or inside something longer; or a long run of base58, or padded base64 of 32 or 64 bytes. Two forms
+ * are not told apart here: a 32-byte key in base58, which is written exactly like a mint, and base64 without its "=" padding, which can
+ * be part of a link. `noWordOver` keeps the second out of names.
+ */
 const KEY_RUN = /[0-9a-f]{64}/i;
 const LONG_BASE58 = /[1-9A-HJ-NP-Za-km-z]{51}/;
 const BASE64_KEY = /[A-Za-z0-9+/_-]{43}=(?![A-Za-z0-9])|[A-Za-z0-9+/_-]{86}==/;
@@ -57,14 +61,18 @@ const WHY = {
 /** The sentence for it. What was typed is not in it. */
 export const keyMaterialText = (name, why) => `${name} ${WHY[why]}. It was not sent anywhere. Research takes public names and addresses only`;
 
+/** No run of letters, digits, "_" and "-" longer than `max`: 32 bytes in base64 are one run of 43, longer than the names Sato Hub uses. */
+export const noWordOver = (s, max) => !new RegExp(`[\\p{L}\\p{N}_-]{${max + 1}}`, "u").test(s);
+
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+export const isAddress = (s) => ADDRESS.test(s) || MINT.test(s);
 /**
  * What `research token` takes: a 0x address, a mint, either with a chain in front ("base:0x...", "solana/<mint>"), or a link. Returns
  * { address, chain } (a link: both null, Sato Hub reads it), or null when it is none of these.
  */
 export function tokenInput(s) {
   const [, chain = null, address] = /^(?:([a-z][a-z0-9-]{1,19})[:/])?([^:/]+)$/i.exec(s) ?? [];
-  if (address !== undefined && (ADDRESS.test(address) || MINT.test(address))) return { address, chain };
+  if (address !== undefined && isAddress(address)) return { address, chain };
   return LINK.test(s) ? { address: null, chain: null } : null;
 }

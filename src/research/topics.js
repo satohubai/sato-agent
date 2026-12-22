@@ -35,8 +35,15 @@ export function chainKey(v) {
   return Object.hasOwn(CHAIN_ALIASES, k) ? CHAIN_ALIASES[k] : k;
 }
 const isKnown = (v) => Object.hasOwn(KNOWN_CHAINS, chainKey(v));
-/** Is `answered` another chain than `asked`? Only for what the kit can tell: a name it does not know is Sato Hub's to resolve. */
-const isOtherChain = (asked, answered) => isKnown(asked) && chainKey(asked) !== chainKey(answered) && (isKnown(answered) || /^[a-z0-9-]{3,8}:\S+$/.test(answered));
+/** A chain as a CAIP-2 id in lower case: one the kit knows, a CAIP-2 id, or a number (an EVM chain id). null for any other name. */
+function chainId(v) {
+  if (isKnown(v)) return KNOWN_CHAINS[chainKey(v)].ids[0].toLowerCase();
+  const evm = /^(?:eip155:)?0*(\d+)$/i.exec(v);
+  if (evm) return `eip155:${evm[1]}`;
+  return /^[a-z0-9-]{3,8}:\S+$/i.test(v) ? v.toLowerCase() : null;
+}
+/** Is `answered` another chain than `asked`? Only when both can be read as ids: a name the kit does not know is Sato Hub's to resolve. */
+const isOtherChain = (asked, answered) => chainId(asked) !== null && chainId(answered) !== null && chainId(asked) !== chainId(answered);
 const names = (values, max = 20) => {
   const all = [...new Set(values.map((v) => words(v, 60)).filter(Boolean))];
   return all.length ? `${all.slice(0, max).join(", ")}${all.length > max ? ` and ${all.length - max} more` : ""}` : "none";

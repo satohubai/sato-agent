@@ -82,7 +82,7 @@ function endpointOf(deps) {
   } catch {
     /* refused below */
   }
-  if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) throw stop(1, "unreachable", "SATO_AGENT_MCP_URL is not a web address this can ask (http or https, with no name or password in it). Nothing was requested.");
+  if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) throw stop(2, "usage", "SATO_AGENT_MCP_URL is not a web address this can ask (http or https, with no name or password in it). Nothing was requested.");
   return url;
 }
 

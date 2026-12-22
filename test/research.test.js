@@ -574,6 +574,19 @@ for (const [name, typed] of Object.entries(TYPED_KEYS)) {
   });
 }
 
+test("a base64url key without padding, as a JWK writes it, fits no name, chain, stage or slug", async () => {
+  for (const typed of [`${"Ab1-".repeat(10)}Ab_`, "Ab0_".repeat(11).slice(0, 43), `${"Ab1-".repeat(21)}Ab`]) {
+    const fields = { ...PLACES, "contracts, as a CAIP-2 id": (s) => [["contracts", `solana:${s}`], {}], "chain, as a CAIP-2 id": (s) => [["chain", `cosmos:${s}`], {}], "one side of --chains": (s) => [["compare"], { ...GOOD.compare.flags, chains: `Base,${s}` }], "trend --stage": (s) => [["trend"], { ...GOOD.trend.flags, stage: s }] };
+    for (const [place, put] of Object.entries(fields)) {
+      const r = await run(...put(typed), () => assert.fail(`a request was made: ${place}`));
+      assert.deepEqual([r.exit, r.calls.length], [2, 0], place);
+      assert.ok(!(r.text + JSON.stringify(r.json)).includes(typed.slice(0, 12)), `${place} repeats it`);
+    }
+  }
+  // Written as a mint is, it cannot be told apart in a chain's place either, but no chain id is that long.
+  for (const topic of ["chain", "contracts"]) assert.equal((await run([topic, "4".repeat(44)], {}, () => assert.fail("a request was made"))).exit, 2);
+});
+
 test("a link with a 64-character id in it is refused with the reason, before a request", async () => {
   const r = await run(["token", `https://app.uniswap.org/explore/pools/base/0x${HEX}`], {}, () => assert.fail("a request was made"));
   assert.equal(r.exit, 2);
@@ -621,6 +634,12 @@ test("the names Sato Hub does use still pass: its longest slugs and stages, and 
     [["chain", "8453"], {}],
     [["contracts", "Robinhood Chain"], { contract: "Permit2" }],
     [["contracts", "base"], { contract: USDC }],
+    [["contracts", "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"], { contract: MINT }],
+    [["contracts", "base"], { contract: "CompatibilityFallbackHandler" }],
+    [["contracts", "base"], { contract: "SafeWebAuthnSharedSigner", protocol: "safe" }],
+    [["chain", "Avalanche Fuji Testnet of the C-Chain"], {}],
+    [["economy"], { venue: "x402", stage: "settled_to_catalogued_seller_real_artemis" }],
+    [["economy"], { venue: "x402", stage: "gateway-reported-burn-intent-expiration-height" }],
   ]) assert.equal((await run(words, flags, down)).json.reason, "hub_unavailable", words.join(" "));
 });
 
@@ -639,7 +658,8 @@ test("an address that is not Sato Hub's is named, by its host alone, on an answe
   for (const odd of ["not a url filler", "https://name:filler@staging.example/", "ftp://staging.example/filler"]) {
     process.env.SATO_AGENT_MCP_URL = odd;
     const r = await research({ words: ["market"], flags: {} }, { fetchImpl: () => assert.fail("a request was made"), now: () => NOW });
-    assert.deepEqual([r.exit, r.json.reason], [1, "unreachable"], odd);
+    assert.deepEqual([r.exit, r.json.reason], [2, "usage"], odd);
+    assert.match(r.text ?? r.lines.join("\n"), /^usage: SATO_AGENT_MCP_URL is not a web address/);
     assert.doesNotMatch(r.lines.join("\n") + JSON.stringify(r.json), /filler/);
   }
   delete process.env.SATO_AGENT_MCP_URL;
@@ -664,6 +684,19 @@ test("contracts: the chain on a figure is the one the answer is about, never the
   }
   const silent = await run(["contracts", "base"], {}, about(undefined));
   assert.ok(silent.json.figures.every((f) => f.measures.chain === null && f.gaps.some((g) => g.field === "chain")), silent.text);
+});
+
+test("contracts: two chain ids are compared as ids, also when the kit knows neither chain", async () => {
+  const about = (chain) => changed("contracts_base", (b) => (b.query.chain = chain));
+  for (const [asked, answered] of [["eip155:999", "eip155:8453"], ["999", "eip155:8453"], ["eip155:999", "eip155:998"], ["999", "Base"], ["base", "eip155:999"], ["solana:filler", "eip155:999"]]) {
+    const r = await run(["contracts", asked], {}, about(answered));
+    assert.deepEqual([r.exit, r.json.reason, r.json.figures], [3, "response_mismatch", []], `${asked} / ${answered}`);
+  }
+  for (const [asked, answered, label] of [["eip155:999", "eip155:999", "eip155:999"], ["999", "eip155:999", "eip155:999"], ["EIP155:999", "eip155:999", "eip155:999"], ["HyperEVM", "eip155:999", "eip155:999"], ["8453", "eip155:8453", "Base"]]) {
+    const r = await run(["contracts", asked], {}, about(answered));
+    assert.equal(r.exit, 0, `${asked} / ${answered}: ${r.text}`);
+    assert.ok(r.json.figures.every((f) => f.measures.chain === label), `${asked} / ${answered}`);
+  }
 });
 
 test("contracts: an address asked for with --contract is the one that comes back", async () => {
@@ -885,6 +918,21 @@ test("the real command: key material is not requested and not repeated, as text 
       for (const p of pieces) assert.ok(!(r.stdout + r.stderr).includes(p), `${args[0]} repeats ${p}`);
     }
   }
+});
+
+test("the real command: an option research does not know is not repeated; other commands still name it", async () => {
+  for (const args of [["research", "market", "--Fillerkey"], ["research", "--Fillerkey=Fillerkey", "market"], ["--Fillerkey", "research", "market"], ["research", "token", "-Fillerkey"]]) {
+    for (const extra of [[], ["--json"]]) {
+      const r = await cli([...args, ...extra], {});
+      assert.equal(r.code, 2, r.stderr);
+      assert.deepEqual(r.spy.fetches, []);
+      assert.match(r.stderr, /usage error: One of the options that were typed is not known/);
+      assert.doesNotMatch(r.stdout + r.stderr, /filler|'-F'/i, args.join(" "));
+      if (extra.length) assert.match(JSON.stringify(JSON.parse(r.stdout)), /One of the options that were typed is not known/);
+    }
+  }
+  assert.match((await cli(["swap", "--fillerflag"], {})).stderr, /Unknown option '--fillerflag'/);
+  assert.match((await cli(["research", "economy", "--venue"], {})).stderr, /'--venue <value>' argument missing/, "a known option is still named");
 });
 
 test("the real command: research's flags are refused by every other command", async () => {

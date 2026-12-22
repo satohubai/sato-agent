@@ -10,7 +10,7 @@ import { DEFAULT_HOST, RESEARCH_TOOLS, ResearchStop } from "./client.js";
 import { compare } from "./compare.js";
 import { figureLines } from "./figures.js";
 import { chain, chainKey, contracts, economy, finding, market, plain, token, trend } from "./topics.js";
-import { keyMaterial, keyMaterialText, tokenInput } from "./typed.js";
+import { isAddress, keyMaterial, keyMaterialText, noWordOver, tokenInput } from "./typed.js";
 
 const KINDS = ["chain", "usdc", "cctp_domain", "deployment", "x402_default_asset"];
 const MAX_POINTS = 30; // Sato Hub sends no more
@@ -42,12 +42,17 @@ function text(value, name, { max, pattern = null, hint = "", test = null }) {
 const optional = (value, name, rule) => (value === undefined ? undefined : text(value, name, rule));
 /** A name the kit compares with the ones in the answer needs at least one letter or digit: "-" would match every other name without one. */
 const NAME = { max: 40, pattern: /^[\p{L}\p{N} ._:()-]+$/u, test: (s) => plain(s) !== "" };
-const STAGE = { ...NAME, max: 60 };
+/** A stage can be one long word ("gateway_reported_burn_intent_expiration_height"), but a long one has no capitals. */
+const STAGE = { ...NAME, max: 60, test: (s) => NAME.test(s) && (noWordOver(s, 42) || s === s.toLowerCase()) };
+/** A contract's address or its name. No name in the sources Sato Hub reads is one word of more than 42 characters. */
+const CONTRACT = { max: 80, pattern: /^[0-9a-zA-Z._-]+$/, test: (s) => isAddress(s) || noWordOver(s, 42) };
 /** The same for a chain that picks rows out of an answer. Sato Hub writes those in Latin letters, so another alphabet could match none. */
-const chainName = (s) => plain(s) !== "" && !/[^\x20-\x7e]/.test(s);
+const chainName = (s) => anyChain(s) && !/[^\x20-\x7e]/.test(s);
+/** The part of a CAIP-2 id after the ":" has at most 32 characters, and no chain's name is one longer word. */
+const anyChain = (s) => plain(s) !== "" && noWordOver(s, 32);
 const CHAIN = { ...NAME, test: chainName, hint: "a chain's name in Latin letters, or its id" };
 /** A chain Sato Hub looks up itself, in any alphabet. */
-const ANY_CHAIN = { ...NAME, max: 60, hint: "a name, a chain id or a CAIP-2 id" };
+const ANY_CHAIN = { ...NAME, max: 60, test: anyChain, hint: "a name, a chain id or a CAIP-2 id" };
 
 /** One topic: what follows it, the flags it takes, how they are read, and what runs. */
 const TOPICS = Object.freeze({
@@ -79,7 +84,7 @@ const TOPICS = Object.freeze({
     usage: `research contracts <chain> [--kind ${KINDS.join("|")}] [--protocol <name>] [--contract <address>]`, takes: "a chain", flags: ["kind", "protocol", "contract"],
     read: (w, f) => {
       if (f.kind !== undefined && !KINDS.includes(f.kind)) throw new AskError(`--kind must be one of: ${KINDS.join(", ")}`);
-      return { chain: text(w, "the chain", ANY_CHAIN), kind: f.kind, protocol: optional(f.protocol, "--protocol", NAME), contract: optional(f.contract, "--contract", { max: 80, pattern: /^[0-9a-zA-Z._-]+$/ }) };
+      return { chain: text(w, "the chain", ANY_CHAIN), kind: f.kind, protocol: optional(f.protocol, "--protocol", NAME), contract: optional(f.contract, "--contract", CONTRACT) };
     },
     run: contracts,
   },

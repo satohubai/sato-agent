@@ -381,6 +381,8 @@ try {
 
 /** An argument no command takes: the sentence on stderr, exit 2, and with --json the document too (src/machine.js). */
 function usageExit(message) {
+  // `research` repeats nothing that was typed: an unknown option can be a mistyped value.
+  if (message.startsWith("Unknown option") && process.argv.slice(2).includes("research")) message = "One of the options that were typed is not known. It is not repeated here, and nothing was requested";
   const text = `usage error: ${message}\nRun \`sato-agent help\`.`;
   if (!wantsJson(process.argv.slice(2))) {
     console.error(text);

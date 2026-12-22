@@ -4,6 +4,15 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 ## Unreleased
 
+**`sell`: charge for a service your agent offers, over x402.** `sell serve` puts one command, one local server or one file behind a price in USDC on Base, Arbitrum, Polygon or Solana; `sell offer` shows the offer; `sell status` shows sales; `sell resolve` looks on the chain when a settlement's outcome is unknown (`docs/sell.md`).
+
+- **You choose the facilitator** (`--facilitator` or `SATO_AGENT_X402_FACILITATOR`); there is no default. `SATO_AGENT_X402_FACILITATOR_KEY` is sent as `Authorization: Bearer`, for facilitators that take a fixed key.
+- A payment is verified before any work and settled only after the work delivered; the result is sent only when it settled. A used payment is refused.
+- Receiving needs no private key. `stop` ends spending, not selling: stop `sell serve` with Ctrl-C.
+- Requests with no payment, or a refused one, are limited per address and in all (`--max-unpaid-per-minute`).
+- `--exec` runs without a shell and sees only `PATH`, `LANG`, a temporary `HOME` and the variables named with `--env`.
+- No sales, income or directory listing is promised.
+
 **Packaging.** The kit states Node 20.18 or newer. A normal install prints one engine warning for `commander` 15, a tool inside a Solana dependency that the kit never loads; `npm install --engine-strict` needs Node 22.12 or newer (`docs/solana-kit-upgrade-note.md` in the repository). The changelog is now part of the package.
 
 - With `--json`, a command typed wrong also has `ok: false` and `error: { code, message, hint }` at the top of the document; the exit code stays 2 and `sato_agent` is unchanged.

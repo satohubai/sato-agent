@@ -137,7 +137,7 @@ test("no choice: nothing about modules is written, shown or refused, and a new f
 // ---------- outside the choice ----------
 
 const TYPED = {
-  payments: [["send", "--chain", "base", "--to", OTHER, "--amount", "1"], ["pay", "https://example.com/x"], ["buy", "https://example.com/x"], ["checkout", "https://example.com/x"], ["order", "B000000000"], ["order", "--available"], ["giftcard", "search", "x"], ["giftcard", "detail", "x"], ["giftcard", "buy", "x"], ["backup", "--reveal"], ["settings", "set", "--ship-name", "A"], ["settings", "set", "--stdin"]],
+  payments: [["send", "--chain", "base", "--to", OTHER, "--amount", "1"], ["sell", "serve"],["pay", "https://example.com/x"], ["buy", "https://example.com/x"], ["checkout", "https://example.com/x"], ["order", "B000000000"], ["order", "--available"], ["giftcard", "search", "x"], ["giftcard", "detail", "x"], ["giftcard", "buy", "x"], ["backup", "--reveal"], ["settings", "set", "--ship-name", "A"], ["settings", "set", "--stdin"]],
   trading: [["swap", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "1"], ["bridge", "--chain", "base", "--to-chain", "solana", "--asset", "USDC", "--amount", "1"], ["perps", "enable"], ["perps", "open", "--market", "BTC"], ["settings", "set", "--referrer", OTHER]],
   identity: [["register", "--name", "x"], ["join"], ["passport", "keep"], ["passport", "issue-claim"], ["passport", "prove"], ["passport", "set-wallet"], ["referral", "create"], ["referral", "set-payout", OTHER], ["referral", "offer"]],
 };

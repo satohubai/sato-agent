@@ -190,6 +190,22 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          same link, --method, --data and --header; no new approval is asked
   pay <the same command> --give-up       the owner stops waiting for that answer, with a one-time code; after that the
                                          same request can be paid for again, as a second payment
+  sell serve --price <usd> --chain ${CHAIN_PAY} (--exec "<command>" | --proxy <http://127.0.0.1:port/path> | --file <path>)
+             [--to <address>] [--port <n>] [--host <ip>] [--name <text>] [--description <text>] [--max-per-day <n>]
+             [--facilitator <url>] [--discoverable --public-url <https url>] [--env <NAME>]...
+             [--max-unpaid-per-minute <n>]
+                                         charge for a service over x402: serves 127.0.0.1 port 4021 until stopped, paid to this
+                                         agent's own address unless --to. A facilitator (a third party you choose: --facilitator
+                                         or SATO_AGENT_X402_FACILITATOR; there is no default) verifies each payment, then the work
+                                         runs, then it settles; the result is sent only when it settled. A key for it, if it takes
+                                         one as a bearer token: SATO_AGENT_X402_FACILITATOR_KEY. Receiving needs no private key.
+                                         --price and --max-per-day are set once: no per-sale question. --exec runs without a shell,
+                                         reads the request body on standard input and sees only PATH, LANG, a temporary HOME and
+                                         what --env names. \`stop\` does not stop it: Ctrl-C does. More: docs/sell.md
+  sell offer --price <usd> --chain <chain> [...]   the offer \`sell serve\` would answer with
+  sell status                            sales per chain and asset (never added across chains), and what did not settle
+  sell resolve <sale id>                 for a settlement that is unknown: looks on the chain for the buyer's transfer and
+                                         records settled or not_settled, or says why it cannot tell. Signs and sends nothing
   register --name <name> --description <text> [--image <url>] [--service name=endpoint ...]
            [--x402-support] [--passport <sato:agt:id|none>] [--again] [--resume <agent id>] [--chain ${CHAIN_REGISTER}]
                                          register in the ERC-8004 registry on this agent's EVM chain (gas only; --chain is needed

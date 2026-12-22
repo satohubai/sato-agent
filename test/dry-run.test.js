@@ -364,6 +364,8 @@ test("a dashed flag at the end of a quoted text stops the command: it was meant 
 // rc2 (giftcard buy) and passport-onchain (passport set-wallet).
 const HONOURS = ["send", "pay", "swap", "bridge", "buy", "checkout", "order", "giftcard buy", "passport set-wallet"];
 const READS = {
+  "sell offer": ["--price", "0.01", "--chain", "base"],
+  "sell status": [],
   help: [],
   address: [],
   balance: [],
@@ -413,6 +415,8 @@ const READS = {
   backup: [],
 };
 const REFUSES = {
+  "sell serve": ["--price", "0.01", "--chain", "base", "--file", "sold.txt"],
+  "sell resolve": ["no-such-sale"], // it can write to the seller's ledger
   init: [],
   "init --import": [],
   restore: ["--stdin"],

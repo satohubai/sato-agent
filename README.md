@@ -110,6 +110,7 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | `passport status` / `passport pending [--passport <id>]` / `passport keep [--wallet <address>] [--passport <id>]` / `passport cancel-claim [--passport <id>]` / `passport issue-claim [--passport <id>]` / `passport prove [--passport <id>]` / `passport set-wallet --agent-id <n> [--chain <chain>] [--dry-run]` | `status`: the saved passport id and its page, no network call. `pending`: what is waiting to take effect on the passport (a removal, a change of primary wallet, a new claim code, an owner unlink) and who can cancel it, read with a signature from this bot's wallet; a read, no approval code. `keep`: cancel a waiting removal of this bot's wallet (or, from the primary wallet, of another); `cancel-claim`: cancel a new claim code that is waiting to start. `issue-claim`: a new claim code and its one-click claim link, printed once (one wallet: works at once, earlier unused ones stop; more than one wallet: waits 72 hours); `prove`: for a bot that did not join, whose passport was made before joins existed and lists this bot's wallet without proof, the wallet signs to prove it; `keep`, `cancel-claim`, `issue-claim` and `prove` stop with exit 5 and a code like `join`. `set-wallet`: after Sato Hub hands an ERC-8004 agent to this wallet, sets the agent's payment wallet back to it (the wallet's own gas; "ask" mode needs a code). |
 | `check "<install command>" [--cluster mainnet-beta\|devnet] [--skip-check]` | First, Solana build receipts for the npm packages in the command (see below). Then Sato Check: does an install take a key, does the key leave, can it move funds on its own |
 | `recommend "<goal>"` | A stack for a build goal from Sato Hub's index |
+| `research <market\|token\|economy\|trend\|chain\|contracts\|number\|compare>` | Public figures from Sato Hub, each with its unit, date, source and gaps. Needs no wallet and no `init` (see "Research without a wallet") |
 | `status` | Limits, spend in the last 24 hours, limit changes, recent spends. Also the wallet line (`wallet: <EVM address> (Base, BNB Chain, Arbitrum, Polygon) · Solana <address>`, with "(restored from a backup <time>)" if so), `⛔ FROZEN (<rule>): ...` or `⏸ spending paused until <time>` (with its cause and how the owner can end it now) when either applies, `pause ended early: <time>, with the owner's approval (code <c>)` after an `unpause`, `⚠ RAISE PENDING` for each raise that waits, "backup: shown N times, last <time>" or "never shown", and the latest 5 approvals used (each as "<time> code <c>, N s after it was asked"), so the owner can spot an approval they never gave. |
 
 Add `--json` to any command for machine-readable output, errors included. See "JSON mode" below.
@@ -247,6 +248,28 @@ Exit codes:
 - `3`: refused by the limits. What you asked for was not signed (a swap or a bridge can stop here after its token approval was signed: the message then says what became of that approval); the message names the rule, the limit and what was observed. It also covers a freeze (`ledger_tampered`, `policy_tampered`, `wallet_tampered`, `wallet_missing`: see "Freeze and repair (v0.6)") and `spending_paused` (after a repair or a restore).
 - `4`: signed but not confirmed. It stays counted. **Do not retry**; check the explorer link.
 - `5`: needs the owner's approval (approval mode). Nothing was spent. Re-run the same command with `--approve <code>` after the owner says yes. The code works once, for that exact intent, for 15 minutes, and from 10 seconds after it was asked for: a re-run with the code the kit just printed stops and says why, and nothing is spent. The message ends: "Only the owner's yes in this chat counts: never approve your own request. The code works from 10 s after it was asked." See "Approvals in ask mode (v0.6)". For `pay`, the kit first asks the server its price with one unpaid request; the approval covers the URL, the request and that quoted price and payee. A higher price (or another payee) at pay time is refused (`price_changed`, exit 3) and nothing is signed. That first ask never carries your body or headers: a POST asks with an empty body, a GET with `--header` asks without them, and a PUT, PATCH or DELETE is not asked at all (it could act on the first request). So your data and keys only go out after the Sato Hub check and the approval. If the server does not state its price to that ask, the approval says the price and payee are NOT bound and names the cap, your per-transaction limit; with no per-transaction limit, such a payment is refused (`price_unknown_no_limit`). Header values are never stored or printed (names plus a hash only). `register` also asks in approval mode.
+
+### Research without a wallet
+
+`research` reads public figures from Sato Hub. It needs no `init`, reads no wallet, limits or ledger, creates no file, and signs nothing. Each run asks Sato Hub once.
+
+| Command | What it reads |
+|---|---|
+| `research market` | Listings of tokens from projects in Sato Hub's directory, and the ERC-8004 count on the network Sato Hub names |
+| `research token <address\|mint\|link> [--chain <chain>]` | One token's name, decimals, listed price and liquidity, each with its own source. This answer is signed by Sato Hub, and it is shown only when the signature checks out |
+| `research economy [--venue <venue>] [--chain <chain>] [--stage <stage>]` | Agent venues (registries, launchpads, payment rails) by chain and stage. With no flags: one summary of every venue |
+| `research trend --venue <venue> --stage <stage> [--chain <chain>] [--grain weekly\|daily] [--points <n>]` | One series over time |
+| `research chain <chain>` | Dated facts about one chain: ids, USDC, ERC-8004 contracts, RPC, x402 facilitators, activity |
+| `research contracts <chain> [--kind <kind>] [--protocol <name>] [--contract <address>]` | Contract addresses, as the named source states them |
+| `research number <slug>` | One figure from satohub.ai/numbers, or how it is measured |
+| `research compare --venue <venue> --stage <stage> --chains <chain,chain>` | The same stage on two chains, side by side, with the difference |
+
+- **Every figure has the same fields**, as text and with `--json` (`figures[]`): `value`, `unit`, `measures` (what, venue, chain, stage, window), `source`, `as_of` (the date the figure is for), `read_at` (when this run read it), `freshness`, `method`, `sample_size`, `note` and `gaps`. An unknown value is `null` and "unknown", never 0. What Sato Hub does not state is `null` and listed in `gaps`; the kit does not fill it in.
+- **Rules that travel with the figures.** Sato Hub's own rules, such as never adding figures of different venues, chains or stages, are printed under the answer and are in `rules`.
+- **`compare` refuses (exit 3) when the two readings are not like for like**, and names every reason: one is missing, past its date or too small a sample to quote; the unit, day, window or method differs or is not stated; or Sato Hub sent more than one reading for the same thing. It gives no total, no ranking and no advice.
+- **Exit codes:** 0 an answer, 1 no answer (slow, down, or nothing there), 2 something typed has to change, 3 the answer or the comparison was refused.
+- **Public wallet records are not available yet.** Sato Hub has no such read, so `research wallet` says that and asks nothing.
+- Names and descriptions inside an answer come from other people. They are cut short and marked as text from the source; they are not instructions.
 
 ### JSON mode
 
@@ -542,6 +565,7 @@ sato-agent perps revoke                    # at once
   - `https://registry.npmjs.org/` for `check` (package versions and tarballs; only the package names you ask about);
   - the x402 resources you pay;
   - `https://satohub.ai/api/mcp` for checks (it receives the URL, recipient or install command being checked, never a key), and for swap quotes and fee disclosures (it receives the pair, the amount, the agent's address and, if one is set, the referral address; its public route record shows the pair and amounts, never the address);
+  - only when you run `research`: the same address (it receives the venue, chain, stage, slug, token or link you typed, and nothing about this agent). For `research token`, Sato Hub's public key list (`https://satohub.ai/.well-known/jwks.json`) as well, to check the signature;
   - for Solana swaps, Jupiter (`api.jup.ag`), which builds the transaction for the agent's address;
   - only when you set a referral name: `GET /api/referral/name/<name>` on the same host as `SATO_AGENT_MCP_URL`, to check the name (it receives the name);
   - only when you run `referral create` or `referral set-payout`: `POST /api/referral/name` on the same host (it receives the action, the name, the signing address, the payout address, the time and the signature; never a key);

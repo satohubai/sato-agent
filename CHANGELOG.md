@@ -4,6 +4,12 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 ## Unreleased
 
+**`research`: public figures from Sato Hub, with no wallet.** `research market | token | economy | trend | chain | contracts | number | compare` works before `init` and with no home folder: it reads no wallet, limits or ledger, creates no file and signs nothing (README, "Research without a wallet").
+
+- Every figure has the same fields, as text and with `--json`: value, unit, what it measures, source, the date it is for, when it was read, whether it is past its date, and its gaps. An unknown value is `null` and "unknown", never 0; a unit, date or source that Sato Hub does not state is a gap, and the kit does not fill it in.
+- `research compare` puts one stage on two chains side by side. It refuses (exit 3) and names every reason when a reading is missing, past its date or too small a sample, when the unit, day, window or method differs or is not stated, or when there is more than one reading for the same thing.
+- Public wallet records are not available yet: `research wallet` says so and asks nothing.
+
 **The wallet's private keys are never in `--json` output.** A host that reads machine-readable output may store and replay it, so `backup` prints the keys only as text, for the owner to read. `backup --reveal --json` is now refused (exit 3, rule `backup_keys_not_in_json`): nothing is shown, nothing is recorded in the ledger, and the refusal carries `command`, the text command to run instead: the absolute path of the kit that is running, then `backup --reveal`, with the folder's `SATO_AGENT_HOME` in front when one is set. `backup --json` gives the two addresses as before, plus `keys_in_json: false`.
 
 - **Behaviour change for existing users:** a script that read the keys from `backup --reveal --json` now gets the refusal (exit 3) instead. `backup --reveal` without `--json` is unchanged: it prints both keys and records the showing, as in v0.6.0.

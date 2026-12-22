@@ -1,0 +1,2620 @@
+{
+ "about": "Answers of Sato Hub's public MCP server (https://satohub.ai/api/mcp), read on 2026-12-22 and trimmed: fewer rows, no other change. `token` is whole, because it is signed.",
+ "answers": {
+  "market": {
+   "structuredContent": {
+    "erc8004": {
+     "network": "Ethereum mainnet",
+     "registered_agents": 58180,
+     "live": true,
+     "identity_registry": "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432",
+     "checked_at": "2026-12-22T05:26:27.120Z",
+     "other_chains": {
+      "tool": "onchain_agent_get_agent_economy",
+      "args": {
+       "venue": "erc8004"
+      },
+      "note": "The same registry is deployed on other chains, each counted separately and never summed."
+     }
+    },
+    "top_agent_tokens": [
+     {
+      "symbol": "VVV",
+      "name": "Venice Token",
+      "current_price": 29.54,
+      "market_cap": 1467382101,
+      "price_change_percentage_24h": -3.62179,
+      "resource_slug": "venice-ai"
+     },
+     {
+      "symbol": "VIRTUAL",
+      "name": "Virtuals Protocol",
+      "current_price": 0.284136,
+      "market_cap": 187070863,
+      "price_change_percentage_24h": -5.21622,
+      "resource_slug": "virtuals-protocol"
+     }
+    ],
+    "meta": {
+     "rules": [
+      "Never sum across venues, chains or stages. An ERC-8004 registration, an Olas staked service, a Virtuals launch and a Mech task are four different objects.",
+      "Every number names its stage. '58,400 agents' is false; '19,180 launched, 1,233 graduated' is true.",
+      "Conversion between stages is the cross-venue comparable, not size.",
+      "A null value means UNKNOWN. It never means zero.",
+      "A rate whose sample_size is below 20 is published here for completeness but should not be quoted as a finding."
+     ],
+     "coverage": {
+      "daily": {
+       "run_id": "gh-50980511827-1",
+       "finished_at": "2026-12-22T06:09:12.675+00:00",
+       "steps_ok": 116,
+       "steps_failed": [
+        "mcp-live",
+        "archive-registries:skills-sh"
+       ],
+       "steps_partial": [
+        "x402-merchants",
+        "points-evidence-onchain",
+        "fee-bypass",
+        "archive-erc8004:base",
+        "archive-erc8004:ethereum",
+        "scan-base"
+       ]
+      },
+      "weekly": {
+       "run_id": "gh-50770772752-1",
+       "finished_at": "2026-12-21T10:48:29.513+00:00",
+       "steps_ok": 57,
+       "steps_failed": [
+        "points-telegram-recheck"
+       ],
+       "steps_partial": [
+        "agent-collect:agentactivity",
+        "agent-collect:lp",
+        "agent-collect:registry"
+       ]
+      },
+      "note": "coverage = what the last scheduled runs reported to the job ledger. A step in steps_failed wrote nothing usable; its numbers are stale or unknown, never zero. A step in steps_partial succeeded but read only part of its data: what it did not read is unknown, never zero."
+     },
+     "next_update": {
+      "daily": "2026-12-23T05:23:00.000Z",
+      "weekly": "2026-12-28T09:30:00.000Z"
+     },
+     "generated_at": "2026-12-22T07:02:12.292Z"
+    }
+   }
+  },
+  "token": {
+   "structuredContent": {
+    "chain": "base",
+    "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "name": "USD Coin",
+    "symbol": "USDC",
+    "decimals": 6,
+    "program": "erc20",
+    "price_usd": 1.000034,
+    "liquidity_usd": 85141.98,
+    "main_pool": {
+     "venue": "alien-base",
+     "labels": [
+      "V3"
+     ],
+     "address": "0x0E635F8EeED4F7279d56692D552F034ECE136019",
+     "quote_token": {
+      "address": "0xd9aAEc86B65D86f6A7B5B1b0c42FFA531710b6CA",
+      "symbol": "USDbC"
+     }
+    },
+    "sources": [
+     {
+      "field": "name",
+      "source": "chain read: eth_call erc20.name (public Base RPC)",
+      "as_of": "2026-12-22T07:02:17.363Z"
+     },
+     {
+      "field": "symbol",
+      "source": "chain read: eth_call erc20.symbol (public Base RPC)",
+      "as_of": "2026-12-22T07:02:17.363Z"
+     },
+     {
+      "field": "decimals",
+      "source": "chain read: eth_call erc20.decimals (public Base RPC)",
+      "as_of": "2026-12-22T07:02:17.363Z"
+     },
+     {
+      "field": "program",
+      "source": "chain read: eth_getCode plus the ERC-20 views answering (public Base RPC)",
+      "as_of": "2026-12-22T07:02:17.363Z"
+     },
+     {
+      "field": "price_usd",
+      "source": "dexscreener.com (api.dexscreener.com/tokens/v1), pool alien-base 0x0E635F8EeED4F7279d56692D552F034ECE136019",
+      "as_of": "2026-12-22T07:02:17.363Z"
+     },
+     {
+      "field": "main_pool",
+      "source": "dexscreener.com (api.dexscreener.com/tokens/v1) (the listed pool with the most liquidity)",
+      "as_of": "2026-12-22T07:02:17.363Z"
+     },
+     {
+      "field": "liquidity_usd",
+      "source": "dexscreener.com (api.dexscreener.com/tokens/v1), that pool only",
+      "as_of": "2026-12-22T07:02:17.363Z"
+     }
+    ],
+    "gaps": [],
+    "resolved_from": {
+     "via": "address"
+    },
+    "checked_at": "2026-12-22T07:02:17.363Z",
+    "caveat": "A resolution describes what an address is and what public market-data APIs list for it at the times given. Prices and liquidity are one pool's listing, not a quote or a fill; they are never summed across pools. Nothing here is a recommendation or a statement about the token's safety — for evidence about the token itself, run Preflight. Re-read decimals and the token program on-chain before signing anything.",
+    "meta": {
+     "signature": {
+      "alg": "EdDSA",
+      "kid": "b04bd38b",
+      "sig": "IQGBGMJUkwbC3rNLG5ekyeDiiNbDmbNu_hoti471cslJnXnjNhVjN9FUrEDIe9IBQYIV8CQnGO14V_eXgAv1AA",
+      "signed_at": "2026-12-22T07:02:17.443Z",
+      "jwks_url": "https://satohub.ai/.well-known/jwks.json",
+      "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
+     }
+    }
+   }
+  },
+  "token_unknown": {
+   "structuredContent": {
+    "chain": "base",
+    "address": "0x000000000000000000000000000000000000dEaD",
+    "name": null,
+    "symbol": null,
+    "decimals": null,
+    "program": null,
+    "price_usd": null,
+    "liquidity_usd": null,
+    "main_pool": null,
+    "sources": [],
+    "gaps": [
+     {
+      "field": "decimals",
+      "reason": "the read did not complete"
+     },
+     {
+      "field": "program",
+      "reason": "eth_getCode did not answer"
+     },
+     {
+      "field": "name",
+      "reason": "the contract did not answer name() and no market-data API listed one"
+     },
+     {
+      "field": "symbol",
+      "reason": "the contract did not answer symbol() and no market-data API listed one"
+     },
+     {
+      "field": "price_usd",
+      "reason": "no pool is listed for this token"
+     },
+     {
+      "field": "main_pool",
+      "reason": "no pool is listed for this token on this chain"
+     },
+     {
+      "field": "liquidity_usd",
+      "reason": "no pool is listed for this token on this chain"
+     }
+    ],
+    "resolved_from": {
+     "via": "address"
+    },
+    "checked_at": "2026-12-22T07:02:17.793Z",
+    "caveat": "A resolution describes what an address is and what public market-data APIs list for it at the times given. Prices and liquidity are one pool's listing, not a quote or a fill; they are never summed across pools. Nothing here is a recommendation or a statement about the token's safety — for evidence about the token itself, run Preflight. Re-read decimals and the token program on-chain before signing anything.",
+    "meta": {
+     "signature": {
+      "alg": "EdDSA",
+      "kid": "b04bd38b",
+      "sig": "P4Hsfs4kKzLGIfLndBCXzpe2IPcJEAId4UiT6xitL7dmIg9o54PbxSM9_EmmwWo0Q0Kcnu8MYHNa9mulReMsCA",
+      "signed_at": "2026-12-22T07:02:18.090Z",
+      "jwks_url": "https://satohub.ai/.well-known/jwks.json",
+      "canonicalization": "utf8(signed_at) || 0x0A || canonicalJson(body with meta.signature removed; the meta object itself is kept, and is present in every signed body); canonicalJson = JSON with object keys sorted by Unicode code point, array order preserved, no whitespace"
+     }
+    }
+   }
+  },
+  "token_symbol": {
+   "isError": true,
+   "content": [
+    {
+     "type": "text",
+     "text": "Error: \"PEPE\" is a symbol, not an address. A symbol is never guessed; paste the contract address, the mint or a link. (symbol_only; chains: base, bnb, arbitrum, polygon, solana)"
+    }
+   ]
+  },
+  "economy_summary": {
+   "structuredContent": {
+    "summary": true,
+    "week": "2026-W52",
+    "as_of": "2026-12-22T05:50:59.343+00:00",
+    "rules": [
+     "Never sum across venues, chains or stages: each venue's unit is a different object, and each reading is one chain.",
+     "Every number names its stage and week. A null value means UNKNOWN, never zero.",
+     "A reading with publishable:false has a sample below 20 and must not be quoted as a finding.",
+     "Quote a venue only as its headline_safe says. Venues listed in overlaps_with count intersecting populations: never add them.",
+     "Solana identity registries are covered as UPPER BOUNDS (two programs, counted via getProgramAccounts); Solana payment settlement is not covered by any row, and by transaction count x402 mostly settles there."
+    ],
+    "venues": [
+     {
+      "id": "erc8004",
+      "name": "ERC-8004 Identity Registry",
+      "venue_unit": "one registered agent id",
+      "headline_safe": "Only with the stage named. 465k registered is true; 465k agents is not.",
+      "overlaps_with": [
+       "olas"
+      ],
+      "stage": "registered",
+      "unit": "registered agent id",
+      "evidence_tier": 1,
+      "as_of": "2026-12-21",
+      "readings": [
+       {
+        "chain": "Base",
+        "value": 1239290,
+        "publishable": true
+       },
+       {
+        "chain": "BNB Chain",
+        "value": 425497,
+        "publishable": true
+       },
+       {
+        "chain": "Ethereum",
+        "value": 57893,
+        "publishable": true
+       }
+      ],
+      "more_chains": 6,
+      "other_stages": 19,
+      "full_detail": {
+       "tool": "onchain_agent_get_agent_economy",
+       "args": {
+        "venue": "erc8004"
+       }
+      }
+     },
+     {
+      "id": "key_management",
+      "name": "Key-management / server-wallet providers",
+      "venue_unit": "none observable",
+      "headline_safe": "The unmeasurability itself is the publishable finding.",
+      "stage": "deployed",
+      "unit": "none observable",
+      "caveat": "The unmeasurability is the finding. Affects Privy (server + embedded), Turnkey, Coinbase CDP Server Wallets, Dynamic and Fireblocks.",
+      "evidence_tier": 1,
+      "as_of": "2026-12-21",
+      "readings": [
+       {
+        "chain": null,
+        "value": null,
+        "publishable": false
+       }
+      ],
+      "more_chains": 0,
+      "other_stages": 0,
+      "measurable": false,
+      "not_measurable_reason": "These providers mint ordinary EOAs from a TEE or MPC ceremony — a Privy wallet is indistinguishable from a MetaMask wallet by construction. And when their user DOES deploy a smart account, the factory belongs to a different company, so the deployment attributes to that account-abstraction vendor rather than to them. Providers whose control surface is off-chain cannot be censused from chain data. This is architecture, not tooling.",
+      "full_detail": {
+       "tool": "onchain_agent_get_agent_economy",
+       "args": {
+        "venue": "key_management"
+       }
+      }
+     },
+     {
+      "id": "olas",
+      "name": "Olas (Autonolas)",
+      "venue_unit": "one deployed service (a running agent service, not a blueprint)",
+      "headline_safe": "Yes — this is the strongest population signal we have, because entry is bonded.",
+      "overlaps_with": [
+       "erc8004"
+      ],
+      "stage": "registered",
+      "unit": "deployed service",
+      "evidence_tier": 1,
+      "as_of": "2026-12-21",
+      "readings": [
+       {
+        "chain": "Gnosis",
+        "value": 3872,
+        "publishable": true
+       },
+       {
+        "chain": "Base",
+        "value": 789,
+        "publishable": true
+       },
+       {
+        "chain": "Polygon",
+        "value": 368,
+        "publishable": true
+       }
+      ],
+      "more_chains": 2,
+      "other_stages": 3,
+      "full_detail": {
+       "tool": "onchain_agent_get_agent_economy",
+       "args": {
+        "venue": "olas"
+       }
+      }
+     },
+     {
+      "id": "tempo_mpp",
+      "name": "Tempo — Machine Payments Protocol rail",
+      "venue_unit": "TIP-20 transfer carrying an invoice memo (MPP-SHAPED, not proof of an MPP payment)",
+      "headline_safe": "Only with 'memo-tagged pathUSD transfers' named as the unit.",
+      "stage": "memo_transfers_7d",
+      "unit": "memo-tagged pathUSD transfer in the sampled blocks",
+      "caveat": "MPP can settle over other rails and other TIP-20s, and any transfer may carry a memo. This is a sampled count over one token on one chain — RATES between the three rows are valid, the counts are floors over the sampled blocks.",
+      "evidence_tier": 2,
+      "as_of": "2026-12-21",
+      "readings": [
+       {
+        "chain": "Tempo",
+        "value": 3,
+        "sample_size": 3,
+        "publishable": false
+       }
+      ],
+      "more_chains": 0,
+      "other_stages": 2,
+      "full_detail": {
+       "tool": "onchain_agent_get_agent_economy",
+       "args": {
+        "venue": "tempo_mpp"
+       }
+      }
+     },
+     {
+      "id": "virtuals",
+      "name": "Virtuals Protocol",
+      "venue_unit": "one agent-token LAUNCH at stage 1; one graduated agent NFT at stage 2. These are different objects and must never be conflated.",
+      "headline_safe": "Only as a two-stage figure. 'Launched vs graduated' is publishable and genuinely interesting; 'agents created' is not.",
+      "stage": "launched",
+      "unit": "agent-token launch on BondingV5",
+      "caveat": "BondingV5 ONLY. Earlier bonding versions exist and we hold no confirmed address for them, so an all-versions launch total is unknown to us — see the venue caveat before computing any conversion rate.",
+      "evidence_tier": 1,
+      "as_of": "2026-12-21",
+      "readings": [
+       {
+        "chain": "Base",
+        "value": 22591,
+        "publishable": true
+       }
+      ],
+      "more_chains": 0,
+      "paired_stage": {
+       "stage": "graduated",
+       "unit": "graduated agent NFT",
+       "caveat": "totalSupply covers graduations from every bonding version, while the launched row covers BondingV5 only. Dividing one by the other mixes denominators.",
+       "evidence_tier": 1,
+       "as_of": "2026-12-21",
+       "readings": [
+        {
+         "chain": "Base",
+         "value": 1234,
+         "publishable": true
+        }
+       ],
+       "more_chains": 0
+      },
+      "other_stages": 1,
+      "full_detail": {
+       "tool": "onchain_agent_get_agent_economy",
+       "args": {
+        "venue": "virtuals"
+       }
+      }
+     }
+    ],
+    "full_detail": {
+     "tool": "onchain_agent_get_agent_economy",
+     "args": {
+      "detail": "full"
+     }
+    },
+    "source": "https://satohub.ai/agent-economy",
+    "interpreted_as": "summary",
+    "requested": "(no venue, chain or detail)",
+    "rule": "defaulted",
+    "note": "No venue, chain or detail was given, so the summary is served: one headline stage per venue (two where the venue may only be quoted as a two-stage figure), each chain kept apart, never summed. Each venue's full_detail is the exact call for its every chain and stage; detail \"full\" returns everything.",
+    "meta": {
+     "rules": [
+      "Never sum across venues, chains or stages. An ERC-8004 registration, an Olas staked service, a Virtuals launch and a Mech task are four different objects.",
+      "Every number names its stage. '58,400 agents' is false; '19,180 launched, 1,233 graduated' is true.",
+      "Conversion between stages is the cross-venue comparable, not size.",
+      "A null value means UNKNOWN. It never means zero.",
+      "A rate whose sample_size is below 20 is published here for completeness but should not be quoted as a finding."
+     ],
+     "coverage": {
+      "daily": {
+       "run_id": "gh-50980511827-1",
+       "finished_at": "2026-12-22T06:09:12.675+00:00",
+       "steps_ok": 116,
+       "steps_failed": [
+        "mcp-live",
+        "archive-registries:skills-sh"
+       ],
+       "steps_partial": [
+        "x402-merchants",
+        "points-evidence-onchain",
+        "fee-bypass",
+        "archive-erc8004:base",
+        "archive-erc8004:ethereum",
+        "scan-base"
+       ]
+      },
+      "weekly": {
+       "run_id": "gh-50770772752-1",
+       "finished_at": "2026-12-21T10:48:29.513+00:00",
+       "steps_ok": 57,
+       "steps_failed": [
+        "points-telegram-recheck"
+       ],
+       "steps_partial": [
+        "agent-collect:agentactivity",
+        "agent-collect:lp",
+        "agent-collect:registry"
+       ]
+      },
+      "note": "coverage = what the last scheduled runs reported to the job ledger. A step in steps_failed wrote nothing usable; its numbers are stale or unknown, never zero. A step in steps_partial succeeded but read only part of its data: what it did not read is unknown, never zero."
+     },
+     "next_update": {
+      "daily": "2026-12-23T05:23:00.000Z",
+      "weekly": "2026-12-28T09:30:00.000Z"
+     },
+     "generated_at": "2026-12-22T07:02:12.748Z"
+    }
+   }
+  },
+  "economy_erc8004": {
+   "structuredContent": {
+    "week": "2026-W52",
+    "as_of": "2026-12-22T05:50:59.343+00:00",
+    "rules": [
+     "Never sum across venues, chains or stages — each venue's `unit` says why.",
+     "Every number names its stage.",
+     "Conversion between stages is the cross-venue comparable, not size.",
+     "A null value means UNKNOWN, never zero.",
+     "A rate with publishable:false has a sample below 20 and must not be quoted as a finding.",
+     "Solana identity registries are covered as UPPER BOUNDS (two programs, counted via getProgramAccounts); Solana payment settlement is not covered by any row, and by transaction count x402 mostly settles there."
+    ],
+    "evidence_tiers": {
+     "1": "proof — observing it IS the finding",
+     "2": "indicator — countable but contaminated by human usage",
+     "3": "inference — useful for finding candidates, never assertable"
+    },
+    "venues": [
+     {
+      "id": "erc8004",
+      "name": "ERC-8004 Identity Registry",
+      "category": "identity_registry",
+      "unit": "one registered agent id",
+      "entry_cost": "free / permissionless (gas only)",
+      "measurable": true,
+      "not_measurable_reason": null,
+      "overlaps_with": [
+       "olas"
+      ],
+      "headline_safe": "Only with the stage named. 465k registered is true; 465k agents is not.",
+      "belongs_to_slug": "erc-8004",
+      "contracts": [],
+      "chains": [
+       {
+        "chain": "Base",
+        "stages": [
+         {
+          "stage": "registered",
+          "value": 1239290,
+          "unit": "registered agent id",
+          "method": "lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry",
+          "evidence_tier": 1,
+          "sample_size": null,
+          "denominator": null,
+          "window_days": 30,
+          "covered_days": 27.52,
+          "publishable": true,
+          "caveat": null,
+          "as_of": "2026-12-21T09:46:27.881+00:00"
+         }
+        ]
+       },
+       {
+        "chain": "Ethereum",
+        "stages": [
+         {
+          "stage": "registered",
+          "value": 57893,
+          "unit": "registered agent id",
+          "method": "lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry",
+          "evidence_tier": 1,
+          "sample_size": null,
+          "denominator": null,
+          "window_days": 30,
+          "covered_days": 27.71,
+          "publishable": true,
+          "caveat": null,
+          "as_of": "2026-12-21T09:46:27.881+00:00"
+         }
+        ]
+       },
+       {
+        "chain": "Gnosis",
+        "stages": [
+         {
+          "stage": "registered",
+          "value": 4248,
+          "unit": "registered agent id",
+          "method": "lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry",
+          "evidence_tier": 1,
+          "sample_size": null,
+          "denominator": null,
+          "window_days": 30,
+          "covered_days": 29.96,
+          "publishable": true,
+          "caveat": null,
+          "as_of": "2026-12-21T09:46:27.881+00:00"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "source": "https://satohub.ai/agent-economy",
+    "meta": {
+     "rules": [
+      "Never sum across venues, chains or stages. An ERC-8004 registration, an Olas staked service, a Virtuals launch and a Mech task are four different objects.",
+      "Every number names its stage. '58,400 agents' is false; '19,180 launched, 1,233 graduated' is true.",
+      "Conversion between stages is the cross-venue comparable, not size.",
+      "A null value means UNKNOWN. It never means zero.",
+      "A rate whose sample_size is below 20 is published here for completeness but should not be quoted as a finding."
+     ],
+     "coverage": {
+      "daily": {
+       "run_id": "gh-50980511827-1",
+       "finished_at": "2026-12-22T06:09:12.675+00:00",
+       "steps_ok": 116,
+       "steps_failed": [
+        "mcp-live",
+        "archive-registries:skills-sh"
+       ],
+       "steps_partial": [
+        "x402-merchants",
+        "points-evidence-onchain",
+        "fee-bypass",
+        "archive-erc8004:base",
+        "archive-erc8004:ethereum",
+        "scan-base"
+       ]
+      },
+      "weekly": {
+       "run_id": "gh-50770772752-1",
+       "finished_at": "2026-12-21T10:48:29.513+00:00",
+       "steps_ok": 57,
+       "steps_failed": [
+        "points-telegram-recheck"
+       ],
+       "steps_partial": [
+        "agent-collect:agentactivity",
+        "agent-collect:lp",
+        "agent-collect:registry"
+       ]
+      },
+      "note": "coverage = what the last scheduled runs reported to the job ledger. A step in steps_failed wrote nothing usable; its numbers are stale or unknown, never zero. A step in steps_partial succeeded but read only part of its data: what it did not read is unknown, never zero."
+     },
+     "next_update": {
+      "daily": "2026-12-23T05:23:00.000Z",
+      "weekly": "2026-12-28T09:30:00.000Z"
+     },
+     "generated_at": "2026-12-22T07:02:13.363Z"
+    }
+   }
+  },
+  "economy_base": {
+   "structuredContent": {
+    "week": "2026-W52",
+    "as_of": "2026-12-22T05:50:59.343+00:00",
+    "rules": [
+     "Never sum across venues, chains or stages — each venue's `unit` says why.",
+     "Every number names its stage.",
+     "Conversion between stages is the cross-venue comparable, not size.",
+     "A null value means UNKNOWN, never zero.",
+     "A rate with publishable:false has a sample below 20 and must not be quoted as a finding.",
+     "Solana identity registries are covered as UPPER BOUNDS (two programs, counted via getProgramAccounts); Solana payment settlement is not covered by any row, and by transaction count x402 mostly settles there."
+    ],
+    "evidence_tiers": {
+     "1": "proof — observing it IS the finding",
+     "2": "indicator — countable but contaminated by human usage",
+     "3": "inference — useful for finding candidates, never assertable"
+    },
+    "venues": [
+     {
+      "id": "erc8004",
+      "name": "ERC-8004 Identity Registry",
+      "category": "identity_registry",
+      "unit": "one registered agent id",
+      "entry_cost": "free / permissionless (gas only)",
+      "measurable": true,
+      "not_measurable_reason": null,
+      "overlaps_with": [
+       "olas"
+      ],
+      "headline_safe": "Only with the stage named. 465k registered is true; 465k agents is not.",
+      "belongs_to_slug": "erc-8004",
+      "contracts": [],
+      "chains": [
+       {
+        "chain": "Base",
+        "stages": [
+         {
+          "stage": "registered",
+          "value": 1239290,
+          "unit": "registered agent id",
+          "method": "lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry",
+          "evidence_tier": 1,
+          "sample_size": null,
+          "denominator": null,
+          "window_days": 30,
+          "covered_days": 27.52,
+          "publishable": true,
+          "caveat": null,
+          "as_of": "2026-12-21T09:46:27.881+00:00"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "source": "https://satohub.ai/agent-economy",
+    "meta": {
+     "rules": [
+      "Never sum across venues, chains or stages. An ERC-8004 registration, an Olas staked service, a Virtuals launch and a Mech task are four different objects.",
+      "Every number names its stage. '58,400 agents' is false; '19,180 launched, 1,233 graduated' is true.",
+      "Conversion between stages is the cross-venue comparable, not size.",
+      "A null value means UNKNOWN. It never means zero.",
+      "A rate whose sample_size is below 20 is published here for completeness but should not be quoted as a finding."
+     ],
+     "coverage": {
+      "daily": {
+       "run_id": "gh-50980511827-1",
+       "finished_at": "2026-12-22T06:09:12.675+00:00",
+       "steps_ok": 116,
+       "steps_failed": [
+        "mcp-live",
+        "archive-registries:skills-sh"
+       ],
+       "steps_partial": [
+        "x402-merchants",
+        "points-evidence-onchain",
+        "fee-bypass",
+        "archive-erc8004:base",
+        "archive-erc8004:ethereum",
+        "scan-base"
+       ]
+      },
+      "weekly": {
+       "run_id": "gh-50770772752-1",
+       "finished_at": "2026-12-21T10:48:29.513+00:00",
+       "steps_ok": 57,
+       "steps_failed": [
+        "points-telegram-recheck"
+       ],
+       "steps_partial": [
+        "agent-collect:agentactivity",
+        "agent-collect:lp",
+        "agent-collect:registry"
+       ]
+      },
+      "note": "coverage = what the last scheduled runs reported to the job ledger. A step in steps_failed wrote nothing usable; its numbers are stale or unknown, never zero. A step in steps_partial succeeded but read only part of its data: what it did not read is unknown, never zero."
+     },
+     "next_update": {
+      "daily": "2026-12-23T05:23:00.000Z",
+      "weekly": "2026-12-28T09:30:00.000Z"
+     },
+     "generated_at": "2026-12-22T07:02:44.014Z"
+    }
+   }
+  },
+  "economy_x402": {
+   "structuredContent": {
+    "week": "2026-W52",
+    "as_of": "2026-12-22T05:50:59.343+00:00",
+    "rules": [
+     "Never sum across venues, chains or stages — each venue's `unit` says why.",
+     "Every number names its stage.",
+     "Conversion between stages is the cross-venue comparable, not size.",
+     "A null value means UNKNOWN, never zero.",
+     "A rate with publishable:false has a sample below 20 and must not be quoted as a finding.",
+     "Solana identity registries are covered as UPPER BOUNDS (two programs, counted via getProgramAccounts); Solana payment settlement is not covered by any row, and by transaction count x402 mostly settles there."
+    ],
+    "evidence_tiers": {
+     "1": "proof — observing it IS the finding",
+     "2": "indicator — countable but contaminated by human usage",
+     "3": "inference — useful for finding candidates, never assertable"
+    },
+    "venues": [
+     {
+      "id": "x402",
+      "name": "x402 payment rail",
+      "category": "payment_rail",
+      "unit": "one settlement (a machine paying a machine for an HTTP request)",
+      "entry_cost": "n/a — a rail, not a registry",
+      "measurable": true,
+      "not_measurable_reason": null,
+      "overlaps_with": [],
+      "headline_safe": "Only per-chain and per-stage, never the blended protocol-wide total.",
+      "belongs_to_slug": "x402",
+      "contracts": [],
+      "chains": [
+       {
+        "chain": "Base",
+        "stages": [
+         {
+          "stage": "answered_then_dark",
+          "value": 97.5,
+          "unit": "percent of previously-answering endpoints (catalogued x402 URL that answered HTTP 402 with a parseable PaymentRequirements body in an earlier weekly probe) that did not answer when re-probed this week",
+          "method": "agent_endpoints: endpoints whose last answer is at least 7 days old, oldest first, up to 40 per venue and chain; re-probed once: one GET (POST on 405), redirects not followed, 15 s deadline; dark = anything but a 402 with a parseable accepts[]; the stored endpoint set is itself the earlier lanes' stratified sample, not the population",
+          "evidence_tier": 2,
+          "sample_size": 40,
+          "denominator": 40,
+          "window_days": 7,
+          "covered_days": null,
+          "publishable": true,
+          "caveat": "an endpoint that stops answering may be down, moved, or blocking us — unknown is not dead; 3973 endpoints were eligible, 40 re-probed.",
+          "as_of": "2026-12-21T10:44:18.874+00:00"
+         },
+         {
+          "stage": "answers_402",
+          "value": 88.3,
+          "unit": "percent of sampled catalogued resources that answered HTTP 402 with a parseable payment payload",
+          "method": "stratified sample of up to 120 catalogued resources per network, spread evenly through the catalog, at most 3 per host; templated URLs (/:param) not probed; one GET (POST on 405), redirects not followed, 15 s deadline; 402 + a parseable payment payload (PAYMENT-REQUIRED header or JSON accepts[] body) = answers",
+          "evidence_tier": 2,
+          "sample_size": 120,
+          "denominator": 120,
+          "window_days": 0,
+          "covered_days": null,
+          "publishable": true,
+          "caveat": "Listed is not selling: of 120 probed — answers 106, open (2xx, no payment gate on this path) 1, gone 11, blocked 0, 5xx 0, timeout/unreachable 0, opaque 402 0, other 2. 1729 listed URLs are templates and were not probed. A resource that needs a specific method or body may show as \"open\" or \"other\" here; this measures the catalogued URL as listed.",
+          "as_of": "2026-12-21T10:42:06.54+00:00"
+         },
+         {
+          "stage": "catalogued_distinct_hosts",
+          "value": null,
+          "unit": "distinct URL hostnames across the resource URLs listed in the Coinbase Bazaar for this network (mainnet only)",
+          "method": "GET api.cdp.coinbase.com/platform/v2/x402/discovery/resources, paged; network from the first accepts[] entry; testnets excluded; de-duplicated by normalised resource URL + network, and checked against the catalogue's own pagination.total (tolerance 103 items); hostname lower-cased, www. kept",
+          "evidence_tier": 1,
+          "sample_size": null,
+          "denominator": null,
+          "window_days": 0,
+          "covered_days": null,
+          "publishable": false,
+          "caveat": "UNKNOWN: this read is not a trustworthy catalogue count — distinct items read (51315) differ from the catalogue's own pagination.total (51446) by 131, above the 103-item tolerance; the pages shifted while being read. Read 51446 items, 51064 distinct, catalogue total 51446; kept in extra, not banked as a number.",
+          "as_of": "2026-12-21T10:42:06.54+00:00"
+         },
+         {
+          "stage": "seller_paid",
+          "value": null,
+          "unit": "catalogued x402 seller payTo that received at least one USDC transfer in the window",
+          "method": "distinct recipient addresses in the exact settlement lane above",
+          "evidence_tier": 2,
+          "sample_size": null,
+          "denominator": 2320,
+          "window_days": 7,
+          "covered_days": null,
+          "publishable": false,
+          "caveat": "Window scan failed partway (exceed maximum topic limit 1000) — unknown, not zero.",
+          "as_of": "2026-12-22T05:50:59.343+00:00"
+         }
+        ]
+       },
+       {
+        "chain": "eip155:8453",
+        "stages": [
+         {
+          "stage": "price_median_usdc:search",
+          "value": 2,
+          "unit": "USDC per call, as DECLARED in the endpoint's own 402 payload (median across the sellers in this bucket)",
+          "method": "The `maxAmountRequired` (or `amount`/`price`) field of the first payment term in the HTTP 402 payload the endpoint itself served, with the `asset` and `network` it declared beside it. Read in the asset's own base units per the x402 spec (a value containing a decimal point is read as whole units instead). No payment was sent, so no price here was ever charged or settled.",
+          "evidence_tier": 2,
+          "sample_size": 1,
+          "denominator": 1,
+          "window_days": 0,
+          "covered_days": 0,
+          "publishable": false,
+          "caveat": "DECLARED, NOT CHARGED. A 402 payload states what the seller says the next call costs, and `maxAmountRequired` is a ceiling rather than a price — the settled amount can be less. Nobody paid, so nothing here is evidence that paying works or that the seller delivers. Prices in an asset we could not identify as USDC are excluded rather than converted, testnet declarations are excluded rather than compared to mainnet ones, and an endpoint offering two capabilities is counted under both. Median over 1 seller, below the 20-observation floor this site publishes a statistic on: stored with its count, not presented as a finding.",
+          "as_of": "2026-12-21T10:30:46.536+00:00"
+         }
+        ]
+       },
+       {
+        "chain": "Polygon",
+        "stages": [
+         {
+          "stage": "answered_then_dark",
+          "value": 0,
+          "unit": "percent of previously-answering endpoints (catalogued x402 URL that answered HTTP 402 with a parseable PaymentRequirements body in an earlier weekly probe) that did not answer when re-probed this week",
+          "method": "agent_endpoints: endpoints whose last answer is at least 7 days old, oldest first, up to 40 per venue and chain; re-probed once: one GET (POST on 405), redirects not followed, 15 s deadline; dark = anything but a 402 with a parseable accepts[]; the stored endpoint set is itself the earlier lanes' stratified sample, not the population",
+          "evidence_tier": 2,
+          "sample_size": 1,
+          "denominator": 1,
+          "window_days": 7,
+          "covered_days": null,
+          "publishable": false,
+          "caveat": "an endpoint that stops answering may be down, moved, or blocking us — unknown is not dead; 1 endpoints were eligible, 1 re-probed. Sample 1 < 20: stored, not a finding.",
+          "as_of": "2026-12-21T10:44:18.874+00:00"
+         },
+         {
+          "stage": "answers_402",
+          "value": 50,
+          "unit": "percent of sampled catalogued resources that answered HTTP 402 with a parseable payment payload",
+          "method": "stratified sample of up to 120 catalogued resources per network, spread evenly through the catalog, at most 3 per host; templated URLs (/:param) not probed; one GET (POST on 405), redirects not followed, 15 s deadline; 402 + a parseable payment payload (PAYMENT-REQUIRED header or JSON accepts[] body) = answers",
+          "evidence_tier": 2,
+          "sample_size": 8,
+          "denominator": 8,
+          "window_days": 0,
+          "covered_days": null,
+          "publishable": false,
+          "caveat": "Listed is not selling: of 8 probed — answers 4, open (2xx, no payment gate on this path) 0, gone 2, blocked 1, 5xx 0, timeout/unreachable 0, opaque 402 0, other 1. 3 listed URLs are templates and were not probed. A resource that needs a specific method or body may show as \"open\" or \"other\" here; this measures the catalogued URL as listed. Sample 8 < 20: stored, not a finding.",
+          "as_of": "2026-12-21T10:42:06.54+00:00"
+         },
+         {
+          "stage": "catalogued_distinct_hosts",
+          "value": null,
+          "unit": "distinct URL hostnames across the resource URLs listed in the Coinbase Bazaar for this network (mainnet only)",
+          "method": "GET api.cdp.coinbase.com/platform/v2/x402/discovery/resources, paged; network from the first accepts[] entry; testnets excluded; de-duplicated by normalised resource URL + network, and checked against the catalogue's own pagination.total (tolerance 103 items); hostname lower-cased, www. kept",
+          "evidence_tier": 1,
+          "sample_size": null,
+          "denominator": null,
+          "window_days": 0,
+          "covered_days": null,
+          "publishable": false,
+          "caveat": "UNKNOWN: this read is not a trustworthy catalogue count — distinct items read (51315) differ from the catalogue's own pagination.total (51446) by 131, above the 103-item tolerance; the pages shifted while being read. Read 51446 items, 51064 distinct, catalogue total 51446; kept in extra, not banked as a number.",
+          "as_of": "2026-12-21T10:42:06.54+00:00"
+         }
+        ]
+       },
+       {
+        "chain": "Solana",
+        "stages": [
+         {
+          "stage": "answered_then_dark",
+          "value": 77.5,
+          "unit": "percent of previously-answering endpoints (catalogued x402 URL that answered HTTP 402 with a parseable PaymentRequirements body in an earlier weekly probe) that did not answer when re-probed this week",
+          "method": "agent_endpoints: endpoints whose last answer is at least 7 days old, oldest first, up to 40 per venue and chain; re-probed once: one GET (POST on 405), redirects not followed, 15 s deadline; dark = anything but a 402 with a parseable accepts[]; the stored endpoint set is itself the earlier lanes' stratified sample, not the population",
+          "evidence_tier": 2,
+          "sample_size": 40,
+          "denominator": 40,
+          "window_days": 7,
+          "covered_days": null,
+          "publishable": true,
+          "caveat": "an endpoint that stops answering may be down, moved, or blocking us — unknown is not dead; 205 endpoints were eligible, 40 re-probed.",
+          "as_of": "2026-12-21T10:44:18.874+00:00"
+         },
+         {
+          "stage": "catalogued_distinct_hosts",
+          "value": null,
+          "unit": "distinct URL hostnames across the resource URLs listed in the Coinbase Bazaar for this network (mainnet only)",
+          "method": "GET api.cdp.coinbase.com/platform/v2/x402/discovery/resources, paged; network from the first accepts[] entry; testnets excluded; de-duplicated by normalised resource URL + network, and checked against the catalogue's own pagination.total (tolerance 103 items); hostname lower-cased, www. kept",
+          "evidence_tier": 1,
+          "sample_size": null,
+          "denominator": null,
+          "window_days": 0,
+          "covered_days": null,
+          "publishable": false,
+          "caveat": "UNKNOWN: this read is not a trustworthy catalogue count — distinct items read (51315) differ from the catalogue's own pagination.total (51446) by 131, above the 103-item tolerance; the pages shifted while being read. Read 51446 items, 51064 distinct, catalogue total 51446; kept in extra, not banked as a number.",
+          "as_of": "2026-12-21T10:42:06.54+00:00"
+         },
+         {
+          "stage": "answers_402",
+          "value": 75,
+          "unit": "percent of sampled catalogued resources that answered HTTP 402 with a parseable payment payload",
+          "method": "stratified sample of up to 120 catalogued resources per network, spread evenly through the catalog, at most 3 per host; templated URLs (/:param) not probed; one GET (POST on 405), redirects not followed, 15 s deadline; 402 + a parseable payment payload (PAYMENT-REQUIRED header or JSON accepts[] body) = answers",
+          "evidence_tier": 2,
+          "sample_size": 120,
+          "denominator": 120,
+          "window_days": 0,
+          "covered_days": null,
+          "publishable": true,
+          "caveat": "Listed is not selling: of 120 probed — answers 90, open (2xx, no payment gate on this path) 9, gone 18, blocked 0, 5xx 0, timeout/unreachable 1, opaque 402 1, other 1. 71 listed URLs are templates and were not probed. A resource that needs a specific method or body may show as \"open\" or \"other\" here; this measures the catalogued URL as listed.",
+          "as_of": "2026-12-21T10:42:06.54+00:00"
+         }
+        ]
+       },
+       {
+        "chain": null,
+        "stages": [
+         {
+          "stage": "catalogued_sellers",
+          "value": 3775,
+          "unit": "distinct seller host in the Bazaar catalog",
+          "method": "Coinbase x402 Bazaar discovery API, keyless, paginated",
+          "evidence_tier": 1,
+          "sample_size": null,
+          "denominator": null,
+          "window_days": 7,
+          "covered_days": null,
+          "publishable": true,
+          "caveat": "2320 distinct Base payTo addresses are declared across the catalog; 602 further distinct payTo addresses are on other networks (Solana, Polygon, testnets and others) and are outside the Base settlement join.",
+          "as_of": "2026-12-22T05:50:59.343+00:00"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "source": "https://satohub.ai/agent-economy",
+    "meta": {
+     "rules": [
+      "Never sum across venues, chains or stages. An ERC-8004 registration, an Olas staked service, a Virtuals launch and a Mech task are four different objects.",
+      "Every number names its stage. '58,400 agents' is false; '19,180 launched, 1,233 graduated' is true.",
+      "Conversion between stages is the cross-venue comparable, not size.",
+      "A null value means UNKNOWN. It never means zero.",
+      "A rate whose sample_size is below 20 is published here for completeness but should not be quoted as a finding."
+     ],
+     "coverage": {
+      "daily": {
+       "run_id": "gh-50980511827-1",
+       "finished_at": "2026-12-22T06:09:12.675+00:00",
+       "steps_ok": 116,
+       "steps_failed": [
+        "mcp-live",
+        "archive-registries:skills-sh"
+       ],
+       "steps_partial": [
+        "x402-merchants",
+        "points-evidence-onchain",
+        "fee-bypass",
+        "archive-erc8004:base",
+        "archive-erc8004:ethereum",
+        "scan-base"
+       ]
+      },
+      "weekly": {
+       "run_id": "gh-50770772752-1",
+       "finished_at": "2026-12-21T10:48:29.513+00:00",
+       "steps_ok": 57,
+       "steps_failed": [
+        "points-telegram-recheck"
+       ],
+       "steps_partial": [
+        "agent-collect:agentactivity",
+        "agent-collect:lp",
+        "agent-collect:registry"
+       ]
+      },
+      "note": "coverage = what the last scheduled runs reported to the job ledger. A step in steps_failed wrote nothing usable; its numbers are stale or unknown, never zero. A step in steps_partial succeeded but read only part of its data: what it did not read is unknown, never zero."
+     },
+     "next_update": {
+      "daily": "2026-12-23T05:23:00.000Z",
+      "weekly": "2026-12-28T09:30:00.000Z"
+     },
+     "generated_at": "2026-12-22T07:02:40.065Z"
+    }
+   }
+  },
+  "economy_keys": {
+   "structuredContent": {
+    "week": "2026-W52",
+    "as_of": "2026-12-22T05:50:59.343+00:00",
+    "rules": [
+     "Never sum across venues, chains or stages — each venue's `unit` says why.",
+     "Every number names its stage.",
+     "Conversion between stages is the cross-venue comparable, not size.",
+     "A null value means UNKNOWN, never zero.",
+     "A rate with publishable:false has a sample below 20 and must not be quoted as a finding.",
+     "Solana identity registries are covered as UPPER BOUNDS (two programs, counted via getProgramAccounts); Solana payment settlement is not covered by any row, and by transaction count x402 mostly settles there."
+    ],
+    "evidence_tiers": {
+     "1": "proof — observing it IS the finding",
+     "2": "indicator — countable but contaminated by human usage",
+     "3": "inference — useful for finding candidates, never assertable"
+    },
+    "venues": [
+     {
+      "id": "key_management",
+      "name": "Key-management / server-wallet providers",
+      "category": "key_management",
+      "unit": "none observable",
+      "entry_cost": "n/a",
+      "measurable": false,
+      "not_measurable_reason": "These providers mint ordinary EOAs from a TEE or MPC ceremony — a Privy wallet is indistinguishable from a MetaMask wallet by construction. And when their user DOES deploy a smart account, the factory belongs to a different company, so the deployment attributes to that account-abstraction vendor rather than to them. Providers whose control surface is off-chain cannot be censused from chain data. This is architecture, not tooling.",
+      "overlaps_with": [],
+      "headline_safe": "The unmeasurability itself is the publishable finding.",
+      "belongs_to_slug": null,
+      "contracts": [],
+      "chains": [
+       {
+        "chain": null,
+        "stages": [
+         {
+          "stage": "deployed",
+          "value": null,
+          "unit": "none observable",
+          "method": "structurally unmeasurable — these providers mint ordinary EOAs from a TEE or MPC ceremony, so their wallets are indistinguishable from any other wallet by construction; and when their user deploys a smart account the factory belongs to a different company, so the deployment attributes to that account-abstraction vendor instead",
+          "evidence_tier": 1,
+          "sample_size": null,
+          "denominator": null,
+          "window_days": null,
+          "covered_days": null,
+          "publishable": false,
+          "caveat": "The unmeasurability is the finding. Affects Privy (server + embedded), Turnkey, Coinbase CDP Server Wallets, Dynamic and Fireblocks.",
+          "as_of": "2026-12-21T09:44:55.773+00:00"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "source": "https://satohub.ai/agent-economy",
+    "meta": {
+     "rules": [
+      "Never sum across venues, chains or stages. An ERC-8004 registration, an Olas staked service, a Virtuals launch and a Mech task are four different objects.",
+      "Every number names its stage. '58,400 agents' is false; '19,180 launched, 1,233 graduated' is true.",
+      "Conversion between stages is the cross-venue comparable, not size.",
+      "A null value means UNKNOWN. It never means zero.",
+      "A rate whose sample_size is below 20 is published here for completeness but should not be quoted as a finding."
+     ],
+     "coverage": {
+      "daily": {
+       "run_id": "gh-50980511827-1",
+       "finished_at": "2026-12-22T06:09:12.675+00:00",
+       "steps_ok": 116,
+       "steps_failed": [
+        "mcp-live",
+        "archive-registries:skills-sh"
+       ],
+       "steps_partial": [
+        "x402-merchants",
+        "points-evidence-onchain",
+        "fee-bypass",
+        "archive-erc8004:base",
+        "archive-erc8004:ethereum",
+        "scan-base"
+       ]
+      },
+      "weekly": {
+       "run_id": "gh-50770772752-1",
+       "finished_at": "2026-12-21T10:48:29.513+00:00",
+       "steps_ok": 57,
+       "steps_failed": [
+        "points-telegram-recheck"
+       ],
+       "steps_partial": [
+        "agent-collect:agentactivity",
+        "agent-collect:lp",
+        "agent-collect:registry"
+       ]
+      },
+      "note": "coverage = what the last scheduled runs reported to the job ledger. A step in steps_failed wrote nothing usable; its numbers are stale or unknown, never zero. A step in steps_partial succeeded but read only part of its data: what it did not read is unknown, never zero."
+     },
+     "next_update": {
+      "daily": "2026-12-23T05:23:00.000Z",
+      "weekly": "2026-12-28T09:30:00.000Z"
+     },
+     "generated_at": "2026-12-22T07:02:40.533Z"
+    }
+   }
+  },
+  "trend_weekly": {
+   "structuredContent": {
+    "venue": "erc8004",
+    "chain": "Base",
+    "stage": "registered",
+    "grain": "weekly",
+    "unit": "registered agent id",
+    "points": [
+     {
+      "date": "2026-10-26",
+      "value": 1135363,
+      "sample_size": null,
+      "method": "lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-11-09",
+      "value": 1178432,
+      "sample_size": null,
+      "method": "lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-11-16",
+      "value": 1206485,
+      "sample_size": null,
+      "method": "lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-11-23",
+      "value": 1228054,
+      "sample_size": null,
+      "method": "lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-11-30",
+      "value": 1231898,
+      "sample_size": null,
+      "method": "lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-12-07",
+      "value": 1234398,
+      "sample_size": null,
+      "method": "lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-12-14",
+      "value": 1236410,
+      "sample_size": null,
+      "method": "lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-12-21",
+      "value": 1239290,
+      "sample_size": null,
+      "method": "lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry",
+      "evidence_tier": 1
+     }
+    ],
+    "direction_first_to_last": "up",
+    "known_points": 8,
+    "as_of": "2026-12-21T09:46:27.881+00:00",
+    "source": "https://satohub.ai/agent-economy/erc8004",
+    "rules": [
+     "This is ONE series: one venue, one chain, one stage. Never add it to another series — a venue's unit says why.",
+     "A null point is UNKNOWN for that period, never zero. Gaps are gaps.",
+     "Each point carries its method and sample_size; a rate with sample_size below 20 is an observation, not a finding.",
+     "The weekly point is the citable one. Daily points feed the trend and never a headline.",
+     "At most 30 points are ever returned; the raw rows are not part of the free surface."
+    ],
+    "meta": {
+     "rules": [
+      "Never sum across venues, chains or stages. An ERC-8004 registration, an Olas staked service, a Virtuals launch and a Mech task are four different objects.",
+      "Every number names its stage. '58,400 agents' is false; '19,180 launched, 1,233 graduated' is true.",
+      "Conversion between stages is the cross-venue comparable, not size.",
+      "A null value means UNKNOWN. It never means zero.",
+      "A rate whose sample_size is below 20 is published here for completeness but should not be quoted as a finding."
+     ],
+     "coverage": {
+      "daily": {
+       "run_id": "gh-50980511827-1",
+       "finished_at": "2026-12-22T06:09:12.675+00:00",
+       "steps_ok": 116,
+       "steps_failed": [
+        "mcp-live",
+        "archive-registries:skills-sh"
+       ],
+       "steps_partial": [
+        "x402-merchants",
+        "points-evidence-onchain",
+        "fee-bypass",
+        "archive-erc8004:base",
+        "archive-erc8004:ethereum",
+        "scan-base"
+       ]
+      },
+      "weekly": {
+       "run_id": "gh-50770772752-1",
+       "finished_at": "2026-12-21T10:48:29.513+00:00",
+       "steps_ok": 57,
+       "steps_failed": [
+        "points-telegram-recheck"
+       ],
+       "steps_partial": [
+        "agent-collect:agentactivity",
+        "agent-collect:lp",
+        "agent-collect:registry"
+       ]
+      },
+      "note": "coverage = what the last scheduled runs reported to the job ledger. A step in steps_failed wrote nothing usable; its numbers are stale or unknown, never zero. A step in steps_partial succeeded but read only part of its data: what it did not read is unknown, never zero."
+     },
+     "next_update": {
+      "daily": "2026-12-23T05:23:00.000Z",
+      "weekly": "2026-12-28T09:30:00.000Z"
+     },
+     "generated_at": "2026-12-22T07:02:14.368Z"
+    }
+   }
+  },
+  "trend_daily": {
+   "structuredContent": {
+    "venue": "erc8004",
+    "chain": "Base",
+    "stage": "registered_new_1d",
+    "grain": "daily",
+    "unit": "new registered agent id in one UTC day",
+    "points": [
+     {
+      "date": "2026-12-14",
+      "value": 665,
+      "sample_size": null,
+      "method": "_lastId at the last block before 00:00 UTC closing 2026-12-14 minus _lastId at the last block before 00:00 UTC opening it (boundaries found by timestamp binary search; ERC-7201 slot on the singleton Identity Registry) — exact, whole population, no sampling",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-12-15",
+      "value": 668,
+      "sample_size": null,
+      "method": "_lastId at the last block before 00:00 UTC closing 2026-12-15 minus _lastId at the last block before 00:00 UTC opening it (boundaries found by timestamp binary search; ERC-7201 slot on the singleton Identity Registry) — exact, whole population, no sampling",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-12-16",
+      "value": 600,
+      "sample_size": null,
+      "method": "_lastId at the last block before 00:00 UTC closing 2026-12-16 minus _lastId at the last block before 00:00 UTC opening it (boundaries found by timestamp binary search; ERC-7201 slot on the singleton Identity Registry) — exact, whole population, no sampling",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-12-17",
+      "value": 136,
+      "sample_size": null,
+      "method": "_lastId at the last block before 00:00 UTC closing 2026-12-17 minus _lastId at the last block before 00:00 UTC opening it (boundaries found by timestamp binary search; ERC-7201 slot on the singleton Identity Registry) — exact, whole population, no sampling",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-12-18",
+      "value": 243,
+      "sample_size": null,
+      "method": "_lastId at the last block before 00:00 UTC closing 2026-12-18 minus _lastId at the last block before 00:00 UTC opening it (boundaries found by timestamp binary search; ERC-7201 slot on the singleton Identity Registry) — exact, whole population, no sampling",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-12-19",
+      "value": 241,
+      "sample_size": null,
+      "method": "_lastId at the last block before 00:00 UTC closing 2026-12-19 minus _lastId at the last block before 00:00 UTC opening it (boundaries found by timestamp binary search; ERC-7201 slot on the singleton Identity Registry) — exact, whole population, no sampling",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-12-20",
+      "value": 198,
+      "sample_size": null,
+      "method": "_lastId at the last block before 00:00 UTC closing 2026-12-20 minus _lastId at the last block before 00:00 UTC opening it (boundaries found by timestamp binary search; ERC-7201 slot on the singleton Identity Registry) — exact, whole population, no sampling",
+      "evidence_tier": 1
+     },
+     {
+      "date": "2026-12-21",
+      "value": 1322,
+      "sample_size": null,
+      "method": "_lastId at the last block before 00:00 UTC closing 2026-12-21 minus _lastId at the last block before 00:00 UTC opening it (boundaries found by timestamp binary search; ERC-7201 slot on the singleton Identity Registry) — exact, whole population, no sampling",
+      "evidence_tier": 1
+     }
+    ],
+    "direction_first_to_last": "up",
+    "known_points": 8,
+    "as_of": "2026-12-22T05:34:19.145+00:00",
+    "source": "https://satohub.ai/agent-economy/erc8004",
+    "rules": [
+     "This is ONE series: one venue, one chain, one stage. Never add it to another series — a venue's unit says why.",
+     "A null point is UNKNOWN for that period, never zero. Gaps are gaps.",
+     "Each point carries its method and sample_size; a rate with sample_size below 20 is an observation, not a finding.",
+     "The weekly point is the citable one. Daily points feed the trend and never a headline.",
+     "At most 30 points are ever returned; the raw rows are not part of the free surface."
+    ],
+    "meta": {
+     "rules": [
+      "Never sum across venues, chains or stages. An ERC-8004 registration, an Olas staked service, a Virtuals launch and a Mech task are four different objects.",
+      "Every number names its stage. '58,400 agents' is false; '19,180 launched, 1,233 graduated' is true.",
+      "Conversion between stages is the cross-venue comparable, not size.",
+      "A null value means UNKNOWN. It never means zero.",
+      "A rate whose sample_size is below 20 is published here for completeness but should not be quoted as a finding."
+     ],
+     "coverage": {
+      "daily": {
+       "run_id": "gh-50980511827-1",
+       "finished_at": "2026-12-22T06:09:12.675+00:00",
+       "steps_ok": 116,
+       "steps_failed": [
+        "mcp-live",
+        "archive-registries:skills-sh"
+       ],
+       "steps_partial": [
+        "x402-merchants",
+        "points-evidence-onchain",
+        "fee-bypass",
+        "archive-erc8004:base",
+        "archive-erc8004:ethereum",
+        "scan-base"
+       ]
+      },
+      "weekly": {
+       "run_id": "gh-50770772752-1",
+       "finished_at": "2026-12-21T10:48:29.513+00:00",
+       "steps_ok": 57,
+       "steps_failed": [
+        "points-telegram-recheck"
+       ],
+       "steps_partial": [
+        "agent-collect:agentactivity",
+        "agent-collect:lp",
+        "agent-collect:registry"
+       ]
+      },
+      "note": "coverage = what the last scheduled runs reported to the job ledger. A step in steps_failed wrote nothing usable; its numbers are stale or unknown, never zero. A step in steps_partial succeeded but read only part of its data: what it did not read is unknown, never zero."
+     },
+     "next_update": {
+      "daily": "2026-12-23T05:23:00.000Z",
+      "weekly": "2026-12-28T09:30:00.000Z"
+     },
+     "generated_at": "2026-12-22T07:02:15.028Z"
+    }
+   }
+  },
+  "trend_uncovered": {
+   "structuredContent": {
+    "stage": "answers_402",
+    "grain": "weekly",
+    "venue_inferred": false,
+    "note": "'answers_402' on 'x402' has no series on 'Gnosis'. Served instead: the same stage on the chains it IS measured on (Polygon, Arbitrum, Solana, Base), one separate series each, never added together. Pass one of those as chain to read exactly one. Each series is ONE venue on ONE chain, returned separately. They are different populations: never add them together.",
+    "series": [
+     {
+      "venue": "x402",
+      "chain": "Polygon",
+      "stage": "answers_402",
+      "grain": "weekly",
+      "unit": "percent of sampled catalogued resources that answered HTTP 402 with a parseable payment payload",
+      "points": [
+       {
+        "date": "2026-12-21",
+        "value": 50,
+        "sample_size": 8,
+        "method": "stratified sample of up to 120 catalogued resources per network, spread evenly through the catalog, at most 3 per host; templated URLs (/:param) not probed; one GET (POST on 405), redirects not followed, 15 s deadline; 402 + a parseable payment payload (PAYMENT-REQUIRED header or JSON accepts[] body) = answers",
+        "evidence_tier": 2
+       }
+      ],
+      "direction_first_to_last": "down",
+      "known_points": 8,
+      "as_of": "2026-12-21T10:42:06.54+00:00",
+      "source": "https://satohub.ai/agent-economy/x402"
+     },
+     {
+      "venue": "x402",
+      "chain": "Arbitrum",
+      "stage": "answers_402",
+      "grain": "weekly",
+      "unit": "percent of sampled catalogued resources that answered HTTP 402 with a parseable payment payload",
+      "points": [
+       {
+        "date": "2026-12-21",
+        "value": 100,
+        "sample_size": 3,
+        "method": "stratified sample of up to 120 catalogued resources per network, spread evenly through the catalog, at most 3 per host; templated URLs (/:param) not probed; one GET (POST on 405), redirects not followed, 15 s deadline; 402 + a parseable payment payload (PAYMENT-REQUIRED header or JSON accepts[] body) = answers",
+        "evidence_tier": 2
+       }
+      ],
+      "direction_first_to_last": "up",
+      "known_points": 8,
+      "as_of": "2026-12-21T10:42:06.54+00:00",
+      "source": "https://satohub.ai/agent-economy/x402"
+     },
+     {
+      "venue": "x402",
+      "chain": "Solana",
+      "stage": "answers_402",
+      "grain": "weekly",
+      "unit": "percent of sampled catalogued resources that answered HTTP 402 with a parseable payment payload",
+      "points": [
+       {
+        "date": "2026-12-21",
+        "value": 75,
+        "sample_size": 120,
+        "method": "stratified sample of up to 120 catalogued resources per network, spread evenly through the catalog, at most 3 per host; templated URLs (/:param) not probed; one GET (POST on 405), redirects not followed, 15 s deadline; 402 + a parseable payment payload (PAYMENT-REQUIRED header or JSON accepts[] body) = answers",
+        "evidence_tier": 2
+       }
+      ],
+      "direction_first_to_last": "up",
+      "known_points": 8,
+      "as_of": "2026-12-21T10:42:06.54+00:00",
+      "source": "https://satohub.ai/agent-economy/x402"
+     },
+     {
+      "venue": "x402",
+      "chain": "Base",
+      "stage": "answers_402",
+      "grain": "weekly",
+      "unit": "percent of sampled catalogued resources that answered HTTP 402 with a parseable payment payload",
+      "points": [
+       {
+        "date": "2026-12-21",
+        "value": 88.3,
+        "sample_size": 120,
+        "method": "stratified sample of up to 120 catalogued resources per network, spread evenly through the catalog, at most 3 per host; templated URLs (/:param) not probed; one GET (POST on 405), redirects not followed, 15 s deadline; 402 + a parseable payment payload (PAYMENT-REQUIRED header or JSON accepts[] body) = answers",
+        "evidence_tier": 2
+       }
+      ],
+      "direction_first_to_last": "down",
+      "known_points": 8,
+      "as_of": "2026-12-21T10:42:06.54+00:00",
+      "source": "https://satohub.ai/agent-economy/x402"
+     }
+    ],
+    "rules": [
+     "Each entry in series is ONE venue, one chain, one stage. Never add one series to another, and never read the set as a total.",
+     "A null point is UNKNOWN for that period, never zero. Gaps are gaps.",
+     "Each point carries its method and sample_size; a rate with sample_size below 20 is an observation, not a finding.",
+     "The weekly point is the citable one. Daily points feed the trend and never a headline.",
+     "At most 30 points are ever returned; the raw rows are not part of the free surface."
+    ],
+    "covered_chains": [
+     "Polygon",
+     "Arbitrum",
+     "Solana",
+     "Base"
+    ],
+    "interpreted_as": "stage: answers_402, every covered chain",
+    "requested": "chain: Gnosis",
+    "rule": "chain-uncovered",
+    "meta": {
+     "rules": [
+      "Never sum across venues, chains or stages. An ERC-8004 registration, an Olas staked service, a Virtuals launch and a Mech task are four different objects.",
+      "Every number names its stage. '58,400 agents' is false; '19,180 launched, 1,233 graduated' is true.",
+      "Conversion between stages is the cross-venue comparable, not size.",
+      "A null value means UNKNOWN. It never means zero.",
+      "A rate whose sample_size is below 20 is published here for completeness but should not be quoted as a finding."
+     ],
+     "coverage": {
+      "daily": {
+       "run_id": "gh-50980511827-1",
+       "finished_at": "2026-12-22T06:09:12.675+00:00",
+       "steps_ok": 116,
+       "steps_failed": [
+        "mcp-live",
+        "archive-registries:skills-sh"
+       ],
+       "steps_partial": [
+        "x402-merchants",
+        "points-evidence-onchain",
+        "fee-bypass",
+        "archive-erc8004:base",
+        "archive-erc8004:ethereum",
+        "scan-base"
+       ]
+      },
+      "weekly": {
+       "run_id": "gh-50770772752-1",
+       "finished_at": "2026-12-21T10:48:29.513+00:00",
+       "steps_ok": 57,
+       "steps_failed": [
+        "points-telegram-recheck"
+       ],
+       "steps_partial": [
+        "agent-collect:agentactivity",
+        "agent-collect:lp",
+        "agent-collect:registry"
+       ]
+      },
+      "note": "coverage = what the last scheduled runs reported to the job ledger. A step in steps_failed wrote nothing usable; its numbers are stale or unknown, never zero. A step in steps_partial succeeded but read only part of its data: what it did not read is unknown, never zero."
+     },
+     "next_update": {
+      "daily": "2026-12-23T05:23:00.000Z",
+      "weekly": "2026-12-28T09:30:00.000Z"
+     },
+     "generated_at": "2026-12-22T07:10:46.033Z"
+    }
+   }
+  },
+  "trend_no_chain": {
+   "isError": true,
+   "content": [
+    {
+     "type": "text",
+     "text": "Error: 'registered' on 'erc8004' is measured on 10 chains (Gnosis, Tempo, Avalanche, BNB Chain, Polygon, Optimism, Arbitrum, Base, Ethereum, Robinhood Chain). Pass one of them as chain — series are never blended across chains."
+    }
+   ]
+  },
+  "chain_base": {
+   "structuredContent": {
+    "id": "eip155:8453",
+    "chain": {
+     "key": "base",
+     "caip2": "eip155:8453",
+     "chain_id": 8453
+    },
+    "as_of": "2026-12-22",
+    "stale_after": "2026-12-21",
+    "changed_since": "2026-12-15",
+    "sections": {
+     "registry": {
+      "id": "chain:eip155:8453",
+      "value": "eip155:8453",
+      "as_of": "2026-12-22",
+      "source_url": "https://chainid.network/chains.json",
+      "method": "registry_listing",
+      "confidence_class": "declared",
+      "kind": "chain",
+      "source": "ethereum-lists-chains",
+      "since": "2026-12-15",
+      "untrusted_text": {
+       "chain_name": "Base",
+       "detail": {
+        "parent": null,
+        "slip44": null,
+        "features": [],
+        "info_url": "https://base.org/",
+        "explorers": [
+         "https://base.blockscout.com/",
+         "https://basescan.org/",
+         "https://scan.codex.io/base"
+        ],
+        "red_flags": [],
+        "network_id": 8453,
+        "short_name": "base",
+        "faucet_listed": false,
+        "native_currency": {
+         "name": "Ether",
+         "symbol": "ETH",
+         "decimals": 18
+        },
+        "registry_status": "active"
+       }
+      },
+      "reason": null,
+      "stale_after": "2026-12-25"
+     },
+     "usdc": {
+      "id": "usdc:eip155:8453",
+      "value": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "as_of": "2026-12-18",
+      "source_url": "https://developers.circle.com/stablecoins/usdc-contract-addresses",
+      "method": "docs_table",
+      "confidence_class": "declared",
+      "kind": "usdc",
+      "source": "circle-usdc-cctp-docs",
+      "since": "2026-10-14",
+      "decimals_claims": [
+       {
+        "source": "x402-default-assets",
+        "decimals": 6
+       }
+      ],
+      "untrusted_text": {
+       "subject": "USDC",
+       "chain_name": "Base",
+       "detail": {
+        "label": "USDC contract addresses (Circle docs)"
+       }
+      },
+      "reason": null,
+      "stale_after": "2026-12-21"
+     },
+     "cctp_domain": {
+      "id": "cctp-domain:6",
+      "value": "6",
+      "as_of": "2026-12-18",
+      "source_url": "https://developers.circle.com/cctp/concepts/supported-chains-and-domains",
+      "method": "docs_table",
+      "confidence_class": "declared",
+      "kind": "cctp_domain",
+      "source": "circle-usdc-cctp-docs",
+      "since": "2026-10-14",
+      "untrusted_text": {
+       "subject": "cctp_domain",
+       "chain_name": "Base",
+       "detail": {
+        "note": "a CCTP domain identifier is Circle's own number and is not a chain id",
+        "v1_only": false,
+        "transfer_support": {
+         "note": null,
+         "fast_source": true,
+         "standard_source": true,
+         "upfront_fees_source": true,
+         "forwarding_destination": true
+        }
+       }
+      },
+      "reason": null,
+      "stale_after": "2026-12-21"
+     },
+     "erc8004": [
+      {
+       "id": "contract:eip155:8453:erc8004:IdentityRegistry",
+       "value": "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432",
+       "as_of": "2026-12-22",
+       "source_url": "https://github.com/erc-8004/erc-8004-contracts",
+       "method": "readme",
+       "confidence_class": "declared",
+       "kind": "deployment",
+       "protocol": "erc8004",
+       "source": "erc8004-contracts",
+       "since": "2026-10-14",
+       "untrusted_text": {
+        "subject": "IdentityRegistry",
+        "chain_name": "Base Mainnet",
+        "detail": {
+         "label": "Base Mainnet (the README's own heading)"
+        }
+       },
+       "reason": null,
+       "stale_after": "2026-12-25"
+      },
+      {
+       "id": "contract:eip155:8453:erc8004:ReputationRegistry",
+       "value": "0x8004BAa17C55a88189AE136b182e5fdA19dE9b63",
+       "as_of": "2026-12-22",
+       "source_url": "https://github.com/erc-8004/erc-8004-contracts",
+       "method": "readme",
+       "confidence_class": "declared",
+       "kind": "deployment",
+       "protocol": "erc8004",
+       "source": "erc8004-contracts",
+       "since": "2026-10-14",
+       "untrusted_text": {
+        "subject": "ReputationRegistry",
+        "chain_name": "Base Mainnet",
+        "detail": {
+         "label": "Base Mainnet (the README's own heading)"
+        }
+       },
+       "reason": null,
+       "stale_after": "2026-12-25"
+      }
+     ],
+     "rpc": {
+      "id": "rpc-capability:eip155:8453",
+      "value": {
+       "endpoints_probed": 3,
+       "simulate": true,
+       "call_override": true,
+       "debug_trace_call": true,
+       "max_getlogs_span": 10
+      },
+      "as_of": "2026-12-22",
+      "source_url": "https://github.com/ethereum/execution-apis",
+      "method": "probe",
+      "confidence_class": "observed",
+      "version_pin": null,
+      "reason": null,
+      "stale_after": "2026-12-25"
+     },
+     "x402_facilitators": {
+      "id": "x402facilitators:eip155:8453",
+      "value": {
+       "count": 13,
+       "facilitators": [
+        {
+         "facilitator_id": "0xarchive-facilitator",
+         "schemes": [
+          "exact"
+         ],
+         "x402_versions": [
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "dexter",
+         "schemes": [
+          "batch-settlement",
+          "bridge",
+          "exact",
+          "upto"
+         ],
+         "x402_versions": [
+          1,
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "elsa-x402",
+         "schemes": [
+          "exact"
+         ],
+         "x402_versions": [
+          1,
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "fretchen-facilitator",
+         "schemes": [
+          "batch-settlement",
+          "exact"
+         ],
+         "x402_versions": [
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "goplausible",
+         "schemes": [
+          "exact"
+         ],
+         "x402_versions": [
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "kobaru-facilitator",
+         "schemes": [
+          "exact"
+         ],
+         "x402_versions": [
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "mogami-facilitator",
+         "schemes": [
+          "exact"
+         ],
+         "x402_versions": [
+          1
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "openfacilitator",
+         "schemes": [
+          "exact"
+         ],
+         "x402_versions": [
+          1,
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "payai",
+         "schemes": [
+          "batch-settlement",
+          "exact"
+         ],
+         "x402_versions": [
+          1,
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "primer-facilitator",
+         "schemes": [
+          "exact"
+         ],
+         "x402_versions": [
+          1,
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "treasure-facilitator",
+         "schemes": [
+          "exact"
+         ],
+         "x402_versions": [
+          1
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "ultravioleta-dao",
+         "schemes": [
+          "commerce",
+          "escrow",
+          "exact",
+          "upto"
+         ],
+         "x402_versions": [
+          1,
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "worldfun-facilitator",
+         "schemes": [
+          "exact"
+         ],
+         "x402_versions": [
+          1,
+          2
+         ],
+         "carried": false
+        }
+       ],
+       "not_read": [
+        "0xmeta",
+        "autoincentive",
+        "built-on-stellar",
+        "cdp",
+        "corbits",
+        "heurist-facilitator",
+        "hydra",
+        "kamiyo-facilitator",
+        "relai-facilitator",
+        "xecho",
+        "xpay"
+       ]
+      },
+      "as_of": "2026-12-22",
+      "source_url": "https://github.com/coinbase/x402/blob/main/specs/x402-specification-v2.md",
+      "method": "observed",
+      "confidence_class": "observed",
+      "reason": null,
+      "stale_after": "2026-12-25"
+     },
+     "activity": [
+      {
+       "id": "activity:eip155:8453:defillama:chain_tvl_usd",
+       "value": null,
+       "as_of": null,
+       "source_url": null,
+       "method": "archive_read",
+       "confidence_class": "declared",
+       "reason": "awaiting_source_permission",
+       "stale_after": null
+      },
+      {
+       "id": "activity:eip155:8453:defillama:stablecoin_circulating_usd",
+       "value": null,
+       "as_of": null,
+       "source_url": null,
+       "method": "archive_read",
+       "confidence_class": "declared",
+       "reason": "awaiting_source_permission",
+       "stale_after": null
+      },
+      {
+       "id": "activity:eip155:8453:growthepie:transactions_count_daily",
+       "value": {
+        "amount": 12167393,
+        "unit": "transactions",
+        "data_day": "2026-12-20"
+       },
+       "as_of": "2026-12-20",
+       "source_url": "https://api.growthepie.com/v1/fundamentals.json",
+       "method": "source_reported_figure",
+       "confidence_class": "declared",
+       "attribution": "Source: growthepie, https://www.growthepie.com (CC BY 4.0)",
+       "reason": null,
+       "stale_after": "2026-12-23"
+      },
+      {
+       "id": "activity:eip155:8453:growthepie:active_addresses_daily",
+       "value": {
+        "amount": 272877,
+        "unit": "addresses",
+        "data_day": "2026-12-20"
+       },
+       "as_of": "2026-12-20",
+       "source_url": "https://api.growthepie.com/v1/fundamentals.json",
+       "method": "source_reported_figure",
+       "confidence_class": "declared",
+       "attribution": "Source: growthepie, https://www.growthepie.com (CC BY 4.0)",
+       "reason": null,
+       "stale_after": "2026-12-23"
+      },
+      {
+       "id": "activity:eip155:8453:growthepie:median_tx_cost_usd",
+       "value": {
+        "amount": 0.0008303676849760686,
+        "unit": "USD",
+        "data_day": "2026-12-20"
+       },
+       "as_of": "2026-12-20",
+       "source_url": "https://api.growthepie.com/v1/fundamentals.json",
+       "method": "source_reported_figure",
+       "confidence_class": "declared",
+       "attribution": "Source: growthepie, https://www.growthepie.com (CC BY 4.0)",
+       "reason": null,
+       "stale_after": "2026-12-23"
+      }
+     ],
+     "x402_default_asset": {
+      "id": "x402-default-asset:eip155:8453",
+      "value": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "as_of": "2026-12-22",
+      "source_url": "https://github.com/x402-foundation/x402/blob/main/typescript/packages/mechanisms/evm/src/defaultAssets.ts",
+      "method": "sdk_constants",
+      "confidence_class": "declared",
+      "kind": "x402_default_asset",
+      "source": "x402-default-assets",
+      "since": "2026-10-17",
+      "decimals": 6,
+      "untrusted_text": {
+       "subject": "x402_default_asset",
+       "detail": {
+        "token_name": "USD Coin",
+        "eip712_version": "2",
+        "source_comment": "Base mainnet USDC",
+        "transfer_method": "eip3009",
+        "supports_eip2612": false
+       }
+      },
+      "reason": null,
+      "stale_after": "2026-12-25"
+     }
+    },
+    "not_covered": [
+     "No rank, score or comparison with other chains: a card is a set of dated facts.",
+     "Activity figures are reported by DefiLlama and growthepie under their own methods; they are never added together.",
+     "RPC support is a probe of public endpoints on the date shown, not a statement about any private provider."
+    ],
+    "next": [
+     {
+      "tool": "onchain_agent_get_contract_facts",
+      "args": {
+       "chain": "eip155:8453",
+       "protocol": "uniswap"
+      },
+      "why": "a protocol's deployed addresses on this chain"
+     },
+     {
+      "tool": "onchain_agent_get_x402_facilitators",
+      "args": {
+       "chain": "eip155:8453"
+      },
+      "why": "each facilitator's schemes, versions and whether it answered"
+     }
+    ],
+    "meta": {
+     "rules_ref": "mcp-facts/1",
+     "generated_at": "2026-12-22T07:02:16.173Z"
+    }
+   }
+  },
+  "chain_solana": {
+   "structuredContent": {
+    "id": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+    "chain": {
+     "key": "solana",
+     "caip2": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+     "chain_id": null
+    },
+    "as_of": "2026-12-22",
+    "stale_after": "2026-12-21",
+    "changed_since": "2026-11-18",
+    "sections": {
+     "registry": {
+      "id": "chain:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+      "value": null,
+      "as_of": null,
+      "source_url": null,
+      "method": "archive_read",
+      "confidence_class": "declared",
+      "reason": "not_listed_by_source",
+      "stale_after": null
+     },
+     "usdc": {
+      "id": "usdc:solana",
+      "value": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "as_of": "2026-12-18",
+      "source_url": "https://developers.circle.com/stablecoins/usdc-contract-addresses",
+      "method": "docs_table",
+      "confidence_class": "declared",
+      "kind": "usdc",
+      "source": "circle-usdc-cctp-docs",
+      "since": "2026-10-14",
+      "untrusted_text": {
+       "subject": "USDC",
+       "chain_name": "Solana",
+       "detail": {
+        "label": "USDC contract addresses (Circle docs)"
+       }
+      },
+      "reason": null,
+      "stale_after": "2026-12-21"
+     },
+     "cctp_domain": {
+      "id": "cctp-domain:5",
+      "value": "5",
+      "as_of": "2026-12-18",
+      "source_url": "https://developers.circle.com/cctp/concepts/supported-chains-and-domains",
+      "method": "docs_table",
+      "confidence_class": "declared",
+      "kind": "cctp_domain",
+      "source": "circle-usdc-cctp-docs",
+      "since": "2026-10-14",
+      "untrusted_text": {
+       "subject": "cctp_domain",
+       "chain_name": "Solana",
+       "detail": {
+        "note": "a CCTP domain identifier is Circle's own number and is not a chain id",
+        "v1_only": false,
+        "transfer_support": {
+         "note": null,
+         "fast_source": true,
+         "standard_source": true,
+         "upfront_fees_source": false,
+         "forwarding_destination": true
+        }
+       }
+      },
+      "reason": null,
+      "stale_after": "2026-12-21"
+     },
+     "erc8004": [
+      {
+       "id": "erc8004:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+       "value": null,
+       "as_of": null,
+       "source_url": null,
+       "method": "archive_read",
+       "confidence_class": "declared",
+       "reason": "not_listed_by_source",
+       "stale_after": null
+      }
+     ],
+     "rpc": {
+      "id": "rpc-capability:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+      "value": null,
+      "as_of": null,
+      "source_url": null,
+      "method": "archive_read",
+      "confidence_class": "declared",
+      "reason": "chain_has_no_evm_id",
+      "stale_after": null
+     },
+     "x402_facilitators": {
+      "id": "x402facilitators:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+      "value": {
+       "count": 6,
+       "facilitators": [
+        {
+         "facilitator_id": "dexter",
+         "schemes": [
+          "bridge",
+          "exact",
+          "tab"
+         ],
+         "x402_versions": [
+          1,
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "goplausible",
+         "schemes": [
+          "exact"
+         ],
+         "x402_versions": [
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "kobaru-facilitator",
+         "schemes": [
+          "exact"
+         ],
+         "x402_versions": [
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "openfacilitator",
+         "schemes": [
+          "exact"
+         ],
+         "x402_versions": [
+          1,
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "payai",
+         "schemes": [
+          "batch-settlement",
+          "exact"
+         ],
+         "x402_versions": [
+          1,
+          2
+         ],
+         "carried": false
+        },
+        {
+         "facilitator_id": "ultravioleta-dao",
+         "schemes": [
+          "exact"
+         ],
+         "x402_versions": [
+          1,
+          2
+         ],
+         "carried": false
+        }
+       ],
+       "not_read": [
+        "0xmeta",
+        "autoincentive",
+        "built-on-stellar",
+        "cdp",
+        "corbits",
+        "heurist-facilitator",
+        "hydra",
+        "kamiyo-facilitator",
+        "relai-facilitator",
+        "xecho",
+        "xpay"
+       ]
+      },
+      "as_of": "2026-12-22",
+      "source_url": "https://github.com/coinbase/x402/blob/main/specs/x402-specification-v2.md",
+      "method": "observed",
+      "confidence_class": "observed",
+      "reason": null,
+      "stale_after": "2026-12-25"
+     },
+     "activity": [
+      {
+       "id": "activity:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp:defillama:chain_tvl_usd",
+       "value": null,
+       "as_of": null,
+       "source_url": null,
+       "method": "archive_read",
+       "confidence_class": "declared",
+       "reason": "awaiting_source_permission",
+       "stale_after": null
+      },
+      {
+       "id": "activity:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp:defillama:stablecoin_circulating_usd",
+       "value": null,
+       "as_of": null,
+       "source_url": null,
+       "method": "archive_read",
+       "confidence_class": "declared",
+       "reason": "awaiting_source_permission",
+       "stale_after": null
+      },
+      {
+       "id": "activity:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp:growthepie",
+       "value": null,
+       "as_of": null,
+       "source_url": null,
+       "method": "archive_read",
+       "confidence_class": "declared",
+       "reason": "chain_has_no_evm_id",
+       "stale_after": null
+      }
+     ]
+    },
+    "not_covered": [
+     "No rank, score or comparison with other chains: a card is a set of dated facts.",
+     "Activity figures are reported by DefiLlama and growthepie under their own methods; they are never added together.",
+     "RPC support is a probe of public endpoints on the date shown, not a statement about any private provider."
+    ],
+    "next": [
+     {
+      "tool": "onchain_agent_get_contract_facts",
+      "args": {
+       "chain": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+       "protocol": "uniswap"
+      },
+      "why": "a protocol's deployed addresses on this chain"
+     },
+     {
+      "tool": "onchain_agent_get_x402_facilitators",
+      "args": {
+       "chain": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+      },
+      "why": "each facilitator's schemes, versions and whether it answered"
+     }
+    ],
+    "meta": {
+     "rules_ref": "mcp-facts/1",
+     "generated_at": "2026-12-22T07:02:41.393Z"
+    }
+   }
+  },
+  "chain_unknown": {
+   "structuredContent": {
+    "needs_input": true,
+    "tool": "onchain_agent_get_chain_card",
+    "code": "unknown_chain",
+    "note": "That chain is not one Sato Hub can resolve, so nothing was looked up and no chain was assumed. Pass one of the candidates.",
+    "fix": "Pass the numeric chain id (8453), the CAIP-2 id (eip155:8453) or a name such as base, bnb, arbitrum, polygon, optimism or ethereum.",
+    "accepted_forms": [
+     "chain: a numeric chain id (8453), a CAIP-2 id (eip155:8453) or a chain name (base, bnb, arbitrum, polygon, optimism, ethereum, solana)"
+    ],
+    "example_calls": [
+     {
+      "tool": "onchain_agent_get_chain_card",
+      "args": {
+       "chain": "base"
+      }
+     },
+     {
+      "tool": "onchain_agent_get_chain_card",
+      "args": {
+       "chain": 42161
+      }
+     },
+     {
+      "tool": "onchain_agent_get_chain_card",
+      "args": {
+       "chain": "eip155:137"
+      }
+     }
+    ],
+    "candidates": [
+     {
+      "chain": "Ethereum",
+      "chain_id": 1,
+      "caip2": "eip155:1"
+     },
+     {
+      "chain": "Optimism",
+      "chain_id": 10,
+      "caip2": "eip155:10"
+     },
+     {
+      "chain": "BNB Chain",
+      "chain_id": 56,
+      "caip2": "eip155:56"
+     },
+     {
+      "chain": "Polygon",
+      "chain_id": 137,
+      "caip2": "eip155:137"
+     },
+     {
+      "chain": "Monad",
+      "chain_id": 143,
+      "caip2": "eip155:143"
+     },
+     {
+      "chain": "X Layer",
+      "chain_id": 196,
+      "caip2": "eip155:196"
+     },
+     {
+      "chain": "World Chain",
+      "chain_id": 480,
+      "caip2": "eip155:480"
+     },
+     {
+      "chain": "Sei",
+      "chain_id": 1329,
+      "caip2": "eip155:1329"
+     },
+     {
+      "chain": "Abstract",
+      "chain_id": 2741,
+      "caip2": "eip155:2741"
+     },
+     {
+      "chain": "Tempo",
+      "chain_id": 4217,
+      "caip2": "eip155:4217"
+     },
+     {
+      "chain": "Robinhood Chain",
+      "chain_id": 4663,
+      "caip2": "eip155:4663"
+     },
+     {
+      "chain": "Base",
+      "chain_id": 8453,
+      "caip2": "eip155:8453"
+     },
+     {
+      "chain": "Arbitrum",
+      "chain_id": 42161,
+      "caip2": "eip155:42161"
+     },
+     {
+      "chain": "Avalanche",
+      "chain_id": 43114,
+      "caip2": "eip155:43114"
+     },
+     {
+      "chain": "SKALE Base",
+      "chain_id": 1187947933,
+      "caip2": "eip155:1187947933"
+     },
+     {
+      "chain": "Solana",
+      "chain_id": null,
+      "caip2": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+     }
+    ],
+    "alternatives": [
+     {
+      "tool": "onchain_agent_list_chains",
+      "args": {},
+      "why": "chains the directory covers, by name"
+     }
+    ],
+    "meta": {
+     "rules_ref": "mcp-facts/1",
+     "generated_at": "2026-12-22T07:02:18.454Z"
+    }
+   }
+  },
+  "contracts_base": {
+   "structuredContent": {
+    "query": {
+     "chain": "eip155:8453",
+     "token": "USDC"
+    },
+    "total": 2,
+    "facts": [
+     {
+      "id": "usdc:eip155:8453",
+      "value": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "as_of": "2026-12-18",
+      "source_url": "https://developers.circle.com/stablecoins/usdc-contract-addresses",
+      "method": "docs_table",
+      "confidence_class": "declared",
+      "kind": "usdc",
+      "source": "circle-usdc-cctp-docs",
+      "since": "2026-10-14",
+      "decimals_claims": [
+       {
+        "source": "x402-default-assets",
+        "decimals": 6
+       }
+      ],
+      "untrusted_text": {
+       "subject": "USDC",
+       "chain_name": "Base",
+       "detail": {
+        "label": "USDC contract addresses (Circle docs)"
+       }
+      },
+      "reason": null,
+      "stale_after": "2026-12-21"
+     },
+     {
+      "id": "x402-default-asset:eip155:8453",
+      "value": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "as_of": "2026-12-22",
+      "source_url": "https://github.com/x402-foundation/x402/blob/main/typescript/packages/mechanisms/evm/src/defaultAssets.ts",
+      "method": "sdk_constants",
+      "confidence_class": "declared",
+      "kind": "x402_default_asset",
+      "source": "x402-default-assets",
+      "since": "2026-10-17",
+      "decimals": 6,
+      "untrusted_text": {
+       "subject": "x402_default_asset",
+       "detail": {
+        "token_name": "USD Coin",
+        "eip712_version": "2",
+        "source_comment": "Base mainnet USDC",
+        "transfer_method": "eip3009",
+        "supports_eip2612": false
+       }
+      },
+      "reason": null,
+      "stale_after": "2026-12-25"
+     }
+    ],
+    "as_of": "2026-12-22",
+    "stale_after": "2026-12-21",
+    "changed_since": "2026-10-17",
+    "not_covered": [
+     "Each address is what its source states on as_of; none is checked against onchain bytecode.",
+     "Token-list rows are not served: only the USDC contract Circle states and each x402 SDK default asset are.",
+     "Testnets are left out (include_testnets: true to see them)."
+    ],
+    "next": [
+     {
+      "tool": "onchain_agent_get_chain_card",
+      "args": {
+       "chain": "eip155:8453"
+      },
+      "why": "the same chain's RPC support, x402 facilitators and activity in one call"
+     }
+    ],
+    "meta": {
+     "rules_ref": "mcp-facts/1",
+     "generated_at": "2026-12-22T07:02:16.630Z"
+    }
+   }
+  },
+  "number_page": {
+   "structuredContent": {
+    "slug": "erc-8004-registered-agents",
+    "page": "https://satohub.ai/numbers/erc-8004-registered-agents",
+    "method": "The ERC-8004 Identity Registry's own agent-id counter (`_lastId`, one storage read at the chain head), read once a week on each chain and compared with the previous week's reading, covering the whole registry with no sampling.",
+    "window": "One reading per chain per week, set against the week before.",
+    "reproduce": {
+     "mcp": {
+      "tool": "onchain_agent_get_trend",
+      "arguments": {
+       "venue": "erc8004",
+       "chain": "Base",
+       "stage": "registered",
+       "grain": "weekly",
+       "points": 12
+      }
+     },
+     "url": "https://satohub.ai/api/export/adoption.json?stage=registered&venue=erc8004",
+     "note": "The export carries the current week only; the MCP call returns the series. Pass another chain for its series; chains are never blended."
+    },
+    "question": "How is the ERC-8004 registered-agent count trending on each chain?",
+    "mcp_server": "https://satohub.ai/api/mcp",
+    "rules": [
+     "Never summed across venues, chains or stages.",
+     "null means unknown, never zero.",
+     "Cite the page URL with the reading's own date, not the date you read it."
+    ],
+    "meta": {
+     "rules": [
+      "Never sum across venues, chains or stages. An ERC-8004 registration, an Olas staked service, a Virtuals launch and a Mech task are four different objects.",
+      "Every number names its stage. '58,400 agents' is false; '19,180 launched, 1,233 graduated' is true.",
+      "Conversion between stages is the cross-venue comparable, not size.",
+      "A null value means UNKNOWN. It never means zero.",
+      "A rate whose sample_size is below 20 is published here for completeness but should not be quoted as a finding."
+     ],
+     "coverage": {
+      "daily": {
+       "run_id": "gh-50980511827-1",
+       "finished_at": "2026-12-22T06:09:12.675+00:00",
+       "steps_ok": 116,
+       "steps_failed": [
+        "mcp-live",
+        "archive-registries:skills-sh"
+       ],
+       "steps_partial": [
+        "x402-merchants",
+        "points-evidence-onchain",
+        "fee-bypass",
+        "archive-erc8004:base",
+        "archive-erc8004:ethereum",
+        "scan-base"
+       ]
+      },
+      "weekly": {
+       "run_id": "gh-50770772752-1",
+       "finished_at": "2026-12-21T10:48:29.513+00:00",
+       "steps_ok": 57,
+       "steps_failed": [
+        "points-telegram-recheck"
+       ],
+       "steps_partial": [
+        "agent-collect:agentactivity",
+        "agent-collect:lp",
+        "agent-collect:registry"
+       ]
+      },
+      "note": "coverage = what the last scheduled runs reported to the job ledger. A step in steps_failed wrote nothing usable; its numbers are stale or unknown, never zero. A step in steps_partial succeeded but read only part of its data: what it did not read is unknown, never zero."
+     },
+     "next_update": {
+      "daily": "2026-12-23T05:23:00.000Z",
+      "weekly": "2026-12-28T09:30:00.000Z"
+     },
+     "generated_at": "2026-12-22T07:02:16.951Z"
+    }
+   }
+  },
+  "number_finding": {
+   "structuredContent": {
+    "slug": "erc-8004-agents-registered-on-base",
+    "title": "ERC-8004 agents registered on Base",
+    "number": "1,239,290",
+    "unit": "registered agent id",
+    "stage": "`erc8004 / Base / registered`",
+    "method": "lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry (tier 1)",
+    "sample": "—",
+    "lines": [
+     "Stage: `erc8004 / Base / registered`",
+     "Method: lastAgentId (_lastId, ERC-7201 namespaced storage slot) on the singleton Identity Registry (tier 1)",
+     "Sample: —",
+     "As of: 2026-12-21",
+     "Note: Read from the registry's storage; a registration is a mint, not a running agent."
+    ],
+    "query": "select value, unit, method, sample_size, caveat from agent_metrics_history where venue='erc8004' and chain='Base' and stage='registered' and week='2026-W52';",
+    "as_of": "2026-12-21",
+    "url": "https://satohub.ai/numbers/erc-8004-agents-registered-on-base",
+    "cite": "Cite https://satohub.ai/numbers/erc-8004-agents-registered-on-base — the figure never travels without its stage, method, sample and date, and the query that reproduces it is on that page.",
+    "rules": [
+     "Never summed across venues, chains or stages.",
+     "A rate is quoted with its sample size or not at all.",
+     "The number is as of its stated date; the page, not this response, is the citable object."
+    ],
+    "meta": {
+     "rules": [
+      "Never sum across venues, chains or stages. An ERC-8004 registration, an Olas staked service, a Virtuals launch and a Mech task are four different objects.",
+      "Every number names its stage. '58,400 agents' is false; '19,180 launched, 1,233 graduated' is true.",
+      "Conversion between stages is the cross-venue comparable, not size.",
+      "A null value means UNKNOWN. It never means zero.",
+      "A rate whose sample_size is below 20 is published here for completeness but should not be quoted as a finding."
+     ],
+     "coverage": {
+      "daily": {
+       "run_id": "gh-50980511827-1",
+       "finished_at": "2026-12-22T06:09:12.675+00:00",
+       "steps_ok": 116,
+       "steps_failed": [
+        "mcp-live",
+        "archive-registries:skills-sh"
+       ],
+       "steps_partial": [
+        "x402-merchants",
+        "points-evidence-onchain",
+        "fee-bypass",
+        "archive-erc8004:base",
+        "archive-erc8004:ethereum",
+        "scan-base"
+       ]
+      },
+      "weekly": {
+       "run_id": "gh-50770772752-1",
+       "finished_at": "2026-12-21T10:48:29.513+00:00",
+       "steps_ok": 57,
+       "steps_failed": [
+        "points-telegram-recheck"
+       ],
+       "steps_partial": [
+        "agent-collect:agentactivity",
+        "agent-collect:lp",
+        "agent-collect:registry"
+       ]
+      },
+      "note": "coverage = what the last scheduled runs reported to the job ledger. A step in steps_failed wrote nothing usable; its numbers are stale or unknown, never zero. A step in steps_partial succeeded but read only part of its data: what it did not read is unknown, never zero."
+     },
+     "next_update": {
+      "daily": "2026-12-23T05:23:00.000Z",
+      "weekly": "2026-12-28T09:30:00.000Z"
+     },
+     "generated_at": "2026-12-22T07:02:43.103Z"
+    }
+   }
+  },
+  "number_unknown": {
+   "isError": true,
+   "content": [
+    {
+     "type": "text",
+     "text": "Error: No published finding 'nope-nope'. Measured numbers come from onchain_agent_get_agent_economy. Known finding slugs: share-of-listings-with-a-deploy-spec-whose-install-we-reproduced-in-a-container, container-verification-attempts-recorded-and-how-many-passed, listings-with-a-14-day-observed-record-of-our-own-checks, share-of-those-answering-95-of-our-checks, erc-8004-agents-registered-on-ethereum, erc-8004-agents-registered-on-base, erc-8004-agents-registered-on-bnb-chain, new-erc-8004-registrations-on-base-over-the-window, erc-4337-smart-accounts-deployed-on-base-week, sampled-smart-accounts-that-also-hold-an-erc-8004-id-or-settle-x402, virtuals-agent-tokens-with-a-transfer-in-the-last-7-days, x402-settlements-to-catalogued-sellers-after-the-noise-filter, catalogued-x402-sellers-paid-at-least-once-real, solana-agent-identity-program-accounts-upper-bound, pathusd-transferwithmemo-transfers-on-tempo-in-7-days, largest-single-producing-platform-in-the-erc-8004-sample-centralcity-ai-not-in-t, sampled-base-registrations-that-declare-no-agenturi-at-all, crypto-relevant-agent-skills-indexed-with-a-disclosure, share-of-those-skills-carrying-at-least-one-disclosure-flag, skills-that-generate-or-handle-private-keys."
+    }
+   ]
+  },
+  "contracts_none": {
+   "structuredContent": {
+    "query": {
+     "chain": "eip155:8453",
+     "protocol": "Circle"
+    },
+    "total": 0,
+    "facts": null,
+    "as_of": null,
+    "stale_after": null,
+    "changed_since": null,
+    "not_covered": [
+     "Each address is what its source states on as_of; none is checked against onchain bytecode.",
+     "Token-list rows are not served: only the USDC contract Circle states and each x402 SDK default asset are.",
+     "Testnets are left out (include_testnets: true to see them)."
+    ],
+    "next": [
+     {
+      "tool": "onchain_agent_get_chain_card",
+      "args": {
+       "chain": "eip155:8453"
+      },
+      "why": "the same chain's RPC support, x402 facilitators and activity in one call"
+     }
+    ],
+    "reason": "no_fact_in_the_read_data",
+    "fix": "Check the spelling, add a chain, or use protocol to list deployments; the archive holds only canonical registries (Circle, Safe, Uniswap, Multicall3, ERC-4337, ERC-8004, x402 defaults, the chain registry).",
+    "meta": {
+     "rules_ref": "mcp-facts/1",
+     "generated_at": "2026-12-22T07:20:09.988Z"
+    }
+   }
+  }
+ }
+}

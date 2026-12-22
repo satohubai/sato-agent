@@ -47,6 +47,7 @@ import { recordSwapOutcome } from "../src/last-outcome.js";
 import { kitUpdateShown, lastKitUpdate, markKitUpdateShown } from "../src/kit-update.js";
 import { doctorReport, doctorLines } from "../src/doctor.js";
 import { PRICE_USAGE, previewPrice } from "../src/price-preview.js";
+import { RESEARCH_FLAGS, RESEARCH_HELP, research } from "../src/research/index.js";
 
 // The chains a command takes, as `a|b` in its usage line: from the registry's feature flags (src/chains.js).
 const CHAIN_ALL = pipeList(chainKeys());
@@ -271,6 +272,7 @@ const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on agent, w
                                          from the chain, no call to Sato Hub), then what the install does with
                                          keys and money (Sato Check). It describes; it never blocks.
   recommend "<goal>" [--chain <chain>]   a stack for a build goal, from Sato Hub
+  ${RESEARCH_HELP}
   status                                 choices, spend in the last 24 h, changes, recent spends
   doctor                                 health check: kit version, pause, chains, last swap note, perps. No network call;
                                          reads the wallet file only for its two addresses, as status does; never prints a
@@ -370,6 +372,7 @@ try {
       side: { type: "string" },
       size: { type: "string" },
       leverage: { type: "string" },
+      ...Object.fromEntries(RESEARCH_FLAGS.map((flag) => [flag, { type: "string" }])),
     },
   }));
 } catch (err) {
@@ -407,6 +410,7 @@ for (const flag of ["from-decimals", "to-decimals"]) {
     usageExit(`--${flag} is for \`price\` only`);
   }
 }
+for (const flag of RESEARCH_FLAGS) if (cmd !== "research" && flags[flag] !== undefined) usageExit(`--${flag} is for \`research\` only`);
 // JSON mode (src/machine.js): the commands hand their fields to `machine`, which writes ONE document when the run ends. Whatever else
 // would have been printed on standard output goes to stderr, so standard output holds that document and nothing more.
 const startedAt = Date.now();
@@ -1350,6 +1354,14 @@ async function main(command = cmd, args = positionals.slice(1)) {
       if (!goal) throw new UsageError('recommend "<goal>" [--chain <chain>]');
       const r = await recommend(goal, flags.chain);
       return out(r.text, r.structured ?? { text: r.text });
+    }
+    case "research": {
+      // Like `price`: no wallet, no file of this agent, and every ending printed here.
+      const r = await research({ words: rest, flags });
+      if (flags.json || r.exit === 0) out(r.lines.join("\n"), r.json, { code: r.json.reason, message: r.json.message });
+      else console.error(r.lines.join("\n"));
+      process.exitCode = r.exit;
+      return;
     }
     case "history": {
       const windows = { "24h": 864e5, "7d": 7 * 864e5, "30d": 30 * 864e5, all: Infinity };

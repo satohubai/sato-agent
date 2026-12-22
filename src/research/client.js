@@ -17,6 +17,7 @@ export const RESEARCH_TOOLS = Object.freeze({
 });
 
 const DEFAULT_ENDPOINT = "https://satohub.ai/api/mcp";
+export const DEFAULT_HOST = new URL(DEFAULT_ENDPOINT).hostname;
 export const TIMEOUT_MS = 30_000; // as the kit's other calls to Sato Hub; it covers the whole answer, not only its first byte
 export const MAX_ANSWER_BYTES = 1024 * 1024; // the largest real answer (every chain and stage of one venue) is far below this
 
@@ -73,19 +74,34 @@ function waitText(res) {
   return s && /^\d{1,6}$/.test(s.trim()) ? ` Ask again in ${Number(s)} s.` : " When to ask again is not stated.";
 }
 
+/** The address to ask. One that cannot be asked is refused here, without repeating it: it may hold a name and a password. */
+function endpointOf(deps) {
+  let url = null;
+  try {
+    url = new URL(deps.endpoint ?? (process.env.SATO_AGENT_MCP_URL || DEFAULT_ENDPOINT));
+  } catch {
+    /* refused below */
+  }
+  if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) throw stop(1, "unreachable", "SATO_AGENT_MCP_URL is not a web address this can ask (http or https, with no name or password in it). Nothing was requested.");
+  return url;
+}
+
 /**
  * Ask one research tool once. Returns its structured answer (a plain object); every other ending is a ResearchStop with a plain sentence.
- * `topic` is a key of RESEARCH_TOOLS, never a tool name.
+ * `topic` is a key of RESEARCH_TOOLS, never a tool name. `deps.asked` is told which host the request goes to.
  */
 export async function ask(topic, args, deps = {}) {
   if (!Object.hasOwn(RESEARCH_TOOLS, topic)) throw new TypeError(`research has no tool for "${topic}"`);
   const name = RESEARCH_TOOLS[topic];
   const timeoutMs = deps.timeoutMs ?? TIMEOUT_MS;
+  const endpoint = endpointOf(deps);
+  deps.asked?.(clean(endpoint.hostname, 200));
   let res;
   let text;
   try {
-    res = await (deps.fetchImpl ?? fetch)(deps.endpoint ?? (process.env.SATO_AGENT_MCP_URL || DEFAULT_ENDPOINT), {
+    res = await (deps.fetchImpl ?? fetch)(endpoint.href, {
       method: "POST",
+      redirect: "error", // a 307 or 308 would send what was typed to another address
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "user-agent": userAgent() },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
       signal: AbortSignal.timeout(timeoutMs),
@@ -93,6 +109,7 @@ export async function ask(topic, args, deps = {}) {
     text = res.ok ? await readCapped(res) : (res.body?.cancel().catch(() => {}), "");
   } catch (err) {
     if (err?.name === "TimeoutError" || err?.name === "AbortError") throw stop(1, "timeout", `Sato Hub did not answer within ${timeoutMs / 1000} s. It was asked once.`);
+    if (/redirect/i.test(`${err?.message} ${err?.cause?.message}`)) throw stop(1, "unreachable", "Sato Hub's address answered with a redirect to another address, which is not followed, so nothing was read. It was asked once.");
     throw stop(1, "unreachable", `Sato Hub could not be reached, or its answer broke off (${clean([err?.message ?? err, err?.cause?.message].filter(Boolean).join(": "), 200)}). It was asked once.`);
   }
   if (res.status === 429) throw stop(1, "rate_limited", `Sato Hub is limiting how often it can be asked from here.${waitText(res)}`);

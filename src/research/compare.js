@@ -4,7 +4,7 @@
 
 import { clean } from "../text.js";
 import { ResearchStop, ask } from "./client.js";
-import { coverageGaps, dateOf, dayOf, rulesOf, words } from "./figures.js";
+import { clockProblem, coverageGaps, dateOf, dayOf, rulesOf, words } from "./figures.js";
 import { chainKey, economyFigure, economyRows, plain } from "./topics.js";
 
 const said = (v) => (v === null ? "not stated" : v);
@@ -42,6 +42,16 @@ export function whyNot(sides) {
   return out;
 }
 
+const places = (v) => {
+  const [, decimals = "", power = "0"] = /^-?\d+(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(v)) ?? [];
+  return Math.min(100, Math.max(0, decimals.length - Number(power)));
+};
+/** a - b with as many decimal places as the longer of the two: whole numbers stay exact, and 88.3 - 75 is 13.3. */
+export const minus = (a, b) => (Number.isInteger(a) && Number.isInteger(b) ? a - b : Number((a - b).toFixed(Math.max(places(a), places(b)))));
+
+/** Reasons that rest on this computer's clock. When the clock itself is in doubt they say nothing more. */
+const BY_THE_CLOCK = new Set(["reading_stale", "freshness_unknown"]);
+
 export async function compare({ venue, stage, chains }, ctx) {
   const body = await ask("economy", { venue, response_format: "json" }, ctx);
   const readAt = ctx.now();
@@ -49,8 +59,11 @@ export async function compare({ venue, stage, chains }, ctx) {
   const other = body.venues.find((v) => plain(v.id) !== plain(venue));
   if (other) throw new ResearchStop(3, "response_mismatch", `Sato Hub's answer is not about what was asked, so it is not shown: it is about the venue ${clean(other.id, 60)}, not ${clean(venue, 60)}.`);
   const ofStage = rows.filter((r) => plain(r.s.stage) === plain(stage));
-  const sides = chains.map((name) => ({ name: clean(name, 60), rows: ofStage.filter((r) => chainKey(r.chain) === chainKey(name)).map((r) => economyFigure(body, r.venue, r.chain, r.s, readAt)) }));
-  const reasons = whyNot(sides);
+  // A row that names no chain is not a reading for either one.
+  const sameChain = (row, name) => chainKey(row.chain) !== "" && chainKey(row.chain) === chainKey(name);
+  const sides = chains.map((name) => ({ name: clean(name, 60), rows: ofStage.filter((r) => sameChain(r, name)).map((r) => economyFigure(body, r.venue, r.chain, r.s, readAt)) }));
+  const clock = clockProblem(body, readAt);
+  const reasons = clock ? [clock, ...whyNot(sides).filter((r) => !BY_THE_CLOCK.has(r.rule))] : whyNot(sides);
   if (reasons.length) {
     const text = `These two readings are not compared, because ${reasons.map((r) => r.message).join("; ")}. Each one alone: research economy --venue ${clean(venue, 40)} --stage ${clean(stage, 60)}`;
     throw new ResearchStop(3, reasons[0].rule, text, { refused: reasons.map((r) => ({ rule: r.rule, limit: null, observed: null, message: r.message })) });
@@ -61,7 +74,7 @@ export async function compare({ venue, stage, chains }, ctx) {
   return {
     figures,
     comparison: {
-      difference: Number((a.value - b.value).toPrecision(12)),
+      difference: minus(a.value, b.value),
       unit: /^percent\b/i.test(a.unit) ? "percentage points" : a.unit,
       is: `${a.measures.chain} minus ${b.measures.chain}`,
       as_of: dayOf(a.as_of),

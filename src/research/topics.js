@@ -5,7 +5,8 @@ import { evmChainKeys, getChain } from "../chains.js";
 import { clean } from "../text.js";
 import { HubSignatureError, verifyHubSignature } from "../hub-signature.js";
 import { ResearchStop, ask } from "./client.js";
-import { PAST_POINT, coverageGaps, dateOf, dayOf, figure, freshness, isObject, list, number, rulesOf, servedAs, words } from "./figures.js";
+import { PAST_POINT, clockProblem, coverageGaps, dateOf, dayOf, figure, freshness, isObject, list, number, rulesOf, servedAs, withoutFreshness, words } from "./figures.js";
+import { tokenInput } from "./typed.js";
 
 /** Figures in one answer, on screen and in the document. What is left out is said. */
 export const MAX_FIGURES = 60;
@@ -17,28 +18,40 @@ const unexpected = (what) => new ResearchStop(1, "unexpected_answer", `Sato Hub'
 const notCovered = (message) => new ResearchStop(1, "not_covered", message);
 const mismatch = (message) => new ResearchStop(3, "response_mismatch", `Sato Hub's answer is not about what was asked, so it is not shown: ${message}`);
 
-export const plain = (v) => (typeof v === "string" ? v.toLowerCase().replace(/[^a-z0-9]/g, "") : "");
-/** Other ways to write a chain Sato Hub names, and the CAIP-2 ids some of its rows use: this kit's own chains from the registry, then two more. */
+/** A name without case, spaces and punctuation. Letters of every alphabet stay, so two different names never become one. "" for "-". */
+export const plain = (v) => (typeof v === "string" ? v.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") : "");
+/** The chains the kit can tell apart: its own from the registry, then two more that Sato Hub's rows name. key: { label, ids }. */
+const KNOWN_CHAINS = Object.freeze(Object.fromEntries([
+  ...[...evmChainKeys(), "solana"].map(getChain),
+  ...[["Ethereum", 1], ["Optimism", 10]].map(([label, chainId]) => ({ label, chainId, caip2: `eip155:${chainId}` })),
+].map((c) => [plain(c.label), { label: c.label, ids: [c.caip2, String(c.chainId ?? "")].filter(Boolean) }])));
 const CHAIN_ALIASES = Object.freeze({
-  ...Object.fromEntries(evmChainKeys().map((k) => [plain(getChain(k).caip2), plain(getChain(k).label)])),
-  bnb: "bnbchain", bsc: "bnbchain", basemainnet: "base", arbitrumone: "arbitrum", matic: "polygon",
-  eth: "ethereum", ethereummainnet: "ethereum", eip1551: "ethereum", op: "optimism", eip15510: "optimism",
+  ...Object.fromEntries(Object.entries(KNOWN_CHAINS).flatMap(([key, { ids }]) => ids.map((id) => [plain(id), key]))),
+  bnb: "bnbchain", bsc: "bnbchain", basemainnet: "base", arb: "arbitrum", arbitrumone: "arbitrum", matic: "polygon", pol: "polygon", sol: "solana", solanamainnet: "solana",
+  eth: "ethereum", ethereummainnet: "ethereum", op: "optimism", opmainnet: "optimism",
 });
 export function chainKey(v) {
   const k = plain(v);
   return Object.hasOwn(CHAIN_ALIASES, k) ? CHAIN_ALIASES[k] : k;
 }
+const isKnown = (v) => Object.hasOwn(KNOWN_CHAINS, chainKey(v));
+/** Is `answered` another chain than `asked`? Only for what the kit can tell: a name it does not know is Sato Hub's to resolve. */
+const isOtherChain = (asked, answered) => isKnown(asked) && chainKey(asked) !== chainKey(answered) && (isKnown(answered) || /^[a-z0-9-]{3,8}:\S+$/.test(answered));
 const names = (values, max = 20) => {
   const all = [...new Set(values.map((v) => words(v, 60)).filter(Boolean))];
   return all.length ? `${all.slice(0, max).join(", ")}${all.length > max ? ` and ${all.length - max} more` : ""}` : "none";
 };
 
-/** The parts every answer has. */
-function answer(body, readAt, figures, { notes = [], gaps = [], coverage = true } = {}) {
+/** The parts every answer has. `keptMinutes`: how long Sato Hub may serve this answer again after it was built. */
+function answer(body, readAt, all, { notes = [], gaps = [], coverage = true, keptMinutes = 0 } = {}) {
+  const clock = clockProblem(body, readAt, keptMinutes);
+  const figures = clock ? all.map(withoutFreshness) : all;
+  // An answer that does not say when it was built is only worth a word when a figure would have been called current or late.
+  const doubted = clock && (clock.rule === "clock_differs" || figures.some((f, i) => f !== all[i]));
   const cut = figures.length - MAX_FIGURES;
   return {
     figures: figures.slice(0, MAX_FIGURES),
-    gaps: [...gaps, ...(cut > 0 ? [{ field: "figures", reason: `${cut} more figures are in Sato Hub's answer and not shown. Ask for less at once (--venue, --chain, --stage, --kind or --protocol)` }] : []), ...(coverage ? coverageGaps(body) : [])],
+    gaps: [...(doubted ? [{ field: "freshness", reason: `unknown for every figure: ${clock.message}` }] : []), ...gaps, ...(cut > 0 ? [{ field: "figures", reason: `${cut} more figures are in Sato Hub's answer and not shown. Ask for less at once (--venue, --chain, --stage, --kind or --protocol)` }] : []), ...(coverage ? coverageGaps(body) : [])],
     rules: rulesOf(body),
     notes: notes.map((n) => words(n, 900)).filter(Boolean),
     served_as: servedAs(body),
@@ -90,9 +103,13 @@ export async function token({ input, chain }, ctx) {
     throw new ResearchStop(3, "signature_unverified", `Sato Hub signs this answer, and this one could not be shown to come from Sato Hub, so it is not shown: ${SIGNATURE_WORDS[err.code] ?? clean(err.code, 60)}.`);
   }
   const readAt = ctx.now();
+  if (body.resolved === false && (body.code === "not_found" || body.code === "pair_unresolved")) throw notCovered(`Sato Hub could not find this token. ${words(body.error, 400) ? `Sato Hub says: ${words(body.error, 400)}` : "It gave no reason."}`);
   if (typeof body.address !== "string" || typeof body.chain !== "string" || !Array.isArray(body.sources) || !Array.isArray(body.gaps)) throw unexpected("no address, sources or gaps");
-  if (ADDRESS.test(input) ? body.address.toLowerCase() !== input.toLowerCase() : !/[/:.]/.test(input) && body.address !== input) throw mismatch(`it is about ${clean(body.address, 80)}.`);
+  // A link is Sato Hub's to read; an address, and a chain typed in front of it, are compared with the answer.
+  const typed = tokenInput(input) ?? { address: null, chain: null };
+  if (typed.address !== null && (ADDRESS.test(typed.address) ? body.address.toLowerCase() !== typed.address.toLowerCase() : body.address !== typed.address)) throw mismatch(`it is about ${clean(body.address, 80)}.`);
   if (chain && chainKey(body.chain) !== chainKey(chain)) throw mismatch(`it is about ${clean(body.chain, 40)}, not ${clean(chain, 40)}.`);
+  if (typed.chain !== null && isOtherChain(typed.chain, body.chain)) throw mismatch(`it is about ${clean(body.chain, 40)}, not ${clean(typed.chain, 40)}.`);
 
   const from = (field) => body.sources.find((s) => isObject(s) && s.field === field) ?? {};
   const why = (field) => words(body.gaps.find((g) => isObject(g) && g.field === field)?.reason, 300);
@@ -104,9 +121,11 @@ export async function token({ input, chain }, ctx) {
   const pool = isObject(body.main_pool) ? body.main_pool : {};
   // The date Sato Hub sends is when it read the listing. How old the listing itself was then, nobody says.
   const listed = (field) => (from(field).as_of ? [{ field: "as_of", reason: "this is when Sato Hub read the market-data listing; the listing's own time is not stated" }] : []);
+  // Whoever deployed the token chose both, so they are marked as such wherever they are shown.
+  const chosen = (field) => (words(body[field], 200) ? { [field]: words(body[field], 200) } : null);
   const figures = [
-    row("name", "the name the token gives itself", body.name, { type: "text" }),
-    row("symbol", "the symbol the token gives itself", body.symbol, { type: "text" }),
+    row("name", "the name the token gives itself", body.name, { type: "text", thirdParty: chosen("name") }),
+    row("symbol", "the symbol the token gives itself", body.symbol, { type: "text", thirdParty: chosen("symbol") }),
     row("decimals", "decimals of the token", body.decimals, { unit: "decimal places" }),
     row("program", "the kind of token contract", body.program, { type: "id" }),
     row("price_usd", "listed price, from one pool", body.price_usd, { unit: "US dollars per token", venue: pool.venue, gaps: listed("price_usd") }),
@@ -179,6 +198,7 @@ async function economySummary(ctx) {
     }
     if (number(v.more_chains) > 0) gaps.push({ field: "figures", reason: `${v.more_chains} more chains of ${clean(v.id, 60)} are not in this summary: research economy --venue ${clean(v.id, 60)}` });
   }
+  if (!figures.length) throw notCovered("Sato Hub's summary has no figures in it.");
   return answer(body, readAt, figures, { gaps, notes: body.venues.flatMap((v) => [quoteAs(v), overlap(v)]) });
 }
 
@@ -191,6 +211,7 @@ export async function trend({ venue, stage, chain, grain = "weekly", points }, c
   if (!Array.isArray(body.points) || body.points.some((p) => !isObject(p))) throw unexpected("no list of points");
   if (plain(body.venue) !== plain(venue) || plain(body.stage) !== plain(stage) || body.grain !== grain) throw mismatch(`it is about ${[body.venue, body.stage, body.grain].map((v) => clean(v ?? "not stated", 60)).join(" / ")}.`);
   if (chain && chainKey(body.chain) !== chainKey(chain) && body.rule !== "format-variant") throw mismatch(`it is about ${clean(body.chain ?? "no named chain", 60)}, not ${clean(chain, 60)}.`);
+  if (!body.points.length) throw notCovered(`Sato Hub has a ${grain} series for this stage, with no points in it yet.`);
   const every = grain === "daily" ? 1 : WEEK;
   const last = body.points.length - 1;
   const figures = body.points.map((p, i) =>
@@ -215,13 +236,22 @@ function lastRead(asOf, pointDate, grain) {
   return closed < dayOf(read) ? closed : read;
 }
 
-/** The periods a series has no point for, read from its own dates. */
+/**
+ * The periods a series has no point for, read from its own dates. A weekly run can be a day late or early, so what counts is how many
+ * whole weeks fit between two points, not their exact days.
+ */
 function seriesGaps(points, every, grain) {
-  if (!points.length) return [{ field: "figures", reason: "Sato Hub sent a series with no points" }];
-  const days = points.map((p) => dateOf(p.date)).filter(Boolean).map((d) => Date.parse(dayOf(d)) / 864e5);
+  const days = [...new Set(points.map((p) => dateOf(p.date)).filter(Boolean).map((d) => Date.parse(dayOf(d)) / 864e5))].sort((a, b) => a - b);
   const missed = [];
-  for (let i = 1; i < days.length; i++) for (let d = days[i - 1] + every; d < days[i] && missed.length < 60; d += every) missed.push(new Date(d * 864e5).toISOString().slice(0, 10));
-  return missed.length ? [{ field: "figures", reason: `the series has no ${grain} point for ${names(missed, 12)}: unknown, not zero` }] : [];
+  let count = 0;
+  for (let i = 1; i < days.length; i++) {
+    const between = Math.round((days[i] - days[i - 1]) / every) - 1;
+    count += Math.max(0, between);
+    for (let k = 1; k <= between && missed.length < 12; k++) missed.push(new Date((days[i - 1] + k * every) * 864e5).toISOString().slice(0, 10));
+  }
+  if (!count) return [];
+  const which = `${missed.join(", ")}${count > missed.length ? ` and ${count - missed.length} more` : ""}`;
+  return [{ field: "figures", reason: `the series has no ${grain} point for ${every === WEEK ? `the week${count > 1 ? "s" : ""} of ` : ""}${which}: unknown, not zero` }];
 }
 
 // ---- chain and contract facts ---------------------------------------------------------------------------------------------------
@@ -233,10 +263,23 @@ const FACT_NAMES = Object.freeze({
 const ADDRESS_KINDS = new Set(["usdc", "deployment", "x402_default_asset"]);
 /** Units that are in the field's own name. Any other number inside a fact has none, and the figure says so. */
 const PART_UNITS = Object.freeze({ endpoints_probed: "endpoints", count: "facilitators" });
+/** Parts that are a yes or a no, for when Sato Hub sends them without a value. */
+const YES_NO_PARTS = new Set(["simulate", "call_override", "debug_trace_call"]);
+/** Sato Hub serves one built answer about a chain or its contracts again for this long. */
+const FACTS_KEPT_MINUTES = 10;
+/** Sources that disagree, on one figure. */
+const CONFLICTS_SHOWN = 5;
 
-/** One fact as figures: most are one; an object is one figure per plain part; stated decimals are a figure of their own. */
+/** Parts of a fact that are not one plain value, by name: "client (text)", "hosts (a list of 3)". */
+const notShown = (parts) => parts.map(([k, v]) => `${clean(k, 60)} (${typeof v === "string" ? "text" : Array.isArray(v) ? `a list of ${v.length}` : "a group of values"})`).join(", ");
+
+/**
+ * One fact as figures: most are one; an object is one figure per part that is a number, a yes or no, or unknown (`null`), and names the
+ * other parts; stated decimals are a figure of their own.
+ */
 function factFigures(fact, kind, chainName, readAt) {
   if (!isObject(fact)) return [];
+  const disagreements = list(fact.disagreements).filter(isObject);
   const text = isObject(fact.untrusted_text) ? fact.untrusted_text : {};
   const thirdParty = Object.fromEntries([["subject", text.subject], ["chain", text.chain_name]].map(([k, v]) => [k, words(v, 120)]).filter(([, v]) => v));
   const reason = words(fact.reason, 200);
@@ -247,20 +290,37 @@ function factFigures(fact, kind, chainName, readAt) {
     fresh: freshness({ staleAfter: fact.stale_after, readAt }),
     note: [fact.scope_note, fact.attribution, words(fact.confidence_class) ? `${clean(fact.confidence_class, 40)} by its source` : null, fact.testnet === true ? "a test network" : null].filter((s) => typeof s === "string").join(". "),
     thirdParty: Object.keys(thirdParty).length ? thirdParty : null,
-    conflicts: list(fact.disagreements).filter(isObject).slice(0, 5).map((d) => ({ field: words(d.field, 60) ?? "a field", claims: clean(JSON.stringify(d.claims ?? null), 400) })),
+    conflicts: disagreements.slice(0, CONFLICTS_SHOWN).map((d) => ({ field: words(d.field, 60) ?? "a field", claims: clean(JSON.stringify(d.claims ?? null), 400) })),
+    gaps: [
+      ...(chainName === null ? [{ field: "chain", reason: "Sato Hub's answer does not state which chain it is about" }] : []),
+      ...(disagreements.length > CONFLICTS_SHOWN ? [{ field: "conflicts", reason: `${disagreements.length - CONFLICTS_SHOWN} more disagreements between sources are not shown here` }] : []),
+    ],
     missing: { ...(reason ? { value: `unknown: ${reason}` } : {}), ...(words(fact.reasons?.as_of) ? { as_of: clean(fact.reasons.as_of, 200) } : {}) },
   };
   const what = FACT_NAMES[kind] ?? "a fact";
+  const hiddenGap = (parts) => (parts.length ? [{ field: "figures", reason: `other parts of this fact are not shown here: ${notShown(parts)}` }] : []);
   if (kind === "activity") {
     const metric = words(String(fact.id ?? "").split(":").at(-1), 80);
     const amount = isObject(value) ? value : {};
-    return [figure({ ...base, what: metric ? `${what}: ${metric}` : what, value: amount.amount, unit: amount.unit })];
+    const others = Object.entries(amount).filter(([k]) => !["amount", "unit", "data_day"].includes(k));
+    return [figure({ ...base, what: metric ? `${what}: ${metric}` : what, value: amount.amount, unit: amount.unit, gaps: [...base.gaps, ...hiddenGap(others)] })];
   }
   if (!isObject(value)) return [figure({ ...base, what, value, type: ADDRESS_KINDS.has(kind) ? "address" : value === null && (kind === "rpc" || kind === "x402_facilitators") ? "text" : "id" }), ...decimals(fact, base)];
   const unread = list(value.not_read);
-  return Object.entries(value)
-    .filter(([, v]) => typeof v === "number" || typeof v === "boolean")
-    .map(([k, v]) => figure({ ...base, what: `${what}: ${clean(k, 60)}`, value: v, type: typeof v === "boolean" ? "yes_no" : "number", unit: Object.hasOwn(PART_UNITS, k) ? PART_UNITS[k] : null, gaps: unread.length ? [{ field: "value", reason: `not read this time: ${names(unread, 30)}` }] : [] }));
+  // `data_day` is the date of the figures, and `not_read` is a gap of its own.
+  const parts = Object.entries(value).filter(([k, v]) => k !== "data_day" && !(k === "not_read" && Array.isArray(v)));
+  const plainPart = ([, v]) => v === null || typeof v === "number" || typeof v === "boolean";
+  const others = parts.filter((p) => !plainPart(p));
+  const gaps = [...base.gaps, ...(unread.length ? [{ field: "value", reason: `not read this time: ${names(unread, 30)}` }] : [])];
+  if (others.length === parts.length) return [figure({ ...base, what, value: null, type: "text", gaps, missing: { ...base.missing, value: others.length ? `unknown here: Sato Hub sent no part that is one plain value; not shown here: ${notShown(others)}` : (base.missing.value ?? "unknown: Sato Hub sent an empty value") } }), ...decimals(fact, base)];
+  return [
+    ...parts.filter(plainPart).map(([k, v]) => {
+      const yesNo = typeof v === "boolean" || (v === null && YES_NO_PARTS.has(k));
+      const why = v === null && !base.missing.value ? { value: "unknown: Sato Hub sent this part with no value" } : {};
+      return figure({ ...base, what: `${what}: ${clean(k, 60)}`, value: v, type: yesNo ? "yes_no" : "number", unit: Object.hasOwn(PART_UNITS, k) ? PART_UNITS[k] : null, gaps: [...gaps, ...hiddenGap(others)], missing: { ...base.missing, ...why } });
+    }),
+    ...decimals(fact, base),
+  ];
 }
 const decimals = (fact, base) => (number(fact.decimals) === null ? [] : [figure({ ...base, what: "decimals of that token", value: fact.decimals, unit: "decimal places" })]);
 
@@ -272,15 +332,27 @@ export async function chain({ chain: asked }, ctx) {
   if (!isObject(body.sections)) throw unexpected("no sections");
   const chainName = words(body.chain?.key, 60) ?? words(body.id, 80);
   // Sato Hub resolves names and ids itself; an answer about another chain than one the kit can name is still told apart here.
-  const known = [body.id, body.chain?.key, body.chain?.caip2, String(body.chain?.chain_id ?? ""), body.sections.registry?.untrusted_text?.chain_name].map(chainKey);
+  const known = [body.id, body.chain?.key, body.chain?.caip2, String(body.chain?.chain_id ?? ""), body.sections.registry?.untrusted_text?.chain_name].map(chainKey).filter(Boolean);
   if (!known.includes(chainKey(asked)) && !servedAs(body)) throw mismatch(`it is about ${chainName ?? "a chain it does not name"}, not ${clean(asked, 60)}.`);
   const figures = SECTIONS.flatMap(([section, kind]) => {
     const facts = Array.isArray(body.sections[section]) ? body.sections[section] : [body.sections[section]];
     return facts.flatMap((f) => factFigures(f, kind, chainName, readAt));
   });
-  const absent = SECTIONS.filter(([s]) => body.sections[s] === undefined || body.sections[s] === null).map(([s]) => s);
-  return answer(body, readAt, figures, { notes: list(body.not_covered), gaps: absent.length ? [{ field: "figures", reason: `Sato Hub's answer has nothing on: ${absent.join(", ")}` }] : [] });
+  const facts = (s) => [body.sections[s] ?? []].flat();
+  const absent = SECTIONS.map(([s]) => s).filter((s) => !facts(s).length);
+  const unread = SECTIONS.map(([s]) => s).filter((s) => facts(s).some((f) => !isObject(f)));
+  const other = Object.keys(body.sections).filter((s) => !SECTIONS.some(([known]) => known === s));
+  const gaps = [
+    absent.length ? `Sato Hub's answer has nothing on: ${absent.join(", ")}` : null,
+    unread.length ? `something in a form this version of the kit does not know was sent for: ${unread.join(", ")}` : null,
+    other.length ? `Sato Hub's answer has parts this version of the kit does not show: ${names(other)}` : null,
+  ].filter(Boolean).map((reason) => ({ field: "figures", reason }));
+  if (!figures.length) throw notCovered(`Sato Hub has no facts about ${clean(asked, 60)}.`);
+  return answer(body, readAt, figures, { notes: list(body.not_covered), gaps, keptMinutes: FACTS_KEPT_MINUTES });
 }
+
+/** Is `address` the one this fact is about: its value, another way its source writes it, or a claim of one of the sources that disagree? */
+const mentions = (fact, address) => JSON.stringify([fact?.value, fact?.untrusted_text?.variants, list(fact?.disagreements).map((d) => d?.claims)]).toLowerCase().includes(address.toLowerCase());
 
 export async function contracts({ chain: asked, kind, protocol, contract }, ctx) {
   const body = await ask("contracts", { chain: asked, ...(kind ? { kind } : {}), ...(protocol ? { protocol } : {}), ...(contract ? { contract } : {}), limit: FACTS_SHOWN, response_format: "detailed" }, ctx);
@@ -294,9 +366,16 @@ export async function contracts({ chain: asked, kind, protocol, contract }, ctx)
   if (!Array.isArray(body.facts)) throw unexpected("no list of facts");
   const wrong = body.facts.find((f) => (kind && f?.kind !== kind) || (protocol && plain(f?.protocol) !== plain(protocol)));
   if (wrong && !servedAs(body)) throw mismatch(`it has a fact of kind ${clean(wrong?.kind ?? "not stated", 60)}${wrong?.protocol ? ` for ${clean(wrong.protocol, 60)}` : ""}.`);
+  // The chain a figure is labelled with is the one Sato Hub says it answered about, never the one that was typed.
+  const about = words(body.query?.chain, 80);
+  if (about !== null && isOtherChain(asked, about)) throw mismatch(`it is about ${clean(about, 60)}, not ${clean(asked, 60)}.`);
+  const chainName = about !== null && isKnown(about) ? KNOWN_CHAINS[chainKey(about)].label : about;
+  if (contract && ADDRESS.test(contract) && body.facts.some((f) => !mentions(f, contract))) throw mismatch("it has a fact about another address than the one asked for.");
   if (!body.facts.length) throw notCovered(`Sato Hub has no contract facts for this. ${list(body.not_covered).map((n) => words(n)).filter(Boolean).join(" ")}`.trim());
   const more = number(body.total) !== null && body.total > body.facts.length ? [{ field: "figures", reason: `${body.total - body.facts.length} more facts match and were not sent. Add --kind, --protocol or --contract` }] : [];
-  return answer(body, readAt, body.facts.flatMap((f) => factFigures(f, typeof f?.kind === "string" ? f.kind : "", asked, readAt)), { gaps: more, notes: list(body.not_covered) });
+  const odd = body.facts.filter((f) => !isObject(f)).length;
+  if (odd) more.push({ field: "figures", reason: `${odd} of the facts came in a form this version of the kit does not know` });
+  return answer(body, readAt, body.facts.flatMap((f) => factFigures(f, typeof f?.kind === "string" ? f.kind : "", chainName, readAt)), { gaps: more, notes: list(body.not_covered), keptMinutes: FACTS_KEPT_MINUTES });
 }
 
 // ---- number ---------------------------------------------------------------------------------------------------------------------

@@ -6,10 +6,11 @@
 // answer, 2 something typed has to change, 3 the answer, or the comparison, was refused.
 
 import { clean } from "../text.js";
-import { RESEARCH_TOOLS, ResearchStop } from "./client.js";
+import { DEFAULT_HOST, RESEARCH_TOOLS, ResearchStop } from "./client.js";
 import { compare } from "./compare.js";
 import { figureLines } from "./figures.js";
-import { chain, chainKey, contracts, economy, finding, market, token, trend } from "./topics.js";
+import { chain, chainKey, contracts, economy, finding, market, plain, token, trend } from "./topics.js";
+import { keyMaterial, keyMaterialText, tokenInput } from "./typed.js";
 
 const KINDS = ["chain", "usdc", "cctp_domain", "deployment", "x402_default_asset"];
 const MAX_POINTS = 30; // Sato Hub sends no more
@@ -17,33 +18,49 @@ const MAX_POINTS = 30; // Sato Hub sends no more
 /** Something typed is missing or wrong. Nothing has been requested. */
 class AskError extends Error {}
 
-/** Has the shape of a private key: 64 hex characters, or a long base58 or base64 string. It is never sent anywhere. */
-const KEY_SHAPED = /(?<![0-9a-z])(?:0x)?[0-9a-f]{64}(?![0-9a-z])|(?<![0-9a-z])[1-9A-HJ-NP-Za-km-z]{80,90}(?![0-9a-z])|[A-Za-z0-9+/]{86}==/i;
+/**
+ * Before anything else is read: no word and no flag, known or not, may hold key material (src/research/typed.js). Several words are also
+ * looked at together, for a phrase that was typed without quotes.
+ */
+function refuseKeyMaterial(words, flags) {
+  const refuse = (name, value, options) => {
+    const why = keyMaterial(value, options);
+    if (why) throw new AskError(keyMaterialText(name, why));
+  };
+  words.forEach((w, i) => refuse("what was typed after research", w, { slug: i === 1 && words[0] === "number" }));
+  if (words.length > 2) refuse("what was typed after research", words.join(" "));
+  for (const [f, value] of Object.entries(flags)) for (const v of [value].flat()) if (typeof v === "string") refuse(`--${f}`, v);
+}
 
-function text(value, name, { max, pattern = null, hint = "" }) {
+function text(value, name, { max, pattern = null, hint = "", test = null }) {
   const s = String(value ?? "").trim();
   if (!s) throw new AskError(`${name} is missing${hint ? ` (${hint})` : ""}`);
-  if (KEY_SHAPED.test(s)) throw new AskError(`${name} has the shape of a private key or a transaction hash. It was not sent anywhere. Research takes public names and addresses only`);
   // What was typed is not repeated: it could be something that should not be on a screen.
-  if (s.length > max || s !== clean(s, max) || (pattern && !pattern.test(s))) throw new AskError(`${name} is not valid${hint ? ` (${hint})` : ""}. Nothing was requested`);
+  if (s.length > max || s !== clean(s, max) || (pattern && !pattern.test(s)) || (test && !test(s))) throw new AskError(`${name} is not valid${hint ? ` (${hint})` : ""}. Nothing was requested`);
   return s;
 }
 const optional = (value, name, rule) => (value === undefined ? undefined : text(value, name, rule));
-const NAME = { max: 40, pattern: /^[\p{L}\p{N} ._:()-]+$/u };
-const STAGE = { max: 60, pattern: /^[\p{L}\p{N} ._:()-]+$/u };
+/** A name the kit compares with the ones in the answer needs at least one letter or digit: "-" would match every other name without one. */
+const NAME = { max: 40, pattern: /^[\p{L}\p{N} ._:()-]+$/u, test: (s) => plain(s) !== "" };
+const STAGE = { ...NAME, max: 60 };
+/** The same for a chain that picks rows out of an answer. Sato Hub writes those in Latin letters, so another alphabet could match none. */
+const chainName = (s) => plain(s) !== "" && !/[^\x20-\x7e]/.test(s);
+const CHAIN = { ...NAME, test: chainName, hint: "a chain's name in Latin letters, or its id" };
+/** A chain Sato Hub looks up itself, in any alphabet. */
+const ANY_CHAIN = { ...NAME, max: 60, hint: "a name, a chain id or a CAIP-2 id" };
 
 /** One topic: what follows it, the flags it takes, how they are read, and what runs. */
 const TOPICS = Object.freeze({
   market: { usage: "research market", flags: [], read: () => ({}), run: market },
   token: {
     usage: "research token <address|mint|link> [--chain <chain>]", takes: "a token", flags: ["chain"],
-    read: (w, f) => ({ input: text(w, "the token", { max: 600, pattern: /^\S+$/, hint: "a contract address, a mint or a link" }), chain: optional(f.chain, "--chain", NAME) }), run: token,
+    read: (w, f) => ({ input: text(w, "the token", { max: 600, pattern: /^\S+$/, test: (s) => tokenInput(s) !== null, hint: "a 0x address or a mint, with or without its chain in front, or a link" }), chain: optional(f.chain, "--chain", CHAIN) }), run: token,
   },
   economy: {
     usage: "research economy [--venue <venue>] [--chain <chain>] [--stage <stage>]", flags: ["venue", "chain", "stage"],
     read: (_w, f) => {
       if (f.stage !== undefined && f.venue === undefined && f.chain === undefined) throw new AskError("--stage needs --venue or --chain with it");
-      return { venue: optional(f.venue, "--venue", NAME), chain: optional(f.chain, "--chain", NAME), stage: optional(f.stage, "--stage", STAGE) };
+      return { venue: optional(f.venue, "--venue", NAME), chain: optional(f.chain, "--chain", CHAIN), stage: optional(f.stage, "--stage", STAGE) };
     },
     run: economy,
   },
@@ -53,16 +70,16 @@ const TOPICS = Object.freeze({
       if (f.grain !== undefined && f.grain !== "weekly" && f.grain !== "daily") throw new AskError("--grain must be weekly or daily");
       const points = f.points === undefined ? undefined : /^\d{1,2}$/.test(f.points) ? Number(f.points) : 0;
       if (points !== undefined && (points < 1 || points > MAX_POINTS)) throw new AskError(`--points must be a whole number from 1 to ${MAX_POINTS}`);
-      return { venue: text(f.venue, "--venue", NAME), stage: text(f.stage, "--stage", STAGE), chain: optional(f.chain, "--chain", NAME), grain: f.grain, points };
+      return { venue: text(f.venue, "--venue", NAME), stage: text(f.stage, "--stage", STAGE), chain: optional(f.chain, "--chain", CHAIN), grain: f.grain, points };
     },
     run: trend,
   },
-  chain: { usage: "research chain <chain>", takes: "a chain", flags: [], read: (w) => ({ chain: text(w, "the chain", { ...NAME, max: 60, hint: "a name, a chain id or a CAIP-2 id" }) }), run: chain },
+  chain: { usage: "research chain <chain>", takes: "a chain", flags: [], read: (w) => ({ chain: text(w, "the chain", ANY_CHAIN) }), run: chain },
   contracts: {
     usage: `research contracts <chain> [--kind ${KINDS.join("|")}] [--protocol <name>] [--contract <address>]`, takes: "a chain", flags: ["kind", "protocol", "contract"],
     read: (w, f) => {
       if (f.kind !== undefined && !KINDS.includes(f.kind)) throw new AskError(`--kind must be one of: ${KINDS.join(", ")}`);
-      return { chain: text(w, "the chain", { ...NAME, max: 60, hint: "a name, a chain id or a CAIP-2 id" }), kind: f.kind, protocol: optional(f.protocol, "--protocol", NAME), contract: optional(f.contract, "--contract", { max: 80, pattern: /^[0-9a-zA-Z._-]+$/ }) };
+      return { chain: text(w, "the chain", ANY_CHAIN), kind: f.kind, protocol: optional(f.protocol, "--protocol", NAME), contract: optional(f.contract, "--contract", { max: 80, pattern: /^[0-9a-zA-Z._-]+$/ }) };
     },
     run: contracts,
   },
@@ -71,6 +88,7 @@ const TOPICS = Object.freeze({
     usage: "research compare --venue <venue> --stage <stage> --chains <chain,chain>", flags: ["venue", "stage", "chains"],
     read: (_w, f) => {
       const chains = text(f.chains, "--chains", { max: 90, pattern: /^[\p{L}\p{N} ._:(),-]+$/u, hint: "two chains, with a comma between them" }).split(",").map((c) => c.trim()).filter(Boolean);
+      if (!chains.every(chainName)) throw new AskError(`--chains is not valid (two chains, each by ${CHAIN.hint}). Nothing was requested`);
       if (chains.length !== 2 || chainKey(chains[0]) === chainKey(chains[1])) throw new AskError("--chains takes two different chains, with a comma between them");
       return { venue: text(f.venue, "--venue", NAME), stage: text(f.stage, "--stage", STAGE), chains };
     },
@@ -96,13 +114,16 @@ const NO_WALLET_RECORDS = "Public wallet records are not available yet: Sato Hub
 
 const NOTHING = "Nothing was signed or sent.";
 
-function ending(topic, exit, reason, message, extra = {}) {
-  const lines = exit === 2 ? [`usage: ${message}`] : exit === 3 ? [`REFUSED ${reason}: ${message}`, NOTHING] : [`No answer: ${message}`, NOTHING];
+/** Said with every answer, and every "no answer", from an address that is not Sato Hub's own. Only the host: the rest may hold a secret. */
+const otherHostNote = (host) => `SATO_AGENT_MCP_URL is set: this run asked ${host}, not ${DEFAULT_HOST}.`;
+
+function ending(topic, exit, reason, message, extra = {}, notes = []) {
+  const lines = [...(exit === 2 ? [`usage: ${message}`] : exit === 3 ? [`REFUSED ${reason}: ${message}`, NOTHING] : [`No answer: ${message}`, NOTHING]), ...notes.map((n) => `Note: ${n}`)];
   return {
     exit,
     lines,
     json: {
-      research: topic, status: exit === 3 ? "refused" : "no_answer", reason, message, figures: [], comparison: null, gaps: [], rules: [], notes: [], served_as: null, read_at: null, answer_built_at: null, hub: null, signed: false, sent: false,
+      research: topic, status: exit === 3 ? "refused" : "no_answer", reason, message, figures: [], comparison: null, gaps: [], rules: [], notes, served_as: null, read_at: null, answer_built_at: null, hub: null, signed: false, sent: false,
       ...(exit === 3 ? { refused: extra.refused ?? [{ rule: reason, limit: null, observed: null, message }] } : {}),
     },
   };
@@ -135,7 +156,10 @@ function success(topic, a) {
 export async function research({ words = [], flags = {} } = {}, deps = {}) {
   const [name, ...rest] = words;
   const topic = typeof name === "string" && Object.hasOwn(TOPICS, name) ? name : null;
+  let notes = []; // set when a request goes to another host than Sato Hub's
+  const asked = (host) => (notes = host === DEFAULT_HOST ? [] : [otherHostNote(host)]);
   try {
+    refuseKeyMaterial(words, flags);
     if (name === "wallet" || name === "wallets") throw new AskError(NO_WALLET_RECORDS);
     if (!topic) throw new AskError(name === undefined ? USAGE : `that is not a research topic. ${USAGE}`);
     const t = TOPICS[topic];
@@ -145,10 +169,11 @@ export async function research({ words = [], flags = {} } = {}, deps = {}) {
     if (t.takes && !rest.length) throw new AskError(t.usage);
     const opts = t.read(rest[0], flags);
     const clock = deps.now ?? Date.now;
-    return success(topic, await t.run(opts, { ...deps, now: () => new Date(clock()).toISOString() }));
+    const a = await t.run(opts, { ...deps, asked, now: () => new Date(clock()).toISOString() });
+    return success(topic, { ...a, notes: [...notes, ...a.notes] });
   } catch (err) {
     if (err instanceof AskError) return ending(topic, 2, "usage", err.message);
-    if (err instanceof ResearchStop) return ending(topic, err.exit, err.reason, err.message, err.extra);
-    return ending(topic, 1, "error", `something went wrong here (${clean(err?.message ?? err, 300)}).`);
+    if (err instanceof ResearchStop) return ending(topic, err.exit, err.reason, err.message, err.extra, notes);
+    return ending(topic, 1, "error", `something went wrong here (${clean(err?.message ?? err, 300)}).`, {}, notes);
   }
 }

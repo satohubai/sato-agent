@@ -14,12 +14,16 @@ export const number = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 
 export const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 export const list = (v) => (Array.isArray(v) ? v : []);
 
-/** A date or a time as it was sent, or null when it is not one. */
+const A_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?/;
+/** A day that exists: "2026-02-31" does not. */
+const isDay = (v) => Number.isFinite(Date.parse(v)) && new Date(Date.parse(v)).toISOString().slice(0, 10) === v;
+/** A date, or a time with its zone, as it was sent; null when it is neither. A time without a zone would be read as this computer's own. */
 export function dateOf(v) {
-  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})?)?$/.test(v)) return null;
-  const ms = Date.parse(v);
-  return Number.isFinite(ms) && (v.length > 10 || new Date(ms).toISOString().slice(0, 10) === v) ? v : null;
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2}))?$/.test(v)) return null;
+  return isDay(v.slice(0, 10)) && Number.isFinite(Date.parse(v)) ? v : null;
 }
+/** Why `dateOf` gave null. */
+const noDate = (v) => (v === null || v === undefined ? NOT_SENT : typeof v === "string" && v.replace(A_TIME, "") === "" ? "what Sato Hub sent is a time with no time zone" : "what Sato Hub sent is not a date");
 /** Its day in UTC. */
 export const dayOf = (v) => (v === null ? null : new Date(Date.parse(v)).toISOString().slice(0, 10));
 
@@ -40,10 +44,29 @@ export function freshness({ asOf = null, staleAfter, nextUpdate, everyDays, read
     const late = Date.parse(readAt) > Date.parse(next) || dayOf(asOf) < last;
     return { state: late ? "past_due" : "current", due: next, basis: `Sato Hub's schedule: an update every ${everyDays === 1 ? "day" : `${everyDays} days`}, the last one on ${last}` };
   }
-  return { state: "unknown", due: null, basis: null };
+  return UNKNOWN;
 }
 /** An earlier point of a series: it is what it was on its day. */
 export const PAST_POINT = Object.freeze({ state: "past_point", due: null, basis: null });
+const UNKNOWN = Object.freeze({ state: "unknown", due: null, basis: null });
+
+const CLOCK_MINUTES = 5;
+/**
+ * "Current" and "past its date" are worked out with this computer's clock, so they hold only when it agrees with Sato Hub's: the time
+ * the answer was built (`meta.generated_at`) and the time it was read may lie a few minutes apart. `keptMinutes`: how long Sato Hub may
+ * serve one built answer again. Returns null when they agree, or { rule, message }.
+ */
+export function clockProblem(body, readAt, keptMinutes = 0) {
+  const built = dateOf(body.meta?.generated_at);
+  if (built === null || built.length === 10) return { rule: "clock_unknown", message: "Sato Hub does not state when it built this answer, so this computer's clock could not be compared with Sato Hub's" };
+  const minutes = (Date.parse(readAt) - Date.parse(built)) / 60_000;
+  if (minutes >= -CLOCK_MINUTES && minutes <= CLOCK_MINUTES + keptMinutes) return null;
+  const off = Math.abs(minutes);
+  const apart = off >= 2880 ? `${Math.round(off / 1440)} days` : off >= 120 ? `${Math.round(off / 60)} hours` : `${Math.round(off)} minutes`;
+  return { rule: "clock_differs", message: `this computer's clock and Sato Hub's differ by ${apart} (read here at ${readAt}, built there at ${built})` };
+}
+/** The figure without a claim that depends on the clock. */
+export const withoutFreshness = (f) => (f.freshness.state === "current" || f.freshness.state === "past_due" ? { ...f, freshness: UNKNOWN, gaps: f.gaps.filter((g) => g.field !== "freshness") } : f);
 
 /**
  * One figure. `value` is a number, or text of `type` "address", "id", "text" or "yes_no" (a boolean). `missing` says why a field is not
@@ -60,13 +83,13 @@ export function figure({ what, id = null, venue = null, chain = null, stage = nu
   const u = type === "number" ? words(unit, 300) : NO_QUANTITY[type];
   if (u === null) lacks("unit", NOT_SENT);
   const date = dateOf(asOf);
-  if (date === null) lacks("as_of", asOf === null || asOf === undefined ? NOT_SENT : "what Sato Hub sent is not a date");
+  if (date === null) lacks("as_of", noDate(asOf));
   const src = words(source, 300);
   if (src === null) lacks("source", NOT_SENT);
   let state = fresh ?? freshness({ readAt });
   if (date !== null && dayOf(date) > dayOf(new Date(Date.parse(readAt) + DAY_MS).toISOString())) {
     found.push({ field: "as_of", reason: "this date is ahead of this computer's clock" });
-    state = { state: "unknown", due: null, basis: null };
+    state = UNKNOWN;
   }
   if (state.state === "past_due") found.push({ field: "freshness", reason: `past its date: ${state.basis}${state.due ? `, ${state.due}` : ""}` });
   if (conflicts.length) found.push({ field: "value", reason: "the sources Sato Hub reads do not agree (`conflicts`)" });

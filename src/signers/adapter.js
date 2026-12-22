@@ -159,7 +159,7 @@ export function limitReports(limits) {
  * Each operation is called as op(request, { exempt }). `exempt` is set only when the request's purpose allows it
  * (src/signers/purposes.js): the operation then signs although the owner's stop is on.
  */
-export function createAdapter({ id, family, address, current, chains, custody, approval, limits = () => [], status = () => "ready", ops, timeoutMs = DEFAULT_TIMEOUT_MS, ownErrors = false }) {
+export function createAdapter({ id, family, address, current, chains, custody, approval, limits = () => [], status = () => "ready", ops, timeoutMs = DEFAULT_TIMEOUT_MS, ownErrors = false, keyStore }) {
   /** Everything that must hold before a signer is asked: the account, the request, the chain. */
   async function prepare(kind, payload) {
     const mine = await address();
@@ -241,6 +241,8 @@ export function createAdapter({ id, family, address, current, chains, custody, a
       }
     },
     lookup,
+    // Where the kit keeps the key, for a signer whose key the kit keeps.
+    ...(keyStore ? { keyStore: async () => keyStore() } : {}),
   };
   for (const [kind, name] of Object.entries(METHODS)) adapter[name] = (payload, ctx) => run(kind, payload, ctx);
   return Object.freeze(adapter);

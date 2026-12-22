@@ -8,7 +8,7 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { getBase58Decoder } from "@solana/kit";
 import { freshHome } from "./helpers.js";
 
@@ -38,8 +38,9 @@ const file = (name) => join(process.env.SATO_AGENT_HOME, name);
 const read = (name) => fs.readFileSync(file(name), "utf8");
 const write = (name, text) => fs.writeFileSync(file(name), text);
 const spend = async (usd = 1) => reserve(loadPolicy(), { kind: "send", chain: "base", usd, to: DEAD });
+// `backup --reveal` prints only to a person at a terminal; the preload's SATO_TEST_TTY stands in for one.
 const cli = (args, { home = process.env.SATO_AGENT_HOME, input, env = {} } = {}) =>
-  spawnSync(process.execPath, ["--import", PRELOAD, BIN, ...args], { env: { ...process.env, SATO_AGENT_HOME: home, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x", SATO_AGENT_BASE_RPC: "http://127.0.0.1:9", SATO_AGENT_SOLANA_RPC: "http://127.0.0.1:9", ...env }, input, encoding: "utf8" });
+  spawnSync(process.execPath, ["--import", PRELOAD, BIN, ...args], { env: { ...process.env, SATO_AGENT_HOME: home, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x", SATO_AGENT_BASE_RPC: "http://127.0.0.1:9", SATO_AGENT_SOLANA_RPC: "http://127.0.0.1:9", ...(args.includes("--reveal") ? { SATO_TEST_TTY: "1" } : {}), ...env }, input, encoding: "utf8" });
 
 // ------------------------------------------------------------------ time-lock
 
@@ -461,8 +462,8 @@ test("CLI backup: without --reveal no key is printed and nothing is logged; with
   const shown = cli(["backup", "--reveal"]);
   assert.equal(shown.status, 0);
   assert.match(shown.stdout, new RegExp(`EVM private key: ${w.evm.private_key}`));
-  assert.match(shown.stdout, /They are now in this chat's history too/);
-  assert.match(shown.stdout, /Save them outside Grok|save them outside Grok/);
+  assert.match(shown.stdout, /The wallet needs them to sign; the risk is sending them to someone else/);
+  assert.match(shown.stdout, /Keep them in a password manager or offline/);
   const k = backupKeys();
   assert.match(shown.stdout, new RegExp(`Solana private key \\(base58\\): ${k.solana_private_key}`));
   const rows = entries().filter((e) => e.status === "backup_shown");
@@ -513,7 +514,7 @@ test("CLI backup --json never carries a key: --reveal --json is refused (exit 3)
   const [refusal] = body.refused;
   assert.equal(refusal.rule, "backup_keys_not_in_json");
   assert.match(refusal.message, /never in --json output/);
-  assert.match(refusal.message, /[Rr]un the same launcher again without `--json`/);
+  assert.match(refusal.message, /the owner runs `command` in their own terminal/);
   assert.match(refusal.command, / backup --reveal$/);
   assert.doesNotMatch(refusal.command, /--json/);
   assert.equal(entries().filter((e) => e.status === "backup_shown").length, 0, "nothing was shown, so no showing is recorded");
@@ -561,7 +562,8 @@ test("the refusal's command runs as given: the binary that is running, this fold
     assert.equal(refused.status, 3, name);
     const { command } = JSON.parse(refused.stdout).refused[0];
     assert.equal(command.startsWith("SATO_AGENT_HOME="), set !== undefined, name);
-    const got = spawnSync("/bin/sh", ["-c", command], { cwd: elsewhere, env: env(), encoding: "utf8" });
+    // The owner types it at a terminal: the preload stands in for one.
+    const got = spawnSync("/bin/sh", ["-c", command], { cwd: elsewhere, env: env({ NODE_OPTIONS: `--import=${pathToFileURL(PRELOAD)}`, SATO_TEST_TTY: "1" }), encoding: "utf8" });
     assert.equal(got.status, 0, `${name}: the command runs`);
     process.env.SATO_AGENT_HOME = folder;
     const forms = keyForms();

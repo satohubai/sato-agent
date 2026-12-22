@@ -20,7 +20,8 @@ export const SCHEMA = 1;
 
 /** All that `backup` and `restore` may say in JSON. Their errors are told on stderr, for the owner. */
 const RECOVERY_FIELDS = Object.freeze({
-  backup: ["reveal", "keys_in_json", "evm_address", "solana_address", "refused"],
+  backup: ["reveal", "keys_in_json", "written", "file", "evm_address", "solana_address", "refused"],
+  "keys migrate": ["moved", "already", "key_store", "old_copy_removed", "preview", "evm_address", "solana_address", "refused"],
   restore: ["restored", "already", "base", "solana", "paused_until", "refused"],
 });
 
@@ -36,6 +37,8 @@ export function wantsJson(argv) {
   const end = argv.indexOf("--");
   return (end === -1 ? argv : argv.slice(0, end)).some((a) => a === "--json" || a.startsWith("--json="));
 }
+
+export const USAGE_HINT = "`sato-agent help --json` lists the commands and how each one is written.";
 
 /** Refusals that end by themselves or on a fresh answer. Only when this run had signed nothing before one may the command be run again. */
 const RUN_AGAIN = new Set(["plan_expired", "sato_plan_unavailable", "hl_legal_check_unavailable", "check_unavailable", "answer_too_old", "answer_dated_ahead"]);
@@ -192,8 +195,12 @@ export function machineMode({ words = [], version, write, dryRun: asked = false,
     }
     // An order id has the shape of a key. `bridge status` answers with one only when it is this bot's own order.
     const field = command?.name === "bridge status" && !failed ? (text) => withoutCodes(hideRpc(text)) : clean;
+    // A command typed wrong also answers at the top, in the shape a caller can read without knowing this kit's document. A command that
+    // words its own `error` there (the Sato Hub data commands) keeps it.
+    const typedWrong = shape.result === "usage_error" && !Object.hasOwn(own, "error") ? { ok: false, error: { code: shape.usageCode ?? "usage", message: clean(scrub(message)), hint: USAGE_HINT } } : {};
     const doc = {
       ...mapStrings(own, (s) => field(scrub(s))),
+      ...typedWrong,
       sato_agent: {
         schema: SCHEMA,
         version,

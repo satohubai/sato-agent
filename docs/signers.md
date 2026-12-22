@@ -21,6 +21,9 @@ All are async. The shapes are in `src/signers/types.js`.
 
 `status()` is `ready`, `needs-auth`, `revoked` or `unavailable`.
 
+`describeSigner(adapter)` also reports `key_store` (`file` or `keychain`) for the local signer, and null where the kit does not
+keep the key.
+
 Every sign or send takes `(payload, { requestId, intentDigest })` and ends in exactly one of:
 
 | Result | Meaning |

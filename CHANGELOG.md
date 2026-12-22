@@ -4,6 +4,20 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 ## Unreleased
 
+**Packaging.** The kit states Node 20.18 or newer. A normal install prints one engine warning for `commander` 15, a tool inside a Solana dependency that the kit never loads; `npm install --engine-strict` needs Node 22.12 or newer (`docs/solana-kit-upgrade-note.md` in the repository). The changelog is now part of the package.
+
+- With `--json`, a command typed wrong also has `ok: false` and `error: { code, message, hint }` at the top of the document; the exit code stays 2 and `sato_agent` is unchanged.
+- A key-shaped value typed behind two dashes is no longer repeated in the "unknown option" sentence.
+- The sentence for `--check-gate` without `--on-check-unavailable` now shows the command to type.
+**Keys: a keychain store, and a backup that shows the agent no key.**
+
+- The wallet's two private keys can be kept in the operating system's keychain (macOS `security`, Linux `secret-tool`) instead of `wallet.json`. This is a preview: it has not yet been run against the real tools on a real machine. `status`, `doctor`, `overview` and a signer's description show `key_store`; `status` and `doctor` show the EVM and Solana addresses, also in `--json`.
+- A new wallet goes in `wallet.json`, as before. The keychain is opt-in (`keys migrate --to keychain`, or `SATO_AGENT_KEYSTORE=keychain` at `init`) and must be unlocked for the agent to sign. An existing wallet is not moved.
+- `backup --to <file>` writes the backup to a new file (mode 600, never inside a git repository) and prints no key. `restore --from <file>` reads it.
+- **Behaviour change:** `backup --reveal` now prints the keys only when its output is a terminal, and never under `sato-agent mcp` (refused, rule `backup_reveal_needs_terminal`). BOT.md no longer has the agent show the keys in chat.
+- With modules chosen, `backup --to` needs `payments`, as `backup --reveal` does.
+- `wallet.json` with looser permissions is set back to mode 600 when it is read.
+
 **`pay --collect`: ask again for an x402 answer that was lost or failed, without paying twice.** The same command with `--collect` sends the payment that is already signed and signs nothing new. It never runs by itself (README, "Paid, but no answer").
 
 - The payment and the delivery are shown as two facts, in `pay`, `history` and `reconcile`. In `--json` they are `payment` (`not_signed`, `unknown`, `settled`, `not_settled`) with `payment_basis`, and `delivery` (`awaiting`, `delivered`, `failed`, `unknown`, or null when nothing is due). The fields that were there keep their names and meaning.

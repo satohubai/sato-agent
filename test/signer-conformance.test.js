@@ -382,7 +382,8 @@ test("describeSigner: address, custody and who enforces each limit; never key ma
   assert.ok(secrets.every((s) => typeof s === "string" && s.length > 20));
   for (const adapter of [createLocalEvmAdapter(), createLocalSvmAdapter()]) {
     const shown = await describeSigner(adapter);
-    assert.deepEqual(Object.keys(shown), ["id", "family", "address", "status", "custody", "approval", "can", "chains", "limits"]);
+    assert.deepEqual(Object.keys(shown), ["id", "family", "address", "status", "custody", "key_store", "approval", "can", "chains", "limits"]);
+    assert.equal(shown.key_store, "file");
     assert.equal(shown.address, await adapter.address());
     assert.equal(shown.custody, "local");
     assert.ok(shown.limits.length && shown.limits.every((l) => l.enforcedBy === "kit"));
@@ -392,7 +393,7 @@ test("describeSigner: address, custody and who enforces each limit; never key ma
   const theirs = await describeSigner(createExternalEvmAdapter(fakeAccount(), { custody: "provider", approval: "over-policy", limits: [{ enforcedBy: "provider", kind: "per-tx", value: "25 USDC", note: "dropped" }, { enforcedBy: "nobody", kind: "per-tx" }] }));
   assert.deepEqual([theirs.custody, theirs.approval, theirs.limits], ["provider", "over-policy", [{ enforcedBy: "provider", kind: "per-tx", value: "25 USDC" }]]);
   const broken = await describeSigner({ id: "x", family: "evm", address: async () => { throw leaky(); }, capabilities: async () => { throw leaky(); }, status: async () => { throw leaky(); } });
-  assert.deepEqual(broken, { id: "x", family: "evm", address: null, status: "unavailable", custody: null, approval: null, can: null, chains: null, limits: null });
+  assert.deepEqual(broken, { id: "x", family: "evm", address: null, status: "unavailable", custody: null, key_store: null, approval: null, can: null, chains: null, limits: null });
 });
 
 test("the local adapter reports the owner's limits as the kit's own", async () => {

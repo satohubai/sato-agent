@@ -27,7 +27,7 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean -
 COPY bin ./bin
 COPY src ./src
 COPY skills ./skills
-COPY BOT.md README.md LICENSE TRADEMARKS.md ./
+COPY BOT.md README.md LICENSE CHANGELOG.md TRADEMARKS.md ./
 
 RUN chmod 755 /app/bin/sato-agent.js \
     && ln -s /app/bin/sato-agent.js /usr/local/bin/sato-agent \

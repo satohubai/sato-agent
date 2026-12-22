@@ -27,8 +27,9 @@ const file = (name) => join(process.env.SATO_AGENT_HOME, name);
 const read = (name) => fs.readFileSync(file(name), "utf8");
 const write = (name, text) => fs.writeFileSync(file(name), text);
 const spend = async (usd = 1) => reserve(loadPolicy(), { kind: "send", chain: "base", usd, to: DEAD });
+// `backup --reveal` prints only to a person at a terminal; the preload's SATO_TEST_TTY stands in for one.
 const cli = (args, { home = process.env.SATO_AGENT_HOME, input } = {}) =>
-  spawnSync(process.execPath, ["--import", PRELOAD, BIN, ...args], { env: { ...process.env, SATO_AGENT_HOME: home, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x", SATO_AGENT_BASE_RPC: "http://127.0.0.1:9", SATO_AGENT_SOLANA_RPC: "http://127.0.0.1:9" }, input, encoding: "utf8" });
+  spawnSync(process.execPath, ["--import", PRELOAD, BIN, ...args], { env: { ...process.env, SATO_AGENT_HOME: home, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x", SATO_AGENT_BASE_RPC: "http://127.0.0.1:9", SATO_AGENT_SOLANA_RPC: "http://127.0.0.1:9", ...(args.includes("--reveal") ? { SATO_TEST_TTY: "1" } : {}) }, input, encoding: "utf8" });
 const codeOf = (r) => r.stderr.match(/--approve ([0-9a-f]{8})/)?.[1];
 
 function agent(limits = { chains: "base,solana", perTx: "5", perDay: "20" }) {

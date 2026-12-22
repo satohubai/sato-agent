@@ -174,7 +174,7 @@ test("4 (CLI): order --available prints on/off and exits 0, 1 when Sato Hub does
   const off = cli(h, ["order", "--available"], env({ json: { orders: "off" } }));
   assert.equal(off.status, 0);
   assert.equal(off.stdout.trim(), "Amazon orders: off (not switched on yet)");
-  assert.equal(cli(h, ["order", "--available", "--json"], env({ json: { orders: "on" } })).stdout.trim(), JSON.stringify({ orders: "on" }, null, 2));
+  assert.equal(JSON.parse(cli(h, ["order", "--available", "--json"], env({ json: { orders: "on" } })).stdout).orders, "on");
   const down = cli(h, ["order", "--available"], env("down"));
   assert.equal(down.status, 1);
   assert.match(down.stderr, /did not answer/);

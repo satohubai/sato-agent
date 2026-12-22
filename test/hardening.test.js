@@ -516,7 +516,9 @@ test("CLI backup --json never carries a key: --reveal --json is refused (exit 3)
   const plain = cli(["backup", "--json"]);
   assert.equal(plain.status, 0, plain.stderr);
   assert.equal(holdsKey(plain.stdout + plain.stderr, forms), false);
-  assert.deepEqual(JSON.parse(plain.stdout), { reveal: false, keys_in_json: false, evm_address: addresses().base, solana_address: addresses().solana });
+  const { sato_agent: mode, ...own } = JSON.parse(plain.stdout);
+  assert.equal(mode.next.by, "owner", "the backup is the owner's step");
+  assert.deepEqual(own, { reveal: false, keys_in_json: false, evm_address: addresses().base, solana_address: addresses().solana });
   assert.equal((plain.stdout + plain.stderr).includes(process.env.SATO_AGENT_HOME), false, "a successful answer does not print the home path");
   // The text path for the owner is unchanged: --reveal without --json still prints both keys.
   const shown = cli(["backup", "--reveal"]);

@@ -26,7 +26,7 @@ import { createHash, randomBytes as nodeRandomBytes } from "node:crypto";
 import { MCP_URL } from "./satohub.js";
 import { userAgent } from "./version.js";
 import { clean } from "./text.js";
-import { PlainError } from "./errors.js";
+import { PlainError, unknownOutcome } from "./errors.js";
 import { record } from "./ledger.js";
 import { makeSigner } from "./referral-names.js";
 import { loadWallet } from "./wallet.js";
@@ -344,7 +344,7 @@ async function postJson(path, payload, deps, { what }) {
     });
     text = await res.text();
   } catch {
-    throw new PlainError(`Couldn't reach Sato Hub, or its answer did not arrive, so nothing was saved here. ${what}`);
+    throw unknownOutcome(new PlainError(`Couldn't reach Sato Hub, or its answer did not arrive, so nothing was saved here. ${what}`));
   }
   return { status: res.status, body: parse(text), retryAfter: res.headers?.get?.("retry-after") ?? null };
 }
@@ -492,7 +492,8 @@ function refusal(res, { saved = "Nothing was saved." } = {}) {
   const steps = serverSteps(res.body);
   if (steps.length) lines.push("Next:", ...steps.map((s) => `  - ${s}`));
   lines.push(saved);
-  return Object.assign(new PlainError(lines.join("\n")), { code, status: res.status });
+  const err = Object.assign(new PlainError(lines.join("\n")), { code, status: res.status });
+  return res.status >= 500 && !code ? unknownOutcome(err) : err; // a server that broke while answering may have taken the request
 }
 
 // ---------------------------------------------------------------- what is saved (settings.json, mode 600)

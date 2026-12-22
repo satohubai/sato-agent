@@ -1,0 +1,384 @@
+// `--json` on every command (W7-5), with the real CLI and no network. The table below has one line per command; src/commands.js is the
+// list the CLI itself uses, and the first test reads bin/sato-agent.js, so a command added without a line in both fails here.
+//
+// For every document: stdout is one JSON object and nothing else, its exit code is the process's own and one the command documents, and
+// it holds no private key (in any form this kit prints) and no approval code that was asked for in this home.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { COMMANDS, findCommand } from "../src/commands.js";
+import { NeedsApproval, Pending, PlainError, Refused, UsageError, errorShape, unknownOutcome } from "../src/errors.js";
+import { machineMode, wantsJson } from "../src/machine.js";
+import { codeAsked } from "./helpers.js";
+
+const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
+const SOURCE = readFileSync(BIN, "utf8");
+const stub = (f) => pathToFileURL(fileURLToPath(new URL(`./stubs/${f}`, import.meta.url))).href;
+const DEAD = "0x000000000000000000000000000000000000dEaD";
+
+const newDir = () => join(mkdtempSync(join(tmpdir(), "sato-agent-json-")), "agent");
+/** The real CLI in `dir`. Every fetch is refused before it leaves; the RPC and Sato Hub addresses point at a closed port. */
+function cli(dir, args, { env = {}, preload = ["no-network.mjs"], input = "" } = {}) {
+  const imports = ["--import=./test/approval-preload.js", ...preload.map((p) => `--import=${stub(p)}`)];
+  return spawnSync(process.execPath, [...imports, BIN, ...args], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    encoding: "utf8",
+    input,
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, SATO_AGENT_HOME: dir, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/unreachable", SATO_AGENT_BASE_RPC: "http://127.0.0.1:9", SATO_AGENT_SOLANA_RPC: "http://127.0.0.1:9", ...env },
+  });
+}
+
+/** A bot whose owner chose Base and Solana, small limits, and to be asked before every spend. */
+const home = newDir();
+for (const args of [["init"], ["policy", "set", "--chains", "base,solana", "--per-tx", "5", "--per-day", "50", "--approval", "ask"]]) {
+  const r = cli(home, args);
+  assert.equal(r.status, 0, r.stderr);
+}
+
+const KEY_LIKE = /(?<![0-9a-z])(?:0x)?[0-9a-f]{64}(?![0-9a-z])|(?<![0-9a-z])[1-9A-HJ-NP-Za-km-z]{80,90}(?![0-9a-z])/gi;
+/** The backup as the owner reads it: the one text that holds this test wallet's keys, made when the file starts. */
+const BACKUP = cli(home, ["backup", "--reveal"]).stdout;
+const KEYS = (BACKUP.match(KEY_LIKE) ?? []).flatMap((k) => (k.startsWith("0x") ? [k, k.slice(2)] : [k]));
+assert.ok(KEYS.length >= 3, "the test knows the Base key and the Solana key");
+/** The approval codes that still work in `dir`. */
+const codesOf = (dir) => (existsSync(join(dir, "approvals.json")) ? Object.entries(JSON.parse(readFileSync(join(dir, "approvals.json"), "utf8"))).filter(([, a]) => !a.used).map(([code]) => code) : []);
+
+const RESULTS = { 0: ["ok", "unknown"], 1: ["error", "unknown"], 2: ["usage_error"], 3: ["refused"], 4: ["unknown"], 5: ["needs_approval"] };
+
+/** The one check every document passes. Returns the parsed document. */
+function machine(r, { dir = home, exits = [r.status], command } = {}) {
+  let doc;
+  assert.doesNotThrow(() => (doc = JSON.parse(r.stdout)), `stdout is not one JSON document: ${r.stdout.slice(0, 300)} | ${r.stderr.slice(0, 300)}`);
+  const m = doc.sato_agent;
+  assert.equal(m?.schema, 1);
+  assert.equal(m.exit_code, r.status, "the document names the real exit code");
+  assert.ok(exits.includes(r.status), `exit ${r.status} is not documented for this command (${exits}): ${r.stdout}${r.stderr}`);
+  assert.ok(RESULTS[r.status].includes(m.result), `${m.result} with exit ${r.status}`);
+  assert.equal(m.ok, m.result === "ok");
+  if (command !== undefined) assert.equal(m.command, command);
+  if (m.ok) assert.equal(m.error, null);
+  else {
+    assert.match(m.error.code, /^[a-z0-9_.-]+$/);
+    assert.ok(m.error.message.length > 0);
+    assert.ok(m.next, "a failure always names the next step");
+  }
+  if (m.next) {
+    assert.ok(["agent", "owner"].includes(m.next.by));
+    assert.ok(m.next.message.length > 0);
+    if (m.next.by === "owner") assert.equal(m.next.args, null, "an owner's step is never a command for the agent");
+    // The agent is only ever pointed at a command that reads.
+    if (m.next.args) {
+      assert.equal(findCommand(m.next.args.filter((a) => !a.startsWith("-"))).kind, "read", m.next.args.join(" "));
+      assert.ok(m.next.args.includes("--json"));
+    }
+    // It never suggests a way past the owner.
+    assert.doesNotMatch(JSON.stringify(m.next), /--approve|unpause|policy set|--per-tx|--per-day|raise/);
+    if (m.command !== "backup") assert.doesNotMatch(JSON.stringify(m.next), /--reveal/);
+  }
+  const all = r.stdout + r.stderr;
+  for (const key of KEYS) assert.ok(!all.includes(key), "a private key was printed");
+  for (const code of codesOf(dir)) assert.ok(!all.includes(code), "an approval code was printed");
+  assert.doesNotMatch(all, /--approve [0-9a-f]{8}/);
+  return doc;
+}
+
+/**
+ * One line per command: what it does here with good arguments (`exit`: the success or the refusal expected offline), and an argument it
+ * does not accept. `bad` ends with exit 2 unless `badExit` says otherwise.
+ */
+const CASES = {
+  init: { run: ["init"], exit: 0, bad: ["init", "--chain"] },
+  backup: { run: ["backup"], exit: 0, bad: ["backup", "--reveal=yes"] },
+  restore: { run: ["restore"], exit: 1, bad: ["restore", "--nope"] },
+  repair: { run: ["repair"], exit: 0, bad: ["repair", "--nope"] },
+  unpause: { run: ["unpause"], exit: 0, bad: ["unpause", "--nope"] },
+  address: { run: ["address"], exit: 0, bad: ["address", "--nope"] },
+  balance: { run: ["balance"], exit: 0, bad: ["balance", "--nope"] },
+  "policy show": { run: ["policy", "show"], exit: 0, bad: ["policy", "nope"], badCommand: null },
+  "policy set": { run: ["policy", "set", "--per-tx", "4"], exit: 0, bad: ["policy", "set", "--per-tx"] },
+  "policy cancel": { run: ["policy", "cancel"], exit: 0, bad: ["policy", "cancel", "--nope"] },
+  send: { run: ["send", "--chain", "base", "--to", DEAD, "--amount", "1", "--skip-check"], exit: 5, bad: ["send"] },
+  pay: { run: ["pay", "https://example.invalid/x", "--chain", "base", "--skip-check"], exit: 1, bad: ["pay"] },
+  swap: { run: ["swap", "--chain", "polygon", "--from", "USDC", "--to", "ETH", "--amount", "1", "--skip-check"], exit: 3, bad: ["swap", "--from", "USDC"] },
+  bridge: { run: ["bridge", "--chain", "base", "--to-chain", "arbitrum", "--asset", "USDC", "--amount", "1"], exit: 3, bad: ["bridge"] },
+  "bridge status": { run: ["bridge", "status"], exit: 0, bad: ["bridge", "status", "--nope"] },
+  price: { run: ["price", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "1"], exit: 1, bad: ["price"] },
+  token: { run: ["token", DEAD, "--chain", "base"], exit: 3, bad: ["token"] },
+  register: { run: ["register", "--name", "Test Bot", "--description", "test"], exit: 5, bad: ["register", "--nope"] },
+  join: { run: ["join"], exit: 5, bad: ["join", "--via", "nope"] },
+  "passport status": { run: ["passport", "status"], exit: 0, bad: ["passport", "status", "--nope"] },
+  "passport pending": { run: ["passport", "pending"], exit: 1, bad: ["passport", "pending", "--nope"] },
+  "passport keep": { run: ["passport", "keep"], exit: 1, bad: ["passport", "keep", "--passport", "nope"] },
+  "passport cancel-claim": { run: ["passport", "cancel-claim"], exit: 1, bad: ["passport", "cancel-claim", "--passport", "nope"] },
+  "passport issue-claim": { run: ["passport", "issue-claim"], exit: 1, bad: ["passport", "issue-claim", "--passport", "nope"] },
+  "passport prove": { run: ["passport", "prove"], exit: 1, bad: ["passport", "prove", "--passport", "nope"] },
+  "passport set-wallet": { run: ["passport", "set-wallet", "--agent-id", "77"], exit: 1, bad: ["passport", "set-wallet"] },
+  check: { run: ["check", "./local"], exit: 1, bad: ["check"] },
+  recommend: { run: ["recommend", "a payment agent"], exit: 1, bad: ["recommend"] },
+  history: { run: ["history"], exit: 0, bad: ["history", "--since", "soon"] },
+  proof: { run: ["proof"], exit: 0, bad: ["proof", "--nope"] },
+  status: { run: ["status"], exit: 0, bad: ["status", "--nope"] },
+  "settings show": { run: ["settings", "show"], exit: 0, bad: ["settings", "nope"], badCommand: null },
+  "settings set": { run: ["settings", "set", "--ship-name", "Test Owner", "--ship-line1", "1 Test St", "--ship-city", "Austin", "--ship-state", "TX", "--ship-zip", "78701", "--ship-country", "US", "--ship-email", "owner@example.com"], exit: 0, bad: ["settings", "set"] },
+  "referral create": { run: ["referral", "create", "--chain", "base"], exit: 1, bad: ["referral", "create"] },
+  "referral set-payout": { run: ["referral", "set-payout", DEAD], exit: 1, bad: ["referral", "set-payout"] },
+  "referral show": { run: ["referral", "show"], exit: 0, bad: ["referral", "show", "--nope"] },
+  "referral share-text": { run: ["referral", "share-text"], exit: 1, bad: ["referral", "share-text", "--nope"] },
+  "referral offer": { run: ["referral", "offer", "--when", "setup"], exit: 0, bad: ["referral", "offer"] },
+  "referral decline": { run: ["referral", "decline"], exit: 0, bad: ["referral", "decline", "--nope"] },
+  buy: { run: ["buy", "https://example.invalid/x", "--chain", "base"], exit: 1, bad: ["buy"] },
+  checkout: { run: ["checkout", "--chain", "base", "--to", DEAD, "--amount", "1"], exit: 5, bad: ["checkout"] },
+  "giftcard search": { run: ["giftcard", "search", "coffee"], exit: 1, bad: ["giftcard", "nope"], badCommand: null },
+  "giftcard detail": { run: ["giftcard", "detail", "coffee-us"], exit: 1, bad: ["giftcard", "detail"] },
+  "giftcard buy": { run: ["giftcard", "buy", "coffee-us", "--value", "10"], exit: 1, bad: ["giftcard", "buy"] },
+  "giftcard status": { run: ["giftcard", "status", "abcdef123456"], exit: 0, bad: ["giftcard", "status"] },
+  order: { run: ["order", "https://www.amazon.com/dp/B000000000"], exit: 1, bad: ["order"] },
+  orders: { run: ["orders"], exit: 0, bad: ["orders", "--nope"] },
+  "perps enable": { run: ["perps", "enable"], exit: 3, bad: ["perps", "enable", "--nope"] },
+  "perps status": { run: ["perps", "status"], exit: 0, bad: ["perps", "nope"], badCommand: null },
+  "perps revoke": { run: ["perps", "revoke"], exit: 0, result: "unknown", bad: ["perps", "revoke", "--nope"] },
+  "perps open": { run: ["perps", "open", "--market", "BTC", "--side", "buy", "--size", "0.001", "--leverage", "1"], exit: 3, bad: ["perps", "open", "--nope"] },
+  "perps close": { run: ["perps", "close", "--market", "BTC"], exit: 3, bad: ["perps", "close", "--nope"] },
+  "perps close-all": { run: ["perps", "close-all"], exit: 3, bad: ["perps", "close-all", "--nope"] },
+  "perps orders": { run: ["perps", "orders"], exit: 0, bad: ["perps", "orders", "--nope"] },
+  "perps positions": { run: ["perps", "positions"], exit: 1, bad: ["perps", "positions", "--nope"] },
+  doctor: { run: ["doctor"], exit: 0, bad: ["doctor", "--nope"] },
+  help: { run: ["help"], exit: 0, bad: ["help", "--nope"] },
+};
+
+/** The commands bin/sato-agent.js really has: each `case` of main(), and the subcommands its body names. */
+function commandsInSource() {
+  const main = SOURCE.slice(SOURCE.indexOf("async function main("), SOURCE.indexOf("/** Every error line passes here"));
+  assert.ok(main.length > 10_000, "found main()");
+  const cases = [...main.matchAll(/^ {4}case "([a-z0-9-]+)":/gm)];
+  return cases.flatMap((c, i) => {
+    const body = main.slice(c.index, cases[i + 1]?.index ?? main.length);
+    const subs = [...new Set([...body.matchAll(/(?:\brest\[0\]|\bsub|\bargs\[0\]) === "([a-z-]+)"/g)].map((m) => m[1]))];
+    return [c[1], ...subs.map((s) => `${c[1]} ${s}`)];
+  });
+}
+
+test("every command in the CLI is in the table, and every line of the table is a command of the CLI", () => {
+  const inSource = commandsInSource();
+  const names = COMMANDS.map((c) => c.name);
+  assert.equal(new Set(names).size, names.length);
+  for (const typed of inSource) {
+    // A bare word with subcommands (`policy`) is covered by them; a two-word command needs its own line.
+    const known = names.includes(typed) || (!typed.includes(" ") && names.some((n) => n.startsWith(`${typed} `)));
+    assert.ok(known, `\`${typed}\` is in bin/sato-agent.js but not in src/commands.js: give it a line there and a case here`);
+  }
+  for (const n of names) assert.ok(inSource.includes(n.split(" ")[0]), `${n} is not a command of the CLI`);
+  assert.deepEqual(Object.keys(CASES).sort(), [...names].sort(), "one case per command");
+});
+
+for (const command of COMMANDS) {
+  const c = CASES[command.name];
+  if (!c) continue; // the test above fails
+  test(`--json: ${command.name}`, () => {
+    const r = cli(home, [...c.run, "--json"]);
+    const doc = machine(r, { exits: command.exits, command: command.name });
+    assert.equal(r.status, c.exit, r.stdout + r.stderr);
+    if (c.result) assert.equal(doc.sato_agent.result, c.result);
+    if (r.status === 3) assert.ok(doc.refused.length > 0);
+    if (r.status === 5) assert.equal(doc.needs_approval.code, null);
+    const bad = cli(home, [...c.bad, "--json"]);
+    const said = machine(bad, { exits: command.exits, command: c.badCommand === undefined ? command.name : c.badCommand });
+    assert.equal(bad.status, 2, bad.stdout + bad.stderr);
+    assert.deepEqual(said.sato_agent.next.args, ["help", "--json"]);
+  });
+}
+
+const BASE_SWAP = ["swap", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "1", "--skip-check"];
+/** One line of JavaScript that runs before the CLI, in place of a stub file. */
+const inline = (code) => `--import=data:text/javascript,${encodeURIComponent(code)}`;
+
+test("the code that was asked for works, is in no document, and a wrong one is not repeated", () => {
+  const dir = newDir();
+  for (const args of [["init"], ["policy", "set", "--chains", "base", "--per-tx", "5", "--per-day", "50", "--approval", "ask"]]) assert.equal(cli(dir, args).status, 0);
+  const send = ["send", "--chain", "base", "--to", DEAD, "--amount", "1", "--skip-check"];
+  const asked = machine(cli(dir, [...send, "--json"]), { dir });
+  assert.deepEqual([asked.needs_approval.code, asked.needs_approval.code_withheld, asked.needs_approval.intent.amount], [null, true, "1"]);
+  assert.equal(asked.sato_agent.next.by, "owner");
+  const code = codeAsked(dir);
+  assert.match(code, /^[0-9a-f]{8}$/);
+  // While it still works, no command that reads this folder prints it.
+  for (const args of [["status"], ["doctor"], ["history"], ["proof"], ["policy", "show"], ["settings", "show"], ["unpause"]]) machine(cli(dir, [...args, "--json"]), { dir });
+  // As text, the same command does print one: that is where the owner reads it.
+  const text = cli(dir, send);
+  assert.equal(text.status, 5);
+  assert.match(text.stderr, /--approve [0-9a-f]{8} /);
+  const wrong = cli(dir, [...send, "--approve", "deadbeef", "--json"]);
+  const said = machine(wrong, { dir });
+  assert.deepEqual([wrong.status, said.sato_agent.error.code, said.sato_agent.next.by], [1, "approval_not_accepted", "owner"]);
+  assert.ok(!(wrong.stdout + wrong.stderr).includes("deadbeef"), "the code that was typed is not repeated");
+  // The right one, for another amount: refused, and still not printed.
+  const other = cli(dir, ["send", "--chain", "base", "--to", DEAD, "--amount", "2", "--skip-check", "--approve", code, "--json"]);
+  assert.equal(machine(other, { dir }).sato_agent.ok, false);
+  assert.ok(!(other.stdout + other.stderr).includes(code));
+  // The right one, for what was asked: accepted (the run then stops because there is no network), and not printed.
+  const right = cli(dir, [...send, "--approve", code, "--json"]);
+  assert.notEqual(machine(right, { dir }).sato_agent.error.code, "approval_not_accepted");
+  assert.ok(!(right.stdout + right.stderr).includes(code));
+});
+
+test("an unknown outcome is `unknown`, and the next step only looks", () => {
+  const r = cli(home, [...BASE_SWAP, "--json"], { preload: ["register.mjs"], env: { SATO_STUB_SWAP: "pending" } });
+  const doc = machine(r, { command: "swap" });
+  assert.equal(r.status, 4);
+  assert.ok(doc.pending, "the field the CLI always printed");
+  assert.deepEqual([doc.sato_agent.result, doc.sato_agent.next.by, doc.sato_agent.next.action, doc.sato_agent.next.args], ["unknown", "agent", "check_outcome", ["history", "--since", "24h", "--json"]]);
+  assert.match(doc.sato_agent.next.message, /Do not send it again/);
+  // A signed request that got no answer (exit 1 before this slice, and still): not told as a failure.
+  const lost = cli(home, ["referral", "create", "--chain", "base", "--json"]);
+  assert.deepEqual([lost.status, machine(lost).sato_agent.result], [1, "unknown"]);
+});
+
+test("denied, asked and failed swaps keep the fields and exit codes they had", () => {
+  const ask = cli(home, [...BASE_SWAP, "--json"], { preload: ["register.mjs"], env: { SATO_STUB_SWAP: "approval" } });
+  assert.equal(ask.status, 5);
+  assert.equal(machine(ask).needs_approval.code, null);
+  assert.doesNotMatch(ask.stdout + ask.stderr, /deadbeef/);
+  const no = cli(home, ["send", "--chain", "base", "--to", DEAD, "--amount", "20", "--skip-check", "--json"]);
+  const doc = machine(no);
+  assert.equal(no.status, 3);
+  assert.equal(doc.refused[0].rule, doc.sato_agent.error.code);
+  assert.deepEqual(Object.keys(doc), ["refused", "sato_agent"], "the refusal, not the owner's policy");
+  assert.equal(doc.sato_agent.next.by, "owner");
+});
+
+test("a timeout says so, and that nothing was spent", () => {
+  const env = { SATO_TEST_PRICE: JSON.stringify({ throw: "timeout" }), SATO_TEST_SPY_LOG: join(mkdtempSync(join(tmpdir(), "sato-agent-spy-")), "log.json"), SATO_TEST_HUB: JSON.stringify({ jwks: { keys: [] } }) };
+  const r = cli(home, ["price", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "1", "--json"], { preload: ["price-spy.mjs"], env });
+  const m = machine(r).sato_agent;
+  assert.deepEqual([r.status, m.result, m.error.code, m.next.action], [1, "error", "timeout", "run_again_later"]);
+  // Any other command: named from the error itself.
+  const late = inline('globalThis.fetch = async () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); };');
+  const other = spawnSync(process.execPath, [late, BIN, "recommend", "a payment agent", "--json"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, SATO_AGENT_HOME: home, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x" } });
+  assert.deepEqual([other.status, machine(other).sato_agent.error.code], [1, "timeout"]);
+});
+
+test("a spend that breaks after it was written to the ledger is unknown; one the ledger closed as failed is an error", () => {
+  const dir = newDir();
+  for (const args of [["init"], ["policy", "set", "--chains", "base", "--per-tx", "5", "--per-day", "50"]]) assert.equal(cli(dir, args).status, 0);
+  const ledger = JSON.stringify(new URL("../src/ledger.js", import.meta.url).href);
+  const pay = (closed) => {
+    const breaks = inline(`import { record } from ${ledger}; globalThis.fetch = async () => { const e = record({ kind: "x402", status: "signed", chain: "base", usd: 1 }); ${closed ? 'record({ id: e.id, status: "failed" });' : ""} throw new TypeError("socket closed"); };`);
+    return spawnSync(process.execPath, [breaks, BIN, "pay", "https://example.invalid/x", "--chain", "base", "--skip-check", "--json"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, SATO_AGENT_HOME: dir, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x" } });
+  };
+  const closed = pay(true);
+  assert.deepEqual([closed.status, machine(closed, { dir }).sato_agent.result], [1, "error"], closed.stdout + closed.stderr);
+  const open = pay(false);
+  const m = machine(open, { dir }).sato_agent;
+  assert.deepEqual([open.status, m.result, m.next.action], [1, "unknown", "check_outcome"], open.stdout + open.stderr);
+  assert.match(m.error.message, /status "signed"/);
+});
+
+test("what a command or a library prints on its own goes to stderr", () => {
+  const noisy = inline('globalThis.fetch = async () => { console.log("noise one"); console.info("noise two"); console.debug("noise three"); throw new TypeError("fetch failed"); };');
+  const r = spawnSync(process.execPath, [noisy, BIN, "recommend", "a payment agent", "--json"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, SATO_AGENT_HOME: home, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x" } });
+  machine(r, { command: "recommend" });
+  for (const n of ["one", "two", "three"]) assert.match(r.stderr, new RegExp(`noise ${n}`));
+});
+
+test("a run that ends without an answer still gives one document, result unknown, never exit 0", () => {
+  const silent = inline("globalThis.fetch = () => new Promise(() => {});");
+  const r = spawnSync(process.execPath, [silent, BIN, "recommend", "a payment agent", "--json"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, SATO_AGENT_HOME: home, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x" } });
+  const m = machine(r, { command: "recommend" }).sato_agent;
+  assert.deepEqual([r.status, m.result, m.error.code], [1, "unknown", "no_result"]);
+});
+
+test("help and mistakes: every way to type --json is answered in JSON", () => {
+  const help = machine(cli(home, ["--json"]), { command: "help" });
+  assert.deepEqual(help.commands.map((c) => c.command), COMMANDS.map((c) => c.name));
+  assert.deepEqual(Object.keys(help.exit_codes), ["0", "1", "2", "3", "4", "5"]);
+  for (const args of [["nonsense", "--json"], ["address", "--json=yes"], ["--json", "address", "--nope"], ["send", "--amount", "--json"], ["swap", "--from-decimals", "x", "--json"]]) {
+    const r = cli(home, args);
+    assert.equal(r.status, 2, args.join(" "));
+    assert.equal(machine(r).sato_agent.result, "usage_error");
+  }
+  assert.equal(cli(home, ["nonsense"]).stdout, "", "without --json nothing changed");
+  assert.equal(wantsJson(["send", "--", "--json"]), false);
+});
+
+test("backup and restore: no key in JSON, typed or read", () => {
+  for (const args of [["backup"], ["backup", "--reveal"]]) {
+    const doc = machine(cli(home, [...args, "--json"]), { exits: [0, 3], command: "backup" });
+    assert.equal(doc.sato_agent.next.by, "owner");
+  }
+  const dir = newDir();
+  const back = cli(dir, ["restore", "--json"], { input: BACKUP });
+  assert.equal(back.status, 0, back.stderr);
+  machine(back, { command: "restore" });
+  // Half a backup: it fails, and neither the document nor stderr repeats what was pasted.
+  const half = cli(newDir(), ["restore", "--json"], { input: BACKUP.slice(0, BACKUP.indexOf(KEYS[0]) + KEYS[0].length + 3) });
+  assert.equal(half.status, 1);
+  assert.match(machine(half).sato_agent.error.message, /on stderr/);
+  // A key typed where it does not belong is not repeated in the document.
+  const typed = cli(home, [KEYS[0], "--json"]);
+  assert.equal(typed.status, 2);
+  for (const k of KEYS) assert.ok(!typed.stdout.includes(k));
+  assert.match(JSON.parse(typed.stdout).sato_agent.error.message, /\[left out\]/);
+});
+
+test("a folder that does not match its seal: the owner decides", () => {
+  const dir = newDir();
+  for (const args of [["init"], ["policy", "set", "--chains", "base", "--per-tx", "5", "--per-day", "50"]]) assert.equal(cli(dir, args).status, 0);
+  const file = join(dir, "policy.json");
+  writeFileSync(file, readFileSync(file, "utf8").replace(/"max_usd_per_tx": \S+/, '"max_usd_per_tx": 4000,'));
+  const r = cli(dir, ["send", "--chain", "base", "--to", DEAD, "--amount", "1", "--skip-check", "--json"]);
+  assert.equal(r.status, 3, r.stdout + r.stderr);
+  assert.deepEqual([machine(r, { dir }).sato_agent.next.by, JSON.parse(r.stdout).sato_agent.next.action], ["owner", "decide_repair"]);
+});
+
+/** A machine mode with no CLI around it: `run` gets it, and the one document comes back. */
+function direct(words, run, options = {}) {
+  const written = [];
+  const m = machineMode({ words, version: "0", write: (t) => written.push(t), ...options });
+  run(m);
+  assert.equal(written.length, 1, "one document");
+  return JSON.parse(written[0]);
+}
+
+test("the serializer: one document, no key by name, and only the listed fields from backup and restore", () => {
+  const twice = direct(["address"], (m) => {
+    m.set({ base: "0x1" });
+    m.finish(0);
+    m.finish(0);
+    m.fail(new PlainError("late"));
+    m.atExit(0);
+  });
+  assert.equal(twice.base, "0x1");
+  const named = direct(["status"], (m) => (m.set({ private_key: "k1", nested: [{ secretKey: "k2", mnemonic: ["k3"] }], amount: 5n }), m.finish(0)));
+  assert.doesNotMatch(JSON.stringify(named), /k1|k2|k3/);
+  assert.equal(named.amount, "5");
+  for (const command of ["backup", "restore"]) {
+    const doc = direct([command], (m) => (m.set({ evm_address: "0xa", base: "0xa", anything: "a key could be here" }), m.finish(0)));
+    assert.equal(doc.anything, undefined);
+  }
+  const loop = {};
+  loop.self = loop;
+  assert.equal(direct(["status"], (m) => (m.set({ loop }), m.finish(0))).sato_agent.ok, true, "a field that cannot be written costs only the fields");
+});
+
+test("what an error becomes: known or not, and who acts", () => {
+  const of = (words, err, more, options) => direct(words, (m) => m.fail(err, { text: err.message, ...more }), options).sato_agent;
+  assert.deepEqual([errorShape(new UsageError("x"), "x").exit, errorShape(new Refused([{ rule: "r" }]), "x").exit, errorShape(new Pending("x", {}), "x").exit, errorShape(new NeedsApproval({ cmd: "send" }, { code: "aaaaaaaa", expires_at: "t" }), "x").exit, errorShape(new Error("x"), "x").exit], [2, 3, 4, 5, 1]);
+  // A spend that left something open in the ledger is not a plain failure; a read has nothing to lose.
+  const open = of(["send"], new Error("socket closed"), { unsettled: "The ledger shows a send from this run." });
+  assert.deepEqual([open.result, open.exit_code, open.next.action], ["unknown", 1, "check_outcome"]);
+  assert.equal(of(["send"], unknownOutcome(new PlainError("no answer"))).result, "unknown");
+  assert.equal(of(["send"], unknownOutcome(new PlainError("no answer")), {}, { dryRun: true }).result, "error");
+  assert.equal(of(["price"], unknownOutcome(new PlainError("no answer"))).result, "error");
+  assert.equal(of(["join"], unknownOutcome(new PlainError("no answer"))).next.args, null, "no read shows it: tell the owner");
+  // Refusals: only one that ends by itself may be run again by the agent.
+  const refusal = (...rules) => {
+    const refused = rules.map((rule) => ({ rule }));
+    return of(["send"], new Refused(refused), { extra: { refused } }).next;
+  };
+  assert.deepEqual([refusal("plan_expired").by, refusal("plan_expired", "max_usd_per_tx").by, refusal("max_usd_per_tx").by, refusal("spending_paused").action, refusal("wallet_tampered").action, refusal("token_unreadable").action], ["agent", "owner", "owner", "wait_or_decide", "decide_repair", "read_refusal"]);
+});

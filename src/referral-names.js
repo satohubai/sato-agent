@@ -17,7 +17,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { MCP_URL } from "./satohub.js";
 import { userAgent } from "./version.js";
 import { clean } from "./text.js";
-import { PlainError } from "./errors.js";
+import { PlainError, unknownOutcome } from "./errors.js";
 import { record } from "./ledger.js";
 import { evmAccount, solanaSecret } from "./wallet.js";
 import { chainKeys, isEvm, isKnownChain, orList, pipeList } from "./chains.js";
@@ -240,12 +240,13 @@ async function postSigned(payload, deps) {
     });
     text = await res.text();
   } catch {
-    throw new PlainError("Couldn't reach Sato Hub; nothing was saved. Try again.");
+    throw unknownOutcome(new PlainError("Couldn't reach Sato Hub; nothing was saved. Try again.")); // the signed request may have arrived
   }
   const body = parse(text);
   if ((res.status === 200 || res.status === 201) && body?.ok === true) return { status: res.status, body };
-  if (res.status === 200 || res.status === 201) throw new PlainError("Sato Hub's answer was not understood; nothing was saved. Try again.");
-  throw new PlainError(`${refusalSentence(res.status, body)}\nNothing was saved.`);
+  if (res.status === 200 || res.status === 201) throw unknownOutcome(new PlainError("Sato Hub's answer was not understood; nothing was saved. Try again."));
+  const refused = new PlainError(`${refusalSentence(res.status, body)}\nNothing was saved.`);
+  throw res.status >= 500 ? unknownOutcome(refused) : refused;
 }
 
 // ---------------------------------------------------------------- create / set-payout

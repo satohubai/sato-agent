@@ -31,7 +31,7 @@ import {
 import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda, getTransferCheckedInstruction } from "@solana-program/token";
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader, decodePaymentSignatureHeader } from "@x402/core/http";
 import { SOLANA_MAINNET_CAIP2, USDC_MAINNET_ADDRESS } from "@x402/svm";
-import { freshHome, raisesInForce } from "./helpers.js";
+import { codeAsked, freshHome, raisesInForce } from "./helpers.js";
 
 const home = freshHome();
 const { initWallet, solanaSecret } = await import("../src/wallet.js");
@@ -659,7 +659,8 @@ test("CLI: approval mode (exit 5) and the Sato Hub gate apply to a Solana pay ex
   setPolicy({ approval: "ask" });
   const ask = await cli(["pay", `${origin}/cli`, "--chain", "solana", "--skip-check", "--json"]);
   assert.equal(ask.code, 5, "nothing spent: needs the owner's approval");
-  const { code, intent } = JSON.parse(ask.stdout).needs_approval;
+  const { intent } = JSON.parse(ask.stdout).needs_approval;
+  const code = codeAsked();
   assert.equal(intent.chain, "solana", "the approval binds the chain");
   const yes = await cli(["pay", `${origin}/cli`, "--chain", "solana", "--skip-check", "--approve", code, "--json"]);
   assert.equal(yes.code, 0, yes.stderr);

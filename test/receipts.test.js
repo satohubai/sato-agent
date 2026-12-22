@@ -503,7 +503,7 @@ test("CLI --json: a stable shape, receipts first, Sato Check's answer under sato
   const r = cli(["check", "npm i mock-same@1.0.0 mock-diff@1.0.0 mock-none@1.0.0 mock-latest ./local", "--json"]);
   assert.equal(r.status, 0, r.stderr);
   const j = JSON.parse(r.stdout);
-  assert.deepEqual(Object.keys(j), ["command", "receipts", "skipped", "deployment", "rpc_host", "registry_note", "sato_hub_check"]);
+  assert.deepEqual(Object.keys(j), ["command", "receipts", "skipped", "deployment", "rpc_host", "registry_note", "sato_hub_check", "sato_agent"]);
   assert.match(j.registry_note, /\.npmrc can redirect/);
   assert.equal(j.command, "npm i mock-same@1.0.0 mock-diff@1.0.0 mock-none@1.0.0 mock-latest ./local");
   assert.deepEqual(j.deployment, { cluster: "mainnet-beta", credential: MAIN.credential, schema: MAIN.schema, authority: MAIN.authority, program: SAS_PROGRAM_ID });

@@ -10,13 +10,13 @@ import { createPublicKey, verify as edVerify } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { getBase58Encoder } from "@solana/kit";
 import { ed25519 } from "@noble/curves/ed25519";
 import { hashMessage, recoverMessageAddress, verifyMessage } from "viem";
-import { freshHome } from "./helpers.js";
+import { codeAsked, freshHome, ownFields } from "./helpers.js";
 
 const home = freshHome();
 const names = await import("../src/referral-names.js");
@@ -603,7 +603,7 @@ test("CLI: referral offer prints once per `when`, records it, and prints nothing
   // the other `when` is its own
   assert.equal((await b.run(["referral", "offer", "--when", "swap"])).stdout, `${names.OFFER_TEXT}\n`);
   assert.equal((await b.run(["referral", "offer", "--when", "swap"])).stdout, "");
-  const js = JSON.parse((await b.run(["referral", "offer", "--when", "swap", "--json"])).stdout);
+  const js = ownFields((await b.run(["referral", "offer", "--when", "swap", "--json"])).stdout);
   assert.deepEqual(js, { when: "swap", offer: null });
   assert.match((await b.run(["referral", "show"])).stdout, /Offer: shown at setup and swap/);
   // bad `when`
@@ -794,16 +794,17 @@ test("payout changes need the owner's yes in every approval mode: set-payout alw
   assert.equal(posts(), 1);
   assert.equal(b.saved().referral_payout, wallet.evm.address.toLowerCase());
   // a code for one payout does not work for another, and an expired/unknown one is refused
-  const wrong = await b.run(["referral", "set-payout", OTHER_BASE, "--approve", j.needs_approval.code]);
+  const code = codeAsked(dirname(b.file("wallet.json")));
+  const wrong = await b.run(["referral", "set-payout", OTHER_BASE, "--approve", code]);
   assert.equal(wrong.status, 1);
   assert.match(wrong.stderr, /different intent/);
   assert.equal((await b.run(["referral", "set-payout", OTHER_BASE, "--approve", "00000000"])).status, 1);
   assert.equal(posts(), 1);
   // the right code works once
-  const go = await b.run(["referral", "set-payout", VECTORS.signers.solana, "--approve", j.needs_approval.code]);
+  const go = await b.run(["referral", "set-payout", VECTORS.signers.solana, "--approve", code]);
   assert.equal(go.status, 0, go.stderr);
   assert.equal(posts(), 2);
-  assert.equal((await b.run(["referral", "set-payout", VECTORS.signers.solana, "--approve", j.needs_approval.code])).status, 1);
+  assert.equal((await b.run(["referral", "set-payout", VECTORS.signers.solana, "--approve", code])).status, 1);
   assert.equal(b.saved().referral_payout, VECTORS.signers.solana);
 });
 

@@ -98,7 +98,8 @@ Say so plainly when something is not on your chain, name the bot that has it, an
 **Exit codes:**
 - `3`: refused by the limits, or frozen (`ledger_tampered`, `policy_tampered`, `wallet_tampered`, `wallet_missing`) or paused (`spending_paused`). Nothing was signed.
 - `4`: signed but not confirmed. NEVER retry.
-- `5`: needs the owner's approval. Nothing was spent. Never approve your own request: only the owner's yes in this chat counts, and a code works from 10 seconds after it was asked for.
+- `5`: needs the owner's approval. Nothing was spent. Never approve your own request: only the owner's yes in this chat counts, and a code works from 10 seconds after it was asked for. The code is printed only without `--json`.
+- With `--json`, read `sato_agent.result` first: `unknown` means never send it again, whatever the exit code. `sato_agent.next` is the one next step, yours or the owner's.
 
 **Rules that never bend:**
 - Never show anything from `~/.sato-agent/`. The one exception is `backup --reveal`, only when the owner asks for it in this chat (or says yes to your offer in step 5), shown only to the owner. A gift card code the kit printed is shown to the owner only.

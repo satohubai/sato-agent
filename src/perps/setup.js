@@ -34,7 +34,7 @@ import { commitPerps, inspect, perpsFile, sealedWallet, sha256 } from "../integr
 import { PERPS_SET_COMMAND, fold, loadPolicy, perpsOn, perpsRefusals, setPolicy } from "../policy.js";
 import { evmAccount, loadWallet } from "../wallet.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
-import { NeedsApproval, PlainError, Refused } from "../errors.js";
+import { NeedsApproval, PlainError, Refused, unknownOutcome } from "../errors.js";
 import { LockTimeout, withLock } from "../store.js";
 import { clean } from "../text.js";
 
@@ -255,7 +255,7 @@ async function sendMain(hl, main, action, extra = {}) {
   try {
     return await hl.send({ account: main, role: "main", action, ...extra });
   } catch (e) {
-    if (e instanceof HlUnknownOutcome) throw new PlainError(`Hyperliquid did not answer (${clean(e.message, 200)}). The ${action.type} may have landed. Nothing else was signed. Run the same perps command again: it reads Hyperliquid first.`);
+    if (e instanceof HlUnknownOutcome) throw unknownOutcome(new PlainError(`Hyperliquid did not answer (${clean(e.message, 200)}). The ${action.type} may have landed. Nothing else was signed. Run the same perps command again: it reads Hyperliquid first.`));
     throw e;
   }
 }

@@ -112,7 +112,7 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | `recommend "<goal>"` | A stack for a build goal from Sato Hub's index |
 | `status` | Limits, spend in the last 24 hours, limit changes, recent spends. Also the wallet line (`wallet: <EVM address> (Base, BNB Chain, Arbitrum, Polygon) · Solana <address>`, with "(restored from a backup <time>)" if so), `⛔ FROZEN (<rule>): ...` or `⏸ spending paused until <time>` (with its cause and how the owner can end it now) when either applies, `pause ended early: <time>, with the owner's approval (code <c>)` after an `unpause`, `⚠ RAISE PENDING` for each raise that waits, "backup: shown N times, last <time>" or "never shown", and the latest 5 approvals used (each as "<time> code <c>, N s after it was asked"), so the owner can spot an approval they never gave. |
 
-Add `--json` to any command for machine-readable output.
+Add `--json` to any command for machine-readable output, errors included. See "JSON mode" below.
 
 **Upgrading to v0.6.7:** two things change for a working agent that sends or swaps wrapped bitcoin; the rest is new and opt-in. (1) Wrapped BTC is now a known major asset, like ETH and SOL: cbBTC on Base, Arbitrum and Solana, BTCB on BNB Chain. A send of cbBTC or BTCB now counts against `max_usd_per_tx` and `max_usd_per_day` at the BTC/USD price (before, it counted $0), and a swap of it with a stablecoin is charged the major rate (0.15%, not the token rate 0.75%), with the fee taken in the stablecoin. WBTC is not pinned: it stays an ordinary token, unpriced, at the token rate. Sato Hub's matching fee change must be live before you use this kit (it is). (2) `sato-agent doctor` prints a health check, and a swap answer from Sato Hub can now carry one plain line saying a newer kit is needed (information only; the kit never updates itself). (3) `perps status` ends with a four-step checklist until perps are ready to trade. Your wallet, limits, history and approvals stay as they are.
 
@@ -247,6 +247,36 @@ Exit codes:
 - `3`: refused by the limits. Nothing was signed; the message names the rule, the limit and what was observed. It also covers a freeze (`ledger_tampered`, `policy_tampered`, `wallet_tampered`, `wallet_missing`: see "Freeze and repair (v0.6)") and `spending_paused` (after a repair or a restore).
 - `4`: signed but not confirmed. It stays counted. **Do not retry**; check the explorer link.
 - `5`: needs the owner's approval (approval mode). Nothing was spent. Re-run the same command with `--approve <code>` after the owner says yes. The code works once, for that exact intent, for 15 minutes, and from 10 seconds after it was asked for: a re-run with the code the kit just printed stops and says why, and nothing is spent. The message ends: "Only the owner's yes in this chat counts: never approve your own request. The code works from 10 s after it was asked." See "Approvals in ask mode (v0.6)". For `pay`, the kit first asks the server its price with one unpaid request; the approval covers the URL, the request and that quoted price and payee. A higher price (or another payee) at pay time is refused (`price_changed`, exit 3) and nothing is signed. That first ask never carries your body or headers: a POST asks with an empty body, a GET with `--header` asks without them, and a PUT, PATCH or DELETE is not asked at all (it could act on the first request). So your data and keys only go out after the Sato Hub check and the approval. If the server does not state its price to that ask, the approval says the price and payee are NOT bound and names the cap, your per-transaction limit; with no per-transaction limit, such a payment is refused (`price_unknown_no_limit`). Header values are never stored or printed (names plus a hash only). `register` also asks in approval mode.
+
+### JSON mode
+
+With `--json`, standard output is exactly one JSON document, for help, mistakes, refusals and errors too. Anything else goes to standard error. The document has the command's own fields and one more, `sato_agent`:
+
+```json
+{
+  "refused": [{ "rule": "max_usd_per_tx", "limit": 5, "observed": 20, "message": "..." }],
+  "sato_agent": {
+    "schema": 1,
+    "version": "0.6.7",
+    "command": "send",
+    "ok": false,
+    "result": "refused",
+    "exit_code": 3,
+    "error": { "code": "max_usd_per_tx", "message": "Refused. Nothing was signed. `refused` lists every reason." },
+    "next": { "by": "owner", "action": "read_refusal", "args": null, "message": "..." }
+  }
+}
+```
+
+- `result` is `ok`, `usage_error`, `refused`, `needs_approval`, `unknown` or `error`. Read it before the exit code. `unknown` means something may have been sent and its outcome is not known: never send it again. It comes with exit 4, and with exit 1 when a signed request got no answer. `perps revoke` always ends with exit 0, and says `unknown` when Hyperliquid did not confirm a step.
+- `next` is one step or `null`. With `"by": "agent"`, the agent may do it: `args`, when there are any, is a command that only reads. With `"by": "owner"`, the agent tells the owner and stops.
+- `help --json` lists every command with its exit codes.
+- No document at all (the process was killed) also means `unknown`.
+
+Left out of JSON, because only the owner acts on them:
+- **Approval codes.** `needs_approval.code` is `null` and `code_withheld` is `true`. Run the same command without `--json` to print the request and its one-time code for the owner.
+- **The wallet's keys.** `backup --reveal --json` is refused; without `--json` it prints them for the owner. `backup` and `restore` give only addresses and times in JSON, and their error sentences go to standard error.
+- **`repair`, `unpause` and `policy set`** report what they did. When they stop, `next` is the owner's.
 
 Dependencies are locked by `npm-shrinkwrap.json` (every transitive version), and none has an install script. They are pinned exactly and never updated on their own: a fix in a dependency (viem, @solana/kit, the @x402 packages) reaches this kit in a new release of it, after it has been tested here, not before.
 

@@ -767,7 +767,8 @@ test("close-all with three markets: one pending, one refused, one filled: every 
   assert.ok(o.lines.join("\n").includes(o.result.cloid));
   // The CLI prints the lines and puts `result` in --json (exit 4).
   const bin = readFileSync(new URL("../bin/sato-agent.js", import.meta.url), "utf8");
-  assert.match(bin, /instanceof Pending\) \{[\s\S]{0,300}result: err\.result[\s\S]{0,200}err\.lines\.join/);
+  assert.match(bin, /instanceof Pending\) return machine\.fail\([^\n]*result: err\.result/);
+  assert.match(bin, /instanceof Pending\) \{[\s\S]{0,300}err\.lines\.join/);
 });
 
 test("a close where a target did not fill is never exit 0: all_closed false for rejected, refused and not sent; true only when all filled", async () => {

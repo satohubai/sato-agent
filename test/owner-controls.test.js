@@ -13,7 +13,7 @@ import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { encodePaymentRequiredHeader } from "@x402/core/http";
-import { freshHome, raisesInForce, raisesTakeEffect } from "./helpers.js";
+import { codeAsked, freshHome, ownFields, raisesInForce, raisesTakeEffect } from "./helpers.js";
 
 const home = freshHome();
 const { setPolicy: setPolicyAt, evaluate, raisesBetween } = await import("../src/policy.js");
@@ -162,7 +162,7 @@ test("policy: turning the gate on requires choosing what happens when the check 
 });
 
 test("CLI: a Base-only agent shows only Base, and refuses a Solana send", async () => {
-  const addr = JSON.parse((await run(["address", "--json"])).stdout);
+  const addr = ownFields((await run(["address", "--json"])).stdout);
   assert.deepEqual(Object.keys(addr), ["base"]);
   const r = await run(["send", "--chain", "solana", "--to", "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", "--amount", "1"]);
   assert.equal(r.code, 3);
@@ -209,7 +209,8 @@ test("CLI: approval mode needs the owner's yes for the exact intent, once; --ski
   await run(["policy", "set", "--approval", "ask"]);
   const ask = await run(["send", "--chain", "base", "--to", DEAD, "--amount", "2", "--json"]);
   assert.equal(ask.code, 5, "nothing spent: needs approval");
-  const { code } = JSON.parse(ask.stdout).needs_approval;
+  assert.equal(JSON.parse(ask.stdout).needs_approval.code, null, "the code is not in JSON output");
+  const code = codeAsked();
   const other = await run(["send", "--chain", "base", "--to", DEAD, "--amount", "3", "--approve", code]);
   assert.match(other.stderr, /different intent/);
   const skipping = await run(["send", "--chain", "base", "--to", DEAD, "--amount", "2", "--skip-check", "--approve", code]);

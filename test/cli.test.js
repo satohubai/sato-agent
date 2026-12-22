@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { freshHome, raisesTakeEffect } from "./helpers.js";
+import { freshHome, ownFields, raisesTakeEffect } from "./helpers.js";
 
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const home = freshHome();
@@ -47,7 +47,7 @@ test("flags are parsed strictly: typos, missing values and junk amounts are usag
   assert.equal(run("policy", "set", "--per-day", "5", "--per-tx").status, 2, "flag with no value");
   assert.equal(run("send", "--skip-check=false").status, 2, "boolean given a value");
   assert.equal(run("policy", "set", "--per-tx", "0x10", "--per-day", "5").status, 1, "hex amount");
-  assert.equal(run("policy", "show", "--json").stdout.trim(), JSON.stringify({ policy: null }, null, 2));
+  assert.deepEqual(ownFields(run("policy", "show", "--json").stdout), { policy: null });
 });
 
 test("raising a limit prints a warning and is logged", () => {

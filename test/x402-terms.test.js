@@ -12,7 +12,7 @@ import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { generateKeyPairSigner } from "@solana/kit";
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
-import { freshHome, raisesInForce } from "./helpers.js";
+import { codeAsked, freshHome, raisesInForce } from "./helpers.js";
 
 const home = freshHome();
 const { initWallet } = await import("../src/wallet.js");
@@ -261,11 +261,12 @@ test("CLI, approval mode: the intent carries the quoted price, chain and payee; 
   const needs = JSON.parse(ask.stdout).needs_approval;
   assert.equal(needs.intent.price, `0.01 USDC on base to ${PAY_TO}`);
   assert.equal(signed("/v2/ok").length, 0);
+  const code = codeAsked();
   const human = await run(["pay", `${origin}/v2/ok`, "--skip-check"]);
   assert.equal(human.code, 5);
   assert.match(human.stderr, /approval covers the price and payee quoted above/);
   assert.doesNotMatch(human.stderr, /does not fix the price/);
-  const yes = await run(["pay", `${origin}/v2/ok`, "--skip-check", "--approve", needs.code, "--json"]);
+  const yes = await run(["pay", `${origin}/v2/ok`, "--skip-check", "--approve", code, "--json"]);
   assert.equal(yes.code, 0, yes.stderr);
   const r = JSON.parse(yes.stdout);
   assert.equal(r.settled, true);
@@ -298,7 +299,8 @@ test("CLI, approval mode: an approved price, then a server that asks more at pay
   flipAfter = 2; // the quote of each run sees $0.01; the unpaid request inside pay sees $0.02
   const ask = await run(["pay", `${origin}/flip`, "--skip-check", "--json"]);
   assert.equal(ask.code, 5);
-  const { code, intent } = JSON.parse(ask.stdout).needs_approval;
+  const { intent } = JSON.parse(ask.stdout).needs_approval;
+  const code = codeAsked();
   assert.equal(intent.price, `0.01 USDC on base to ${PAY_TO}`);
   const spendsBefore = spends().length;
   const go = await run(["pay", `${origin}/flip`, "--skip-check", "--approve", code]);

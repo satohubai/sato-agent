@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { getBase58Encoder } from "@solana/kit";
 import { verifyMessage } from "viem";
 import { generatePrivateKey } from "viem/accounts";
-import { freshHome } from "./helpers.js";
+import { codeAsked, freshHome } from "./helpers.js";
 
 const home = freshHome();
 const pj = await import("../src/passport-join.js");
@@ -1572,7 +1572,7 @@ test("CLI join --json: one JSON answer with the claim code once, and nothing els
   const b = await bot(hub.origin);
   const ask = JSON.parse((await b.run(["join", "--json"])).stdout);
   assert.equal(ask.needs_approval.intent.cmd, "join");
-  const second = await b.run(["join", "--json", "--approve", ask.needs_approval.code]);
+  const second = await b.run(["join", "--json", "--approve", codeAsked(b.dir)]);
   assert.equal(second.status, 0, second.stderr);
   const j = JSON.parse(second.stdout);
   assert.match(j.claim_code, pj.CLAIM_CODE_RE);
@@ -1595,7 +1595,8 @@ test("CLI join: the approval binds the name, the wallets and --again; a code for
   const b = await bot(hub.origin);
   const ask = await b.run(["join", "--name", "Alpha Bot", "--json"]);
   assert.equal(ask.status, 5);
-  const { code, intent } = JSON.parse(ask.stdout).needs_approval;
+  const { intent } = JSON.parse(ask.stdout).needs_approval;
+  const code = codeAsked(b.dir);
   assert.equal(intent.cmd, "join");
   assert.equal(intent.name, "Alpha Bot");
   assert.equal(intent.via, "kit");
@@ -1829,7 +1830,8 @@ test("a host other than satohub.ai is named in the approval intent and on the ca
   const h1 = await newHub();
   const b = await bot(h1.origin);
   const ask = await b.run(["join", "--json"]);
-  const { code, intent, card } = JSON.parse(ask.stdout).needs_approval;
+  const { intent, card } = JSON.parse(ask.stdout).needs_approval;
+  const code = codeAsked(b.dir);
   assert.equal(intent.host, new URL(h1.origin).host);
   assert.match(card[0], /Signing for 127\.0\.0\.1:\d+, not satohub\.ai/);
   const h2 = await newHub();
@@ -1894,7 +1896,7 @@ test("v0.6 pause: after a repair pauses spending, join, issue-claim and prove (w
   const c = await bot(hub2.origin);
   const ask = await c.run(["join", "--json"], { SATO_TEST_APPROVAL_WAIT: "1" });
   assert.equal(ask.status, 5);
-  const reflex = await c.run(["join", "--approve", JSON.parse(ask.stdout).needs_approval.code], { SATO_TEST_APPROVAL_WAIT: "1" });
+  const reflex = await c.run(["join", "--approve", codeAsked(c.dir)], { SATO_TEST_APPROVAL_WAIT: "1" });
   assert.equal(reflex.status, 1);
   assert.match(reflex.stderr, /was asked for \d+ s ago\. Nothing was spent\. Show the owner the intent and wait for their yes/);
   assert.equal(hub2.state.requests.length, 0);
@@ -1977,7 +1979,7 @@ test("CLI passport issue-claim: exit 5 first, then one signed issue_claim; the n
   // A code given for issue-claim does not join, and one for join does not issue.
   const ask = JSON.parse((await b.run(["passport", "issue-claim", "--json"])).stdout).needs_approval;
   assert.equal(ask.intent.cmd, "passport issue-claim");
-  const cross = await b.run(["join", "--again", "--approve", ask.code]);
+  const cross = await b.run(["join", "--again", "--approve", codeAsked(b.dir)]);
   assert.equal(cross.status, 1);
   assert.match(cross.stderr, /different intent/);
 });
@@ -2074,10 +2076,11 @@ test("CLI passport keep: exit 5 with the card and a code (nothing sent); the app
   // The code is for this wallet kept: it does not work for --wallet <another> or for a different command.
   const ask = JSON.parse((await b.run(["passport", "keep", "--json"])).stdout).needs_approval;
   assert.deepEqual(ask.intent, { cmd: "passport keep", passport: PID, wallet: `evm:${evm}`, keep: `evm:${evm}`, host: new URL(hub.origin).host });
-  const cross = await b.run(["passport", "keep", "--wallet", sol, "--approve", ask.code]);
+  const code = codeAsked(b.dir);
+  const cross = await b.run(["passport", "keep", "--wallet", sol, "--approve", code]);
   assert.equal(cross.status, 1);
   assert.match(cross.stderr, /different intent/);
-  const cross2 = await b.run(["passport", "cancel-claim", "--approve", ask.code]);
+  const cross2 = await b.run(["passport", "cancel-claim", "--approve", code]);
   assert.equal(cross2.status, 1);
   assert.match(cross2.stderr, /different intent/);
   // --wallet: another wallet is named in the card, the approval and the signed request.
@@ -2145,8 +2148,8 @@ test("CLI issue-claim on a passport with more than one wallet, then cancel-claim
   assert.equal(hub.state.waitingClaim.sha, pj.claimCodeDigest(code));
   assert.equal(b.ledger().find((e) => e.status === "claim_issued" && e.pending === true)?.passport, PID);
   // --json carries pending and claim_effective_at.
-  const ask = JSON.parse((await b.run(["passport", "issue-claim", "--json"])).stdout).needs_approval;
-  const j = JSON.parse((await b.run(["passport", "issue-claim", "--json", "--approve", ask.code])).stdout);
+  assert.equal((await b.run(["passport", "issue-claim", "--json"])).status, 5);
+  const j = JSON.parse((await b.run(["passport", "issue-claim", "--json", "--approve", codeAsked(b.dir)])).stdout);
   assert.equal(j.pending, true);
   assert.match(j.claim_effective_at, /^20\d\d-/);
   assert.match(j.claim_expires_at, /^20\d\d-/);
@@ -2268,7 +2271,7 @@ test("v0.6 pause: a spending pause does not stop passport pending, keep or cance
     const ask = await c.run([...args, "--json"], { SATO_TEST_APPROVAL_WAIT: "1" });
     assert.equal(ask.status, 5, args.join(" "));
     const sent = hub2.state.actions.length;
-    const reflex = await c.run([...args, "--approve", JSON.parse(ask.stdout).needs_approval.code], { SATO_TEST_APPROVAL_WAIT: "1" });
+    const reflex = await c.run([...args, "--approve", codeAsked(c.dir)], { SATO_TEST_APPROVAL_WAIT: "1" });
     assert.equal(reflex.status, 1, args.join(" "));
     assert.match(reflex.stderr, /was asked for \d+ s ago\. Nothing was spent\. Show the owner the intent and wait for their yes/);
     assert.equal(hub2.state.actions.length, sent, "nothing was sent");

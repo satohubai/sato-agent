@@ -64,7 +64,7 @@ test("a BNB Chain bot: its address line, no x402, no gift cards (pointed at the 
   assert.match(a.stdout, /^BNB Chain: 0x[0-9a-fA-F]{40}$/m);
   const wallet = JSON.parse(readFileSync(join(home, "wallet.json"), "utf8")).evm.address;
   assert.ok(a.stdout.includes(wallet));
-  assert.deepEqual(Object.keys(JSON.parse(run("address", "--json").stdout)), ["bnb"]);
+  assert.deepEqual(Object.keys(JSON.parse(run("address", "--json").stdout)), ["bnb", "sato_agent"]);
 
   const pay = run("pay", "https://example.invalid/x", "--skip-check");
   assert.equal(pay.status, 3);

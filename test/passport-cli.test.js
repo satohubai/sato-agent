@@ -8,7 +8,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { freshHome } from "./helpers.js";
+import { codeAsked, freshHome } from "./helpers.js";
 
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const home = freshHome();
@@ -47,7 +47,8 @@ test("a bad --passport is a usage error (exit 2) before any approval code is mad
 test("approval mode binds the passport: the intent names it, and a code for one passport is no use for another or for none", () => {
   const ask = run(...REG, "--passport", ID, "--json");
   assert.equal(ask.status, 5);
-  const { code, intent } = JSON.parse(ask.stdout).needs_approval;
+  const { intent } = JSON.parse(ask.stdout).needs_approval;
+  const code = codeAsked();
   assert.equal(intent.passport, ID);
   assert.equal(intent.cmd, "register");
   const other = run(...REG, "--passport", ID2, "--approve", code);

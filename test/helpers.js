@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // None of these read the environment when they load, so importing them here (before freshHome) is fine.
@@ -31,6 +31,22 @@ export const raisesInForce = (setPolicy) => (opts, o) => {
  */
 export function writeOldPolicy(policy) {
   commitPolicy(typeof policy === "string" ? policy : JSON.stringify(policy), { kind: "test", status: "policy_written_by_hand" });
+}
+
+/**
+ * The approval code the last command asked for. `--json` never prints it (test/json-mode.test.js), so a test that needs both the JSON
+ * fields and the code reads the newest one from this test home's own file, as the owner would read it from the text output.
+ */
+export function codeAsked(dir = process.env.SATO_AGENT_HOME) {
+  const all = Object.entries(JSON.parse(readFileSync(join(dir, "approvals.json"), "utf8")));
+  return all.sort((a, b) => b[1].created_at - a[1].created_at)[0][0];
+}
+
+/** A command's own `--json` fields: the document without `sato_agent`, which every document must have. */
+export function ownFields(stdout) {
+  const { sato_agent: mode, ...own } = JSON.parse(stdout);
+  if (mode?.schema !== 1) throw new Error("the document has no sato_agent field");
+  return own;
 }
 
 /** A fresh, empty agent home for one test file. Set before importing anything that reads it. */

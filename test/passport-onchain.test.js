@@ -16,7 +16,7 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { concatHex, decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionData, hashTypedData, hexToString, keccak256, pad, parseTransaction, recoverTypedDataAddress, stringToHex, toFunctionSelector, toHex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { freshHome } from "./helpers.js";
+import { codeAsked, freshHome } from "./helpers.js";
 
 freshHome();
 delete process.env.SATO_BUILDER_CODE;
@@ -573,7 +573,8 @@ test("CLI passport set-wallet in 'ask' mode: the checks run first, then exit 5 w
   const b = await walletBot(chain);
   const ask = await b.run(["passport", "set-wallet", "--agent-id", "77", "--json"]);
   assert.equal(ask.status, 5, ask.stderr);
-  const { code, intent } = JSON.parse(ask.stdout).needs_approval;
+  const { intent } = JSON.parse(ask.stdout).needs_approval;
+  const code = codeAsked(b.dir);
   assert.deepEqual(intent, { cmd: "passport set-wallet", chain: "base", agent_id: "77", wallet: b.me });
   assert.equal(chain.state.sent.length, 0, "nothing was sent");
   assert.ok(chain.state.reads.includes("0x6352211e") && chain.state.reads.includes("0x00339509"), "the owner and the current wallet were read first");

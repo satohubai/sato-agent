@@ -13,8 +13,9 @@ import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, defaultStable, evmChain, evmC
 import { RAISE_DELAY_MS, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX, allowedChains, bridgesEnabled, cancelPending, endPause, evaluate, evmChainFor, isLegacyBridgesOff, isLegacySwapsOff, loadPolicy, pendingRaises, perpsOn, purchasesAsk, setPolicy, swapsEnabled, unpausePlan } from "../src/policy.js";
 import { PERPS_HELP, perpsEnable, perpsEnableLines, perpsRevoke, perpsRevokeLines, perpsStatus, perpsStatusLines } from "../src/perps/setup.js";
 import { perpsClose, perpsCloseExitCode, perpsCloseLines, perpsOpen, perpsOpenLines, perpsOrders, perpsOrdersLines, perpsPositions, perpsPositionsLines } from "../src/perps/run.js";
-import { NeedsApproval, Pending, PlainError, Refused } from "../src/errors.js";
-import { VALUE_KINDS, actions, read, record, recordCheckEvent, spentLast24h } from "../src/ledger.js";
+import { NeedsApproval, Pending, PlainError, Refused, UsageError } from "../src/errors.js";
+import { helpDocument, machineMode, wantsJson } from "../src/machine.js";
+import { PERP_OUTCOMES, VALUE_KINDS, actions, perpOrders, read, record, recordCheckEvent, spentLast24h } from "../src/ledger.js";
 import { PAUSE_ENDED, UNPAUSE_HINT, inspect, integrityRefusals, lastLedgerRepair, pauseCauseText, repair } from "../src/integrity.js";
 import { purchaseChain, purchaseGate } from "../src/purchase.js";
 import { SHIP_FIELDS, clearShipTo, isReferralName, parseReferrerInput, referrer as savedReferrer, scrubAddress, setReferrer, setShipTo, settingsFromJson, shipTo, shortReferrer, shipToLines, shipToStatus } from "../src/settings.js";
@@ -371,27 +372,45 @@ try {
     },
   }));
 } catch (err) {
-  console.error(`usage error: ${err.message}\nRun \`sato-agent help\`.`);
-  process.exit(2);
+  usageExit(err.message);
 }
 
-class UsageError extends Error {}
+/** An argument no command takes: the sentence on stderr, exit 2, and with --json the document too (src/machine.js). */
+function usageExit(message) {
+  console.error(`usage error: ${message}\nRun \`sato-agent help\`.`);
+  if (wantsJson(process.argv.slice(2))) {
+    const words = positionals ?? process.argv.slice(2).filter((a) => !a.startsWith("-"));
+    machineMode({ words, version: VERSION, write: (text) => process.stdout.write(text), typed: process.argv.slice(2) }).fail(new UsageError(message), { text: message });
+  }
+  process.exit(2);
+}
 
 const [cmd = "help"] = positionals;
 // parseArgs knows one list of flags for every command. These two are `price`'s alone, and any other command must refuse them, as it
 // refuses a flag that does not exist: `swap` reads a token's decimals from the chain, so a number given to it would be ignored.
 for (const flag of ["from-decimals", "to-decimals"]) {
   if (cmd !== "price" && flags[flag] !== undefined) {
-    console.error(`usage error: --${flag} is for \`price\` only\nRun \`sato-agent help\`.`);
-    process.exit(2);
+    usageExit(`--${flag} is for \`price\` only`);
   }
+}
+// JSON mode (src/machine.js): the commands hand their fields to `machine`, which writes ONE document when the run ends. Whatever else
+// would have been printed on standard output goes to stderr, so standard output holds that document and nothing more.
+const startedAt = Date.now();
+const machine = flags.json
+  ? machineMode({ words: positionals, version: VERSION, write: (text) => process.stdout.write(text), dryRun: Boolean(flags["dry-run"]), restore: Boolean(flags.import), secrets: [flags.approve], typed: process.argv.slice(2) })
+  : null;
+if (machine) {
+  console.log = console.info = console.debug = (...args) => console.error(...args);
+  process.on("exit", (code) => {
+    process.exitCode = machine.atExit(code);
+  });
 }
 let viaBuy = false; // set by `buy` before it hands a link to `pay`
 
 /** How a ledger row is named on screen: a checkout with its subtype (eip681, solana_pay, deposit), a gift card payment as such. */
 const kindLabel = (a) => (a.kind === "checkout" && a.checkout ? `checkout:${clean(a.checkout, 20)}` : a.kind === "x402" && a.purchase ? `x402:${clean(a.purchase, 20)}` : String(a.kind));
-const json = (obj) => JSON.stringify(obj, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2);
-const out = (human, obj) => console.log(flags.json ? json(obj) : human);
+/** A command's answer: its text, or with --json its fields (`more`: the next step, or why it ends with another exit code than 0). */
+const out = (human, obj, more) => (machine ? machine.set(obj, more) : console.log(human));
 /** The USD column of a ledger row: dollars, or "no price" for a token the limits cannot measure; a send of any asset also says what moved. */
 const usdText = (a) => {
   const base = a.unpriced === true ? "no price" : `$${roundUsd(Number(a.usd) || 0)}`;
@@ -639,6 +658,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
       return out(
         `Created this agent's wallet. Fund only the address for your chain, with what you are willing to let it spend.\n  Base:   ${a.base}  (USDC for payments, a little ETH for gas)\n  Solana: ${a.solana}  (USDC, a little SOL for fees)\n${evmSameAddressLine()}Next: \`sato-agent policy set --chains <${CHAIN_SET}> --per-tx <usd|none> --per-day <usd|none>\`. After funding, offer the owner a backup once (\`backup\`).`,
         { created: true, ...a },
+        { next: { by: "owner", action: "choose_limits", args: null, message: "The owner chooses the chains and the limits. Ask in chat; never choose them for the owner." } },
       );
     }
     case "backup": {
@@ -663,7 +683,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
           ]);
         }
         const a = addresses();
-        return out("", { reveal: false, keys_in_json: false, evm_address: a.base, solana_address: a.solana });
+        return out("", { reveal: false, keys_in_json: false, evm_address: a.base, solana_address: a.solana }, { next: { by: "owner", action: "show_backup", args: null, message: "Only when the owner asks for the backup: `backup --reveal` without --json prints it as text, for the owner to read." } });
       }
       const k = backupKeys();
       if (!flags.reveal) {
@@ -825,7 +845,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
               ? `Changed (${raises.join("; ")}). Logged in the ledger.`
               : "Changed.";
         const others = pendingLines(policy).filter((l) => !queued.some((q) => l.includes(q.change)));
-        return out([head, policyText(policy), ...others].join("\n"), { ...policy, raised, raises, queued, ...(announce ? { announce } : {}) });
+        return out([head, policyText(policy), ...others].join("\n"), { ...policy, raised, raises, queued, ...(announce ? { announce } : {}) }, announce ? { next: { by: "agent", action: "tell_owner", args: null, message: "Tell the owner now, in the words of `announce`." } } : {});
       }
       if (rest[0] === "cancel") {
         const { cancelled } = await withLock(async () => cancelPending(), { name: "policy" });
@@ -992,7 +1012,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
           : `No payment made (HTTP ${r.status}).`;
       const bodyText = untrustedBody(url, r.body);
       if (r.signed && !r.settled) process.exitCode = 4; // signed, unsettled: do NOT retry (also in --json mode)
-      if (flags.json) return out("", { ...r, body: cleanBody(r.body), sato_hub_check: check });
+      if (flags.json) return out("", { ...r, body: cleanBody(r.body), sato_hub_check: check }, { code: "signed_unsettled", message: `The payment was signed and sent, but the server answered HTTP ${r.status} with no settlement receipt. It stays counted against the limits.` });
       console.log(`${head}\n\n${bodyText}`);
       return;
     }
@@ -1063,13 +1083,14 @@ async function main(command = cmd, args = positionals.slice(1)) {
       return out(
         `Sent to deBridge. ${r.explorer}${r.order_id ? `\nOrder: ${r.order_id}${r.order_id_source === "sato_hub" ? " (from Sato Hub; not confirmed by the chain)" : ""}` : ""}\nArrives on ${labelOf(r.chain_out)} as ${r.arrives.amount} ${r.arrives.asset} when a solver fills it (usually under a minute). Check with: sato-agent bridge status${warn}`,
         { ...r, plan: d },
+        { next: { by: "agent", action: "check_arrival", args: ["bridge", "status", "--json"], message: "Sent on the source chain. This command shows when it arrives; do not bridge again meanwhile." } },
       );
     }
     case "price": {
       // Needs no wallet and reads none of this agent's files, so it prints every ending itself: the handler at the bottom of this
       // file reads the settings and the wallet's addresses.
       const r = await previewPrice({ from: flags.from, to: flags.to, amount: flags.amount, chain: flags.chain, fromDecimals: flags["from-decimals"], toDecimals: flags["to-decimals"], words: rest });
-      if (flags.json || r.exit === 0) out(r.lines.join("\n"), r.json);
+      if (flags.json || r.exit === 0) out(r.lines.join("\n"), r.json, { code: r.json.reason, message: r.json.message });
       else console.error(r.lines.join("\n"));
       process.exitCode = r.exit;
       return;
@@ -1093,8 +1114,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
       if (flags.json) {
         // Names, symbols and resolver fields are outside text: cleaned. Sato Hub's evidence text keeps its lines (control characters dropped).
         const { sato_hub_check: hubCheck, ...rest2 } = card;
-        console.log(json({ ...cleanStrings(rest2), sato_hub_check: { ...cleanStrings({ ...hubCheck, text: undefined }), text: cleanBody(hubCheck.text ?? "") } }));
-        return;
+        return out("", { ...cleanStrings(rest2), sato_hub_check: { ...cleanStrings({ ...hubCheck, text: undefined }), text: cleanBody(hubCheck.text ?? "") } });
       }
       console.log(renderTokenCard(card).join("\n"));
       return;
@@ -1290,7 +1310,8 @@ async function main(command = cmd, args = positionals.slice(1)) {
       }
       if (flags.json) {
         // Receipt fields and RPC errors come from the chain: clean every string (JSON does not escape bidi or U+2028).
-        console.log(json({ ...cleanStrings(report), sato_hub_check: hub ? (hub.structured ?? { text: hub.text }) : null, ...(hubError ? { sato_hub_check_error: clean(hubError.message, 500) } : {}) }));
+        // When Sato Hub did not answer, the error thrown below ends the run and joins this same document.
+        out("", { ...cleanStrings(report), sato_hub_check: hub ? (hub.structured ?? { text: hub.text }) : null, ...(hubError ? { sato_hub_check_error: clean(hubError.message, 500) } : {}) });
       } else {
         console.log(renderReceipts(report));
         if (hub) console.log(`\nSato Check (what this install does with keys and money; dated evidence):\n${hub.text}`);
@@ -1661,6 +1682,8 @@ async function main(command = cmd, args = positionals.slice(1)) {
         if (r.dry_run) return out(`${r.card.join("\n")}\nDRY RUN: nothing was paid and no payment was signed (the kit did sign in to Bitrefill: a sign-in message, not a payment). Bitrefill holds an unpaid invoice for the price above; it expires on its own.`, r);
         // A payment is signed from here on: whatever happens below ends as exit 4 ("do not buy again"), never exit 1.
         const notYet = `Paid, not delivered yet — do not buy again; check with \`giftcard status ${r.invoice_id}\`.`;
+        const verify = ["giftcard", "status", String(r.invoice_id)];
+        machine?.set({ invoice_id: r.invoice_id }, { code: "paid_not_delivered", message: notYet, verify });
         try {
           const p = r.payment;
           const paid = p.settled ? `Paid ${p.usd} USDC on ${labelOf(r.chain)} to Bitrefill.\n  ${p.explorer}` : `Signed a payment of ${p.usd} USDC on ${labelOf(r.chain)} to Bitrefill (HTTP ${p.status}), with no settlement receipt yet. It stays counted against the limits.${p.explorer ? `\n  Check: ${p.explorer}` : ""}`;
@@ -1677,7 +1700,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
               : st?.state === "delivered"
                 ? `${notYet} Bitrefill says it is delivered but sent no code yet.`
                 : notYet;
-          if (flags.json) return out("", { invoice_id: r.invoice_id, chain: r.chain, product: r.product, value: r.value, price_usdc: r.price_usdc, payment: { ...p, body: undefined }, delivery: { state: st?.state, invoice_status: st?.invoice_status, delivery_status: st?.delivery_status }, codes_file: r.codes_path, ...(r.codes_save_error ? { codes_save_error: r.codes_save_error } : {}), ...(delivered ? { secret_codes: st.codes } : {}) });
+          if (flags.json) return out("", { invoice_id: r.invoice_id, chain: r.chain, product: r.product, value: r.value, price_usdc: r.price_usdc, payment: { ...p, body: undefined }, delivery: { state: st?.state, invoice_status: st?.invoice_status, delivery_status: st?.delivery_status }, codes_file: r.codes_path, ...(r.codes_save_error ? { codes_save_error: r.codes_save_error } : {}), ...(delivered ? { secret_codes: st.codes } : {}) }, delivered ? { code: "code_not_saved", message: deliveryText } : {});
           // The code is the last line of the output, and the only place it is printed.
           console.log([...r.card, paid, deliveryText, ...(delivered ? [codesLine(st.codes)] : [])].join("\n"));
         } catch (err) {
@@ -1754,7 +1777,9 @@ async function main(command = cmd, args = positionals.slice(1)) {
       }
       if (rest[0] === "revoke") {
         const r = await perpsRevoke();
-        return out(perpsRevokeLines(r).join("\n"), r);
+        // Every step is tried and reported, and the exit code stays 0: in JSON, a step Hyperliquid did not confirm is never `ok`.
+        const open = r.problems.length > 0 || [r.builder_fee, r.venue_key].some((s) => /^not confirmed/i.test(s ?? ""));
+        return out(perpsRevokeLines(r).join("\n"), r, open ? { unconfirmed: true, code: "not_all_confirmed", message: "Not every step of the revoke is confirmed. `builder_fee`, `venue_key` and `problems` say which.", next: { by: "agent", action: "check_outcome", args: ["perps", "status", "--json"], message: "This command only looks. Tell the owner which steps are not confirmed." } } : undefined);
       }
       if (rest[0] === "open") {
         const r = await perpsOpen({ market: flags.market, side: flags.side, size: flags.size, leverage: flags.leverage, slippageBps: flags["slippage-bps"] }, { approve: flags.approve ?? null });
@@ -1764,7 +1789,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
         const r = await perpsClose({ market: flags.market ?? null, all: rest[0] === "close-all", slippageBps: flags["slippage-bps"] });
         // A target that did not fill (not sent, refused, rejected, partly filled) is never exit 0, in --json mode too.
         process.exitCode = perpsCloseExitCode(r) || process.exitCode;
-        return out(perpsCloseLines(r).join("\n"), r);
+        return out(perpsCloseLines(r).join("\n"), r, { code: "not_all_closed", message: "Not every position was closed. `closed` says what happened to each one." });
       }
       if (rest[0] === "orders") {
         const r = await perpsOrders();
@@ -1782,7 +1807,7 @@ async function main(command = cmd, args = positionals.slice(1)) {
       return out(doctorLines(r).map((l) => clean(l, 600)).join("\n"), r);
     }
     case "help":
-      return console.log(HELP);
+      return out(HELP, machine && helpDocument(HELP));
     default:
       throw new UsageError(`unknown command "${command}". Run \`sato-agent help\`.`);
   }
@@ -1796,10 +1821,44 @@ const errLine = (text) => {
   } catch {
     /* no settings to scrub with */
   }
+  if (machine) t = machine.withoutCodes(t);
   console.error(t);
 };
 
-main().catch((err) => {
+/** JSON mode: a spend this run wrote to the ledger that has no definite end there, in words; null when there is none. Reads only. */
+function unsettledSpend() {
+  if (machine.command?.kind !== "spend" || flags["dry-run"]) return null;
+  try {
+    const ledger = read();
+    const since = (at) => Date.parse(at) >= startedAt;
+    const open = [...actions(ledger).filter((a) => since(a.first_ts)), ...perpOrders(ledger).filter((o) => since(o.reserved_at))].filter((a) => !["failed", ...PERP_OUTCOMES].includes(a.status));
+    return open.length ? `The ledger shows a ${kindLabel(open[0])} from this run with the status "${clean(open[0].status, 40)}".` : null;
+  } catch {
+    return null; // a ledger that cannot be read is reported by the commands themselves
+  }
+}
+
+/** JSON mode: the document for an error. The refusal, pending and approval fields are the ones the CLI has always printed. */
+function failJson(err, { kitUpdate = null, text, code } = {}) {
+  const scrub = (t) => {
+    try {
+      return scrubAddress(t);
+    } catch {
+      return t; // no settings to scrub with
+    }
+  };
+  if (err instanceof Refused) return machine.fail(err, { extra: { refused: err.refusals, ...(kitUpdate ? { kit_update: kitUpdate } : {}) }, scrub });
+  if (err instanceof Pending) return machine.fail(err, { text: err.message, extra: { pending: err.details, message: err.message, ...(err.result ? { result: err.result } : {}) }, scrub });
+  if (err instanceof NeedsApproval) {
+    // The one-time code works for whoever holds it, so it stays out of JSON: the owner's text output is the one place that prints it.
+    machine.hide(err.approval.code);
+    const extra = { needs_approval: { code: null, code_withheld: true, expires_at: err.approval.expires_at, intent: err.intent, ...(err.reasons ? { reasons: err.reasons } : {}), ...(err.cost_ceiling_pct ? { cost_ceiling_pct: err.cost_ceiling_pct } : {}), ...(err.fee_line ? { fee: err.fee_line } : {}), ...(err.card?.length ? { card: err.card } : {}) } };
+    return machine.fail(err, { extra }); // not scrubbed: the card is there to be read by the owner, and can name the recipient
+  }
+  return machine.fail(err, { text, code, scrub, unsettled: unsettledSpend() });
+}
+
+main().then(() => machine?.finish(process.exitCode ?? 0)).catch((err) => {
   // A swap that ended without a swap leaves one note (exit code + rule ids, nothing else), sent once
   // with the next swap quote so Sato Hub can see why the kit stopped (src/last-outcome.js).
   // A signed swap that is not confirmed yet (exit 4) leaves no note: it may still land.
@@ -1814,17 +1873,19 @@ main().catch((err) => {
   const kitUpdate = cmd === "swap" ? lastKitUpdate() : null;
   if (kitUpdate && !flags.json && !kitUpdateShown()) errLine(clean(kitUpdateLine(kitUpdate), 1000));
   if (err instanceof Refused) {
-    if (flags.json) console.log(scrubAddress(json({ refused: err.refusals, ...(kitUpdate ? { kit_update: kitUpdate } : {}) })));
+    if (machine) failJson(err, { kitUpdate });
     else errLine(err.message);
     process.exit(3);
   }
   if (err instanceof PlainError) {
-    errLine(err.message.split("\n").map((l) => clean(l, 600)).join("\n")); // its own sentences, one cleaned line each (some quote Sato Hub)
+    const text = err.message.split("\n").map((l) => clean(l, 600)).join("\n"); // its own sentences, one cleaned line each (some quote Sato Hub)
+    errLine(text);
+    if (machine) failJson(err, { text });
     process.exit(1);
   }
   if (err instanceof Pending) {
     // A perps open/close carries its whole result (close-all: every market's outcome, not only the unknown one).
-    if (flags.json) console.log(scrubAddress(json({ pending: err.details, message: err.message, ...(err.result ? { result: err.result } : {}) })));
+    if (machine) failJson(err);
     else {
       if (Array.isArray(err.lines) && err.lines.length) console.log(err.lines.join("\n"));
       errLine(err.message);
@@ -1833,7 +1894,7 @@ main().catch((err) => {
   }
   if (err instanceof NeedsApproval) {
     // A purchase's price card goes to stdout (it can name the order's recipient, which never goes in an error message).
-    if (flags.json) console.log(json({ needs_approval: { code: err.approval.code, expires_at: err.approval.expires_at, intent: err.intent, ...(err.reasons ? { reasons: err.reasons } : {}), ...(err.cost_ceiling_pct ? { cost_ceiling_pct: err.cost_ceiling_pct } : {}), ...(err.fee_line ? { fee: err.fee_line } : {}), ...(err.card?.length ? { card: err.card } : {}) } }));
+    if (machine) failJson(err);
     else {
       if (err.card?.length) console.log(err.card.join("\n"));
       errLine(err.message);
@@ -1851,6 +1912,8 @@ main().catch((err) => {
     }
   }
   // viem / x402 errors can echo server input: one cleaned line.
-  errLine(err instanceof UsageError ? `usage: ${clean(err.message, 500)}` : `error: ${clean(err.shortMessage || err.message, 1000)}${hint}`);
+  const text = err instanceof UsageError ? clean(err.message, 500) : `${clean(err.shortMessage || err.message, 1000)}${hint}`;
+  errLine(err instanceof UsageError ? `usage: ${text}` : `error: ${text}`);
+  if (machine) failJson(err, { text, code: hint ? "insufficient_funds" : undefined });
   process.exit(err instanceof UsageError ? 2 : 1);
 });

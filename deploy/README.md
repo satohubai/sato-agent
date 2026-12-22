@@ -50,7 +50,7 @@ The backup holds both private keys. Keep it off the machine, somewhere only you 
 # 1. Write the backup inside the volume. No key is printed.
 docker compose -f deploy/compose.yaml run --rm kit backup --to /data/backup.txt
 
-# 2. Copy it out.
+# 2. Copy it out. With SATO_AGENT_VOLUME set, put that name in place of sato-agent-data.
 docker create --name sato-copy -v sato-agent-data:/data sato-agent:local
 docker cp sato-copy:/data/backup.txt ./sato-backup.txt
 docker rm sato-copy

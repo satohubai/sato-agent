@@ -296,6 +296,21 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          open approvals, bridges, purchases and uncollected paid requests from the ledger, and
                                          perps when enabled. It only looks: it opens no wallet file, signs and writes nothing,
                                          and asks no seller. A USD value only where the kit has a price feed, else unknown
+  report [--since 24h|7d|<date>|all] [--format text|md|html|json] [--out <file>]
+                                         what the agent did, balances, limits left, fees, refusals and what needs you.
+                                         The html form is one file with no scripts. --out writes a new file, never over one
+  fund [--chain <chain>] [--asset usdc|native] [--amount <n>] [--no-qr]
+                                         where to send money to this agent: address, network, asset, payment link and a QR
+                                         code of it. It buys nothing, signs nothing and calls no on-ramp
+  notify status|log                      where alerts go, which events raise one, and what was delivered
+  notify set webhook --url <https>       alerts as signed JSON (secret: SATO_AGENT_NOTIFY_WEBHOOK_SECRET). Adding or
+  notify set telegram --chat-id <id>     changing a destination needs the owner's approval (--approve <code>). The bot
+  notify set command --program <path>    token is read from SATO_AGENT_NOTIFY_TELEGRAM_TOKEN. command runs your program
+    [--arg <value>]...                   with the alert as JSON on its input
+  notify set floors --chain <c> [--gas <n>] [--stable <n>]   alert when a balance is under this
+  notify remove <channel>                stop using a channel
+  notify events [--set <a,b>|default|all|none]   which events raise an alert
+  notify test <channel> | notify flush   send a test alert, or send what is waiting. Alerts carry no key and no code
   reconcile                              looks up what became of each unfinished spend (a run that was cut off, a dropped
                                          connection) and records what the chain proves. It reads only: it signs, sends,
                                          retries and cancels nothing. What it cannot prove it leaves as it was, which

@@ -64,6 +64,15 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('proof', 'read', (0, 1, 2, 3,), 'a shareable card of confirmed actions'),
     ('status', 'read', (0, 1, 2, 3,), 'choices, spend in the last 24 hours, unfinished spends, pauses, recent spends'),
     ('overview', 'read', (0, 1, 2, 3,), 'one view of balances, limits, unfinished spends, open commitments and perps'),
+    ('report', 'read', (0, 1, 2, 3,), 'what the agent did, what is left of the limits, fees and what needs you'),
+    ('fund', 'read', (0, 1, 2, 3,), 'where to send money to this agent: address, network, asset, link and QR code; buys nothing'),
+    ('notify status', 'read', (0, 1, 2, 3,), 'where alerts go and which ones'),
+    ('notify log', 'read', (0, 1, 2, 3,), 'the last alerts and whether they were delivered'),
+    ('notify set', 'owner', (0, 1, 2, 3, 5,), "add or change an alert channel, with the owner's approval; or set low balance floors"),
+    ('notify remove', 'local', (0, 1, 2, 3,), 'stop using an alert channel'),
+    ('notify events', 'local', (0, 1, 2, 3,), 'show or choose which events raise an alert'),
+    ('notify test', 'local', (0, 1, 2, 3,), 'send one test alert'),
+    ('notify flush', 'local', (0, 1, 2, 3,), 'send the alerts that are waiting and check balance floors; spends nothing'),
     ('reconcile', 'local', (0, 1, 2, 3,), 'look up what became of unfinished spends and record it; signs and sends nothing'),
     ('settings show', 'read', (0, 1, 2, 3,), 'the shipping address, referral address and passport id saved here'),
     ('settings set', 'local', (0, 1, 2, 3, 5,), 'save a shipping address or a referral address'),
@@ -319,6 +328,42 @@ class CommandMethods:
     def overview(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`overview` (read): one view of balances, limits, unfinished spends, open commitments and perps"""
         return self.run('overview', *args, timeout=timeout)
+
+    def report(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`report` (read): what the agent did, what is left of the limits, fees and what needs you"""
+        return self.run('report', *args, timeout=timeout)
+
+    def fund(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`fund` (read): where to send money to this agent: address, network, asset, link and QR code; buys nothing"""
+        return self.run('fund', *args, timeout=timeout)
+
+    def notify_status(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`notify status` (read): where alerts go and which ones"""
+        return self.run('notify status', *args, timeout=timeout)
+
+    def notify_log(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`notify log` (read): the last alerts and whether they were delivered"""
+        return self.run('notify log', *args, timeout=timeout)
+
+    def notify_set(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`notify set` (owner): add or change an alert channel, with the owner's approval; or set low balance floors"""
+        return self.run('notify set', *args, timeout=timeout)
+
+    def notify_remove(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`notify remove` (local): stop using an alert channel"""
+        return self.run('notify remove', *args, timeout=timeout)
+
+    def notify_events(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`notify events` (local): show or choose which events raise an alert"""
+        return self.run('notify events', *args, timeout=timeout)
+
+    def notify_test(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`notify test` (local): send one test alert"""
+        return self.run('notify test', *args, timeout=timeout)
+
+    def notify_flush(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`notify flush` (local): send the alerts that are waiting and check balance floors; spends nothing"""
+        return self.run('notify flush', *args, timeout=timeout)
 
     def reconcile(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`reconcile` (local): look up what became of unfinished spends and record it; signs and sends nothing"""

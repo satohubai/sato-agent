@@ -240,6 +240,15 @@ export const TOOLS = Object.freeze([
     },
     timeoutMs: 120_000,
   }),
+  tool("fund", "fund", {
+    title: "Where to fund this agent",
+    description: "This agent's own receive address on one chain, the exact asset and network to send, and a payment link (EIP-681 or Solana Pay) for the owner to use. It only looks: nothing is bought, signed or sent, and no on-ramp is called.",
+    fields: {
+      chain: ["chain", { type: "string", enum: chainKeys(), description: "The chain to send on. Without it, Base." }],
+      asset: ["asset", { type: "string", enum: ["usdc", "native"], description: "USDC (the default), or the chain's own coin for gas." }],
+      amount: ["amount", text(30, "How much to ask for, such as \"25\".", { pattern: "^[0-9]+(\\.[0-9]+)?$" })],
+    },
+  }),
 ]);
 
 /** What a host is told when it connects. */

@@ -43,6 +43,9 @@ const LOADERS = [
   [["register", "join", "passport"], () => import("../src/cli/identity.js")],
   [["sell"], () => import("../src/cli/sell.js")],
   [["stop", "resume"], () => import("../src/cli/stop.js")],
+  [["notify"], () => import("../src/notify/cli.js")],
+  [["report"], () => import("../src/report/cli.js")],
+  [["fund"], () => import("../src/fund/cli.js")],
 ];
 /** These read none of this agent's files, not even to word an error (`stop` reads the stop itself, and must work when the rest is damaged). */
 const READS_NOTHING = [...LOADERS[0][0], ...HUB_WORDS, "mcp", "stop"];
@@ -155,6 +158,17 @@ try {
       "perp-max-leverage": { type: "string" },
       "perp-max-orders-per-day": { type: "string" },
       "key-days": { type: "string" },
+      // `notify`, `report` and `fund` (NEW_FLAGS below).
+      url: { type: "string" },
+      "chat-id": { type: "string" },
+      program: { type: "string" },
+      arg: { type: "string", multiple: true },
+      set: { type: "string" },
+      gas: { type: "string" },
+      stable: { type: "string" },
+      format: { type: "string" },
+      out: { type: "string" },
+      "no-qr": { type: "boolean" },
       market: { type: "string" },
       side: { type: "string" },
       size: { type: "string" },
@@ -212,6 +226,9 @@ for (const flag of ["collect", "give-up"]) if (flags[flag] && !["pay", "buy"].in
 if (flags.collect && flags["give-up"]) usageExit("--collect and --give-up are two different things: use one");
 for (const flag of RESEARCH_FLAGS) if (cmd !== "research" && flags[flag] !== undefined) usageExit(`--${flag} is for \`research\` only`, undefined, "unsupported_flag");
 for (const [flag, takers] of Object.entries(HUB_FLAGS)) if (!takers.includes(cmd) && flags[flag] !== undefined) usageExit(`--${flag} is for \`${takers.join("`, `")}\` only`, undefined, "unsupported_flag");
+// The flags of `notify`, `report` and `fund`: refused on every other command, never ignored.
+const NEW_FLAGS = { url: "notify", "chat-id": "notify", program: "notify", arg: "notify", set: "notify", gas: "notify", stable: "notify", format: "report", out: "report", "no-qr": "fund" };
+for (const [flag, taker] of Object.entries(NEW_FLAGS)) if (cmd !== taker && flags[flag] !== undefined) usageExit(`--${flag} is for \`${taker}\` only`, undefined, "unsupported_flag");
 // `sell`'s own: ignored elsewhere, `pay --price 1` would look like a cap that it is not.
 const SELL_FLAGS = ["price", "host", "port", "exec", "proxy", "file", "env", "facilitator", "max-per-day", "max-unpaid-per-minute", "public-url", "discoverable"];
 for (const flag of SELL_FLAGS) if (cmd !== "sell" && flags[flag] !== undefined) usageExit(`--${flag} is for \`sell\` only`, undefined, "unsupported_flag");
@@ -310,7 +327,30 @@ function failJson(err, { kitUpdate = null, text, code } = {}) {
   return machine.fail(err, { text, code, scrub, ...ledgerSays(err) });
 }
 
-main().then(() => machine?.finish(process.exitCode ?? 0)).catch(async (err) => {
+/**
+ * The owner's alerts (src/notify/hook.js), after a command that can change something: it reads what was recorded and sends it, with a
+ * short time limit. It runs after the output of a run that succeeded, and after the error text of one that did not. It never changes
+ * the exit code, and a command that only looks, a dry run, `notify` itself and the long-running servers do not run it.
+ */
+async function alerts(error = null) {
+  if (!typed || typed.kind === "read" || ["notify", "mcp", "sell"].includes(cmd) || notGranted || isDryRun(typed, flags["dry-run"])) return;
+  try {
+    const { afterCommand } = await import("../src/notify/hook.js");
+    await afterCommand({ cmd: typed.name, kind: typed.kind, error, startedAt, flags });
+  } catch {
+    /* alerts are never a reason for a command to fail */
+  }
+}
+/** Every error path ends here. */
+async function leave(code, err) {
+  await alerts(err);
+  process.exit(code);
+}
+
+main().then(async () => {
+  machine?.finish(process.exitCode ?? 0);
+  await alerts();
+}).catch(async (err) => {
   // A swap that ended without a swap leaves one note (exit code + rule ids, nothing else), sent once
   // with the next swap quote so Sato Hub can see why the kit stopped (src/last-outcome.js).
   // A signed swap that is not confirmed yet (exit 4) leaves no note: it may still land.
@@ -327,13 +367,13 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch(async (err) => {
   if (err instanceof Refused) {
     if (machine) failJson(err, { kitUpdate });
     else errLine(withLook(err, err.message, { unread: ledgerSays(err).unread }));
-    process.exit(3);
+    await leave(3, err);
   }
   if (err instanceof PlainError) {
     const text = err.message.split("\n").map((l) => clean(l, 600)).join("\n"); // its own sentences, one cleaned line each (some quote Sato Hub)
     errLine(machine ? (err.says ?? text) : withLook(err, text, ledgerSays(err))); // `says`: the document's own sentence, where the text invites another try
     if (machine) failJson(err, { text });
-    process.exit(1);
+    await leave(1, err);
   }
   if (err instanceof Pending) {
     // A perps open/close carries its whole result (close-all: every market's outcome, not only the unknown one).
@@ -342,7 +382,7 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch(async (err) => {
       if (Array.isArray(err.lines) && err.lines.length) console.log(err.lines.join("\n"));
       errLine(err.message);
     }
-    process.exit(4);
+    await leave(4, err);
   }
   if (err instanceof NeedsApproval) {
     // A purchase's price card goes to stdout (it can name the order's recipient, which never goes in an error message).
@@ -351,7 +391,7 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch(async (err) => {
       if (err.card?.length) console.log(err.card.join("\n"));
       errLine(err.message);
     }
-    process.exit(5);
+    await leave(5, err);
   }
   let hint = "";
   // Out of funds: tell the owner exactly where to send them, instead of a bare error. Only for a command that spends: a lookup can
@@ -368,5 +408,5 @@ main().then(() => machine?.finish(process.exitCode ?? 0)).catch(async (err) => {
   const text = err instanceof UsageError ? clean(err.message, 500) : `${clean(err.shortMessage || err.message, 1000)}${hint}`;
   errLine(err instanceof UsageError ? `usage: ${text}` : machine ? `error: ${text}` : withLook(err, `error: ${text}`, ledgerSays(err)));
   if (machine) failJson(err, { text, code: hint ? "insufficient_funds" : undefined });
-  process.exit(err instanceof UsageError ? 2 : 1);
+  await leave(err instanceof UsageError ? 2 : 1, err);
 });

@@ -10,6 +10,9 @@ export class Refused extends Error {
   }
 }
 
+/** How the answer to a signed x402 payment is asked for again, said the same way everywhere (src/x402-unfinished.js has the rules). */
+export const COLLECT_HINT = "To ask for the answer again, run the same command with --collect: it sends the payment already signed and signs nothing new.";
+
 /**
  * A spend that was signed and may have gone out, but could not be confirmed.
  * It stays counted against the limits. Do NOT retry: check the explorer first.
@@ -17,6 +20,13 @@ export class Refused extends Error {
  */
 export class Pending extends Error {
   constructor(message, details = {}) {
+    const collect = details.collect === true ? ` ${COLLECT_HINT}` : "";
+    if (details.settled === true) {
+      // An x402 payment that is settled, and whose answer did not arrive when it was asked for again: nothing about the money is open.
+      super(`${message}\nThe payment is settled (${details.payment_basis}). Do NOT pay for it again.${collect}`);
+      this.details = details;
+      return;
+    }
     const counted = details.counted === false ? "" : " It stays counted against the limits.";
     const land = details.sent === false ? "" : "\nIt may still land."; // sent:false = signed but never sent
     // reduce_only: a closing order can only shrink a position, so running the close again cannot open or flip one.
@@ -25,7 +35,7 @@ export class Pending extends Error {
     const held = details.opens_held === true ? " Until its outcome is known, no new perp order is opened (`sato-agent perps orders` checks it)." : "";
     // Only for a spend that is in the total. Of the gas-only transactions `reconcile` settles a registration file's, and `register` says so.
     const settle = counted && details.reduce_only !== true ? " `sato-agent reconcile` looks up what became of it (it signs and sends nothing)." : "";
-    super(`${message}${land}${counted}${next}${settle}${held}`);
+    super(`${message}${land}${counted}${next}${settle}${collect}${held}`);
     this.details = details;
   }
 }

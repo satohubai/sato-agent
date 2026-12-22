@@ -64,6 +64,10 @@ function afterRefusal(refusals, look) {
   const outside = refusals.find((r) => r.rule === "module_not_enabled");
   if (outside) return owner("choose_modules", `The owner did not choose the module this needs. Tell the owner, and do not look for another way to do it. Only the owner can add it, and it takes effect after the kit's wait for a raise: ${outside.command}`);
   if (rules.includes("spending_paused")) return owner("wait_or_decide", "Spending is paused. Tell the owner until when (`refused`). It ends by itself; ending it sooner is the owner's decision.");
+  // An x402 payment for the same request is in the way (src/x402-unfinished.js). Asking for its answer again signs nothing new.
+  const earlier = refusals.length === 1 && rules[0] === "duplicate_request" ? refusals[0].earlier : null;
+  if (earlier?.collect) return agent("collect", null, "This request already has a signed payment. Do not pay for it again. The same command with --collect asks for its answer with that payment and signs nothing new.");
+  if (earlier) return agent("check_outcome", [...HISTORY, "--json"], `This request already has a payment. Do not pay for it again. ${onlyLooks(HISTORY)} Tell the owner what it shows; the owner decides.`);
   if (rules.every((r) => RUN_AGAIN.has(r))) return look ?? agent("run_again_later", null, "This run did not sign what was asked for. The same command may be run again later. If an earlier run of it ended without a known result, look at that first.");
   return owner("read_refusal", "Tell the owner what was refused and why (`refused`), then stop. Do not look for another way to do it.");
 }

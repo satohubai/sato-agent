@@ -133,7 +133,7 @@ export const KIND_MODULES = Object.freeze({
 });
 
 /** The commands an approval is asked for, where the name in the approval is not the command's own. */
-export const INTENT_MODULES = Object.freeze({ giftcard: "payments", "settings set --referrer": "trading" });
+export const INTENT_MODULES = Object.freeze({ giftcard: "payments", "pay --give-up": "payments", "settings set --referrer": "trading" });
 
 const isModule = (m) => KIT_MODULES.includes(m);
 

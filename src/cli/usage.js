@@ -175,7 +175,14 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          needed when the owner chose more than one chain; x402 runs on ${labelList(chainsWith("x402"))}). It asks the server's price
                                          first (one unpaid request); the owner approves that price and payee,
                                          and a higher price at pay time is refused. A server that does not
-                                         ask for payment is not paid.
+                                         ask for payment is not paid. Was the money moved, and did the service
+                                         answer, are shown as two facts. The same request (link, method, data) is
+                                         refused while an earlier payment for it is open, or settled and not delivered
+  pay <the same command> --collect       ask again for an answer that was lost or failed, with the payment already
+                                         signed: nothing new is signed, and it can move money once at most. Give the
+                                         same link, --method, --data and --header; no new approval is asked
+  pay <the same command> --give-up       the owner stops waiting for that answer, with a one-time code; after that the
+                                         same request can be paid for again, as a second payment
   register --name <name> --description <text> [--image <url>] [--service name=endpoint ...]
            [--x402-support] [--passport <sato:agt:id|none>] [--again] [--resume <agent id>] [--chain ${CHAIN_REGISTER}]
                                          register in the ERC-8004 registry on this agent's EVM chain (gas only; --chain is needed

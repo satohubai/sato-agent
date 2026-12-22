@@ -8,20 +8,59 @@ import { buyGiftcard, codesLine, giftcardChain, invoiceStatus, productDetail, sa
 import { chainsWith, defaultStable, getChain, isEvm, labelList, labelOf, stableBySymbol } from "../chains.js";
 import { BUY_ACCEPTS, classifyBuy, parseEip681, parseSolanaPay, prepareSolanaPayTransaction, prepareSolanaPayTransfer } from "../checkout.js";
 import { localOrders, ordersAvailable, orderStatus, placeOrder, statusLines } from "../commerce.js";
-import { NeedsApproval, Refused, UsageError } from "../errors.js";
-import { spentLast24h } from "../ledger.js";
+import { COLLECT_HINT, NeedsApproval, Refused, UsageError } from "../errors.js";
+import { read, spentLast24h } from "../ledger.js";
 import { evaluate, loadPolicy } from "../policy.js";
 import { purchaseChain } from "../purchase.js";
 import { approvalBound, executeSend, isAll, planSend, sendFields, sendIntent, sendLines, verifyBound } from "../send/index.js";
 import * as solana from "../solana.js";
 import { clean, cleanBody } from "../text.js";
 import { addresses, addressFor } from "../wallet.js";
-import { pay, quoteX402, resolvePayChain } from "../x402.js";
+import { collect, giveUp, pay, quoteX402, resolvePayChain } from "../x402.js";
+import { duplicateRefusals, giveUpPlan, paymentsKnown, paymentText, x402Facts, x402FactsText } from "../x402-unfinished.js";
 import { errLine, flags, machine, out, say } from "./io.js";
-import { beforeSpend, parseHeaders, redactHeaders, untrustedBody } from "./sign.js";
+import { authorizeOwner, beforeSpend, parseHeaders, redactHeaders, untrustedBody } from "./sign.js";
 import { CHAIN_PAY, CHAIN_SEND } from "./usage.js";
 
 let viaBuy = false; // set by `buy` before it hands a link to `pay`
+
+/** The next step in JSON mode when a payment is settled and its answer did not arrive. No `args`: those are only ever a command that reads. */
+const COLLECT_NEXT = Object.freeze({ by: "agent", action: "collect", args: null, message: `The payment is settled and the service did not deliver. Do not pay for it again. ${COLLECT_HINT}` });
+
+/** Paid and delivered, as two lines, and how to ask again when the answer is still due. */
+function factLines(r) {
+  if (!r.signed && r.new_signature !== false) return [];
+  const paid = { settled: `settled (${r.payment_basis})`, unknown: "signed, outcome not known", not_settled: "proven not settled (the chain)" }[r.payment];
+  const got = { delivered: `delivered (the service answered HTTP ${r.status})`, failed: `failed (HTTP ${r.status}${r.body_cut ? ", and the answer broke off" : ""})` }[r.delivery] ?? "not known";
+  return [`  payment:  ${paid}`, `  delivery: ${got}`, ...(r.collect ? [`  ${COLLECT_HINT}`] : [])];
+}
+
+/** `pay … --collect`: ask for the answer again with the payment that is already signed (collect in src/x402.js has the rules). */
+async function collectAnswer(url, request) {
+  const r = await collect(url, { ...request, chain: flags.chain, dryRun: Boolean(flags["dry-run"]) });
+  const what = `the payment of ${r.usd} USDC on ${labelOf(r.chain)} to ${r.pay_to}, signed ${clean(r.signed_at, 40)}`;
+  if (r.dry_run) return out(`DRY RUN: --collect would send this request again with ${what}. Nothing new would be signed. Nothing was sent.`, { ...r, url });
+  const said = {
+    settled: `The payment is settled (${r.payment_basis}).`,
+    unknown: "Nobody knows yet whether the payment settled: `sato-agent reconcile` looks it up.",
+    not_settled: "The chain proves that the payment never settled.",
+  }[r.payment];
+  const again = r.status === 402 ? " HTTP 402 to a payment that was already used can mean that the server took it the first time." : "";
+  const head = [`Asked again with ${what}. Nothing new was signed.`, r.delivery === "delivered" ? "" : `The service did not deliver (HTTP ${r.status}).${again} Do NOT pay for it again.`].filter(Boolean).join("\n");
+  if (r.payment === "unknown") process.exitCode = 4;
+  if (flags.json) return out("", { ...r, body: cleanBody(r.body) }, { code: "signed_unsettled", message: `The service answered HTTP ${r.status}. Nothing new was signed. ${said}`, ...(r.payment === "settled" && r.collect ? { next: COLLECT_NEXT } : {}) });
+  console.log(`${[head, ...factLines(r), ...(r.explorer ? [`  ${r.explorer}`] : []), ...(r.payment === "unknown" ? [`  ${said}`] : [])].join("\n")}\n\n${untrustedBody(url, r.body)}`);
+}
+
+/** `pay … --give-up`: the owner stops waiting for an answer, so that the same request can be paid for again. */
+async function giveUpPayment(request) {
+  const plan = giveUpPlan(read(), request);
+  if (plan.refusal) throw new Refused([plan.refusal]);
+  if (flags["dry-run"]) return out(`DRY RUN: nothing was changed.\n${plan.card.join("\n")}`, { dry_run: true, ledger_id: plan.row.id, card: plan.card });
+  await authorizeOwner(plan.intent, plan.card);
+  const row = giveUp(request, plan.row.id);
+  return out(`Given up: ${paymentText(row)}.\n  ${x402FactsText(row)}\nThe same request can be paid for again, as a second payment. Nothing was signed or sent.`, { given_up: true, ledger_id: row.id, ...x402Facts(row) });
+}
 
 export async function main(command, args) {
   const rest = args;
@@ -99,6 +138,9 @@ export async function main(command, args) {
       if (!url) throw new UsageError(`pay <url> [--chain ${CHAIN_PAY}] [--method POST --data <body> --header 'k: v'] [--dry-run]`);
       const headers = parseHeaders();
       const method = (flags.method || "GET").toUpperCase();
+      const request = { method, url, body: flags.data };
+      if (flags["give-up"]) return giveUpPayment(request);
+      if (flags.collect) return collectAnswer(url, { method, body: flags.data, headers });
       // The chain comes from the owner's policy, exactly like `send`: --chain must be
       // one the owner chose, and without it the policy's one chain is used. A policy
       // with both chains needs --chain; nothing is ever paid on a chain picked for the owner.
@@ -112,6 +154,12 @@ export async function main(command, args) {
       }
       if (resolved.refusals.length) throw new Refused(resolved.refusals);
       const payChain = resolved.chain;
+      // An earlier payment for this same request is in the way: said before the server is asked and before the owner is. (`pay` looks
+      // again when it reserves, under the locks.)
+      const soFar = read();
+      const earlier = duplicateRefusals(soFar, request);
+      if (earlier.length) throw new Refused(earlier);
+      const known = paymentsKnown(soFar, request);
       // Ask the server what it charges FIRST: one unpaid request, nothing reserved or
       // signed. The owner is then asked about a real price and payee, and a server that
       // only takes another chain or asset is refused before anyone is asked.
@@ -170,16 +218,17 @@ export async function main(command, args) {
         return out(`DRY RUN: the server asks ${chosen.usd} USDC on ${payChain} to ${chosen.pay_to}, and the checks passed (Sato Hub's check is above). Nothing was paid or signed.`, { dry_run: true, url, terms, sato_hub_check: check });
       }
       if (chosen) say(`The server asks ${chosen.usd} USDC on ${payChain} to ${chosen.pay_to}.`);
-      const r = await pay(url, { chain: payChain, method, body: flags.data, headers, ...(chosen ? { maxUsd: chosen.usd, payTo: chosen.pay_to } : {}) });
+      const r = await pay(url, { chain: payChain, method, body: flags.data, headers, known, ...(chosen ? { maxUsd: chosen.usd, payTo: chosen.pay_to } : {}) });
       const head = r.settled
         ? `Paid ${r.usd} USDC on ${r.chain} to ${r.pay_to} (HTTP ${r.status})\n  ${r.explorer}`
         : r.signed
           ? `Signed a payment of ${r.usd} USDC on ${r.chain} to ${r.pay_to}, but the server returned HTTP ${r.status} with no settlement receipt. It stays counted against the limits (the server may still settle it). Do NOT retry.${r.status === 402 ? ` A seller that answers 402 after receiving a signed payment may have collected it without delivering: check the wallet link for the USDC leaving, and tell the owner which seller it was.` : ""}${r.explorer ? `\n  Check: ${r.explorer}` : ""}`
           : `No payment made (HTTP ${r.status}).`;
       const bodyText = untrustedBody(url, r.body);
+      const facts = factLines(r);
       if (r.signed && !r.settled) process.exitCode = 4; // signed, unsettled: do NOT retry (also in --json mode)
-      if (flags.json) return out("", { ...r, body: cleanBody(r.body), sato_hub_check: check }, { code: "signed_unsettled", message: `The payment was signed and sent, but the server answered HTTP ${r.status} with no settlement receipt. It stays counted against the limits.` });
-      console.log(`${head}\n\n${bodyText}`);
+      if (flags.json) return out("", { ...r, body: cleanBody(r.body), sato_hub_check: check }, { code: "signed_unsettled", message: [`The payment was signed and sent, but the server answered HTTP ${r.status} with no settlement receipt. It stays counted against the limits.`, r.collect ? COLLECT_HINT : ""].filter(Boolean).join(" "), ...(r.settled && r.collect ? { next: COLLECT_NEXT } : {}) });
+      console.log(`${[head, ...facts].join("\n")}\n\n${bodyText}`);
       return;
     }
     case "buy": {
@@ -188,6 +237,7 @@ export async function main(command, args) {
       if (!input || rest.length > 1) throw new UsageError(accepts);
       const c = classifyBuy(input);
       if (!c.route) throw new UsageError(`that is not something buy can pay for. ${accepts}`);
+      if ((flags.collect || flags["give-up"]) && c.route !== "pay") throw new UsageError("--collect and --give-up are for an x402 link only");
       say({ checkout: `Reading this as a payment request (${c.kind}).`, order: "Reading this as an Amazon product.", pay: "Reading this as an x402 link (a server that asks for payment in USDC)." }[c.route]);
       if (c.route === "pay") viaBuy = true; // a link paid through buy is a purchase (see the pay case)
       return main(c.route, [input]);

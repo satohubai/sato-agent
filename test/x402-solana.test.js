@@ -55,6 +55,8 @@ const spent = () => spentLast24h().usd;
 const micro = (usd) => Math.round(usd * 1e6); // compare spends in whole micro-dollars, as the ledger sums them
 const rows = () => entries();
 const lastFor = (id) => rows().filter((r) => r.id === id);
+/** A payment's lines merged, as `history` does: its status and its delivery are written one after the other. */
+const merged = (id) => lastFor(id).reduce((a, e) => ({ ...a, ...e }), {});
 
 let wallet; // { solana: address }
 let owner; // the agent's own signer
@@ -419,8 +421,9 @@ test("pays with the agent's wallet: reserve first, sign, record the signature, t
   assert.equal(recorded.fee_payer, feePayer);
   assert.ok(recorded.last_valid_block_height <= 1_000_000 + MAX_BLOCKHASH_LIFETIME_BLOCKS);
   assert.equal(r.signature, ours);
-  assert.equal(lastFor(recorded.id).at(-1).status, "confirmed");
-  assert.equal(lastFor(recorded.id).at(-1).tx, FAKE_SETTLEMENT);
+  assert.equal(merged(recorded.id).status, "confirmed");
+  assert.equal(merged(recorded.id).tx, FAKE_SETTLEMENT);
+  assert.equal(merged(recorded.id).delivery, "delivered");
 });
 
 test("a server that supplies the blockhash and a plausible last-valid height is accepted; an inflated height is not", async () => {
@@ -590,13 +593,13 @@ test("a signed payment the server answers with 402 STAYS counted; the CLI exits 
   assert.equal(r.signed, true);
   assert.equal(r.settled, false);
   assert.equal(micro(spent()), micro(before) + 10_000);
-  assert.equal(entries().at(-1).status, "signed_unsettled");
+  assert.equal(merged(r.ledger_id).status, "signed_unsettled");
   assert.match(r.explorer, /^https:\/\/solscan\.io\/account\//);
 
   const bin = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
   const out = [];
   const code = await new Promise((resolve) => {
-    const p = spawn(process.execPath, [bin, "pay", `${origin}/unsettled`, "--chain", "solana", "--skip-check", "--json"], { env: process.env, stdio: ["ignore", "pipe", "ignore"] });
+    const p = spawn(process.execPath, [bin, "pay", `${origin}/unsettled?cli`, "--chain", "solana", "--skip-check", "--json"], { env: process.env, stdio: ["ignore", "pipe", "ignore"] });
     p.stdout.on("data", (c) => out.push(c));
     p.on("exit", resolve);
   });
@@ -708,8 +711,37 @@ test("signed and sent, then the connection is reset: Pending (exit 4), stays cou
 
 test("the CLI exits 4 when the connection dies after the Solana payment was sent", async () => {
   const bin = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
-  const code = await new Promise((resolve) => spawn(process.execPath, [bin, "pay", `${origin}/hangup`, "--chain", "solana", "--skip-check", "--json"], { env: process.env, stdio: "ignore" }).on("exit", resolve));
+  const code = await new Promise((resolve) => spawn(process.execPath, [bin, "pay", `${origin}/hangup?cli`, "--chain", "solana", "--skip-check", "--json"], { env: process.env, stdio: "ignore" }).on("exit", resolve));
   assert.equal(code, 4);
+});
+
+test("--collect on Solana, in both versions: the same transaction goes out again and nothing new is signed", async () => {
+  const { collect } = await import("../src/x402.js");
+  reset();
+  // v2: this server only ever drops the connection, so the header is read off the wire by the fetch given here.
+  const sent = [];
+  const spy = (mode) => async (req) => {
+    const value = req.headers.get("payment-signature") ?? req.headers.get("x-payment");
+    if (value) sent.push(value);
+    if (value && mode === "lose") throw new Error("socket hang up");
+    return fetch(req);
+  };
+  for (const path of ["/collect-me", "/v1/collect-me"]) {
+    sent.length = 0;
+    const calls = rpcCalls.length;
+    await assert.rejects(pay(`${origin}${path}`, { chain: "solana", fetchImpl: spy("lose") }), (e) => e instanceof Pending && e.details.collect === true);
+    const signing = rpcCalls.length - calls;
+    assert.ok(signing > 0);
+    await assert.rejects(pay(`${origin}${path}`, { chain: "solana", fetchImpl: spy("lose") }), (e) => e instanceof Refused && e.refusals[0].rule === "duplicate_request");
+    assert.equal(rpcCalls.length, calls + signing, "no second transaction was built");
+    const before = spent();
+    const r = await collect(`${origin}${path}`, { fetchImpl: spy("ok") });
+    assert.deepEqual([r.payment, r.payment_basis, r.delivery, r.new_signature], ["settled", "the server's receipt", "delivered", false], path);
+    assert.equal(rpcCalls.length, calls + signing, "no node was asked for anything to sign");
+    assert.equal(sent.length, 2);
+    assert.equal(sent[0], sent[1], "byte for byte the same payment");
+    assert.equal(spent(), before, "it counts once");
+  }
 });
 
 // ---------------------------------------------------------------- x402 v1 servers, same guard

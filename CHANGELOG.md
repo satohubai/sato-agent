@@ -4,6 +4,17 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 ## Unreleased
 
+**`pay --collect`: ask again for an x402 answer that was lost or failed, without paying twice.** The same command with `--collect` sends the payment that is already signed and signs nothing new. It never runs by itself (README, "Paid, but no answer").
+
+- The payment and the delivery are shown as two facts, in `pay`, `history` and `reconcile`. In `--json` they are `payment` (`not_signed`, `unknown`, `settled`, `not_settled`) with `payment_basis`, and `delivery` (`awaiting`, `delivered`, `failed`, `unknown`, or null when nothing is due). The fields that were there keep their names and meaning.
+- **Behaviour change for existing users:** a second `pay` for the same link, method and data is refused (exit 3, rule `duplicate_request`) while an earlier payment for it is open, or settled and not delivered, or when another run paid for it in the meantime. Before, it signed a second payment. After a delivered answer the same `pay` buys it again, as before.
+- `pay --give-up` lets the owner, with a one-time code, stop waiting for an answer, so that the same thing can be paid for again. An open payment can be given up 30 minutes after it was signed. It keeps counting against the limits as before.
+- When `reconcile` proves that a payment never moved money and no longer can, it says that the request can be paid for again.
+- The kit keeps the signed payment in `x402-unfinished/` (mode 600) until the answer arrives, the payment is proven never to settle, the owner gives up, or 7 days have passed. The request's data and headers are not kept; the ledger has keyed digests, and no command prints them.
+- An answer that breaks off halfway is a failed delivery that can be asked for again. Before, it was shown as delivered.
+- If the kit cannot write the signed payment to its folder, it does not send it.
+- Gift cards and orders keep their own delivery checks, and `--collect` refuses them.
+
 **`sato-agent stop`: end every new spend from this folder at once; `sato-agent resume` ends the stop, with the owner's approval.** `stop` needs no approval and no network, and works while paused or frozen and with damaged files (README, "Stopping the kit").
 
 - The kit looks for the stop at the start of every command that can sign, right before each signature, and between a signature and sending. Refused with exit 3 and the rule `kit_stopped`. Something signed and then not sent ends with exit 4, and a spend stays counted until `reconcile` finds proof.

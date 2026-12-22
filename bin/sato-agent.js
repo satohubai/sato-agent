@@ -71,6 +71,8 @@ try {
       "on-check-unavailable": { type: "string" },
       approval: { type: "string" },
       approve: { type: "string" },
+      collect: { type: "boolean" },
+      "give-up": { type: "boolean" },
       method: { type: "string" },
       data: { type: "string" },
       header: { type: "string", multiple: true },
@@ -179,6 +181,9 @@ for (const flag of ["from-decimals", "to-decimals"]) {
     usageExit(`--${flag} is for \`price\` only`);
   }
 }
+// These two speak of an earlier `pay`. A command that ignored them would sign a new payment instead.
+for (const flag of ["collect", "give-up"]) if (flags[flag] && !["pay", "buy"].includes(cmd)) usageExit(`--${flag} is for \`pay\` only (and \`buy\` with an x402 link)`);
+if (flags.collect && flags["give-up"]) usageExit("--collect and --give-up are two different things: use one");
 for (const flag of RESEARCH_FLAGS) if (cmd !== "research" && flags[flag] !== undefined) usageExit(`--${flag} is for \`research\` only`);
 // JSON mode (src/machine.js): the commands hand their fields to `machine`, which writes ONE document when the run ends. Whatever else
 // would have been printed on standard output goes to stderr, so standard output holds that document and nothing more.

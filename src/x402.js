@@ -21,6 +21,28 @@
 // one USDC transfer of the reserved amount to the recipient (see x402-solana.js).
 // If it is not, nothing is sent, the spend STAYS counted, and the command exits 4.
 //
+// ONE RUN, ONE SIGNATURE; ONE REQUEST, ONE PAYMENT. `pay` signs at most once in
+// a run, and refuses a request whose earlier payment is open, or settled and not
+// delivered (src/x402-unfinished.js). To get an answer that was lost, `collect`
+// sends the SAME signed payment again. That cannot move money twice, and what
+// follows was read in the installed @x402 packages (2.28.0):
+//   exact on an EVM chain, protocol v1 and v2: the payload is an EIP-3009
+//     authorization with a random 32-byte nonce (@x402/evm createNonce), and the
+//     token contract takes a nonce once per payer. A facilitator that gets it
+//     again answers `invalid_exact_evm_nonce_already_used`; past validBefore
+//     nobody can use it.
+//   exact on Solana, protocol v1 and v2: the payload is one transaction on a
+//     recent blockhash. The network takes the same transaction once, and none
+//     after that blockhash has expired. A facilitator keeps the messages it is
+//     settling and answers `duplicate_settlement`. Its own signature is added
+//     to the same message, so it is still that one transaction.
+//   Nothing else is signed by this kit: permit2 offers, other schemes
+//     (`upto`, `batch-settlement`) and durable-nonce transactions are refused, so
+//     nothing is claimed about sending those again.
+// The library itself asks twice at most: once without a payment and once with
+// it. It makes a second payment only when a hook reports `recovered`, and only its
+// batch-settlement schemes have such a hook. `pay` refuses a second one anyway.
+//
 // Everything a server sends (amounts, addresses, receipts, error text) is
 // checked or cleaned (src/text.js) before it is printed or written to the ledger.
 
@@ -29,7 +51,9 @@ import { ExactEvmScheme } from "@x402/evm";
 import { EVM_NETWORK_CHAIN_ID_MAP, ExactEvmSchemeV1 } from "@x402/evm/v1";
 import { isAddress } from "viem";
 import { evaluate, loadPolicy } from "./policy.js";
-import { record, release, reserve, spentLast24h } from "./ledger.js";
+import { read, record, release, reserve, spentLast24h } from "./ledger.js";
+import { withLedgerLock } from "./integrity.js";
+import { kindRefusal } from "./modules.js";
 import { Pending, Refused } from "./errors.js";
 import { evmAccount } from "./wallet.js";
 import { USDC_DECIMALS, unitsToUsd, usdToUnits } from "./amount.js";
@@ -37,6 +61,7 @@ import { chainsWith, evmChain, evmChainKeys, explorerAddress, explorerTx, getCha
 import { assertNotStopped, assertNotStoppedBeforeSending } from "./stop.js";
 import { clean, cleanOrNull } from "./text.js";
 import { userAgent } from "./version.js";
+import { IN_FLIGHT_MS, collectRefusal, dropKept, duplicateRefusals, giveUpPlan, headersDigest, keepSigned, keptPayment, paymentDigest, paymentFor, paymentsKnown, readyToKeep, requestDigest, tidyKept, x402Facts, x402Rows } from "./x402-unfinished.js";
 
 /** Base's x402 network name (CAIP-2), under its v0.3 name; every chain's is in src/chains.js. */
 export const BASE_NETWORK = evmChain("base").x402.caip2;
@@ -450,7 +475,7 @@ export async function quoteX402(url, { chain: requestedChain, method = "GET", bo
  * (Base) and `signer` / `scheme` / `rpc` / `rpcTimeoutMs` (Solana) are for tests;
  * by default they come from the agent's own wallet and SATO_AGENT_SOLANA_RPC.
  */
-export async function pay(url, { chain: requestedChain, method = "GET", body, headers = {}, maxUsd, payTo, account, signer, scheme, rpc, rpcTimeoutMs, fetchImpl = fetch, timeoutMs = 60_000, tag, authWindowS } = {}) {
+export async function pay(url, { chain: requestedChain, method = "GET", body, headers = {}, maxUsd, payTo, account, signer, scheme, rpc, rpcTimeoutMs, fetchImpl = fetch, timeoutMs = 60_000, tag, authWindowS, known } = {}) {
   // `tag`: plain fields a caller adds to the ledger line (a purchase's kind and invoice id). Never a secret.
   const tagFields = tag && typeof tag === "object" ? Object.fromEntries(Object.entries(tag).map(([k, v]) => [k, clean(v, 120)])) : {};
   const bound = boundTerms({ maxUsd, payTo }); // the price (and payee) the owner approved, if one was quoted first
@@ -459,6 +484,17 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
     throw new Error(`authWindowS ${authWindowS} is only allowed as ${GIFTCARD_AUTH_WINDOW_S}, with the price and the payee bound`);
   }
   const { policy, chain } = await prepare({ chain: requestedChain, headers, account, signer, scheme, rpc, rpcTimeoutMs, windowS: authWindowS ?? MAX_AUTH_WINDOW_S });
+
+  // An earlier payment for this same request is in the way: refused before anything is asked. `reserve` looks again under its locks.
+  const request = { method, url, body };
+  const digests = { request_hmac: requestDigest(request), headers_hmac: headersDigest(headers) };
+  const soFar = read();
+  const knownThen = known ?? paymentsKnown(soFar, request); // `known`: the same, from when the command started (it asked the price and the owner since)
+  const before = duplicateRefusals(soFar, request, Date.now(), knownThen);
+  if (before.length) throw new Refused(before);
+  tidyKept(soFar);
+  // A purchase has its own way to its goods (`giftcard status`), so its signed payment is not kept for another ask.
+  const keeps = !tagFields.purchase;
 
   const seen = [];
   const guard = (version, reqs) =>
@@ -493,7 +529,9 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
   let stoppedAfter = null; // the kit was stopped between the signature and the request; it stays counted
   let signed = false; // the payload was built AND passed the checks: it may be sent, so it must stay counted
   let version = 2; // x402 protocol version of the payment being made
+  let heldBack = null; // why a signed payment was not sent; it stays counted
   client.onBeforePaymentCreation(async ({ paymentRequired, selectedRequirements: raw }) => {
+    if (signed || rejected || stoppedAfter || heldBack) return { abort: true, reason: "this run has already signed a payment" };
     version = paymentRequired?.x402Version ?? 2;
     const pre = check(loadPolicy(), raw, chain, version, bound);
     if (pre.length) {
@@ -501,8 +539,9 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
       return { abort: true, reason: pre.map((x) => x.rule).join(",") };
     }
     const req = view(raw, version);
+    if (keeps) readyToKeep(); // a folder that cannot take the signed payment stops it here, while nothing is signed
     try {
-      entry = await reserve(loadPolicy(), { ...tagFields, kind: "x402", chain: chain.name, asset: chain.assetSymbol, usd: usdOf(req, chain.decimals), to: req.payTo, url });
+      entry = await reserve(loadPolicy(), { ...tagFields, kind: "x402", chain: chain.name, asset: chain.assetSymbol, usd: usdOf(req, chain.decimals), to: req.payTo, url, ...digests }, (ledger) => duplicateRefusals(ledger, request, Date.now(), knownThen));
       units = unitsOf(req);
     } catch (err) {
       if (err instanceof Refused) {
@@ -525,22 +564,48 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
       }
       throw err;
     }
+    const holdBack = (why) => {
+      heldBack = why;
+      if (entry) {
+        dropKept(entry.id);
+        record({ id: entry.id, status: "signed_not_sent", chain: chain.name, reason: why, ...signedInfo });
+      }
+      return new Error(why);
+    };
+    // The header that will carry it, made by the library's own function from this payload. It is kept BEFORE the request goes out: an
+    // answer that is lost can then be asked for again with this payment, not with a new one.
+    const [header, value] = Object.entries(new x402HTTPClient(client).encodePaymentSignatureHeader(ctx.paymentPayload))[0];
+    if (entry && keeps) {
+      try {
+        keepSigned(entry.id, { header, value });
+      } catch (err) {
+        throw holdBack(`the signed payment could not be saved on this computer (${clean(err.code ?? "error", 40)})`);
+      }
+    }
+    // Another run takes a reservation older than IN_FLIGHT_MS for one that ended without signing, so a run that slept that long sends nothing.
+    if (entry && Date.now() - Date.parse(entry.ts) > IN_FLIGHT_MS / 2) throw holdBack("it took too long from the check of the limits to the signature");
     // The last look before the request that carries it: signed, so it stays counted, and it is not sent.
     try {
       assertNotStoppedBeforeSending(`A payment of ${entry?.usd} USDC to ${entry?.to}`, { chain: chain.name, usd: entry?.usd, pay_to: entry?.to, ...signedInfo, explorer: chain.walletUrl });
     } catch (err) {
       stoppedAfter = err;
-      if (entry) record({ id: entry.id, status: "signed_not_sent", chain: chain.name, reason: "kit_stopped", ...signedInfo });
+      if (entry) {
+        dropKept(entry.id);
+        record({ id: entry.id, status: "signed_not_sent", chain: chain.name, reason: "kit_stopped", ...signedInfo });
+      }
       throw err;
     }
     // Record the signature BEFORE the request that carries the payment is sent.
-    if (entry) record({ id: entry.id, status: "signed", chain: chain.name, x402_version: version, ...signedInfo });
+    if (entry) record({ id: entry.id, status: "signed", chain: chain.name, x402_version: version, payment_hmac: paymentDigest(value), ...signedInfo });
     signed = true;
   });
   client.onPaymentCreationFailure(async () => {
-    if (rejected || stoppedAfter) return; // something was signed: it stays counted
-    // Nothing was signed: the reservation can be released.
-    if (entry) release(entry, "payment could not be created; nothing signed");
+    if (signed || rejected || stoppedAfter || heldBack) return; // something was signed: it stays counted
+    // Nothing was signed, or the line of its signature could not be written, so it never left this process: the reservation can be released.
+    if (entry) {
+      dropKept(entry.id);
+      release(entry, "payment could not be created; nothing signed");
+    }
     entry = null;
   });
 
@@ -561,6 +626,9 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
       });
     }
     if (stoppedAfter) throw stoppedAfter;
+    if (heldBack) {
+      throw new Pending(`A payment of ${entry.usd} USDC to ${entry.to} was signed and NOT sent: ${heldBack}.`, { sent: false, chain: chain.name, usd: entry.usd, pay_to: entry.to, ...signedInfo, explorer: chain.walletUrl });
+    }
     if (signed && entry) {
       // Signed and (possibly) sent, then the request failed: a reset connection, a timeout,
       // a dropped answer. The server may have the payment and may still settle it. It stays
@@ -573,6 +641,11 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
         pay_to: entry.to,
         ...signedInfo,
         explorer: chain.walletUrl,
+        payment: "unknown",
+        payment_basis: null,
+        delivery: keeps ? "awaiting" : "unknown",
+        ledger_id: entry.id,
+        collect: keeps,
       });
     }
     if (!entry && chain.held.refused) throw chain.held.refused; // stopped right before the signature; released above
@@ -585,27 +658,20 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
     throw err; // nothing was signed
   }
 
-  const receiptHeader = res.headers.get("PAYMENT-RESPONSE") || res.headers.get("X-PAYMENT-RESPONSE");
-  let settlement = null;
-  if (receiptHeader) {
-    let raw = null;
+  const { settlement, settled } = receiptOf(res, chain.name);
+  // Two facts, two lines: what the server says about the payment, at once, and whether its answer arrived whole, once it was read.
+  if (entry) record({ id: entry.id, status: settled ? "confirmed" : "signed_unsettled", chain: chain.name, http_status: res.status, tx: settlement?.transaction ?? null, delivery: keeps ? (res.ok ? "unknown" : "failed") : null });
+  const { text: bodyText, cut } = await bodyOf(res);
+  const delivery = entry && keeps ? (res.ok && !cut ? "delivered" : "failed") : null;
+  if (delivery) {
     try {
-      raw = decodePaymentResponseHeader(receiptHeader);
+      record({ id: entry.id, delivery, body_cut: cut });
+      if (delivery === "delivered") dropKept(entry.id);
     } catch {
-      /* unreadable: settlementView says so, and the raw header is never echoed */
+      /* The answer is here and is given out. The ledger then says that the delivery is not known, which stops a second payment. */
     }
-    settlement = settlementView(raw, chain.name);
   }
-  // Settled only with a success flag AND a transaction id in this chain's own form.
-  const settled = Boolean(settlement?.success && settlement?.transaction);
-  if (entry) record({ id: entry.id, status: settled ? "confirmed" : "signed_unsettled", chain: chain.name, http_status: res.status, tx: settlement?.transaction ?? null });
-  // A body that cannot be read must not turn a signed payment into a plain error.
-  let bodyText = "";
-  try {
-    bodyText = await res.text();
-  } catch (err) {
-    bodyText = `(the response body could not be read: ${clean(err.message, 200)})`;
-  }
+  const facts = x402Facts({ ...(entry ? tagFields : {}), status: !entry ? "failed" : settled ? "confirmed" : "signed_unsettled", http_status: res.status, delivery });
 
   return {
     status: res.status,
@@ -622,6 +688,144 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
     explorer: settled ? chain.txUrl(settlement.transaction) : (entry ? chain.walletUrl ?? null : null),
     content_type: cleanOrNull(res.headers.get("content-type"), 200),
     x402_version: version,
+    payment: facts.payment,
+    payment_basis: facts.payment_basis,
+    delivery: facts.delivery,
+    body_cut: cut,
+    ledger_id: entry?.id ?? null,
+    collect: Boolean(entry && keeps && delivery !== "delivered"),
     body: bodyText,
   };
+}
+
+/** What the server's receipt header says. Settled only with a success flag AND a transaction id in this chain's own form. */
+function receiptOf(res, chainName) {
+  const header = res.headers.get("PAYMENT-RESPONSE") || res.headers.get("X-PAYMENT-RESPONSE");
+  if (!header) return { settlement: null, settled: false };
+  let raw = null;
+  try {
+    raw = decodePaymentResponseHeader(header);
+  } catch {
+    /* unreadable: settlementView says so, and the raw header is never echoed */
+  }
+  const settlement = settlementView(raw, chainName);
+  return { settlement, settled: Boolean(settlement.success && settlement.transaction) };
+}
+
+/** The body as text. One that breaks off must not turn a signed payment into a plain error: `cut` says so. */
+async function bodyOf(res) {
+  try {
+    return { text: await res.text(), cut: false };
+  } catch (err) {
+    return { text: `(the response body could not be read: ${clean(err.message, 200)})`, cut: true };
+  }
+}
+
+/**
+ * Ask again for the answer to a payment that was already signed (`pay … --collect`): one request, the same as the first one, with the
+ * same signed payment in the same header. Nothing is signed here: no key is opened, and the x402 library is not in the way, so a
+ * server that asks for payment again gets none.
+ *
+ * It sends a payment, so the owner's stop, the payments module, the seal, a pause and the owner's limits are asked as before any other
+ * send. It asks for NO new approval: the first payment had the one it needed, and nothing the owner said yes to can differ. The amount,
+ * the payee, the nonce or the transaction's bytes, and the expiry are inside the signature. The value that is sent is the one whose
+ * digest the ledger recorded with the signature. The link, method, body and headers are the same by their digests. It can settle once
+ * (see the head of this file), and that once was counted when it was reserved.
+ *
+ * `dryRun`: every check, and nothing sent. Throws Refused when there is nothing to collect, and Pending when no answer arrives again.
+ */
+export async function collect(url, { chain, method = "GET", body, headers = {}, dryRun = false, fetchImpl = fetch, timeoutMs = 60_000 } = {}) {
+  const reservedHeaders = Object.keys(headers).filter((k) => RESERVED_HEADERS.includes(k.toLowerCase()));
+  if (reservedHeaders.length) throw new Error(`header ${reservedHeaders.join(", ")} is reserved for the payment exchange`);
+  const now = Date.now();
+  const ledger = read();
+  const row = paymentFor(ledger, { method, url, body }, now);
+  // Its own amount is in the 24-hour total while it is less than a day old: it is not counted twice.
+  const spent = spentLast24h(now);
+  const own = row && now - Date.parse(row.first_ts) < 24 * 60 * 60 * 1000 ? Number(row.usd) || 0 : 0;
+  const policy = loadPolicy();
+  const refused = row ? evaluate(policy, { usd: row.usd, to: row.to, chain: row.chain, kind: "x402" }, { ...spent, usd: Math.max(0, spent.usd - own) }) : [];
+  const outside = kindRefusal(policy, "x402");
+  if (outside) refused.push(outside);
+  if (refused.length) throw new Refused(refused);
+  const why = collectRefusal(row, { chain, headers });
+  if (why) throw new Refused([why]);
+
+  const about = { chain: row.chain, usd: row.usd, pay_to: row.to, ledger_id: row.id, signed_at: row.first_ts };
+  const { payment, payment_basis, delivery: before } = x402Facts(row);
+  if (dryRun) return { ...about, dry_run: true, new_signature: false, payment, payment_basis, delivery: before };
+
+  const kept = keptPayment(row);
+  if (!isKnownChain(row.chain) || !kept) throw new Error("the signed payment could not be read; nothing was sent");
+  const walletUrl = row.auth_from ? explorerAddress(row.chain, row.auth_from) : row.tx ? explorerTx(row.chain, row.tx) : null;
+  const init = requestInit({ method, body, headers: { ...headers, [kept.header]: kept.value }, timeoutMs });
+  let res;
+  assertNotStopped();
+  try {
+    res = await fetchImpl(new Request(url, init)); // the same signed payment again
+  } catch (err) {
+    throw new Pending(`Asked again for the answer to a payment of ${row.usd} USDC to ${row.to}, with the payment already signed. No answer arrived (${clean(err.message, 300)}). Nothing new was signed.`, {
+      ...about,
+      explorer: walletUrl ?? undefined,
+      new_signature: false,
+      payment,
+      payment_basis,
+      delivery: before,
+      collect: true,
+      settled: payment === "settled",
+    });
+  }
+
+  const { settlement, settled } = receiptOf(res, row.chain);
+  const { text, cut } = await bodyOf(res);
+  const delivered = res.ok && !cut;
+  // Under the ledger lock, on the row as it is now: `reconcile` or another ask can have written to it since. What the chain settled is
+  // never replaced by a server's word, and a delivery that is written down stays.
+  const lineFor = (cur) => ({
+    ...(["signed", "signed_unconfirmed", "signed_unsettled"].includes(cur.status) ? { status: settled ? "confirmed" : "signed_unsettled", ...(settlement?.transaction ? { tx: settlement.transaction } : {}) } : {}),
+    http_status: res.status,
+    delivery: delivered ? "delivered" : "failed",
+    body_cut: cut,
+    asked_again: true,
+  });
+  let after = { ...row, ...lineFor(row) };
+  try {
+    after = withLedgerLock(() => {
+      const cur = x402Rows(read()).find((r) => r.id === row.id) ?? row;
+      if (cur.delivery === "delivered") return cur;
+      record({ id: row.id, ...lineFor(cur) });
+      if (delivered) dropKept(row.id);
+      return x402Rows(read()).find((r) => r.id === row.id) ?? { ...cur, ...lineFor(cur) };
+    });
+  } catch {
+    /* The answer is here and is given out; the ledger still shows the payment as waiting for it, and it can be asked for again. */
+  }
+  const facts = x402Facts(after);
+  const tx = after.tx ?? settlement?.transaction ?? null;
+  return {
+    ...about,
+    status: res.status,
+    new_signature: false,
+    settled: facts.payment === "settled",
+    payment: facts.payment,
+    payment_basis: facts.payment_basis,
+    delivery: delivered ? "delivered" : "failed",
+    body_cut: cut,
+    collect: facts.delivery !== "delivered",
+    settlement,
+    explorer: tx ? explorerTx(row.chain, tx) : walletUrl,
+    content_type: cleanOrNull(res.headers.get("content-type"), 200),
+    body: text,
+  };
+}
+
+/** Write down that the owner gave up the payment for this request. Under the ledger lock, and only while it is still in the way. */
+export function giveUp(request, id) {
+  return withLedgerLock(() => {
+    const plan = giveUpPlan(read(), request);
+    if (plan.refusal || plan.row.id !== id) throw new Refused([plan.refusal ?? { rule: "request_changed", limit: null, observed: null, message: "another payment is in the way now; nothing was changed" }]);
+    record({ id, given_up: true });
+    dropKept(id);
+    return x402Rows(read()).find((r) => r.id === id);
+  });
 }

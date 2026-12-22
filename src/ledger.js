@@ -86,8 +86,9 @@ function totals(ledger, now, s) {
 /**
  * Check a spend against the limits and reserve it, atomically across every
  * process on this machine. Throws Refused (nothing reserved) when the limits say no.
+ * `also(ledger)` gives more refusals, from the very lines this decision rests on (src/x402.js: an earlier payment for the same request).
  */
-export async function reserve(policy, spend) {
+export async function reserve(policy, spend, also = null) {
   return withLock(async () =>
     withLedgerLock(() => {
       // Everything the decision rests on is read once, under the ledger lock, and checked against the seal: the 24-hour total and
@@ -95,7 +96,8 @@ export async function reserve(policy, spend) {
       // swapped between a command's first read and this moment changes nothing.
       const now = Date.now();
       const s = snapshot();
-      const spent = totals(rowsOf(s), now, s);
+      const ledger = rowsOf(s);
+      const spent = totals(ledger, now, s);
       let onDisk = null;
       try {
         onDisk = s.policyText === null ? null : fold(JSON.parse(s.policyText), now);
@@ -107,6 +109,7 @@ export async function reserve(policy, spend) {
       // The module this kind of spend belongs to, in both policies again: a choice narrowed since the command started counts.
       const outside = kindRefusal(onDisk, spend.kind) ?? kindRefusal(policy, spend.kind);
       if (outside) refusals.push(outside);
+      if (also) refusals.push(...also(ledger));
       if (refusals.length) throw new Refused(refusals);
       return record({ status: "submitted", ...spend });
     }),
@@ -116,6 +119,10 @@ export async function reserve(policy, spend) {
 /** Kinds that move value: shown in `status`, `history` and `proof`. "order" and "checkout" are purchases; "bridge" moves the agent's own funds to its other chain (it shares the 24-hour limit). */
 export const VALUE_KINDS = ["send", "x402", "swap", "bridge", "order", "checkout"];
 const SPEND_KINDS = [...VALUE_KINDS, "register", "register_sent", "register_uri", "set_agent_wallet"];
+
+/** Digests with this agent's own secret, by which the kit knows a paid request again (src/x402-unfinished.js): never part of an output. */
+const DIGEST_FIELDS = ["request_hmac", "headers_hmac", "payment_hmac"];
+export const withoutDigests = (row) => Object.fromEntries(Object.entries(row).filter(([k]) => !DIGEST_FIELDS.includes(k)));
 
 /**
  * One row per action (its ledger lines share an id; later lines update it),
@@ -130,7 +137,7 @@ export function actions(ledger = read()) {
     byId.set(e.id, { ...prev, ...Object.fromEntries(Object.entries(e).filter(([, v]) => v !== null && v !== undefined)), first_ts: prev.first_ts ?? e.ts });
   }
   // A row for a token with no price keeps its `usd: null` (the merge above drops nulls): "unknown", not "left out".
-  return [...byId.values()].map((a) => ({ ...a, ...(a.unpriced === true ? { usd: null } : {}), explorer: explorerFor(a) }));
+  return [...byId.values()].map((a) => ({ ...(a.kind === "x402" ? withoutDigests(a) : a), ...(a.unpriced === true ? { usd: null } : {}), explorer: explorerFor(a) }));
 }
 
 export function explorerFor(a) {

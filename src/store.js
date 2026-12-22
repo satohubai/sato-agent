@@ -14,6 +14,9 @@
 //                 A hand edit stops perps (perps_tampered) until `perps revoke`.
 //   stop.json     only after `stop`: being there is the stop (src/stop.js). The ledger
 //                 holds a line about it too. `resume` ends it, with the owner's approval.
+//   x402-unfinished/ one file (0600) per signed x402 payment whose answer has not arrived:
+//                 the signed payment itself, so that the answer can be asked for again
+//                 without a second one. Deleted when it has no use (src/x402-unfinished.js).
 //   spend.lock    held while a spend is checked and reserved, so two commands
 //                 running at once cannot both fit under the same limit.
 //

@@ -7,9 +7,10 @@ import { DEFAULT_EVM_CHAIN, evmChain, explorerAddress, getChain, isEvm, labelOf,
 import { UsageError } from "../errors.js";
 import { REFERRAL_SHARE_PERCENT } from "../facts.js";
 import { inspect, PAUSE_ENDED, pauseCauseText, UNPAUSE_HINT } from "../integrity.js";
-import { actions, read, spentLast24h, VALUE_KINDS } from "../ledger.js";
+import { actions, read, spentLast24h, VALUE_KINDS, withoutDigests } from "../ledger.js";
 import { allowedChains, loadPolicy, pendingRaises, purchasesAsk } from "../policy.js";
-import { reconcile, RECONCILE_NEXT, reconcileLines, reconcileNext, unfinishedLine, unfinishedSummary, x402Facts, x402FactsText } from "../reconcile.js";
+import { reconcile, RECONCILE_NEXT, reconcileLines, reconcileNext, unfinishedLine, unfinishedSummary } from "../reconcile.js";
+import { x402Facts, x402FactsText } from "../x402-unfinished.js";
 import { ownReferral } from "../referral-names.js";
 import { isReferralName, referrer as savedReferrer, shipToStatus } from "../settings.js";
 import * as solana from "../solana.js";
@@ -127,12 +128,12 @@ export async function main(command, args) {
         const prev = spends.get(e.id) ?? {};
         spends.set(e.id, { ...prev, ...Object.fromEntries(Object.entries(e).filter(([, v]) => v !== null && v !== undefined)) });
       }
-      const recent = [...spends.values()].slice(-10);
+      const recent = [...spends.values()].slice(-10).map((e) => (e.kind === "x402" ? { ...withoutDigests(e), ...x402Facts(e) } : e));
       const changes = ledger.rows.filter((e) => e.kind === "policy").slice(-5);
       const checks = ledger.rows.filter((e) => e.kind === "check").slice(-5);
       // Ledger fields can hold server text (a payee, a receipt id, a reason): printed cleaned, one line each.
       const c = (v, max = 120) => (v === null || v === undefined ? "" : clean(v, max));
-      const fmt = (e) => `  ${c(e.ts, 40)} ${c(e.status, 40)} ${c(kindLabel(e), 30)} ${c(e.chain, 20)} ${usdText(e)} ${e.kind === "bridge" ? c(bridgeRowText(e), 300) : c(e.to)} ${c(e.tx)}`.trimEnd();
+      const fmt = (e) => `  ${c(e.ts, 40)} ${c(e.status, 40)} ${c(kindLabel(e), 30)} ${c(e.chain, 20)} ${usdText(e)} ${e.kind === "bridge" ? c(bridgeRowText(e), 300) : c(e.to)} ${c(e.tx)}`.trimEnd() + (e.kind === "x402" ? `\n      ${x402FactsText(e)}` : "");
       return out(
         [
           wallet ? `wallet:          ${wallet.base} (Base, BNB Chain, Arbitrum, Polygon) · Solana ${wallet.solana}${restoredRow ? ` (restored from a backup ${c(restoredRow.ts, 40)})` : ""}` : "wallet:          none here",

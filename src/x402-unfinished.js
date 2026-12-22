@@ -1,0 +1,331 @@
+// An x402 payment after it was signed: was the money moved, and did the service answer? Two facts, never one read from the other.
+//
+//   PAYMENT   not_signed    nothing was signed for it
+//             unknown       signed, and nobody knows yet whether it settled
+//             settled       the server's receipt says so, or the chain does (payment_basis says which: only the chain is proof)
+//             not_settled   the chain proves it never moved and never can
+//   DELIVERY  awaiting      no answer has arrived
+//             delivered     an HTTP 2xx answer arrived whole: the service answered. The kit does not judge what is in it
+//             failed        an answer arrived without it (another HTTP status, or it broke off halfway)
+//             unknown       not known here: a gift card has its own delivery check (`giftcard status`)
+//             null          nothing was paid, so nothing is due
+//
+// ONE REQUEST, ONE PAYMENT. The ledger keeps a keyed digest of the request (method, address without its #fragment, body), so a second
+// `pay` for it is refused before anything is signed while the first is open, or is settled and not delivered. The payee is left out on
+// purpose: some servers name a new address on every ask, and the second payment would then go through. The headers are left out too: a
+// new API key does not make it another purchase.
+//
+// WHAT IS KEPT to ask again without signing again. One file per payment, <home>/x402-unfinished/<ledger id>.json (0600, in a 0700
+// folder): the name of the payment header and its value, and nothing else. The value is the signed payment. Whoever holds it can settle
+// that one payment, to that one payee, until it expires; it can never be used twice. The address, body and headers of the request can
+// carry secrets and are not kept: `--collect` takes them again, and digests in the ledger show that they are the same.
+// The file is deleted when the answer arrived whole, when the payment is proven unable to settle, when the owner gives it up, or after
+// KEEP_MS (by the next `pay` or `reconcile`).
+
+import fs from "node:fs";
+import { join } from "node:path";
+import { localHmac } from "./settings.js";
+import { ensureHome, home, writePrivate } from "./store.js";
+import { isKnownChain, labelOf } from "./chains.js";
+import { clean } from "./text.js";
+import { COLLECT_HINT } from "./errors.js";
+
+/** A reservation younger than this can belong to a run that is still at work. `pay` sends nothing after half of it (src/x402.js). */
+export const IN_FLIGHT_MS = 10 * 60 * 1000;
+/** A row of a kit that wrote no digest is matched by its address alone, and only while the longest authorization that kit signed can be open. */
+const OLD_ROW_MS = 30 * 60 * 1000;
+/** How long a signed payment is kept for an answer that has not arrived. */
+export const KEEP_DAYS = 7;
+const KEEP_MS = KEEP_DAYS * 24 * 60 * 60 * 1000;
+export const DUPLICATE_RULE = "duplicate_request";
+/** An open payment can be given up by the owner only after this long: by then no authorization this kit signs can still be used. */
+const OPEN_GIVE_UP_MS = 30 * 60 * 1000;
+
+// ---------------------------------------------------------------- the two facts
+
+const OPEN = ["signed", "signed_unconfirmed", "signed_unsettled"];
+const is2xx = (n) => n >= 200 && n < 300;
+
+/**
+ * The facts of one merged x402 row. The first four fields are older than the other two and keep their meaning: `service_delivered` is
+ * only whether the last HTTP status was 2xx. `payment` and `delivery` are the states above.
+ */
+export function x402Facts(r) {
+  const settled = r.status === "confirmed" ? true : r.status === "failed" ? false : null;
+  const http = Number.isInteger(r.http_status) ? r.http_status : null;
+  const basis = settled === null ? null : r.reconciled === true ? "the chain" : settled ? "the server's receipt" : "nothing was signed";
+  return {
+    payment_settled: settled,
+    payment_basis: basis,
+    service_delivered: http === null ? null : is2xx(http),
+    service_basis: http === null ? null : `HTTP ${http}`,
+    payment: settled ? "settled" : settled === null ? "unknown" : r.reconciled === true ? "not_settled" : "not_signed",
+    delivery: deliveryOf(r),
+  };
+}
+
+function deliveryOf(r) {
+  if (r.status === "failed" || r.status === "signed_not_sent") return null;
+  if (r.purchase) return "unknown";
+  if (r.delivery) return r.delivery;
+  // A row without it is from an older kit, which read the body right after this status. This kit writes `unknown` with a 2xx status and
+  // the outcome once the answer has been read, so a run that is cut off in between never counts as delivered.
+  if (Number.isInteger(r.http_status)) return is2xx(r.http_status) ? "delivered" : "failed";
+  return r.status === "submitted" ? "unknown" : "awaiting";
+}
+
+const PAYMENT_TEXT = {
+  settled: (r, f) => `settled (${f.payment_basis})`,
+  not_settled: () => "proven not settled (the chain)",
+  not_signed: () => "not signed",
+  unknown: (r) => (r.status === "submitted" ? "not known (no signature was recorded)" : r.status === "signed_not_sent" ? "signed and not sent" : "signed, outcome not known"),
+};
+const DELIVERY_TEXT = {
+  awaiting: () => "awaiting an answer",
+  delivered: (r) => `delivered (the service answered${Number.isInteger(r.http_status) ? ` HTTP ${r.http_status}` : ""})`,
+  failed: (r) => `failed (${Number.isInteger(r.http_status) ? `HTTP ${r.http_status}` : "no usable answer"}${r.body_cut === true ? ", and the answer broke off" : ""}${r.given_up === true ? "; the owner gave it up" : ""})`,
+  unknown: (r) => (r.purchase === "giftcard" && r.invoice_id ? `see \`sato-agent giftcard status ${clean(r.invoice_id, 100)}\`` : "not known"),
+};
+
+/** The two facts in words, for the row they came from. */
+export function x402FactsText(r) {
+  const f = x402Facts(r);
+  return `payment: ${PAYMENT_TEXT[f.payment](r, f)} · delivery: ${f.delivery === null ? "none due" : DELIVERY_TEXT[f.delivery]?.(r) ?? "not known"}`;
+}
+
+// ---------------------------------------------------------------- the same request
+
+/** What makes two requests the same one. The #fragment is never sent, so it does not count. */
+function sameThing({ method = "GET", url, body }) {
+  if (body !== undefined && body !== null && typeof body !== "string") throw new Error("the body of a paid request must be text");
+  const u = new URL(url);
+  u.hash = "";
+  return JSON.stringify(["x402 request", String(method).toUpperCase(), u.href, body ?? null]);
+}
+
+export const requestDigest = (request) => localHmac(sameThing(request));
+export const headersDigest = (headers = {}) => localHmac(JSON.stringify(["x402 headers", ...Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))]));
+export const paymentDigest = (value) => localHmac(`x402 payment\n${value}`);
+
+/** Every x402 payment in the ledger, its lines merged, oldest first. `failed` stays failed whatever came after it. */
+export function x402Rows(ledger) {
+  const byId = new Map();
+  for (const e of ledger.rows) {
+    if (typeof e?.id !== "string" || (!byId.has(e.id) && e.kind !== "x402")) continue;
+    const prev = byId.get(e.id);
+    const next = { ...prev, ...Object.fromEntries(Object.entries(e).filter(([, v]) => v !== null && v !== undefined)), first_ts: prev?.first_ts ?? e.ts };
+    byId.set(e.id, prev?.status === "failed" ? { ...next, status: "failed" } : next);
+  }
+  return [...byId.values()];
+}
+
+/** Why this payment stands in the way of another one for the same request: "running", "open", "undelivered", or null. */
+function standsInTheWay(r, now) {
+  if (r.status === "submitted") return now - Date.parse(r.first_ts) < IN_FLIGHT_MS ? "running" : null;
+  if (r.given_up === true) return null;
+  if (OPEN.includes(r.status)) return "open";
+  // Settled. A gift card is delivered by its own check, and a row without a digest is from a kit that called this finished.
+  if (r.status === "confirmed" && r.request_hmac && !r.purchase && deliveryOf(r) !== "delivered") return "undelivered";
+  return null;
+}
+
+/** The payment for this same request that is in the way ({ row, why }), or null. The newest one counts. */
+export function earlierPayment(ledger, request, now = Date.now()) {
+  const digest = requestDigest(request);
+  const u = new URL(request.url);
+  u.hash = "";
+  const same = (r) => {
+    if (r.request_hmac) return r.request_hmac === digest;
+    if (r.purchase || now - Date.parse(r.first_ts) >= OLD_ROW_MS) return false; // every gift card is paid at one address
+    try {
+      const old = new URL(r.url);
+      old.hash = "";
+      return old.href === u.href;
+    } catch {
+      return false;
+    }
+  };
+  for (const row of x402Rows(ledger).reverse()) {
+    if (!same(row)) continue;
+    const why = standsInTheWay(row, now);
+    if (why) return { row, why };
+  }
+  return null;
+}
+
+/** The newest payment for this request, whatever became of it: one that is in the way first. */
+export function paymentFor(ledger, request, now = Date.now()) {
+  const digest = requestDigest(request);
+  return earlierPayment(ledger, request, now)?.row ?? x402Rows(ledger).reverse().find((r) => r.request_hmac === digest) ?? null;
+}
+
+/** Is there a signed payment here to ask again with? Never for a gift card: its own check (`giftcard status`) speaks about the delivery. */
+export const collectable = (row) => !row.purchase && [...OPEN, "confirmed"].includes(row.status) && row.given_up !== true && deliveryOf(row) !== "delivered" && storedFile(row.id) !== null;
+
+const refusal = (rule, limit, observed, message) => ({ rule, limit, observed, message });
+const SAME = "the same link, method, data and headers";
+
+/**
+ * Why `--collect` cannot ask for the answer of this row, or null. `row` is paymentFor()'s answer. It never invites another payment,
+ * except after proof that this one can never move money.
+ */
+export function collectRefusal(row, { chain, headers = {} } = {}) {
+  const none = (message) => refusal("nothing_to_collect", "a signed payment that waits for its answer", row?.status ?? null, `${message} Nothing was signed or sent now.`);
+  if (!row) return none(`the ledger has no payment for this request. --collect needs ${SAME} as the command that paid.`);
+  if (row.purchase) return none(`this payment is a purchase with its own delivery check${row.purchase === "giftcard" && row.invoice_id ? `: \`sato-agent giftcard status ${clean(row.invoice_id, 100)}\`` : ""}.`);
+  if (row.status === "submitted") return none(`the ledger shows no signature for this request (${paymentText(row)}).`);
+  if (row.status === "signed_not_sent") return none(`this payment was signed and held back on purpose, so it is not sent (${paymentText(row)}).`);
+  if (row.status === "failed") return none(row.reconciled === true ? `this payment never moved money and never can (${paymentText(row)}). Paying for the same request again is a new payment, with the usual checks.` : "nothing was signed for this request.");
+  if (row.given_up === true) return none(`the owner gave this payment up (${paymentText(row)}).`);
+  if (deliveryOf(row) === "delivered") return none(`the answer to this payment already arrived (${paymentText(row)}), and the kit keeps no copy of it.`);
+  if (chain !== undefined && String(chain).toLowerCase() !== row.chain) return none(`this request was paid on ${clean(row.chain, 20)}, not on ${clean(chain, 20)}.`);
+  if (row.headers_hmac !== headersDigest(headers)) return refusal("request_changed", SAME, "other headers", `the headers are not the ones this request was paid with. Give the same --header values again. Nothing was signed or sent now.`);
+  if (!keptPayment(row)) return none(`the signed payment is not kept here any more (it is kept for ${KEEP_DAYS} days at most). \`sato-agent history\` shows what is known about it, and \`sato-agent reconcile\` looks up whether the money moved.`);
+  return null;
+}
+
+/** What giving up the payment for this request needs: `{ row, why, card, intent }`, or `{ refusal }`. */
+export function giveUpPlan(ledger, request, now = Date.now()) {
+  const found = earlierPayment(ledger, request, now);
+  const no = (message, observed = null) => ({ refusal: refusal("nothing_to_give_up", "a payment that waits for its answer", observed, `${message} Nothing was changed.`) });
+  if (!found) return no("no earlier payment stands in the way of this request.");
+  const { row, why } = found;
+  if (why === "running") return no(`a run may still be paying for this request (${paymentText(row)}).`, row.status);
+  if (row.purchase) return no("this payment is a purchase with its own delivery check.", row.status);
+  if (why === "open" && now - Date.parse(row.first_ts) < OPEN_GIVE_UP_MS) return no(`nobody knows yet whether this payment moved money (${paymentText(row)}). \`sato-agent reconcile\` looks it up. The owner can give it up from 30 minutes after it was signed.`, row.status);
+  return {
+    row,
+    why,
+    card: [
+      `Give up the answer to a payment: ${paymentText(row)}.`,
+      why === "open" ? "Nobody knows whether this payment moved money. It keeps counting as before, and `sato-agent reconcile` can still look it up." : "This payment is settled, and the service did not deliver. The money does not come back.",
+      "After this the same request can be paid for again. That is a second payment, on top of this one.",
+      "The signed payment kept here is deleted. Nothing is signed or sent.",
+    ],
+    intent: { cmd: "pay --give-up", payment: row.id, chain: row.chain, usd: row.usd, pay_to: row.to },
+  };
+}
+
+const at = (r) => clean(String(r.first_ts).slice(0, 19).replace("T", " "), 20) + " UTC";
+/** "0.01 USDC on Base to 0x…, signed 2026-12-22 10:00:00 UTC" */
+export const paymentText = (r) => `${r.usd} USDC on ${isKnownChain(r.chain) ? labelOf(r.chain) : clean(r.chain, 20)} to ${clean(r.to, 60)}, ${r.status === "submitted" ? "started" : "signed"} ${at(r)}`;
+
+/** The ids of every payment for this request so far: what a run knew about when it started. */
+export function paymentsKnown(ledger, request) {
+  const digest = requestDigest(request);
+  return new Set(x402Rows(ledger).filter((r) => r.request_hmac === digest).map((r) => r.id));
+}
+
+/**
+ * The refusal of a second payment for the same request, [] when none is in the way. Each message stays under the 500 characters Refused
+ * prints. `known` (paymentsKnown, taken when this run started) also refuses a payment that another run began AND finished since: two
+ * runs at once buy one thing, while a run that starts after a finished one buys it again.
+ */
+export function duplicateRefusals(ledger, request, now = Date.now(), known = null) {
+  let found = earlierPayment(ledger, request, now);
+  if (!found && known) {
+    const digest = requestDigest(request);
+    const row = x402Rows(ledger).findLast((r) => r.request_hmac === digest && r.status === "confirmed" && r.given_up !== true && !known.has(r.id));
+    if (row) found = { row, why: "meanwhile" };
+  }
+  if (!found) return [];
+  const { row, why } = found;
+  const f = x402Facts(row);
+  const canCollect = !["running", "meanwhile"].includes(why) && collectable(row);
+  const ask = canCollect ? ` ${COLLECT_HINT}` : "";
+  const old = why === "open" && now - Date.parse(row.first_ts) >= OPEN_GIVE_UP_MS ? " If that cannot tell, the owner can give it up with --give-up." : "";
+  const says =
+    why === "running"
+      ? `another run is paying for this same request (${paymentText(row)}). Wait for it; \`sato-agent history --since 24h\` shows it.`
+      : why === "meanwhile"
+        ? `another run paid for this same request while this one was getting ready (${paymentText(row)}). To buy it a second time on purpose, run the command again.`
+      : row.purchase === "giftcard"
+        ? `this same request already has a payment whose outcome is not known (${paymentText(row)}). \`sato-agent giftcard status ${clean(row.invoice_id, 100)}\` shows the delivery.`
+        : why === "open"
+          ? `this same request already has a payment whose outcome is not known (${paymentText(row)}).${ask} \`sato-agent reconcile\` looks up whether the money moved.${old}`
+          : `this same request is already paid for${f.delivery === "unknown" ? ", and nobody knows whether the answer arrived" : " and not delivered"} (${paymentText(row)}).${ask} Only the owner can give it up, with --give-up; after that it can be paid for again.`;
+  return [
+    {
+      rule: DUPLICATE_RULE,
+      limit: "one payment for one request",
+      observed: row.status,
+      message: `${says} Nothing was signed now.`,
+      earlier: { id: row.id, first_ts: row.first_ts, status: row.status, chain: row.chain ?? null, usd: row.usd ?? null, pay_to: row.to ?? null, payment: f.payment, payment_basis: f.payment_basis, delivery: f.delivery, collect: canCollect },
+    },
+  ];
+}
+
+// ---------------------------------------------------------------- the signed payment, kept until it is answered
+
+const folder = () => join(home(), "x402-unfinished");
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const fileOf = (id) => (ID.test(String(id)) ? join(folder(), `${id}.json`) : null);
+const HEADER_NAMES = ["PAYMENT-SIGNATURE", "X-PAYMENT"];
+
+/** Make the folder. Called before anything is signed, so that a disk that cannot take the file stops the payment while it costs nothing. */
+export function readyToKeep() {
+  ensureHome();
+  fs.mkdirSync(folder(), { recursive: true, mode: 0o700 });
+  fs.chmodSync(folder(), 0o700);
+  fs.accessSync(folder(), fs.constants.W_OK);
+}
+
+/** Keep the signed payment of one ledger row. Throws when it cannot be written. */
+export function keepSigned(id, { header, value }) {
+  const file = fileOf(id);
+  if (!file || !HEADER_NAMES.includes(header) || typeof value !== "string" || !value) throw new Error("the signed payment is not in a form this kit can keep");
+  readyToKeep();
+  writePrivate(file, `${JSON.stringify({ v: 1, id, header, value })}\n`, { atomic: true });
+}
+
+function storedFile(id) {
+  const file = fileOf(id);
+  return file && fs.existsSync(file) ? file : null;
+}
+
+/** The kept payment of a row, only when it is the very one the ledger recorded; null when there is none. */
+export function keptPayment(row) {
+  const file = storedFile(row.id);
+  if (!file) return null;
+  try {
+    const o = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (o?.v !== 1 || o.id !== row.id || !HEADER_NAMES.includes(o.header) || typeof o.value !== "string") return null;
+    return paymentDigest(o.value) === row.payment_hmac ? { header: o.header, value: o.value } : null;
+  } catch {
+    return null; // never quoted: it holds a signed payment
+  }
+}
+
+/** Delete it. Never throws: the next tidyKept tries again. */
+export function dropKept(id) {
+  const file = fileOf(id);
+  if (!file) return;
+  try {
+    fs.rmSync(file, { force: true });
+  } catch {
+    /* tidyKept */
+  }
+}
+
+/** Delete every kept payment that has no use any more. Never throws. */
+export function tidyKept(ledger, now = Date.now()) {
+  let names;
+  try {
+    names = fs.readdirSync(folder());
+  } catch {
+    return; // no folder: nothing was ever kept
+  }
+  const rows = new Map(x402Rows(ledger).map((r) => [r.id, r]));
+  for (const name of names) {
+    const path = join(folder(), name);
+    try {
+      const row = rows.get(name.replace(/\.json(\..*)?$/, ""));
+      const old = now - fs.statSync(path).mtimeMs > KEEP_MS;
+      // Written just before its ledger line: a file with no use yet by the ledger's word may belong to a run at work.
+      const done = row && (row.given_up === true || ["failed", "signed_not_sent"].includes(row.status) || deliveryOf(row) === "delivered");
+      if (old || done) fs.rmSync(path, { force: true });
+    } catch {
+      /* gone already, or not ours to delete */
+    }
+  }
+}

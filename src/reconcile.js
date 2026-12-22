@@ -29,7 +29,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { address, signature } from "@solana/kit";
 import { createPublicClient, getAddress, isAddress } from "viem";
 import { DEFAULT_EVM_CHAIN, evmChain, getChain, isEvm, isKnownChain, labelOf, stableByAddress } from "./chains.js";
-import { Refused } from "./errors.js";
+import { COLLECT_HINT, Refused } from "./errors.js";
+import { collectable, dropKept, tidyKept, x402Facts, x402FactsText } from "./x402-unfinished.js";
 import { snapshot, withLedgerLock } from "./integrity.js";
 import { PERP_KIND, PERP_OUTCOMES, PERP_UNRESOLVED, VALUE_KINDS, perpOrders, read, record, recordPerp, release } from "./ledger.js";
 import { hlClient } from "./perps/hl.js";
@@ -153,25 +154,11 @@ export function reconcileNext(res) {
   return null;
 }
 
-// ---------------------------------------------------------------- x402: paid and delivered are two facts
-
 /**
- * Whether the payment settled, and whether the service answered: two separate facts. A payment can settle for a request that failed,
- * and a server can answer without settling. `null` means not known.
+ * For an x402 payment, what this run learned about the MONEY says nothing about the answer (src/x402-unfinished.js). When an answer is
+ * still due and its signed payment is kept, or the chain proves that nothing was ever paid, the next command is another one: said here.
  */
-export function x402Facts(r) {
-  const settled = r.status === "confirmed" ? true : r.status === "failed" ? false : null;
-  const http = Number.isInteger(r.http_status) ? r.http_status : null;
-  return {
-    payment_settled: settled,
-    payment_basis: settled === null ? null : r.reconciled === true ? "the chain" : settled ? "the server's receipt" : "nothing was signed",
-    service_delivered: http === null ? null : http >= 200 && http < 300,
-    service_basis: http === null ? null : `HTTP ${http}`,
-  };
-}
-
-const yesNo = (v) => (v === null ? "not known" : v ? "yes" : "no");
-export const x402FactsText = (f) => `payment settled: ${yesNo(f.payment_settled)}${f.payment_basis ? ` (${f.payment_basis})` : ""} · service delivered: ${yesNo(f.service_delivered)}${f.service_basis ? ` (${f.service_basis})` : ""}`;
+const x402After = (r) => (r.status === "failed" && r.reconciled === true ? "This request can be paid for again: that is a new payment, with the usual checks." : collectable(r) ? COLLECT_HINT : null);
 
 // ---------------------------------------------------------------- verdicts
 
@@ -598,8 +585,10 @@ function settle(o, v) {
     const now = trusted().ledger.rows.filter((r) => r?.id === o.id);
     if (now.length !== o.lines.length) return hold("its ledger row changed while it was being looked up; run this again");
     const more = { ...v.proof, ...settledAllowance(o.row, v.status), reconciled: true };
-    if (v.status === "failed") release({ id: o.id }, v.reason, more);
-    else record({ id: o.id, status: v.status, ...more });
+    if (v.status === "failed") {
+      release({ id: o.id }, v.reason, more);
+      if (o.kind === "x402") dropKept(o.id); // the signed payment kept for its answer can never be used now
+    } else record({ id: o.id, status: v.status, ...more });
     return v;
   });
 }
@@ -726,6 +715,7 @@ function approvalNote(o, v) {
 
 async function lookAll(deps) {
   const { ledger, wallet } = trusted();
+  tidyKept(ledger);
   const { until: end } = run.getStore();
   const kept = (end - Date.now()) * KEPT;
   const counts = (o) => Date.now() - Date.parse(o.first_ts) < DAY_MS;
@@ -780,7 +770,7 @@ async function lookThrough(list, { ledger, wallet }, deps) {
       looked_at,
       ...(v.skipped ? { skipped: v.skipped } : {}),
       ...(v.needs ? { needs: v.needs } : {}),
-      ...(o.kind === "x402" ? x402Facts(after) : {}),
+      ...(o.kind === "x402" ? { ...x402Facts(after), facts: x402FactsText(after), what_next: x402After(after) } : {}),
       ...(o.kind === FILE_KIND ? { agent_id: o.row.agent_id ?? null } : {}),
     });
   }
@@ -798,7 +788,7 @@ export function reconcileLines(res) {
     const where = s.kind === PERP_KIND ? `Hyperliquid${s.network ? ` ${clean(s.network, 10)}` : ""}` : isKnownChain(s.chain) ? labelOf(s.chain) : s.chain ? clean(s.chain, 20) : "";
     const outcome = !s.status ? "still unfinished" : s.kind === PERP_KIND ? `resolved, ${s.status.replaceAll("_", " ")}` : s.kind === FILE_KIND && s.status === "confirmed" ? "resolved, the registration file is written" : OUTCOME[s.status];
     lines.push(`${clean(s.id.slice(0, 8), 8)}  ${s.kind}  ${amount}${where ? `  ${where}` : ""}: ${outcome}. ${s.reason}`);
-    if (s.kind === "x402") lines.push(`    ${x402FactsText(s)}`);
+    if (s.kind === "x402") lines.push(`    ${s.facts}`, ...(s.what_next ? [`    ${s.what_next}`] : []));
     if (s.kind === "bridge" && s.status === "sent") lines.push("    this is the source leg only; `sato-agent bridge status` shows whether it arrived");
   }
   const back = res.spends.filter((s) => s.status === "failed").length;

@@ -20,7 +20,8 @@ const { defaultStable, evmChain } = await import("../src/chains.js");
 const { expiryCeiling } = await import("../src/solana.js");
 const { paths, withLock } = await import("../src/store.js");
 const { bridgeFacts, bridgeStatus, bridgeStatusLines } = await import("../src/bridge/run.js");
-const { RECONCILE_NEXT, RUN_MS, SOLANA_GENESIS, SPEND_STATUS, defaultSolana, reconcile, reconcileLines, reconcileNext, unfinishedLine, unfinishedSpends, unfinishedSummary, x402Facts } = await import("../src/reconcile.js");
+const { RECONCILE_NEXT, RUN_MS, SOLANA_GENESIS, SPEND_STATUS, defaultSolana, reconcile, reconcileLines, reconcileNext, unfinishedLine, unfinishedSpends, unfinishedSummary } = await import("../src/reconcile.js");
+const { x402Facts } = await import("../src/x402-unfinished.js");
 
 globalThis.fetch = async (url) => assert.fail(`a network request: ${url}`);
 initWallet();
@@ -865,7 +866,7 @@ test("status and reconcile, as text and as --json", async () => {
     r.stdout,
     `${id.slice(0, 8)}  send  $2.5  Base: still unfinished. no transaction was recorded, so there is nothing to look up; that is not proof that nothing was sent\n` +
       `${paidId.slice(0, 8)}  x402  $0.5  Base: still unfinished. the authorization's nonce was not recorded (an older version of this kit signed it), so the chain cannot be asked about it\n` +
-      `    payment settled: not known · service delivered: yes (HTTP 200)\n` +
+      `    payment: signed, outcome not known · delivery: delivered (the service answered HTTP 200)\n` +
       `0 resolved; 2 unfinished spends ($3) left. Nothing was signed or sent.\nWhat is left changes nothing in the 24-hour total. Do not send any of it again.\n`,
   );
   const j = JSON.parse((await run("reconcile", "--json")).stdout);
@@ -874,7 +875,7 @@ test("status and reconcile, as text and as --json", async () => {
   assert.deepEqual([j.checked, j.resolved, j.settled, j.not_looked_at, j.unfinished.count, j.spends.length], [2, 0, 0, 0, 2, 2]);
   assert.deepEqual([j.spends[1].payment_settled, j.spends[1].service_delivered], [null, true]);
   assert.equal(ledgerText(), text);
-  assert.match((await run("history")).stdout, /payment settled: not known · service delivered: yes \(HTTP 200\)/);
+  assert.match((await run("history")).stdout, /payment: signed, outcome not known · delivery: delivered \(the service answered HTTP 200\)/);
   assert.equal((await run("reconcile", "now")).code, 2);
   closeAll();
 });

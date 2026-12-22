@@ -19,6 +19,8 @@ const { pay, MAX_AUTH_WINDOW_S, GIFTCARD_AUTH_WINDOW_S } = await import("../src/
 const { spentLast24h, entries } = await import("../src/ledger.js");
 const { USDC_BASE } = await import("../src/base.js");
 
+/** The newest payment as `history` merges it: its status, and since the two-facts lines its delivery too, are written one after the other. */
+const lastRow = () => entries().filter((e) => e.id === entries().at(-1).id).reduce((a, e) => ({ ...a, ...e }), {});
 const spent = () => spentLast24h().usd;
 const micro = (usd) => Math.round(usd * 1e6); // compare spends in whole micro-dollars, as the ledger sums them
 const PAY_TO = "0x1111111111111111111111111111111111111111";
@@ -202,10 +204,12 @@ test("a signed payment the server answers with 402 STAYS counted (the server cou
   assert.equal(r.signed, true);
   assert.equal(r.settled, false);
   assert.equal(micro(spent()), micro(before) + 10_000, "a signed payment never leaves the total");
-  assert.equal(entries().at(-1).status, "signed_unsettled");
-  await pay(`${origin}/cheap`);
+  assert.equal(lastRow().status, "signed_unsettled");
+  // The same request is refused while the first payment is open; another request of the same server is paid.
+  await assert.rejects(pay(`${origin}/cheap`), (e) => e instanceof Refused && e.refusals[0].rule === "duplicate_request");
+  await pay(`${origin}/cheap?n=2`);
   // A server that keeps rejecting cannot drain more than the limit.
-  await assert.rejects(pay(`${origin}/cheap`), (e) => e instanceof Refused && e.refusals.some((x) => x.rule === "max_usd_per_day"));
+  await assert.rejects(pay(`${origin}/cheap?n=3`), (e) => e instanceof Refused && e.refusals.some((x) => x.rule === "max_usd_per_day"));
   accept = true;
 });
 
@@ -216,7 +220,7 @@ test("the CLI exits 4 (do not retry) for a signed-but-unsettled payment, in --js
   accept = false;
   const bin = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
   const code = await new Promise((resolve) => {
-    const p = spawn(process.execPath, [bin, "pay", `${origin}/cheap`, "--skip-check", "--json"], { env: process.env, stdio: "ignore" });
+    const p = spawn(process.execPath, [bin, "pay", `${origin}/cheap?cli`, "--skip-check", "--json"], { env: process.env, stdio: "ignore" });
     p.on("exit", resolve);
   });
   accept = true;
@@ -249,7 +253,7 @@ test("the CLI exits 4 when the connection dies after the payment was sent", asyn
   const bin = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
   const out = [];
   const code = await new Promise((resolve) => {
-    const p = spawn(process.execPath, [bin, "pay", `${origin}/hangup`, "--skip-check", "--json"], { env: process.env, stdio: ["ignore", "pipe", "ignore"] });
+    const p = spawn(process.execPath, [bin, "pay", `${origin}/hangup?cli`, "--skip-check", "--json"], { env: process.env, stdio: ["ignore", "pipe", "ignore"] });
     p.stdout.on("data", (c) => out.push(c));
     p.on("exit", resolve);
   });
@@ -342,23 +346,23 @@ test("a payTo that is not a Base address, a zero amount or an amount too large t
 });
 
 test("a receipt whose transaction id is not a Base transaction id is not stored or shown, and the payment counts as unsettled", async () => {
-  for (const junk of ["0xabc", "0xZZ\u001b[2J", `0x${"ab".repeat(32)}\n`, "5".repeat(80)]) {
+  for (const [i, junk] of ["0xabc", "0xZZ\u001b[2J", `0x${"ab".repeat(32)}\n`, "5".repeat(80)].entries()) {
     settleTx = junk;
     settleNetwork = "eip155:8453‮\u001b[31m";
-    const r = await pay(`${origin}/cheap`);
+    const r = await pay(`${origin}/cheap?junk=${i}`);
     assert.equal(r.status, 200);
     assert.equal(r.settled, false, JSON.stringify(junk));
     assert.equal(r.settlement.transaction, null);
     assert.doesNotMatch(r.settlement.network, /[\u001b‮]/);
-    assert.equal(entries().at(-1).status, "signed_unsettled");
-    assert.equal(entries().at(-1).tx, null);
+    assert.equal(lastRow().status, "signed_unsettled");
+    assert.equal(lastRow().tx, null);
     assert.doesNotMatch(JSON.stringify(r.settlement), /\u001b|ZZ/);
   }
   settleTx = SETTLE_TX;
   settleNetwork = "eip155:8453";
-  const good = await pay(`${origin}/cheap`);
+  const good = await pay(`${origin}/cheap?junk=none`);
   assert.equal(good.settled, true);
-  assert.equal(entries().at(-1).tx, SETTLE_TX);
+  assert.equal(lastRow().tx, SETTLE_TX);
   assert.equal(good.explorer, `https://basescan.org/tx/${SETTLE_TX}`);
 });
 
@@ -397,7 +401,7 @@ test("Base: a signed authorization that is not what was reserved is NOT sent, st
     const before = spent();
     const rows = entries().length;
     await assert.rejects(
-      pay(`${origin}/cheap`, { scheme: fakeEvmScheme(make) }),
+      pay(`${origin}/cheap?signed-wrong`, { scheme: fakeEvmScheme(make) }),
       (e) => e instanceof Pending && e.details.sent === false && e.details.chain === "base" && /signed authorization did not match/.test(e.message) && !/transaction/.test(e.message.split("\n")[0]) && /Do NOT retry/.test(e.message),
       name,
     );
@@ -407,7 +411,7 @@ test("Base: a signed authorization that is not what was reserved is NOT sent, st
   }
   // The same fake scheme with a matching authorization passes the check (and is sent).
   const n = seen.length;
-  const r = await pay(`${origin}/cheap`, { scheme: fakeEvmScheme(good) });
+  const r = await pay(`${origin}/cheap?signed-wrong`, { scheme: fakeEvmScheme(good) });
   assert.equal(seen.length, n + 1);
   assert.equal(r.signed, true);
 });
@@ -443,7 +447,7 @@ test("under the gift-card window, an authorization signed for longer than 1800 s
   const n = seen.length;
   const rows = entries().length;
   await assert.rejects(
-    pay(`${origin}/half-hour`, { maxUsd: 0.01, payTo: PAY_TO, authWindowS: GIFTCARD_AUTH_WINDOW_S, scheme: fakeEvmScheme(tooLong) }),
+    pay(`${origin}/half-hour?long`, { maxUsd: 0.01, payTo: PAY_TO, authWindowS: GIFTCARD_AUTH_WINDOW_S, scheme: fakeEvmScheme(tooLong) }),
     (e) => e instanceof Pending && e.details.sent === false,
   );
   assert.equal(seen.length, n, "nothing was sent");

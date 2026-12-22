@@ -2,6 +2,13 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
+## Unreleased
+
+**The wallet's private keys are never in `--json` output.** A host that reads machine-readable output may store and replay it, so `backup` prints the keys only as text, for the owner to read. `backup --reveal --json` is now refused (exit 3, rule `backup_keys_not_in_json`): nothing is shown, nothing is recorded in the ledger, and the refusal carries `command`, the text command to run instead: the absolute path of the kit that is running, then `backup --reveal`, with the folder's `SATO_AGENT_HOME` in front when one is set. `backup --json` gives the two addresses as before, plus `keys_in_json: false`.
+
+- **Behaviour change for existing users:** a script that read the keys from `backup --reveal --json` now gets the refusal (exit 3) instead. `backup --reveal` without `--json` is unchanged: it prints both keys and records the showing, as in v0.6.0.
+- An EVM key in `wallet.json`, or a sealed perps trading key, that viem cannot use is no longer quoted in the error line: viem's own message prints a value at or above the curve order in decimal. The kit now says the key cannot be read (perps: `perps_tampered`), and nothing is signed, as before.
+
 ## v0.6.7 (2026-12-21)
 
 **A plain update line when Sato Hub's signed swap answer says a newer kit is needed.** Sato Hub can add an additive `kit_update` field (`min_version`, `reason`, and more it may add) to its signed swap answer. Only after the answer's signature is verified (Base, BNB Chain, Arbitrum, Polygon and Solana swaps), and only when this kit's own version is below `min_version`, the kit prints one line: the version you run, the version the route needs, Sato Hub's reason (cleaned and cut short), and the install line for that version. A link is shown only when it is an https link on satohub.ai or github.com/satohubai. If a later check stops the swap the line is still shown (stderr; `--json` adds `kit_update` next to `refused`). It is information only: no check before signing, limit, approval, fee rule or pause depends on it, and the kit never updates itself. An unsigned or unverified answer never prints it; a malformed `kit_update` and any unknown field are ignored.

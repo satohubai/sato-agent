@@ -412,7 +412,13 @@ export function tradingAccount({ network = perpsNetwork(), now = Date.now() } = 
   const a = state.networks?.[network]?.agent;
   if (!a?.private_key || a.tombstone || !a.approved_at) throw refuse("hl_agent_key_missing", "there is no approved trading key for perps; the owner runs `sato-agent perps enable`");
   if (!(a.valid_until > now)) throw refuse("hl_agent_key_expired", "the trading key has expired; the owner runs `sato-agent perps enable` for a new one (the old one is never used again)", iso(a.valid_until), iso(now));
-  const acct = privateKeyToAccount(a.private_key);
+  let acct;
+  try {
+    acct = privateKeyToAccount(a.private_key);
+  } catch {
+    // viem's message can quote the value it was given: never pass it on (an error line is machine output too).
+    throw refuse("perps_tampered", "the sealed trading key cannot be read (it is not a valid private key). Nothing was signed. Tell the owner; only the owner can ask for `sato-agent perps revoke`.");
+  }
   if (!same(acct.address, a.address)) throw refuse("perps_tampered", "the sealed trading key does not match its own address. Tell the owner; only the owner can ask for `sato-agent perps revoke`.");
   return acct;
 }

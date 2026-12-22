@@ -56,7 +56,7 @@ New with `reconcile`:
 
 - The owner's modules are read again at every call: a tool the choice no longer allows is refused on the next call, even when the host still lists it.
 - An answer is the command's own `--json` document. A failure is an MCP tool error with the kit's code and next step.
-- New dependency: `@modelcontextprotocol/sdk` 1.30.1, pinned exactly, with the packages it needs. None has an install script, and no other command loads it.
+- New dependency: `@modelcontextprotocol/sdk` 1.32.3, pinned exactly, with the packages it needs. None has an install script, and no other command loads it.
 
 Changed with it, for the command line too:
 

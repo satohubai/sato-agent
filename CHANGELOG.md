@@ -4,6 +4,15 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 ## Unreleased
 
+**`sell`: charge for a service your agent offers, over x402.** `sell serve` puts one command, one local server or one file behind a price in USDC on Base, Arbitrum, Polygon or Solana; `sell offer` shows the offer; `sell status` shows sales; `sell resolve` looks on the chain when a settlement's outcome is unknown (`docs/sell.md`).
+
+- **You choose the facilitator** (`--facilitator` or `SATO_AGENT_X402_FACILITATOR`); there is no default. `SATO_AGENT_X402_FACILITATOR_KEY` is sent as `Authorization: Bearer`, for facilitators that take a fixed key.
+- A payment is verified before any work and settled only after the work delivered; the result is sent only when it settled. A used payment is refused.
+- Receiving needs no private key. `stop` ends spending, not selling: stop `sell serve` with Ctrl-C.
+- Requests with no payment, or a refused one, are limited per address and in all (`--max-unpaid-per-minute`).
+- `--exec` runs without a shell and sees only `PATH`, `LANG`, a temporary `HOME` and the variables named with `--env`.
+- No sales, income or directory listing is promised.
+
 **`pay --collect`: ask again for an x402 answer that was lost or failed, without paying twice.** The same command with `--collect` sends the payment that is already signed and signs nothing new. It never runs by itself (README, "Paid, but no answer").
 
 - The payment and the delivery are shown as two facts, in `pay`, `history` and `reconcile`. In `--json` they are `payment` (`not_signed`, `unknown`, `settled`, `not_settled`) with `payment_basis`, and `delivery` (`awaiting`, `delivered`, `failed`, `unknown`, or null when nothing is due). The fields that were there keep their names and meaning.

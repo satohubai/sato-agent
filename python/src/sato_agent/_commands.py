@@ -21,6 +21,10 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('policy cancel', 'local', (0, 1, 2, 3,), 'cancel every change that is still waiting'),
     ('send', 'spend', (0, 1, 2, 3, 4, 5,), 'send an asset from the wallet'),
     ('pay', 'spend', (0, 1, 2, 3, 4, 5,), 'pay for an x402 resource in USDC'),
+    ('sell resolve', 'local', (0, 1, 2, 3,), 'look on the chain for the payment of a sale whose settlement is unknown, and record what it shows; signs and sends nothing'),
+    ('sell serve', 'local', (0, 1, 2, 3,), 'serve a paid x402 endpoint on this computer and record each sale; receiving signs nothing'),
+    ('sell offer', 'read', (0, 1, 2, 3,), 'the offer `sell serve` would answer an unpaid request with'),
+    ('sell status', 'read', (0, 1, 2, 3,), 'what was sold, per chain and asset, and what did not settle'),
     ('swap', 'spend', (0, 1, 2, 3, 4, 5,), 'swap one token for another'),
     ('bridge', 'spend', (0, 1, 2, 3, 4, 5,), "move funds between the owner's chains"),
     ('bridge status', 'read', (0, 1, 2, 3,), "where each bridge is; it can update the bridge's own row in the ledger"),
@@ -146,6 +150,22 @@ class CommandMethods:
     def pay(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`pay` (spend): pay for an x402 resource in USDC"""
         return self.run('pay', *args, timeout=timeout)
+
+    def sell_resolve(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`sell resolve` (local): look on the chain for the payment of a sale whose settlement is unknown, and record what it shows; signs and sends nothing"""
+        return self.run('sell resolve', *args, timeout=timeout)
+
+    def sell_serve(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`sell serve` (local): serve a paid x402 endpoint on this computer and record each sale; receiving signs nothing"""
+        return self.run('sell serve', *args, timeout=timeout)
+
+    def sell_offer(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`sell offer` (read): the offer `sell serve` would answer an unpaid request with"""
+        return self.run('sell offer', *args, timeout=timeout)
+
+    def sell_status(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`sell status` (read): what was sold, per chain and asset, and what did not settle"""
+        return self.run('sell status', *args, timeout=timeout)
 
     def swap(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`swap` (spend): swap one token for another"""

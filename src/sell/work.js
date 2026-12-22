@@ -4,11 +4,12 @@
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import { extname, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { extname, join, resolve, sep } from "node:path";
 import { PlainError, UsageError } from "../errors.js";
 import { home } from "../store.js";
 import { userAgent } from "../version.js";
-import { isLoopback } from "./facilitator.js";
+import { KEY_ENV, isLoopback } from "./facilitator.js";
 
 export const MAX_OUTPUT_BYTES = 1_000_000;
 export const MAX_FILE_BYTES = 10_000_000;
@@ -59,13 +60,35 @@ const textType = (buffer) => {
   }
 };
 
-export function execWork(argv) {
+/**
+ * What a sold command finds in its environment: PATH, LANG, a HOME of its own that is removed after the run, and the variables the
+ * owner named with --env. Nothing else of this process's environment, which can hold keys. (Windows also needs SystemRoot.)
+ */
+function sandboxEnv(names, home, from = process.env) {
+  const passed = ["PATH", "LANG", ...(process.platform === "win32" ? ["SystemRoot"] : []), ...names];
+  return { ...Object.fromEntries(passed.filter((n) => from[n] !== undefined).map((n) => [n, from[n]])), HOME: home };
+}
+
+/** `--env NAME`, checked at start. The facilitator's key never goes to the command: its output is what gets sold. */
+export function checkEnvNames(names, from = process.env) {
+  for (const name of names) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,200}$/.test(name)) throw new UsageError("--env takes the name of a variable, not a value: --env NAME");
+    if (name === KEY_ENV) throw new PlainError(`--env ${KEY_ENV} is refused: the facilitator's key goes to the facilitator only`);
+    if (from[name] === undefined) throw new PlainError(`--env ${name}: that variable is not set here`);
+  }
+  return names;
+}
+
+export function execWork(argv, { env = [] } = {}) {
   const run = ({ body, timeoutMs }) =>
-    new Promise((done) => {
+    new Promise((settled) => {
       const group = process.platform !== "win32";
+      let own = null;
+      const done = (result) => (own ? fs.rm(own, { recursive: true, force: true }, () => settled(result)) : settled(result));
       let child;
       try {
-        child = spawn(argv[0], argv.slice(1), { shell: false, detached: group, stdio: ["pipe", "pipe", "ignore"] });
+        own = fs.mkdtempSync(join(tmpdir(), "sato-agent-sold-"));
+        child = spawn(argv[0], argv.slice(1), { shell: false, detached: group, env: sandboxEnv(env, own), stdio: ["pipe", "pipe", "ignore"] });
       } catch {
         return done(failed("the command could not be started"));
       }

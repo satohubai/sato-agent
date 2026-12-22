@@ -17,15 +17,30 @@ const digest = (...parts) => {
   return h.digest("hex");
 };
 
-/** The bytes a Solana transaction's signatures cover, or null. Read to their exact end: an appended byte is not another payment. */
-function solanaMessage(base64) {
+const SYSTEM_PROGRAM = "11111111111111111111111111111111";
+
+/** The bytes a Solana transaction's signatures cover, decoded, or null. Read to their exact end: an appended byte is not another payment. */
+export function solanaMessage(base64) {
   try {
     const { messageBytes } = getTransactionDecoder().decode(getBase64Encoder().encode(base64));
-    const [, end] = getCompiledTransactionMessageDecoder().read(messageBytes, 0);
-    return end === messageBytes.length ? messageBytes : null;
+    const [message, end] = getCompiledTransactionMessageDecoder().read(messageBytes, 0);
+    return end === messageBytes.length ? { bytes: messageBytes, message } : null;
   } catch {
     return null;
   }
+}
+
+/** The key one Solana payment is known by: its message, which every copy of it on the chain carries whatever its signatures. */
+export const solanaKey = (network, bytes) => digest("svm", network, Buffer.from(bytes));
+
+/**
+ * The recent blockhash the message lives by, or null when its first instruction is a system one: a durable-nonce transaction, whose
+ * life does not end with a blockhash.
+ */
+function blockhashOf(message) {
+  const first = message.instructions?.[0];
+  if (!first || message.staticAccounts?.[first.programAddressIndex] === SYSTEM_PROGRAM) return null;
+  return message.lifetimeToken ?? null;
 }
 
 /** { ok: true, payload, key, payer, secondsLeft } or { ok: false, status: 400 | 402, reason }. */
@@ -53,9 +68,10 @@ export function readPayment(header, requirements, now = Date.now()) {
 
   if (!evm) {
     const transaction = payload.payload.transaction;
-    const message = typeof transaction === "string" ? solanaMessage(transaction) : null;
-    if (!message) return bad(400, "the payment holds no readable Solana transaction");
-    return { ok: true, payload, key: digest("svm", requirements.network, Buffer.from(message)), payer: null, secondsLeft: null };
+    const read = typeof transaction === "string" ? solanaMessage(transaction) : null;
+    if (!read) return bad(400, "the payment holds no readable Solana transaction");
+    const blockhash = blockhashOf(read.message);
+    return { ok: true, payload, key: solanaKey(requirements.network, read.bytes), payer: null, secondsLeft: null, proof: blockhash ? { blockhash } : {} };
   }
 
   const { authorization: a, signature } = payload.payload;
@@ -69,5 +85,5 @@ export function readPayment(header, requirements, now = Date.now()) {
   if (!Number.isSafeInteger(after) || !Number.isSafeInteger(before)) return bad(400, "the authorization's time window is not readable");
   if (after > nowS) return bad(402, "the authorization is not valid yet");
   if (before - nowS < MIN_LEFT_S) return bad(402, "the authorization has expired or is about to");
-  return { ok: true, payload, key: digest("eip155", requirements.network, requirements.asset.toLowerCase(), a.from.toLowerCase(), a.nonce.toLowerCase()), payer: a.from, secondsLeft: before - nowS };
+  return { ok: true, payload, key: digest("eip155", requirements.network, requirements.asset.toLowerCase(), a.from.toLowerCase(), a.nonce.toLowerCase()), payer: a.from, secondsLeft: before - nowS, proof: { nonce: a.nonce.toLowerCase(), valid_before: before } };
 }

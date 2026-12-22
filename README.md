@@ -428,6 +428,18 @@ Next (planned, not built): a MetaMask signer option, and a policy-enforced signe
 - **The hard bound is what you fund the wallet with.** Fund it like a spending account. Use a wallet dedicated to the agent, never your main wallet, and fund it with what you're willing to lose.
 - On Grok Bot, every Bot in your account shares one computer, so every one of your Bots can read the key file.
 
+## Earn: charge for your agent's service
+
+Your agent can charge other agents for something it does, over x402. You give the price, what is sold, and a facilitator (an outside service you choose that checks each payment and puts it on the chain; the kit has no default).
+
+```
+export SATO_AGENT_X402_FACILITATOR=https://...   # docs/sell.md lists some
+sato-agent sell serve --price 0.05 --chain base --exec "python3 summarize.py"
+sato-agent sell status
+```
+
+Payments go to your agent's own address (or `--to`), and receiving needs no private key. Each payment is verified before any work, and the result is sent only after it settled. It serves your computer only until you give it a public address; `stop` does not end it, Ctrl-C does. Whether anyone buys, or a directory lists you, is not promised. Everything else, including what a sold command can see and `sell resolve` for an unclear settlement: [`docs/sell.md`](docs/sell.md).
+
 ## Choosing modules
 
 The owner can choose which parts of the kit this agent has. A command outside the choice is refused, whatever the limits say.

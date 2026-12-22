@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { clean } from "../text.js";
 import { settle, verify } from "./facilitator.js";
 import * as ledger from "./ledger.js";
+import { createLimiter } from "./limit.js";
 import { encodeHeader, paymentRequired } from "./offer.js";
 import { MIN_LEFT_S, readPayment } from "./payment.js";
 
@@ -34,13 +35,33 @@ async function readBody(req) {
 }
 
 /**
- * `offer`: { requirements, name, description, publicUrl, discoverable }. `work`: src/sell/work.js. `maxPerDay`: a number or null.
- * `log(line)`: what the seller is told as it happens.
+ * `offer`: { chain, requirements, name, description, publicUrl, discoverable }. `work`: src/sell/work.js. `maxPerDay`: a number or
+ * null. `maxUnpaidPerMinute`: the limit of src/sell/limit.js. `facilitatorKey`: sent to the facilitator only. `log(line)`: what
+ * the seller is told as it happens.
  */
-export function createSellServer({ offer, work, facilitator, maxPerDay = null, log = () => {}, fetchImpl }) {
+export function createSellServer({ offer, work, facilitator, facilitatorKey: key = null, maxPerDay = null, maxUnpaidPerMinute, log = () => {}, fetchImpl, now = Date.now }) {
   const { requirements, name, description, publicUrl, discoverable } = offer;
   const evm = requirements.network.startsWith("eip155:");
   let inFlight = 0;
+  const pending = new Set(); // payments being verified: each can be in hand once
+  const limit = { perMinute: maxUnpaidPerMinute, now };
+  const unpaidRequests = createLimiter(limit);
+  const refusedPayments = createLimiter(limit);
+  let refusedAt = now();
+  let refusedPayers = new Set(); // who already has a `refused` line this minute
+
+  function noteRefused(payer, reason) {
+    if (now() - refusedAt >= 60_000) {
+      refusedAt = now();
+      refusedPayers = new Set();
+    }
+    const who = (payer ?? "unknown").toLowerCase();
+    if (refusedPayers.has(who)) return;
+    refusedPayers.add(who);
+    ledger.refused(payer, offer.chain, reason);
+  }
+
+  const slowDown = (res, limiter) => send(res, 429, { error: "too many requests with no payment that goes through; nothing was charged. Try again shortly" }, { "retry-after": String(limiter.retryAfter()) });
 
   const resourceUrl = (req) => {
     if (publicUrl) return publicUrl;
@@ -65,43 +86,68 @@ export function createSellServer({ offer, work, facilitator, maxPerDay = null, l
   const full = (res) => send(res, 429, { error: "this seller has reached its sales for the last 24 hours; nothing was charged" }, { "retry-after": "3600" });
 
   async function sale(req, res, header) {
+    const from = req.socket.remoteAddress ?? "unknown";
+    // Counted before anything is asked, and taken back only when the payment verifies: a flood cannot outrun the count.
+    const takeBack = refusedPayments.take(from);
+    if (!takeBack) return slowDown(res, refusedPayments);
     const read = readPayment(header, requirements);
     if (!read.ok) return read.status === 402 ? refuse(req, res, read.reason) : send(res, 400, { error: read.reason });
     const body = await readBody(req);
     if (body === null) return send(res, 413, { error: "the request body is too large; nothing was charged" });
-    if (inFlight >= MAX_IN_FLIGHT) return send(res, 503, { error: "busy; nothing was charged" }, { "retry-after": "5" });
+    if (inFlight >= MAX_IN_FLIGHT) {
+      takeBack();
+      return send(res, 503, { error: "busy; nothing was charged" }, { "retry-after": "5" });
+    }
     inFlight += 1;
     try {
-      await settleSale(req, res, read, body);
+      await settleSale(req, res, read, body, takeBack);
     } finally {
       inFlight -= 1;
     }
   }
 
-  async function settleSale(req, res, read, body) {
-    const chain = offer.chain;
-    const held = await ledger.reserve({ key: read.key, chain, network: requirements.network, amount: requirements.amount, payer: read.payer, maxPerDay });
-    if (!held.ok) {
-      if (held.why === "replay") return refuse(req, res, "this payment was already used; sign a new one");
-      if (held.why === "day_limit") return full(res);
-      return send(res, 503, { error: "the seller's ledger cannot be read; nothing was charged" });
-    }
-    const { id } = held;
+  /** The answer for a payment the ledger will not take. */
+  const notTaken = (req, res, why) => {
+    if (why === "replay") return refuse(req, res, "this payment was already used; sign a new one");
+    if (why === "day_limit") return full(res);
+    return send(res, 503, { error: "the seller's ledger cannot be read; nothing was charged" });
+  };
 
-    let checked;
+  /** Verify with the facilitator, then take the payment in hand: the sale's id, or null once the buyer has been answered. */
+  async function admit(req, res, read, takeBack) {
+    if (pending.has(read.key)) return void refuse(req, res, "this payment was already used; sign a new one");
+    const why = ledger.refusalFor(read.key, maxPerDay); // a used payment costs the facilitator nothing
+    if (why) return void notTaken(req, res, why);
+    pending.add(read.key);
     try {
-      checked = await verify(facilitator, read.payload, requirements, { fetchImpl });
-    } catch {
-      ledger.release(id, "no verdict from the facilitator");
-      log("A payment could not be verified: the facilitator gave no verdict. Nothing was done.");
-      return send(res, 503, { error: "the payment could not be verified; nothing was done or charged" }, { "retry-after": "30" });
+      let checked;
+      try {
+        checked = await verify(facilitator, read.payload, requirements, { fetchImpl, key });
+      } catch {
+        noteRefused(read.payer, "no verdict from the facilitator");
+        log("A payment could not be verified: the facilitator gave no verdict. Nothing was done.");
+        return void send(res, 503, { error: "the payment could not be verified; nothing was done or charged" }, { "retry-after": "30" });
+      }
+      if (!checked.valid) {
+        noteRefused(read.payer, checked.reason);
+        return void refuse(req, res, checked.reason);
+      }
+      takeBack();
+      const payer = checked.payer ?? read.payer;
+      const held = await ledger.reserve({ key: read.key, chain: offer.chain, network: requirements.network, amount: requirements.amount, payer, payTo: requirements.payTo, token: requirements.asset, proof: read.proof, maxPerDay });
+      if (!held.ok) return void notTaken(req, res, held.why);
+      ledger.record(held.id, "verified", { payer });
+      return { id: held.id, payer };
+    } finally {
+      pending.delete(read.key);
     }
-    if (!checked.valid) {
-      ledger.release(id, checked.reason);
-      return refuse(req, res, checked.reason);
-    }
-    const payer = checked.payer ?? read.payer;
-    ledger.record(id, "verified", { payer });
+  }
+
+  async function settleSale(req, res, read, body, takeBack) {
+    const chain = offer.chain;
+    const taken = await admit(req, res, read, takeBack);
+    if (!taken) return;
+    const { id, payer } = taken;
 
     // The work has to end while the payment can still be settled.
     const limit = WORK_TIMEOUT_MS[evm ? "evm" : "solana"];
@@ -121,7 +167,7 @@ export function createSellServer({ offer, work, facilitator, maxPerDay = null, l
     if (res.destroyed || req.socket.destroyed) return unpaid(499, "the buyer left", "the buyer left before the result was ready");
     ledger.record(id, "delivered");
 
-    const done = await settle(facilitator, read.payload, requirements, { fetchImpl });
+    const done = await settle(facilitator, read.payload, requirements, { fetchImpl, key });
     const answer = (success) => ({
       "payment-response": encodeHeader({ success, ...(success ? {} : { errorReason: done.reason }), transaction: done.tx ?? "", network: requirements.network, payer: payer ?? "" }),
     });
@@ -136,7 +182,7 @@ export function createSellServer({ offer, work, facilitator, maxPerDay = null, l
     }
     const unknown = done.outcome === "unknown";
     ledger.record(id, "settle_failed", { reason: done.reason, ...(done.tx ? { tx: done.tx } : {}), ...(unknown ? { outcome_unknown: true } : {}) });
-    log(unknown ? `A settlement's outcome is unknown (${done.reason}). The money may still have moved; check the chain.` : `A settlement failed: ${done.reason}.`);
+    log(unknown ? `A settlement's outcome is unknown (${done.reason}). The money may still have moved. Look on the chain with: sato-agent sell resolve ${id}` : `A settlement failed: ${done.reason}.`);
     // The result is withheld. An unknown outcome is not said to be unpaid.
     if (unknown) return send(res, 503, { paid: null, settlement: "unknown", error: "the settlement's outcome is unknown and the result is withheld. The payment may still go through: check before paying again" }, answer(false));
     return send(res, 402, { paid: false, error: "the facilitator reports that the settlement failed, so the result is withheld" }, answer(false));
@@ -149,7 +195,7 @@ export function createSellServer({ offer, work, facilitator, maxPerDay = null, l
         if (req.method !== "GET" && req.method !== "POST") return send(res, 405, { error: "GET or POST" }, { allow: "GET, POST" });
         if (ledger.dayLimitReached(maxPerDay)) return full(res);
         const header = req.headers["payment-signature"];
-        if (header === undefined) return refuse(req, res);
+        if (header === undefined) return unpaidRequests.take(req.socket.remoteAddress ?? "unknown") ? refuse(req, res) : slowDown(res, unpaidRequests);
         return sale(req, res, String(header));
       })
       .catch((err) => {

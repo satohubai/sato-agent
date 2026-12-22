@@ -415,6 +415,7 @@ const READS = {
 };
 const REFUSES = {
   "sell serve": ["--price", "0.01", "--chain", "base", "--file", "sold.txt"],
+  "sell resolve": ["no-such-sale"], // it can write to the seller's ledger
   init: [],
   "init --import": [],
   restore: ["--stdin"],

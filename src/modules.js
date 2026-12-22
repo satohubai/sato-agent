@@ -45,6 +45,7 @@ export const COMMAND_MODULES = Object.freeze({
   "sell serve": "payments",
   "sell offer": LOOKS,
   "sell status": LOOKS,
+  "sell resolve": LOOKS,
   swap: "trading",
   bridge: "trading",
   "bridge status": LOOKS,

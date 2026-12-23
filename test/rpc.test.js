@@ -12,6 +12,8 @@ const { rpcUrls } = await import("../src/chains.js");
 const { createPublicClient } = await import("viem");
 const { bsc } = await import("viem/chains");
 
+/** What `signAndSend` is told of a transaction that sends 0 of the native coin: every signature has a purpose. */
+const NOTHING = { purpose: "evm_transfer", expect: { asset: "native", amountUnits: 0n, recipient: "0x000000000000000000000000000000000000dEaD" } };
 const servers = [];
 /** A JSON-RPC server whose answer to each method is `handle(method, params, n)` -> { status?, body?, hang?, destroy? }. */
 async function node(handle, { chain = "auto" } = {}) {
@@ -249,7 +251,7 @@ test("a send is attempted exactly once per endpoint: viem's own retries never re
 });
 
 test("signAndSend over a single endpoint whose send times out after the node took it: Pending (exit 4), one send, never Rejected", async () => {
-  const { fakeChain } = await import("./swap-evm-helpers.js");
+  const { fakeChain, withSigner } = await import("./swap-evm-helpers.js");
   const { Pending } = await import("../src/errors.js");
   const { signAndSend } = await import("../src/base.js");
   const state = { sends: 0 };
@@ -261,7 +263,7 @@ test("signAndSend over a single endpoint whose send times out after the node too
   const { c } = fakeChain({ address: "0x20FE51A9229EEf2cF8Ad9E89d91CAb9312cF3b7A", chainKey: "bnb" });
   const pub = client([server.url], 300);
   c.pub.sendRawTransaction = (a) => pub.sendRawTransaction(a);
-  const err = await signAndSend(c, { to: "0x000000000000000000000000000000000000dEaD", data: "0x" }, undefined, { chain: "bnb" }).then(() => null, (e) => e);
+  const err = await signAndSend(c, { to: "0x000000000000000000000000000000000000dEaD", data: "0x" }, undefined, { chain: "bnb", ...NOTHING, signer: withSigner({ c }).signer }).then(() => null, (e) => e);
   assert.ok(err instanceof Pending, `${err?.constructor?.name}: ${err?.message}`);
   assert.equal(state.sends, 1);
 });
@@ -345,7 +347,7 @@ test("waiting for a receipt: an endpoint that calls the lookups 'Invalid paramet
 });
 
 test("signAndSend: a receipt wait that errors on every endpoint is asked again until it answers; a timeout still ends as Pending", async () => {
-  const { fakeChain } = await import("./swap-evm-helpers.js");
+  const { fakeChain, withSigner } = await import("./swap-evm-helpers.js");
   const { Pending } = await import("../src/errors.js");
   const { signAndSend } = await import("../src/base.js");
   const rpcErr = () => Object.assign(new Error("Invalid parameters were provided to the RPC method."), { name: "InvalidParamsRpcError", code: -32602, shortMessage: "Invalid parameters were provided to the RPC method." });
@@ -356,7 +358,7 @@ test("signAndSend: a receipt wait that errors on every endpoint is asked again u
     c.sleep = async () => { slept++; };
     const real = c.pub.waitForTransactionReceipt;
     c.pub.waitForTransactionReceipt = async (a) => (++waits <= 2 ? Promise.reject(rpcErr()) : real(a));
-    const r = await signAndSend(c, { to: "0x000000000000000000000000000000000000dEaD", data: "0x" }, undefined, { chain: "bnb" });
+    const r = await signAndSend(c, { to: "0x000000000000000000000000000000000000dEaD", data: "0x" }, undefined, { chain: "bnb", ...NOTHING, signer: withSigner({ c }).signer });
     assert.equal(r.status, "success");
     assert.equal(waits, 3, "asked again after each RPC error");
     assert.equal(slept, 2);
@@ -369,7 +371,7 @@ test("signAndSend: a receipt wait that errors on every endpoint is asked again u
       waits++;
       throw Object.assign(new Error("Timed out while waiting for transaction"), { name: "WaitForTransactionReceiptTimeoutError" });
     };
-    const err = await signAndSend(c, { to: "0x000000000000000000000000000000000000dEaD", data: "0x" }, undefined, { chain: "bnb" }).then(() => null, (e) => e);
+    const err = await signAndSend(c, { to: "0x000000000000000000000000000000000000dEaD", data: "0x" }, undefined, { chain: "bnb", ...NOTHING, signer: withSigner({ c }).signer }).then(() => null, (e) => e);
     assert.ok(err instanceof Pending, `${err?.constructor?.name}: ${err?.message}`);
     assert.equal(waits, 1, "a timeout is not waited out again");
   }

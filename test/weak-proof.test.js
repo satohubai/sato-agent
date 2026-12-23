@@ -291,7 +291,7 @@ test("EVM: a receipt that cannot be read after the send is Pending, never a rele
   await givenBack(() => send(s));
   assert.equal(s.sent.length, 0);
   // signAndSend itself: after the send there is no other error than Pending.
-  const e = await signAndSend(chain({ onSend: () => { throw refusal("insufficient funds"); } }).c, { to: TO, data: "0x" }, undefined, { counted: false }).catch((x) => x);
+  const e = await signAndSend(chain({ onSend: () => { throw refusal("insufficient funds"); } }).c, { to: TO, data: "0x" }, undefined, { counted: false, purpose: "evm_transfer", expect: { asset: "native", amountUnits: 0n, recipient: TO } }).catch((x) => x);
   assert.ok(e instanceof Pending);
   assert.doesNotMatch(e.message, /stays counted|reconcile/, "a gas-only transaction is in no total");
 });

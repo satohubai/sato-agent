@@ -245,11 +245,11 @@ test("only the Bitrefill sign-in, the referral name request (v0.3.2) and the one
   assert.deepEqual(signing, adapters);
   // The signer adapters (src/signers/) sign with this wallet's key, after the purpose check (src/signers/purposes.js). The files
   // that may load them are these, each only through src/signers/sign.js (a transaction; x402's one typed authorization; reconcile.js
-  // only asks what became of a request; the two perps files get Hyperliquid's keys as signers) and never by importing the bare `sign`.
+  // only asks what became of a request; the two perps files get Hyperliquid's keys as signers; cli/sign.js only the Solana key's address) and never by importing the bare `sign`.
   const outside = [...files.map((f) => join(src, f)).filter((f) => !f.startsWith(join(src, "signers"))), ...["bin"].flatMap((d) => readdirSync(join(src, "..", d), { recursive: true }).filter((f) => f.endsWith(".js")).map((f) => join(src, "..", d, f)))];
   const LOADS = /["'](?:\.{1,2}\/)+(?:src\/)?signers\/|["']\.\/signers\//;
   const loading = outside.filter((f) => LOADS.test(readFileSync(f, "utf8")));
-  assert.deepEqual(loading.map((f) => f.slice(src.length)).sort(), ["base.js", "bitrefill.js", "checkout.js", "commerce.js", join("perps", "setup.js"), join("perps", "signer.js"), "reconcile.js", "purchase-solana.js", join("send", "solana.js"), "solana.js", join("swap", "solana.js"), "x402-solana.js", "x402.js", "referral-names.js"].sort());
+  assert.deepEqual(loading.map((f) => f.slice(src.length)).sort(), ["base.js", "bitrefill.js", "checkout.js", join("cli", "sign.js"), "commerce.js", join("perps", "setup.js"), join("perps", "signer.js"), "reconcile.js", "purchase-solana.js", join("send", "solana.js"), "solana.js", join("swap", "solana.js"), "x402-solana.js", "x402.js", "referral-names.js"].sort());
   for (const f of loading) {
     for (const line of readFileSync(f, "utf8").split("\n").filter((l) => LOADS.test(l))) {
       assert.match(line, /^import \{ [\w, ]+ \} from "[./]+signers\/sign\.js";$/, f);

@@ -26,14 +26,14 @@ import { chainTransport } from "./rpc.js";
 import { CHAINS_USAGE, allowedChains, evmChainFor, loadPolicy } from "./policy.js";
 import { entries, record, release, reserve } from "./ledger.js";
 import { Pending, PlainError, Refused, afterSigning, unknownOutcome } from "./errors.js";
-import { SignerAwaiting, SignerUnknown, holdOpen, signAccountTyped, signEvmTx } from "./signers/sign.js";
+import { SignerAwaiting, SignerUnknown, clientAccount, holdOpen, signAccountTyped, signEvmTx } from "./signers/sign.js";
 import { requireModules } from "./grants.js";
 import { passportNotes, passportUrl, resolveForRegister, savePassport, savedPassport, undecidedPassport, withPassportService } from "./passport.js";
 import { AGENT_WALLET_DEADLINE_S, PASSPORT_METADATA_KEY, agentWalletTypedData, builderCodeFromEnv, passportMetadata, registryPassportAbi, setAgentWalletData, withBuilderSuffix } from "./passport-onchain.js";
-import { assertNotStopped, assertNotStoppedBeforeSending } from "./stop.js";
+import { assertNotStoppedBeforeSending } from "./stop.js";
 import { withLock } from "./store.js";
 import { clean, shellWord } from "./text.js";
-import { evmAccount, loadWallet } from "./wallet.js";
+import { loadWallet } from "./wallet.js";
 
 // Kept under their v0.3 names for callers and tests pinned to Base; the values live in src/chains.js.
 export const USDC_BASE = evmChain("base").stables.USDC.address;
@@ -54,15 +54,19 @@ const explorer = (chain, hash) => explorerTx(chain, hash);
 // The chain's endpoints, in order, moving on when one turns a call away (src/rpc.js): the owner's own, else the registry's list.
 const transport = (chain) => chainTransport(chain);
 
-/** Viem clients for an EVM chain. `chainKey` rides on the object so the helpers below know which chain they are on. */
-export function clients(account = evmAccount(), chain = DEFAULT_EVM_CHAIN) {
+/**
+ * Viem clients for an EVM chain. `chainKey` rides on the object so the helpers below know which chain they are on. The account here
+ * is the wallet's address: it signs nothing by itself (clientAccount). `signAndSend` signs through the signer adapter.
+ */
+export function clients(account, chain = DEFAULT_EVM_CHAIN) {
   const t = transport(chain);
   const viem = evmChain(chain).viem;
+  const own = clientAccount(account);
   return {
-    account,
+    account: own,
     chainKey: chain,
     pub: createPublicClient({ chain: viem, transport: t }),
-    wallet: createWalletClient({ account, chain: viem, transport: t }),
+    wallet: createWalletClient({ account: own, chain: viem, transport: t }),
   };
 }
 
@@ -191,14 +195,9 @@ export async function signAndSend(c, { to, data, value = 0n, gas, nonce }, onSig
       });
       await assertFeeCovered(c, prepared, chain);
       await requireModules(needs);
-      // `purpose` and `expect` say what this transaction is for; the signer refuses one that does anything else, and looks at the
-      // owner's stop itself just before it signs. A step not yet moved to the signer signs here.
-      let signedTx;
-      if (purpose) signedTx = await signEvmTx(c, prepared, { signer, chainId: viem.id, purpose, expect: { chain, ...expect }, requestId, counted });
-      else {
-        assertNotStopped();
-        signedTx = await c.wallet.signTransaction(prepared);
-      }
+      // `purpose` and `expect` say what this transaction is for; the signer refuses one that does anything else, or that names no
+      // purpose, and looks at the owner's stop itself just before it signs.
+      const signedTx = await signEvmTx(c, prepared, { signer, chainId: viem.id, purpose, expect: { chain, ...expect }, requestId, counted });
       const h = keccak256(signedTx);
       // The nonce goes on the ledger line next to the hash: `reconcile` needs it to prove that another transaction took its place.
       onSigned?.(h, { tx_nonce: prepared.nonce });

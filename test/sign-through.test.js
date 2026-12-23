@@ -208,6 +208,32 @@ test("Hyperliquid's trading key signs orders and cancels only: any other request
   assert.equal(hyperliquidAgentSigner("0xnot-a-key"), null);
 });
 
+test("a client's account signs nothing by itself; the signer adapter signs for it, and a step with no purpose is refused", async () => {
+  const { privateKeyToAccount } = await import("viem/accounts");
+  const { clients } = await import("../src/base.js");
+  const { agentWalletTypedData } = await import("../src/passport-onchain.js");
+  const { signAccountTyped } = await import("../src/signers/sign.js");
+  const own = privateKeyToAccount(KEY);
+  const { account } = clients(own, "base"); // made without a call to the chain
+  assert.equal(account.address, own.address);
+  const proof = agentWalletTypedData({ chain: "base", agentId: 5n, newWallet: own.address, owner: own.address, deadline: 2_000_000_000n });
+  for (const signing of [() => account.signMessage({ message: "x" }), () => account.signTypedData(proof), () => account.signTransaction({})]) {
+    await assert.rejects(signing(), /goes through the signer adapter/);
+  }
+  // The adapters find the key behind it: what a command signs for `c.account` is the key's own signature.
+  assert.equal(await signAccountTyped({ account }, proof, { purpose: "erc8004_agent_wallet", expect: { chain: "base", agentId: 5n }, requestId: "golden" }), GOLDEN.agentWallet);
+  const { client, sent } = goldenClient();
+  client.account = account;
+  await assert.rejects(signAndSend(client, { to: PAYEE, value: 1n, data: "0x" }, undefined, { chain: "base" }), /no purpose/);
+  assert.equal(sent.length, 0);
+  // A transaction for a client made this way is signed by the key behind it: the bytes signed before.
+  const { encodeFunctionData } = await import("viem");
+  const { IDENTITY_REGISTRY, identityRegistryAbi } = await import("../src/base.js");
+  const data = encodeFunctionData({ abi: identityRegistryAbi, functionName: "register", args: ["data:x"] });
+  await signAndSend(client, { to: IDENTITY_REGISTRY, data }, undefined, { chain: "base", requestId: "golden", counted: false, purpose: "erc8004_register", expect: { recipient: IDENTITY_REGISTRY } });
+  assert.deepEqual(sent, [GOLDEN.register]);
+});
+
 test("Bitrefill's sign-in is the bytes signed before; another host, address or a second URI line is not signed", async () => {
   const { privateKeyToAccount } = await import("viem/accounts");
   const { accountMessageSigner } = await import("../src/signers/sign.js");

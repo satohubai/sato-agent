@@ -37,11 +37,9 @@ const NEAR = 3;
 const NEAR_REQUEST = 6;
 
 /** The places with a guard: file, the line, and the line of the guard that is there for this one place. */
-const TRANSACTION = "assertNotStopped();";
 /** In an adapter: `exempt` is set only for a purpose that goes on while stopped (src/signers/purposes.js EXEMPTIONS). */
 const ADAPTER = "if (!exempt) assertNotStopped();";
 const GUARDED = [
-  ["src/base.js", "signedTx = await c.wallet.signTransaction(prepared);", TRANSACTION],
   ["src/base.js", "await c.pub.sendRawTransaction({ serializedTransaction: signedTx });", "assertNotStoppedBeforeSending(`transaction ${h}`, { tx: h, explorer: explorer(chain, h), counted });"],
   ["src/bitrefill.js", 'const second = await request(d, "POST", "/x402/connect", { body: {}, siwx: header });', 'assertNotStoppedBeforeSending("The sign-in message for Bitrefill", { counted: false });'],
   ["src/passport-join.js", 'method: "POST",', 'if (!whileStopped) assertNotStoppedBeforeSending("The passport message for Sato Hub", { counted: false });'],
@@ -56,7 +54,7 @@ const GUARDED = [
   ["src/signers/external-svm.js", "return signer.signAndSendTransaction({ ...account, transaction, chain: WALLET_STANDARD_CHAIN });", ADAPTER],
   ["src/signers/external-svm.js", "return signer.signMessage({ ...account, message });", ADAPTER],
   ["src/signers/local.js", "return signer.signTransaction(tx, { serializer });", ADAPTER],
-  ["src/signers/local.js", "return c.wallet.signTransaction({ ...tx, account: c.account, chain });", ADAPTER],
+  ["src/signers/local.js", "return c.wallet.signTransaction({ ...tx, account: signingAccount(c.account), chain });", ADAPTER],
   ["src/signers/local.js", "return signer.signTypedData(data);", ADAPTER],
   ["src/signers/local.js", "return signer.signMessage({ message });", ADAPTER],
   ["src/signers/local.js", "const signed = await partiallySignTransaction([signer.keyPair], unsigned);", ADAPTER],
@@ -69,12 +67,13 @@ const HUB_ASK = "a question to Sato Hub: nothing signed goes with it";
 const MADE_BY_MAKE_SIGNER = "the signer comes from makeSigner (src/referral-names.js), whose `sign` goes through the signer adapter, whose operation has the guard";
 const ELSEWHERE = [
   ["src/base.js", 'const signature = await signAccountTyped({ signer: deps.signer, account: c.account }, proof, { purpose: "erc8004_agent_wallet", expect: { chain, agentId: id } });', "through the signer, whose operation has the guard"],
-  ["src/base.js", "if (purpose) signedTx = await signEvmTx(c, prepared, { signer, chainId: viem.id, purpose, expect: { chain, ...expect }, requestId, counted });", "through the signer, whose operation has the guard"],
+  ["src/base.js", "const signedTx = await signEvmTx(c, prepared, { signer, chainId: viem.id, purpose, expect: { chain, ...expect }, requestId, counted });", "through the signer, whose operation has the guard"],
   ["src/bitrefill.js", 'const signature = await login.sign(message, { purpose: "bitrefill_login", expect: { recipient: BITREFILL_DOMAIN } });', "through the signer, whose operation has the guard"],
   ["src/perps/signer.js", "const sig = await signAccountTyped({ signer: account.signer, account }, l1TypedData(hash, isMainnet), ask);", "through the signer, whose operation has the guard; only a close or a cancel is exempt (test/perps-run.test.js stops at every moment)"],
   ["src/perps/signer.js", "const sig = await signAccountTyped({ signer: account.signer, account }, userTypedData(type, signed), ask);", "through the signer, whose operation has the guard; only what `perps revoke` sends is exempt"],
   ["src/signers/sign.js", "export async function signAccountTyped({ signer, account }, data, ctx) {", "hands typed data to the adapter for a given account or signer, whose operation has the guard"],
   ["src/signers/sign.js", "export async function signEvmTx(c, prepared, { signer, chainId, ...ctx }) {", "hands the plain fields of a prepared transaction to an adapter, whose operation has the guard"],
+  ["src/signers/local.js", "const shown = toAccount({ address: account.address, signMessage: refuse, signTransaction: refuse, signTypedData: refuse });", "the account of a viem client: each of its signing methods refuses"],
   ["src/signers/adapter.js", 'export const METHODS = Object.freeze({ tx: "signTx", send: "sendTx", typed: "signTypedData", message: "signMessage" });', "the interface's method names; each adapter's own operation has the guard"],
   ["src/signers/external-evm.js", 'const [canTx, canSend, canTyped, canMessage] = ["signTransaction", "sendTransaction", "signTypedData", "signMessage"].map((n) => typeof wallet[n] === "function");', "only asks which methods the wallet has"],
   ["src/signers/external-svm.js", 'const [canTx, canSend, canMessage] = ["signTransaction", "signAndSendTransaction", "signMessage"].map((n) => typeof signer[n] === "function");', "only asks which methods the signer has"],
@@ -138,16 +137,17 @@ const IMPORTED = [
   "src/x402.js wrapFetchWithPayment",
 ];
 
-/** The files that may reach a private key. A new one has to be read for signatures, and added here. */
-const KEYS = /\b(?:evmAccount|solanaSecret|evmKey|createKeyPairSignerFromBytes|createKeyPairFromBytes|createKeyPairSignerFromPrivateKeyBytes|privateKeyToAccount|createPrivateKey|mnemonicToAccount)\s*\(/;
+/**
+ * The files that may reach a private key: src/signers/, src/wallet.js (key storage) and the exchange's API key. A new one has to be
+ * read for signatures, and added here. `signingAccount` is the way from a client's account to the one that signs.
+ */
+const KEYS = /\b(?:signingAccount|evmAccount|solanaSecret|evmKey|createKeyPairSignerFromBytes|createKeyPairFromBytes|createKeyPairSignerFromPrivateKeyBytes|privateKeyToAccount|createPrivateKey|mnemonicToAccount)\s*\(/;
 
 const KEY_FILES = [
-  "src/base.js",
-  "src/cli/sign.js", // the wallet's address only
   "src/exchange/credentials.js", // the exchange API key from the environment: it signs a request's login token, no transaction
   "src/signers/hyperliquid-agent.js", // the perps trading key (kept in perps.json) and the wallet's key, as signers
   "src/signers/local.js",
-  "src/signers/sign.js", // makes the Solana key into a signer for the local adapter
+  "src/signers/sign.js", // makes the keys into signers for the local adapter, and derives the Solana address for the seal check
   "src/wallet.js",
 ];
 

@@ -15,10 +15,16 @@ import { privateKeyToAccount } from "viem/accounts";
 import { NeedsApproval, Pending, Refused } from "../errors.js";
 import { record } from "../ledger.js";
 import { evmAccount, solanaSecret } from "../wallet.js";
-import { createLocalEvmAdapter, createLocalEvmClientAdapter, createLocalSvmAdapter } from "./local.js";
+import { createLocalEvmAdapter, createLocalEvmClientAdapter, createLocalSvmAdapter, signingAccount } from "./local.js";
 import { isRefusal, resolveSigner } from "./select.js";
 
 const METHODS = { tx: "signTx", typed: "signTypedData", message: "signMessage" };
+
+// For src/base.js `clients`: the account a viem client is made with, which signs nothing by itself.
+export { clientAccount } from "./local.js";
+
+/** The address of the Solana key in this folder's wallet, derived from the key itself (the seal check, src/cli/sign.js). */
+export const ownSolanaAddress = () => solanaSignerAddress(solanaSecret());
 
 // For Hyperliquid (src/perps/): its two keys as signers, and the test of which agent approval is `perps revoke`'s stand-in.
 export { hyperliquidAgentSigner, hyperliquidMainSigner, newTradingKey, tradingKeyAddress } from "./hyperliquid-agent.js";
@@ -98,7 +104,7 @@ export async function solanaPartialSigner(adapter, ctx) {
  */
 export async function evmAccountAdapter({ given, account } = {}) {
   if (given) return { adapter: given, address: await given.address() };
-  const own = account ?? evmAccount();
+  const own = signingAccount(account ?? evmAccount());
   return { adapter: createLocalEvmAdapter({ deps: { account: () => own, address: () => own.address } }), address: own.address };
 }
 

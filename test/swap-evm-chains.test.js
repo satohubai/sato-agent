@@ -29,6 +29,8 @@ const { KYBER_ROUTER_ABI: ROUTER_ABI } = evm;
 
 setPolicy({ chains: "arbitrum,base,bnb,polygon,solana", perTx: "500", perDay: "100000", swapSlippageBps: "500", maxTradesPerDay: "none" });
 
+/** What `signAndSend` is told of a transaction that sends 0 of the native coin: every signature has a purpose. */
+const NOTHING = { purpose: "evm_transfer", expect: { asset: "native", amountUnits: 0n, recipient: "0x000000000000000000000000000000000000dEaD" } };
 const TAILS = {
   bnb: { address: "0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82", symbol: "CAKE", name: "PancakeSwap Token", decimals: 18, native: false, major: false },
   arbitrum: { address: "0x912CE59144191C1204E64559FE8253a0e49E6548", symbol: "ARB", name: "Arbitrum", decimals: 18, native: false, major: false },
@@ -567,9 +569,9 @@ test("signAndSend: the client's chain must be the transaction's chain", async ()
   assert.equal(none.state.sent.length + arb.state.sent.length, 0);
   // the same chain, named or not, is signed
   const ok = fakeChain({ address: SENDER, chainKey: "polygon" });
-  assert.equal((await baseMod.signAndSend(ok.c, { to, data: "0x" }, undefined, { chain: "polygon" })).status, "success");
+  assert.equal((await baseMod.signAndSend(ok.c, { to, data: "0x" }, undefined, { chain: "polygon", ...NOTHING, signer: withSigner({ c: ok.c }).signer })).status, "success");
   const ok2 = fakeChain({ address: SENDER, chainKey: "bnb" });
-  assert.equal((await baseMod.signAndSend(ok2.c, { to, data: "0x" })).status, "success", "no chain given: the client's own");
+  assert.equal((await baseMod.signAndSend(ok2.c, { to, data: "0x" }, undefined, { ...NOTHING, signer: withSigner({ c: ok2.c }).signer })).status, "success", "no chain given: the client's own");
 });
 
 // ------------------------------------------------------------------ a send that touched more than one endpoint
@@ -582,7 +584,7 @@ test("signAndSend: a node's refusal is Pending (exit 4) after one endpoint as af
       const inner = Object.assign(new Error(message), { shortMessage: message, details: message, ...(hosts === undefined ? {} : { satoSendAttempts: hosts }) });
       throw nested ? Object.assign(new Error("viem wrapped it"), { cause: inner }) : inner;
     };
-    return baseMod.signAndSend(c, { to, data: "0x" }, undefined, { chain: "bnb" }).then(() => null, (e) => e);
+    return baseMod.signAndSend(c, { to, data: "0x" }, undefined, { chain: "bnb", ...NOTHING, signer: withSigner({ c }).signer }).then(() => null, (e) => e);
   };
   for (const message of ["nonce too low: next nonce 7, tx nonce 6", "already known", "replacement transaction underpriced", "insufficient funds for gas * price + value"]) {
     const two = await attempt(message, 2);

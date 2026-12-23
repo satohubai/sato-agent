@@ -7,6 +7,7 @@
 // (src/signers/purposes.js EXEMPTIONS).
 
 import { createKeyPairSignerFromBytes, getTransactionDecoder, getTransactionEncoder, partiallySignTransaction, signBytes } from "@solana/kit";
+import { toAccount } from "viem/accounts";
 import { evmChainById, evmChainKeys, getChain } from "../chains.js";
 import { allowedChains, loadPolicy } from "../policy.js";
 import { storeOf } from "../keystore/index.js";
@@ -74,6 +75,25 @@ const evmOps = (account) => ({
   },
 });
 
+// The accounts that can sign, by the account that stands for each one outside src/signers/ (`clientAccount`).
+const SIGNING = new WeakMap();
+
+/**
+ * The account a viem client is made with (src/base.js clients): the wallet's address, with signing methods that refuse. The adapters
+ * here find the account that signs (`signingAccount`), so what holds a client holds no key. `account`: one handed in by code.
+ */
+export function clientAccount(account = evmAccount()) {
+  const refuse = async () => {
+    throw new Error("nothing signs with a client's account: a signature goes through the signer adapter (src/signers/)");
+  };
+  const shown = toAccount({ address: account.address, signMessage: refuse, signTransaction: refuse, signTypedData: refuse });
+  SIGNING.set(shown, account);
+  return shown;
+}
+
+/** The account that signs for `account`: itself, unless it is one `clientAccount` made. */
+export const signingAccount = (account) => SIGNING.get(account) ?? account;
+
 /**
  * Over a viem client the caller prepared the transaction with (`{ account, wallet }`, src/base.js clients): a transaction is signed
  * through that wallet client, so viem's own chain check and the chain's serializer apply as they always have.
@@ -87,11 +107,11 @@ export function createLocalEvmClientAdapter(c) {
     address: () => c.account.address,
     chains: evmChains(),
     ops: {
-      ...evmOps(() => c.account),
+      ...evmOps(() => signingAccount(c.account)),
       tx: async (tx, { exempt }) => {
         const chain = evmChainById(tx.chainId).viem;
         if (!exempt) assertNotStopped();
-        return c.wallet.signTransaction({ ...tx, account: c.account, chain });
+        return c.wallet.signTransaction({ ...tx, account: signingAccount(c.account), chain });
       },
     },
   });

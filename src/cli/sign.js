@@ -9,11 +9,12 @@ import { KeystoreError } from "../keystore/index.js";
 import { recordCheckEvent, spentLast24h } from "../ledger.js";
 import { evaluate, loadPolicy } from "../policy.js";
 import { purchaseGate } from "../purchase.js";
-import { makeSigner, solanaSignerAddress } from "../referral-names.js";
+import { makeSigner } from "../referral-names.js";
+import { ownSolanaAddress } from "../signers/sign.js";
 import { customEndpoint, gateRefusals, MCP_URL, runCheck } from "../satohub.js";
 import { home } from "../store.js";
 import { cleanBody } from "../text.js";
-import { loadWallet, solanaSecret, walletExists } from "../wallet.js";
+import { loadWallet, walletExists } from "../wallet.js";
 import { RESERVED_HEADERS } from "../x402.js";
 import { flags, say } from "./io.js";
 import { pendingLines } from "./policy-text.js";
@@ -52,7 +53,7 @@ export function walletRefusals({ evm = true, solana = false } = {}) {
       if (!same(derived, sealed.evm)) return refuse(derived, `the EVM key in wallet.json belongs to ${derived}, not to ${sealed.evm}, the wallet this folder was sealed with. Nothing was signed. Tell the owner.`);
     }
     if (solana) {
-      const derived = solanaSignerAddress(solanaSecret());
+      const derived = ownSolanaAddress();
       if (derived !== sealed.solana) return refuse(derived, `the Solana key in wallet.json belongs to ${derived}, not to ${sealed.solana}, the wallet this folder was sealed with. Nothing was signed. Tell the owner.`);
     }
   } catch (err) {

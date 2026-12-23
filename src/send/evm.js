@@ -293,7 +293,7 @@ export async function planEvmSend({ chain, to, amount, asset: rawAsset }, deps =
   // What the network fee can come to (src/gas.js): shown with the plan, and held to the owner's cap if one is set. A token send has not
   // read a fee per gas yet; one that cannot be read leaves the estimate unknown.
   const fee = feeCap ?? (await feePerGas(c, deps).catch(() => null));
-  const gas_estimate = await gasEstimate({ chain, gas, maxFeePerGas: fee, c, price: oracle && oracleAsset === spec.native.oracle ? oracle : undefined }, deps);
+  const gas_estimate = await gasEstimate({ chain, gas, maxFeePerGas: fee, c, tx, price: oracle && oracleAsset === spec.native.oracle ? oracle : undefined }, deps);
   assertEstimateUnderCap(gas_estimate, chain, deps.policy ?? loadPolicy());
 
   return {

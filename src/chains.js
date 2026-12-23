@@ -56,6 +56,7 @@ const wrappedBtc = (symbol, name, address, decimals) => ({ symbol, name, address
 
 /** The placeholder KyberSwap (and Sato Hub's gate) use for a chain's native coin. */
 export const NATIVE_PLACEHOLDER = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
+const OP_GAS_PRICE_ORACLE = "0x420000000000000000000000000000000000000F";
 
 // The entries are frozen so no module can change a pin at run time. viem's own chain object is left alone: it belongs to viem.
 const deepFreeze = (o) => {
@@ -138,6 +139,8 @@ const REGISTRY = deepFreeze({
     // gas reserve: 0.00005 ETH. Measured 2026-10-12 with GasPriceOracle.getL1Fee (0x4200…000F) for a 112-byte transfer: 644,950,146 wei, so the pad
     // is far above what a transfer pays there and still covers a spike in Ethereum's gas price.
     sendReserve: { l1DataWei: 50_000_000_000_000n },
+    // The OP stack's GasPriceOracle predeploy: getL1Fee quotes the L1 data fee the network fee estimate and cap add (src/gas.js).
+    l1FeeOracle: OP_GAS_PRICE_ORACLE,
     // amazon: Crossmint orders (dark until switched on); giftcards: Bitrefill's agent API takes this chain.
     features: { send: true, swap: true, x402: true, giftcards: true, register: true, checkout: true, amazon: true },
   },
@@ -262,6 +265,8 @@ const REGISTRY = deepFreeze({
     rpcDefaults: ["https://rpc.sentio.xyz/matic", "https://polygon-bor.publicnode.com", "https://137.rpc.thirdweb.com", "https://polygon.api.onfinality.io/public", "https://api.zan.top/polygon-mainnet", "https://polygon-bor-rpc.publicnode.com", "https://polygon.drpc.org", "https://1rpc.io/matic"],
     explorer: { url: "https://polygonscan.com", tx: "/tx/", address: "/address/" },
     native: { symbol: "POL", name: "Polygon Ecosystem Token", decimals: 18, oracle: "POL" },
+    // POL also answers at this token-style address (the chain's own MRC20 contract): naming it means the native coin, never a token.
+    nativeTokenAlias: "0x0000000000000000000000000000000000001010",
     wrappedNative: { symbol: "WPOL", name: "Wrapped Polygon Ecosystem Token", address: "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270", decimals: 18 },
     // Native Circle USDC is the default; USDC.e (0x2791…4174, bridged) is never the stable. USDT is USDT0: no EIP-3009 here.
     stables: {
@@ -372,6 +377,7 @@ const REGISTRY = deepFreeze({
     // OP stack, like Base: the L1 data fee is charged on top of the gas. getL1Fee (0x4200…000F) for a 112-byte transfer was 1,109,805,889 wei
     // on 2026-12-23; the pad a native `send --amount all` keeps is Base's 0.00005 ETH.
     sendReserve: { l1DataWei: 50_000_000_000_000n },
+    l1FeeOracle: OP_GAS_PRICE_ORACLE,
     features: { send: true, swap: false, x402: false, giftcards: false, register: false, checkout: false, amazon: false },
   },
   solana: {
@@ -617,7 +623,7 @@ export function checkEvmEntry(key, c) {
   }
   if (c.features.swap && !c.kyber) throw new Error(`chains.js: ${key} has swaps on but pins no swap router`);
   if (c.features.register && !c.erc8004Registry) throw new Error(`chains.js: ${key} has agent registration on but pins no registry`);
-  const addrs = [...(c.otherStables ?? []).map((s) => s.address), c.wrappedNative.address, ...(c.kyber ? [c.kyber.router, c.kyber.executor] : []), ...(c.erc8004Registry ? [c.erc8004Registry] : []), ...(c.dln ? [c.dln.source] : []), ...Object.values(c.stables).map((s) => s.address), ...Object.values(c.chainlink.other ?? {}).map((f) => f.address), c.chainlink.native.address, ...(c.chainlink.sequencer ? [c.chainlink.sequencer.address] : [])];
+  const addrs = [...(c.otherStables ?? []).map((s) => s.address), c.wrappedNative.address, ...(c.kyber ? [c.kyber.router, c.kyber.executor] : []), ...(c.erc8004Registry ? [c.erc8004Registry] : []), ...(c.dln ? [c.dln.source] : []), ...Object.values(c.stables).map((s) => s.address), ...Object.values(c.chainlink.other ?? {}).map((f) => f.address), c.chainlink.native.address, ...(c.chainlink.sequencer ? [c.chainlink.sequencer.address] : []), ...(c.l1FeeOracle ? [c.l1FeeOracle] : []), ...(c.nativeTokenAlias ? [c.nativeTokenAlias] : [])];
   for (const a of addrs) if (!EVM_ADDRESS.test(a)) throw new Error(`chains.js: ${key} has a malformed address ${String(a).slice(0, 50)}`);
   if (c.caip2 !== `eip155:${c.chainId}` || c.viem.id !== c.chainId || c.x402.caip2 !== c.caip2) throw new Error(`chains.js: ${key}'s chain id disagrees with its caip2 / viem chain / x402 network`);
   if (c.dln) {

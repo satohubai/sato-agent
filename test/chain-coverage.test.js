@@ -125,6 +125,7 @@ function world(chainKey, { fee = 2_000_000_000n, tokens = {} } = {}) {
   c.pub.getCode = async ({ address }) => (info[address.toLowerCase()] ? "0x6080" : "0x");
   c.pub.estimateFeesPerGas = async () => ({ maxFeePerGas: fee, maxPriorityFeePerGas: 1n });
   c.pub.readContract = async ({ address, functionName }) => {
+    if (functionName === "getL1Fee") return 1_000_000_000n; // Optimism's GasPriceOracle: the L1 data fee
     const t = info[address.toLowerCase()];
     if (!t) throw new Error("no such token");
     if (functionName === "balanceOf") return 10n ** 12n;

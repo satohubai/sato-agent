@@ -26,6 +26,9 @@ const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a
 const NATIVE = NATIVE_PLACEHOLDER.toLowerCase();
 const GAS = Object.freeze({ native: 21_000n, approve: 50_000n, transfer: 65_000n, swap: 220_000n, read: 30_000n });
 const lc = (a) => String(a).toLowerCase();
+/** A fixed, made-up L1 data fee for Base and Optimism: quoted by the practice oracle and taken from the play balance, as gas is. */
+export const PRACTICE_L1_FEE_WEI = 1_000_000_000n;
+const L1_ORACLE = parseAbi(["function getL1Fee(bytes) view returns (uint256)"]);
 const word = (a) => `0x${lc(a).slice(2).padStart(64, "0")}`;
 
 function tokensOf(spec) {
@@ -93,6 +96,7 @@ function run(c, chainKey, from, { to, data = "0x", value = 0n }) {
     logs.push(transferLog(NATIVE_PLACEHOLDER, from, target, value));
   }
   if (!data || data === "0x") return { returnData: "0x", gas: GAS.native, logs };
+  if (spec.l1FeeOracle && target === lc(spec.l1FeeOracle) && decode(L1_ORACLE, data)) return { returnData: result(L1_ORACLE, "getL1Fee", PRACTICE_L1_FEE_WEI), gas: GAS.read, logs };
   const feed = feedsOf(spec).get(target);
   if (feed) {
     const f = decode(FEED, data);
@@ -212,7 +216,8 @@ async function sendRaw(chainKey, raw) {
     if ((tx.nonce ?? 0) !== nonce) throw rpcError(-32000, tx.nonce < nonce ? "nonce too low" : "nonce too high");
     const price = tx.maxFeePerGas ?? tx.gasPrice ?? 0n;
     const value = tx.value ?? 0n;
-    if (get(c, NATIVE, from) < value + (tx.gas ?? 0n) * price) throw rpcError(-32000, "insufficient funds for gas * price + value");
+    const l1Fee = spec.l1FeeOracle ? PRACTICE_L1_FEE_WEI : 0n;
+    if (get(c, NATIVE, from) < value + (tx.gas ?? 0n) * price + l1Fee) throw rpcError(-32000, "insufficient funds for gas * price + value");
     let status = "0x1";
     let used = GAS.native;
     let logs = [];
@@ -227,7 +232,7 @@ async function sendRaw(chainKey, raw) {
       status = "0x0";
     }
     const effective = tx.gasPrice ?? fees(chainKey).base + fees(chainKey).tip;
-    const paid = used * effective;
+    const paid = used * effective + l1Fee;
     const coin = get(c, NATIVE, from);
     set(c, NATIVE, from, coin > paid ? coin - paid : 0n);
     c.nonces[from] = nonce + 1;
@@ -243,6 +248,7 @@ async function sendRaw(chainKey, raw) {
         gasUsed: toHex(used),
         cumulativeGasUsed: toHex(used),
         effectiveGasPrice: toHex(effective),
+        ...(spec.l1FeeOracle ? { l1Fee: toHex(l1Fee) } : {}),
         contractAddress: null,
         logsBloom: `0x${"0".repeat(512)}`,
         type: tx.type === "legacy" ? "0x0" : "0x2",

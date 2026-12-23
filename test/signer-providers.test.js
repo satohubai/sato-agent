@@ -312,6 +312,35 @@ test("a send that may have gone out is dispatch_unknown and is not repeated; a p
   }
 });
 
+test("coinbase-cdp: its send names the network of every chain Coinbase sends on, refuses BNB Chain, and signs any of them", async () => {
+  const asked = [];
+  const client = cdpClient(
+    (fn) => async (args) => {
+      asked.push(args);
+      return fn(args);
+    },
+    keys(),
+  );
+  const adapter = cdpAdapter({ family: "evm", client, address: MINE.address });
+  for (const [chainId, network] of [[8453, "base"], [42161, "arbitrum"], [137, "polygon"], [1, "ethereum"], [10, "optimism"]]) {
+    assert.equal((await adapter.sendTx(evmTx({ chainId }), ctxFor("sendTx"))).status, "sent", network);
+    assert.equal(asked.at(-1).network, network);
+    assert.equal(asked.at(-1).transaction.to, TO);
+  }
+  const before = asked.length;
+  const bnb = await adapter.sendTx(evmTx({ chainId: 56 }), ctxFor("sendTx"));
+  assert.equal(bnb.status, "refused");
+  assert.match(bnb.reason, /does not send on chain 56; nothing was sent/);
+  assert.equal(asked.length, before, "nothing was asked of Coinbase");
+  for (const chainId of [56, 1, 10]) {
+    const signed = await adapter.signTx(evmTx({ chainId }), ctxFor("signTx"));
+    assert.equal(signed.status, "signed", `chain ${chainId}: ${signed.reason ?? ""}`);
+    assert.equal(parseTransaction(signed.payload).chainId, chainId);
+  }
+  // What `wallet list` shows: every EVM chain the kit has, since each can be signed for.
+  assert.deepEqual((await describeSigner(adapter)).chains, ["eip155:8453", "eip155:56", "eip155:42161", "eip155:137", "eip155:1", "eip155:10"]);
+});
+
 test("a sign-only request an outside wallet never answers is dispatch_unknown, not refused: it may have sent it itself", async () => {
   const eth = { family: "evm", tx: async () => evmTx() };
   const sol = { family: "svm", tx: async () => ({ transaction: await svmTransfer(SVM_ADDRESS) }) };

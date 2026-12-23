@@ -98,7 +98,7 @@ export async function balances(addr = activeAddress("evm"), chain = DEFAULT_EVM_
 /**
  * Before anything is signed: does the wallet hold the most this transaction can cost (its value and its whole gas limit at its highest
  * fee)? A node refuses it otherwise, after it was handed the signed bytes. A balance that cannot be read stops nothing. On a rollup the
- * fee for its data comes on top and is not in this sum.
+ * fee for its data comes on top and is not in this sum (the owner's fee cap does count it: src/gas.js).
  */
 async function assertFeeCovered(c, { gas, maxFeePerGas, gasPrice, value = 0n }, chain) {
   const price = maxFeePerGas ?? gasPrice;
@@ -322,7 +322,8 @@ export async function dryRunSendStable({ to, amount, chain = DEFAULT_EVM_CHAIN, 
   } catch {
     // unknown
   }
-  const gas_estimate = await gasEstimate({ chain, gas, maxFeePerGas, c });
+  const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, units] });
+  const gas_estimate = await gasEstimate({ chain, gas, maxFeePerGas, c, tx: { to: stable.address, data, value: 0n } });
   assertEstimateUnderCap(gas_estimate, chain);
   return { dry_run: true, chain, usd: unitsToUsd(units, stable.decimals), to, simulated: true, gas_estimate };
 }

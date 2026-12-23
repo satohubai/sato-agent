@@ -33,6 +33,7 @@ section "Upgrading to v0.7.0" is the short version.
 - **Automation, `auto`** (`docs/automation.md`). A rule the owner approves once runs kit commands on a schedule or a condition,
   inside the wallet's limits and its own caps. `swap` also takes `--min-out`.
   A rule that runs once turns itself off after a run that spent, or was cut off; `auto resume` lets it run once more.
+  With a dollar cap, a payment carries the cap as `--max-price` and `--amount all` runs for the amount the dry run showed.
 - **Charge for your agent's service, `sell`** (`docs/sell.md`): one command, local server or file behind a price in USDC, over
   x402. You choose the facilitator; there is no default. No sales or income are promised.
 - **Extensions and starter projects**, `add`, `ext` and `create` (`docs/extend.md`). Another MCP server's tools, after the owner

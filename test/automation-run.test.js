@@ -334,12 +334,40 @@ test("a pay rule whose method is not GET or HEAD is given its own caps as --max-
   await tick(io, T0 + 2 * HOUR);
   assert.deepEqual(states(r.id), ["ok", "ok", "capped"]);
   assert.equal(io.spent().length, 2);
-  // A GET rule is quoted by its dry run and is given no cap of this kind.
+  // A GET rule is quoted by its dry run; the payment that follows may ask another price, so it carries the cap.
   only("recurring", { do: "pay", url: "https://api.example/read", schedule: "every 1h", "max-usd-per-run": "20" });
   const get = fake();
   await tick(get, T0);
-  assert.equal(get.calls.length, 2);
-  assert.equal(get.calls.some((c) => c.args.some((a) => a.startsWith("--max-price="))), false);
+  assert.deepEqual(get.calls.map((c) => [c.dryRun, c.args.filter((a) => a.startsWith("--max-price="))]), [[true, []], [false, ["--max-price=20"]]]);
+  // A rule with no USD cap is given no ceiling.
+  only("recurring", { do: "pay", url: "https://api.example/free", schedule: "every 1h" });
+  const uncapped = fake();
+  await tick(uncapped, T0);
+  assert.equal(uncapped.calls.some((c) => c.args.some((a) => a.startsWith("--max-price="))), false);
+});
+
+test("with a USD cap, `--amount all` runs for the amount the dry run showed, not for whatever is there when it executes", async () => {
+  const sendAll = { ...SEND, amount: "all", schedule: "every 1h", "max-usd-per-run": "50" };
+  const amounts = (io) => io.calls.map((c) => [c.dryRun, c.args.find((a) => a.startsWith("--amount="))]);
+  const sent = only("recurring", sendAll);
+  const send = fake({ dry: () => ({ exit: 0, doc: { dry_run: true, amount: "12.5", usd: 12.5 }, timedOut: false }) });
+  await tick(send, T0);
+  assert.deepEqual(amounts(send), [[true, "--amount=all"], [false, "--amount=12.5"]]);
+  assert.deepEqual(states(sent.id), ["ok"]);
+  only("recurring", { do: "swap", chain: "base", from: "0x1111111111111111111111111111111111111111", to: "USDC", amount: "all", schedule: "every 1h", "max-usd-per-day": "50" });
+  const swap = fake({ dry: () => ({ exit: 0, doc: { dry_run: true, sell: { asset: "TOKEN", amount: "1000.25" }, usd_held_to_limits: 9 }, timedOut: false }) });
+  await tick(swap, T0);
+  assert.equal(amounts(swap)[1][1], "--amount=1000.25");
+  const unsaid = only("recurring", sendAll);
+  const blind = fake({ dry: () => ({ exit: 0, doc: { dry_run: true, usd: 12.5 }, timedOut: false }) });
+  await tick(blind, T0);
+  assert.deepEqual([states(unsaid.id), blind.spent().length], [["refused"], 0]);
+  assert.match(mine(unsaid.id)[0].message, /how much `all` is/);
+  // With no USD cap there is nothing to hold it to.
+  only("recurring", { ...SEND, amount: "all", schedule: "every 1h" });
+  const open = fake();
+  await tick(open, T0);
+  assert.equal(amounts(open)[1][1], "--amount=all");
 });
 
 const WHEN_SEND = { ...SEND, price: "ETH", above: "2000" };

@@ -213,16 +213,37 @@ function declaredUsd(doc) {
   return Number.isFinite(n) && n >= 0 ? withFee(n, doc?.sato_fee?.bps) : null;
 }
 
-/**
- * A paid request other than GET or HEAD has no price until it is sent, and its dry run sends nothing. The most it may pay is then
- * what the rule's own caps leave (given to the command as --max-price). Null: not such a request, or the rule has no USD cap.
- */
-function unpricedCap(rule, past, now, id) {
-  if (rule.action.do !== "pay" || ["GET", "HEAD"].includes(String(rule.action.args.method ?? "GET").toUpperCase())) return null;
+/** The most this run may pay under the rule's own caps, or null when the rule has no USD cap. */
+function capLeft(rule, past, now, id) {
   const { max_usd_per_run: perRun, max_usd_per_day: perDay } = rule.caps;
   const left = perDay === null ? null : Math.floor((perDay - usdInDay(past, rule.id, now, id)) * 1e6) / 1e6;
   const caps = [perRun, left].filter((x) => x !== null);
   return caps.length ? Math.min(...caps) : null;
+}
+
+/**
+ * A paid request other than GET or HEAD has no price until it is sent, and its dry run sends nothing: its caps reach it only as
+ * --max-price, on the dry run too. Null: not such a request, or the rule has no USD cap.
+ */
+function unpricedCap(rule, past, now, id) {
+  if (rule.action.do !== "pay" || ["GET", "HEAD"].includes(String(rule.action.args.method ?? "GET").toUpperCase())) return null;
+  return capLeft(rule, past, now, id);
+}
+
+/**
+ * A USD cap checked on a dry run does not bound the command that follows. So a payment is given the cap as --max-price, and a
+ * swap or send of `all` is run for the amount the dry run showed: what arrives in between is not swept along.
+ * `{ command }`, or `{ state, message }` when the dry run did not say how much `all` is.
+ */
+function heldToPreview(rule, command, doc, atMost) {
+  if (rule.action.do === "pay") {
+    if (atMost === null || command.args.some((a) => a.startsWith("--max-price="))) return { command };
+    return { command: { ...command, args: [...command.args, `--max-price=${atMost}`] } };
+  }
+  if (!command.args.some((a) => /^--amount=all$/i.test(a))) return { command };
+  const amount = String(doc?.sell?.amount ?? doc?.amount ?? "");
+  if (!/^\d+(\.\d+)?$/.test(amount) || !(Number(amount) > 0)) return { state: "refused", message: "The dry run did not say how much `all` is, and the rule has a USD cap, so it did not run." };
+  return { command: { ...command, args: command.args.map((a) => (/^--amount=all$/i.test(a) ? `--amount=${amount}` : a)) } };
 }
 
 /**
@@ -237,6 +258,7 @@ async function preflight(rule, command, { id, io, past, now }) {
   if (atMost !== null && !(atMost > 0)) return { state: "capped", message: `The rule's cap of $${perDay} in 24 hours is used up, so it did not run.` };
   const asked = atMost === null ? command : { ...command, args: [...command.args, `--max-price=${atMost}`] };
   let usd = null;
+  let doc = null;
   if (action.dry) {
     const dry = await io.run(asked, { dryRun: true });
     if (dry.exit !== 0) return outcomeOf(dry, false);
@@ -245,6 +267,7 @@ async function preflight(rule, command, { id, io, past, now }) {
       return { state: "needs_approval", message: clean(`This run would need the owner's approval${why}. It did not run; automation asks for none.`, 400) };
     }
     usd = declaredUsd(dry.doc) ?? atMost; // unpriced: the most it may pay is what the caps are held to
+    doc = dry.doc;
   } else if (action.reduces) {
     // Closing only reduces a position.
     usd = 0;
@@ -262,7 +285,9 @@ async function preflight(rule, command, { id, io, past, now }) {
   if (perRun !== null && usd > perRun + 1e-9) return { state: "capped", message: `This run is $${usd.toFixed(2)}, over the rule's cap of $${perRun} a run.` };
   const spent = usdInDay(past, rule.id, now, id);
   if (perDay !== null && spent + usd > perDay + 1e-9) return { state: "capped", message: `The rule has used $${spent.toFixed(2)} in the last 24 hours and this run is $${usd.toFixed(2)}, over its cap of $${perDay}.` };
-  return { usd, ...(asked === command ? {} : { command: asked }) };
+  const real = heldToPreview(rule, asked, doc, capLeft(rule, past, now, id));
+  if (real.state) return real;
+  return { usd, ...(real.command === command ? {} : { command: real.command }) };
 }
 
 /**

@@ -101,6 +101,10 @@ same way, from the ledger's amount plus the rate on its row; a swap or bridge ro
 `auto show` says how many there are.
 If it cannot be known and the rule has a dollar cap, the run is refused.
 
+With a dollar cap, a `pay` rule also gives the payment the cap as `--max-price`, and a `swap` or `send` of
+`--amount all` runs for the amount its dry run showed, not for whatever the wallet holds a moment later. A
+`swap` or `send` of a fixed amount has no dollar ceiling of its own: its cap is checked on the dry run.
+
 What a rule has already spent, and how many runs it has made, are counted from the kit's sealed ledger, by
 the job id each run carries. The run log is the record you read; it adds only a run the ledger has no line
 for, such as one that ended before it could record a spend.

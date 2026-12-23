@@ -101,7 +101,8 @@ export const COMMANDS = Object.freeze([
   { name: "research contracts", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "contract addresses on one chain, with their source; needs no wallet" },
   { name: "research number", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one figure Sato Hub has published, and how it is measured; needs no wallet" },
   { name: "research compare", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one stage on two chains, refused when they are not like for like; needs no wallet" },
-  { name: "mcp", kind: "read", dry: "refused", words: 0, exits: [0, 1, 2], summary: "a local MCP server for looking things up; an MCP host starts it, and it runs until the host leaves" },
+  { name: "mcp", kind: "read", dry: "refused", words: 0, exits: [0, 1, 2], summary: "a local MCP server: it looks things up, and acts only once the owner turned action tools on; an MCP host starts it" },
+  { name: "mcp actions", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["mcp", "actions"], summary: "show, turn on (owner's approval, then 24 hours) or turn off (at once) the MCP server's action tools" },
   { name: "history", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "every action, with its explorer link" },
   { name: "proof", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "a shareable card of confirmed actions" },
   { name: "status", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "choices, spend in the last 24 hours, unfinished spends, pauses, recent spends" },
@@ -225,7 +226,7 @@ export function refusesWhileStopped(command, flags = {}) {
 }
 
 /** The commands named as a look that need this agent's ledger, and so show nothing when it cannot be read (test/dry-run.test.js runs each). */
-export const READS_LEDGER = Object.freeze(["history", "status", "bridge status", "orders", "perps orders", "passport pending", "holds", "sign pending"]);
+export const READS_LEDGER = Object.freeze(["history", "status", "bridge status", "orders", "perps orders", "passport pending", "holds", "sign pending", "mcp actions"]);
 /** Said in place of a look when none works without the ledger. */
 export const LEDGER_GONE = "This agent's ledger cannot be read, so no command here can show what happened. Stop and tell the owner.";
 

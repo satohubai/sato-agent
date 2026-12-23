@@ -120,7 +120,8 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | `check "<install command>" [--cluster mainnet-beta\|devnet] [--skip-check]` | First, Solana build receipts for the npm packages in the command (see below). Then Sato Check: does an install take a key, does the key leave, can it move funds on its own |
 | `recommend "<goal>"` | A stack for a build goal from Sato Hub's index |
 | `research <market\|token\|economy\|trend\|chain\|contracts\|number\|compare>` | Public figures from Sato Hub, each with its unit, date, source and gaps. Needs no wallet and no `init` (see "Research without a wallet") |
-| `mcp` | A local MCP server for looking things up, started by an MCP host. No tool signs, pays or changes anything (see "As a local MCP server") |
+| `mcp [--read-only]` | A local MCP server, started by an MCP host. It looks things up; it has tools that sign or pay only once the owner turned them on (see "As a local MCP server") |
+| `mcp actions [on\|off]` | The action tools of `mcp`. `on` needs the owner's approval and starts 24 hours later; `off` is at once. Without a word, it says which it is |
 | `status` | Limits, spend in the last 24 hours, limit changes, recent spends. Also the wallet line (`wallet: <EVM address> (Base, BNB Chain, Arbitrum, Polygon) · Solana <address>`, with "(restored from a backup <time>)" if so), `⛔ FROZEN (<rule>): ...` or `⏸ spending paused until <time>` (with its cause and how the owner can end it now) when either applies, `⛔ STOPPED: ...` after a `stop`, `pause ended early: <time>, with the owner's approval (code <c>)` after an `unpause`, `⚠ RAISE PENDING` for each raise that waits, "backup: shown N times, last <time>" or "never shown", and the latest 5 approvals used (each as "<time> code <c>, N s after it was asked"), so the owner can spot an approval they never gave. When a spend has no known outcome, a `not finished:` line gives how many, their dollar total and the command to run. |
 | `reconcile` | Looks up what became of each unfinished spend (a run that was cut off, a dropped connection) and records what the chain or Hyperliquid proves. It only reads: it signs, sends, retries and cancels nothing, and uses no key. At most 20 seconds for each spend and 2 minutes in all. See "Unfinished spends" below. |
 
@@ -313,7 +314,23 @@ Nine commands read Sato Hub's library and checks. They need no wallet and no `in
 
 ### As a local MCP server (unreleased)
 
-`sato-agent mcp` lets an MCP host look things up through this kit. The host starts it on this computer and speaks to it over standard input and output; it listens on no port. It needs no wallet and no `init`, opens no wallet file, and creates no file. It takes no options and runs until the host leaves.
+`sato-agent mcp` lets an MCP host look things up through this kit, and act through it once the owner turns that on. The host starts it on this computer and speaks to it over standard input and output; it listens on no port. Starting it needs no wallet and no `init`, opens no wallet file, and creates no file. It takes one option, `--read-only`, and runs until the host leaves.
+
+#### Action tools (off until the owner turns them on)
+
+```
+sato-agent mcp actions on      # the owner's approval (a one-time code), then 24 hours
+sato-agent mcp actions off     # at once
+```
+
+While they are on, the server also lists `send`, `swap`, `bridge`, `pay`, `checkout`, `giftcard_buy`, `perps_open`, `perps_close`, `exchange_order`, `exchange_cancel` and `auto_pause`, each only while the owner's modules include it (the last three of closing, cancelling and pausing stay). Each is one command of the kit, run as when typed, so limits, checks, simulation, fees, job ids, `stop` and the signer apply unchanged. Inside the limits it acts without asking; outside them it is refused with the rule.
+
+- A spending tool is called twice: as it is (`dry_run` is true by default), which shows the plan and a `job_id`; then with `dry_run: false` and that `job_id`. The same id with the same terms never acts twice; with other terms it is refused (`job_conflict`).
+- `perps_open` and `perps_close` have no dry run in the kit. Their first call shows perps readiness or the open positions, and says that the order itself was not checked or priced. `exchange_cancel` and `auto_pause` only lower what can happen, so they act at once.
+- The `giftcard_buy` dry run signs in to Bitrefill and leaves an unpaid invoice, as `giftcard buy --dry-run` does.
+- No tool approves anything, takes an approval code, raises a limit, changes a setting, a module or the wallet choice, or touches a backup or a hold. Where the owner's approval mode asks first, the answer says so and nothing is sent.
+- A call that may sign is not ended when the host cancels it or leaves. If it has not answered after 5 minutes, the answer says the outcome is not known: look it up with `job` before doing it again.
+- `--read-only` serves no action tool, whatever the owner chose.
 
 Register it once, as a stdio server, with the full path of the kit. Where the entry goes and how it is written differ per host; this is the common form:
 
@@ -342,8 +359,9 @@ It has been run with the client of the official MCP SDK, not with any particular
 | `overview` | `overview`. The wallet's addresses, balances, limits, unfinished spends, open commitments and, when enabled, perps |
 | `jobs`, `job`, `holds` | `jobs` (`--open`, `--limit`), `job <job-id>`, `holds`: the spends on record, each with its job id and state, and the ones held because their outcome is not known. `holds clear` is not offered |
 | `kit_status` | None. The kit's version, the modules in force, the commands that are not offered here, and the owner's command that changes the modules |
+| `mcp_status` | None. Whether the action tools are on, the modules, the signer of each key family with its address, and the limits with what is left of the last 24 hours |
 
-- **It only looks things up.** No tool signs, pays, approves, or changes a module or a limit. None runs a command by its name or passes a call on to another server. `overview` is the one tool that shows the wallet's addresses, balances and limits, and what its ledger has open; `jobs`, `job` and `holds` show the spends on record. None of them opens a wallet or key file or writes anything. `kit_status` names everything that is left out.
+- **The tools in this table only look things up.** None signs, pays, approves, or changes a module or a limit. No tool of the server runs a command by its name or passes a call on to another server. `overview` is the one tool that shows the wallet's addresses, balances and limits, and what its ledger has open; `jobs`, `job` and `holds` show the spends on record. None of them opens a wallet or key file or writes anything. `kit_status` names everything that is left out.
 - **The owner's modules are read again at every call.** None of today's tools depends on a module the owner can remove, so all of them are there with every choice, `research` alone included. The rule is for any tool that does: once its module is removed it is refused on the next call, even when the host still lists it. The host is not told of the change; it sees it when it asks for the list again.
 - **An answer is the command's own `--json` document** (next section), whole in `structuredContent`. The text beside it is the same, cut at a fixed length with a note. A failure is an MCP tool error with the same document: the code is in `sato_agent.error` and the next step in `sato_agent.next`. Two things are changed: key-shaped text is left out of `message` and `error` fields, and a usage error names the tool's fields where the command names its options.
 - **What is refused before anything runs:** a field the tool does not have, a value of the wrong type or too long, a value that starts with a dash or something that looks like one, and text that holds 64 hex characters in a row, another common form of a private key, or 12 words in a row from the recovery phrase word list. Text whose characters stand for several others, and which is too long to check once they are written out, is refused too. What was typed is not repeated. The forms that `research` does not catch are not caught here either.

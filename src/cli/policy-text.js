@@ -31,6 +31,8 @@ export function policyText(p) {
     `approval:        ${p.approval === "ask" ? "ask the owner before every spend" : "act within the limits"}`,
     `purchases:       ${purchasesAsk(p) ? `ask the owner first${p.purchase_approval === "auto" ? " (because approval is ask: purchases buy on their own only when both are auto)" : p.purchase_approval ? "" : " (the default)"}` : "buy within the limits"} (gift cards, checkouts, and links paid through buy)`,
     `bridges:         ${bridgesEnabled(p) ? "on (the agent's own funds, between its own chains; shares the spending limits)" : `off${isLegacyBridgesOff(p) ? " (this policy is from before v0.5; bridging was never turned on)" : ""} (\`policy set --bridges on\` turns them on)`}`,
+    // Shown only once the owner has spoken of it, so an older policy reads as it did.
+    ...(Object.hasOwn(p, "mcp_actions") ? [`mcp actions:     ${p.mcp_actions === true ? "on (`sato-agent mcp` offers action tools, inside these limits)" : "off"}`] : []),
     ...(PERP_KEYS.some((k) => Object.hasOwn(p, k)) ? [perpsLine(p)] : []),
     `swaps:           ${!swapsEnabled(p) ? `off${isLegacySwapsOff(p) ? " (this policy is from before v0.3 and never had swaps on; \`policy set --swaps on\` turns them on)" : ""}` : `on · ${Number.isInteger(p.max_slippage_bps) ? `slippage up to ${p.max_slippage_bps} bps` : "slippage chosen per trade"} · ${Number.isInteger(p.max_trades_per_day) ? `${p.max_trades_per_day} per 24 hours` : "no trade cap"}`}`,
   ].join("\n");

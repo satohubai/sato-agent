@@ -116,7 +116,7 @@ test("every kind of loosening waits; each is its own part", () => {
     assert.ok(setPolicy(opts).queued.some((q) => q.part === part), part);
     cancelPending();
   }
-  assert.equal(PARTS.length, 19);
+  assert.equal(PARTS.length, 20); // the twentieth is the MCP action tools (test/mcp-actions.test.js has its wait)
 });
 
 test("tightening is instant, and drops a raise queued for the same part; a mixed change splits", () => {

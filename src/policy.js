@@ -144,6 +144,8 @@ const NOTHING_ALLOWED = Object.freeze({
   max_perp_notional_per_day: 0,
   max_perp_leverage: 0,
   max_perp_orders_per_day: 0,
+  // Action tools on `sato-agent mcp`: off.
+  mcp_actions: false,
 });
 
 /** Apply the queued raises that are due at `now`. An entry whose time cannot be read never takes effect. */
@@ -227,6 +229,7 @@ export function policyShapeProblems(p) {
   for (const k of ["max_perp_notional_per_order", "max_perp_notional_per_day"]) if (!(n[k] === undefined || isLimit(n[k]))) bad.push(k);
   if (!(n.max_perp_leverage === undefined || (Number.isInteger(n.max_perp_leverage) && n.max_perp_leverage >= 0 && n.max_perp_leverage <= PERP_MAX_LEVERAGE_INPUT))) bad.push("max_perp_leverage");
   if (!isCount(n.max_perp_orders_per_day)) bad.push("max_perp_orders_per_day");
+  if (!(n.mcp_actions === undefined || typeof n.mcp_actions === "boolean")) bad.push("mcp_actions");
   if (!(n.pending === undefined || (n.pending && typeof n.pending === "object" && !Array.isArray(n.pending)))) bad.push("pending");
   return bad;
 }
@@ -260,6 +263,8 @@ export function raisesBetween(prev, next) {
   if (swapsEnabled(next) && !swapsEnabled(prev)) r.push("swaps turned on");
   // Bridges (v0.5): turning them on lets the agent do more.
   if (bridgesEnabled(next) && !bridgesEnabled(prev)) r.push("bridges turned on");
+  // Action tools on `sato-agent mcp`: an MCP host can then ask for spends, inside every other limit.
+  if (next.mcp_actions === true && prev.mcp_actions !== true) r.push("mcp actions turned on");
   if (swapsEnabled(prev) && swapsEnabled(next)) {
     if (Number.isInteger(prev.max_slippage_bps) && !(Number.isInteger(next.max_slippage_bps) && next.max_slippage_bps <= prev.max_slippage_bps)) r.push("max_slippage_bps");
     if (Number.isInteger(prev.max_trades_per_day) && !(Number.isInteger(next.max_trades_per_day) && next.max_trades_per_day <= prev.max_trades_per_day)) r.push("max_trades_per_day");
@@ -461,6 +466,7 @@ export const PARTS = [
   { key: "slippage", fields: ["max_slippage_bps"], opts: ["swapSlippageBps"], raise: ["max_slippage_bps"], text: (c, n) => `swap slippage cap: ${c.max_slippage_bps ?? "none"} bps → ${Number.isInteger(n.max_slippage_bps) ? `${n.max_slippage_bps} bps` : "no cap"}` },
   { key: "trades", fields: ["max_trades_per_day"], opts: ["maxTradesPerDay"], raise: ["max_trades_per_day"], text: (c, n) => `swaps per 24 hours: ${c.max_trades_per_day ?? "no cap"} → ${Number.isInteger(n.max_trades_per_day) ? n.max_trades_per_day : "no cap"}` },
   { key: "bridges", fields: ["bridges_off"], opts: ["bridges"], raise: ["bridges turned on"], meet: (_n, c) => ({ bridges_off: !bridgesEnabled(c) }), text: () => "bridges: off → on" },
+  { key: "mcp_actions", fields: ["mcp_actions"], opts: ["mcpActions"], raise: ["mcp actions turned on"], meet: () => ({ mcp_actions: false }), text: () => "MCP action tools: off → on" },
   // Perps (Hyperliquid). While a raise waits, a part keeps its old value, and a part never set stays unset (never "no limit").
   { key: "perps", fields: ["perps_off"], opts: ["perps"], raise: ["perps turned on"], meet: (_n, c) => ({ perps_off: !perpsOn(c) }), text: () => "perps: off → on" },
   {
@@ -514,7 +520,7 @@ export function setPolicy(opts, o = {}) {
 }
 
 function setPolicyLocked(opts, { now = Date.now() } = {}) {
-  const { perTx, perDay, allowRecipients, chains, checkGate, approval, onCheckUnavailable, swapSlippageBps, maxTradesPerDay, swaps, purchases, bridges, perps, perpMarkets, perpMaxOrder, perpMaxDay, perpMaxLeverage, perpMaxOrdersPerDay, modules, unitCaps } = opts;
+  const { perTx, perDay, allowRecipients, chains, checkGate, approval, onCheckUnavailable, swapSlippageBps, maxTradesPerDay, swaps, purchases, bridges, perps, perpMarkets, perpMaxOrder, perpMaxDay, perpMaxLeverage, perpMaxOrdersPerDay, modules, unitCaps, mcpActions } = opts;
   const { stored, rows, modulesChosen } = verifiedStored();
   // If policy.json is gone (removed by a repair, or never written after a crash) but the
   // ledger recorded one, compare against that: starting over must still show up as a raise,
@@ -601,6 +607,9 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
     const missing = perpPartsMissing(asked);
     if (missing.length) throw new Error(`--perps on needs every perps limit set first (no defaults); also set: ${missing.join(" ")}. ${PERPS_SET_LINE.replaceAll("`", "")}`);
   }
+  // Action tools on the kit's own MCP server (`mcp actions on|off`): off unless the owner turns them on; written only once mentioned.
+  const mcpChoice = parseChoice(mcpActions, ["on", "off"], "mcp actions");
+  if (mcpChoice !== undefined || (prev && Object.hasOwn(prev, "mcp_actions"))) next.mcp_actions = mcpChoice === undefined ? prev.mcp_actions === true : mcpChoice === "on";
   // "If a check can't run" only means something while a check can stop a spend. With the gate
   // off it is cleared, so status never shows a choice that does nothing (live test, 2026-10-09),
   // and turning the gate back on asks for it again (no default).
@@ -721,7 +730,7 @@ const UNPAUSE_CAPS = { per_tx: ["max_usd_per_tx", UNPAUSE_MAX_USD_PER_TX], per_d
  * and each perps limit wait 24 hours even in a new folder, and no kit before v0.6.0 (the only older record an upgrade queues) had
  * perps, so a perps part in that record was not written by one; the perps notional is not under the USD cap either.
  */
-const UNPAUSE_NEVER_EARLY = new Set(["unit_caps", "approval", "purchases", "check_gate", "modules", ...PARTS.filter((x) => x.key.startsWith("perp")).map((x) => x.key)]);
+const UNPAUSE_NEVER_EARLY = new Set(["unit_caps", "approval", "purchases", "check_gate", "modules", "mcp_actions", ...PARTS.filter((x) => x.key.startsWith("perp")).map((x) => x.key)]);
 
 /**
  * What `unpause` would do now: end the pause in force and, after the upgrade, put in force at once the raises the pause was holding

@@ -164,6 +164,7 @@ const TEXT_FIELDS = BOUND.flatMap((t) => Object.entries(t.inputSchema.properties
 test("the list of tools is this one, and each is a read that writes nothing and needs no module the owner can take away", () => {
   assert.deepEqual(TOOLS.map((t) => [t.name, t.command?.join(" ") ?? null, COMMAND_MODULES[t.command?.join(" ")] ?? null]), [
     ["kit_status", null, null],
+    ["mcp_status", null, null],
     ["price", "price", "research"],
     ["research_market", "research market", "research"],
     ["research_token", "research token", "research"],
@@ -214,7 +215,7 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     assert.deepEqual(modulesFor(t.command).map((n) => n.module), [], t.name);
     assert.ok(Number.isInteger(t.timeoutMs) && t.timeoutMs > 0, `${t.name}: a run has a time limit (0 would be none)`);
   }
-  assert.deepEqual(TOOLS.filter((t) => !t.command).map((t) => t.name), [STATUS_TOOL], "one tool runs no command");
+  assert.deepEqual(TOOLS.filter((t) => !t.command).map((t) => t.name), [STATUS_TOOL, "mcp_status"], "the two status tools run no command");
   // Every research command has its tool, so a new one is a decision and not an oversight.
   assert.deepEqual(COMMANDS.filter((c) => c.name.startsWith("research ")).map((c) => c.name).sort(), BOUND.map((t) => t.command.join(" ")).filter((n) => n.startsWith("research ")).sort());
   assert.deepEqual(Object.keys(GOOD).sort(), BOUND.map((t) => t.name).sort(), "every tool is run below");
@@ -389,7 +390,6 @@ test("unknown tools and bad input are tool errors with a code and a next step, r
   for (const [name, input, code] of [
     ["execute", { command: "send" }, "unknown_tool"],
     [secretName, {}, "unknown_tool"],
-    ["send", {}, "unknown_tool"],
     ["mcp", {}, "unknown_tool"],
     ["price", {}, "usage"],
     ["price", { ...GOOD.price[0], [secretName]: "1" }, "usage"],

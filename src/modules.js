@@ -99,6 +99,7 @@ export const COMMAND_MODULES = Object.freeze({
   "research number": "research",
   "research compare": "research",
   mcp: "research", // each of its tools is also asked for by its own command's row (src/mcp/invoke.js)
+  "mcp actions": UPKEEP, // the owner's own choice, with its own approval and wait; each action tool is asked for by its command's row
   history: LOOKS,
   proof: LOOKS,
   status: LOOKS,

@@ -309,9 +309,12 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          later step would use. No service is called and nothing is paid
   ${RESEARCH_HELP}
   mcp                                    a local MCP server over standard input and output, for an MCP host to start: price,
-                                         research, token, check, recommend and the Sato Hub data commands as tools, and
-                                         kit_status. It only looks things up: no tool signs, pays, approves or changes a module or a limit. It needs no wallet
-                                         and creates no file. It takes no options and runs until the host leaves
+                                         research, token, check, recommend, the Sato Hub data commands, kit_status and mcp_status.
+                                         It looks things up. Action tools (send, swap, bridge, pay, checkout, gift cards, perps,
+                                         exchange orders, pausing a rule) are offered only after the owner turned them on, and never
+                                         with \`mcp --read-only\`. No tool approves anything or changes a module or a limit
+  mcp actions [on|off] [--approve <code>] the action tools of \`mcp\`: on needs the owner's approval and starts 24 hours later; off is
+                                         at once. Without a word, it says which it is
   status                                 choices, spend in the last 24 h, unfinished spends, changes, recent spends
   overview [--chain <chain>]             one view: balances on your chains, limits used and left, unfinished spends,
                                          open approvals, bridges, purchases and uncollected paid requests from the ledger, and

@@ -460,7 +460,8 @@ const REFUSES = {
   "backup --to": ["backup-copy.txt"],
   "keys migrate": ["--to", "keychain"],
   repair: [],
-  mcp: [], // it takes no option at all: an MCP host starts it
+  mcp: [], // it takes no option but --read-only: an MCP host starts it
+  "mcp actions": ["on"],
   create: ["an agent"],
   "ext add": ["x", "--command", "/bin/sh"],
   "ext call": ["nope", "a-tool", "{}"],
@@ -512,7 +513,7 @@ function commandsInSource() {
     const cmd = block.slice(0, block.indexOf('"'));
     const subs = new Set([...block.matchAll(/\b(?:sub|rest\[0\]) [!=]== "([a-z-]+)"/g)].map((m) => m[1]));
     if (cmd === "research") RESEARCH_TOPICS.forEach((t) => subs.add(t)); // its topics are in src/research/index.js, not in the branch
-    if (!subs.size || ["policy", "settings", "bridge", "holds"].includes(cmd)) found.set(cmd, block);
+    if (!subs.size || ["policy", "settings", "bridge", "holds", "mcp"].includes(cmd)) found.set(cmd, block);
     for (const s of subs) found.set(`${cmd} ${s}`, block);
   }
   return found;

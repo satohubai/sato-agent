@@ -12,13 +12,15 @@
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { COMMANDS } from "../commands.js";
-import { UsageError, refusalsOf } from "../errors.js";
+import { Refused, UsageError, refusalsOf, unknownOutcome } from "../errors.js";
 import { grantProblem, moduleState } from "../grants.js";
+import { newJobId } from "../jobs.js";
 import { USAGE_HINT, machineMode } from "../machine.js";
 import { COMMAND_MODULES, KIT_MODULES, modulesFor } from "../modules.js";
 import { keyMaterial } from "../research/typed.js";
 import { VERSION } from "../version.js";
-import { STATUS_TOOL, TOOLS, WORD } from "./tools.js";
+import { ACTION_TOOLS } from "./actions.js";
+import { MCP_STATUS_TOOL, STATUS_TOOL, TOOLS, WORD } from "./tools.js";
 
 const ENTRY = fileURLToPath(new URL("../../bin/sato-agent.js", import.meta.url));
 /** More than any answer of these commands; a longer one is not passed on in part. */
@@ -136,50 +138,119 @@ const SELF = Object.freeze(["mcp"]);
 const wrongInput = (tool, why) => failure(tool.command ?? SELF, new UsageError(`${tool.name}: ${why}`), { next: FIX });
 const refused = (tool, err) => failure(tool.command, err, { fields: { refused: refusalsOf(err) } });
 
+/**
+ * Whether the owner turned the action tools on. A look at the file first, so that a folder where nobody did is only read; then, for a
+ * yes, the file as it must be to decide anything: matching its seal. Anything that cannot be told is off.
+ */
+export async function actionsOn() {
+  try {
+    const { loadPolicy } = await import("../policy.js"); // only when asked: starting the server loads none of it
+    if (loadPolicy({ unverified: true })?.mcp_actions !== true) return false;
+    return loadPolicy()?.mcp_actions === true;
+  } catch {
+    return false;
+  }
+}
+
+const actionsRefusal = (readOnly) =>
+  readOnly
+    ? new Refused([{ rule: "mcp_actions_read_only", limit: null, observed: null, message: "this server was started with --read-only, so it has no action tools. Nothing ran." }])
+    : new Refused([{ rule: "mcp_actions_off", limit: null, observed: null, message: "the MCP action tools are off in this folder, so nothing ran. Only the owner turns them on, on the command line (`sato-agent mcp actions on`)." }]);
+
+const UNFINISHED = "Whether anything was signed or sent is not known. Do NOT do it again under another job_id: look it up with the `job` tool (or `jobs`) first.";
+
 /** `tools` and the limits are for tests: they cannot be set from outside this process. */
-export function createInvoker({ tools = TOOLS, entry = ENTRY, timeoutMs = null, maxBytes = MAX_ANSWER_BYTES, maxRuns = MAX_RUNS } = {}) {
+export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = false, entry = ENTRY, timeoutMs = null, maxBytes = MAX_ANSWER_BYTES, maxRuns = MAX_RUNS } = {}) {
   const running = new Set();
   let stopped = false;
+  /** job_id -> the terms its dry run showed, in this server's lifetime. The kit's own job record is what binds an id once it acts. */
+  const planned = new Map();
 
   /** The one rule for "is this tool there now", read from the owner's files each time: what is listed, described and run all go by it. */
-  const problemOf = (tool) => (tool.command ? grantProblem(modulesFor(tool.command), { look: true }) : null);
+  const problemOf = async (tool) => {
+    if (tool.action && (readOnly || !(await actionsOn()))) return actionsRefusal(readOnly);
+    return tool.command ? grantProblem(modulesFor(tool.command), { look: true }) : null;
+  };
   async function offered() {
     const out = [];
     for (const tool of tools) if (!(await problemOf(tool))) out.push(tool);
     return out;
   }
 
-  /** One run of the kit. Always resolves, with the command's own document or with one that says why there is none. */
-  const run = (tool, input, signal) =>
+  /**
+   * One run of the kit. Always resolves, with the command's own document or with one that says why there is none. `spends`: the run can
+   * sign. It is then never killed (not by the client leaving, a cancel or the time limit: a half-done spend is worse than a slow one),
+   * and an answer that does not arrive says that the outcome is not known, never that nothing was sent.
+   */
+  const run = (tool, input, signal, { spends = false } = {}) =>
     new Promise((resolve) => {
       const fail = (code, message, next) => resolve(failure(tool.command, Object.assign(new Error(`${message} ${NOTHING}`), { code }), { next }));
+      const lost = (code, message) => resolve(failure(tool.command, unknownOutcome(Object.assign(new Error(`${message} ${UNFINISHED}`), { code })), { next: agent("check_outcome", UNFINISHED) }));
       if (stopped || signal?.aborted) return fail("cancelled", "The call was cancelled before it ran.");
       if (running.size >= maxRuns) return fail("busy", `${maxRuns} calls are running already.`, agent("run_again_later", "Nothing ran. Wait for a call to end, then ask again."));
       const limit = timeoutMs ?? tool.timeoutMs;
       let cancelled = false;
-      const child = execFile(process.execPath, [entry, ...commandLine(tool, input)], { timeout: limit, killSignal: "SIGKILL", maxBuffer: maxBytes, windowsHide: true, env: { ...process.env, SATO_AGENT_MCP: "1" } }, (err, stdout) => {
+      let timer = null;
+      const child = execFile(process.execPath, [entry, ...commandLine(tool, input)], { timeout: spends ? 0 : limit, killSignal: "SIGKILL", maxBuffer: spends ? MAX_ANSWER_BYTES * 4 : maxBytes, windowsHide: true, env: { ...process.env, SATO_AGENT_MCP: "1" } }, (err, stdout) => {
         running.delete(run_);
+        clearTimeout(timer);
         signal?.removeEventListener("abort", run_.kill);
         if (cancelled) return fail("cancelled", "The call was cancelled.");
-        if (err?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return fail("answer_too_large", "The answer was larger than this server passes on, so none of it is shown.", agent("ask_for_less", "Ask for less, for example one venue or one chain."));
-        if (err?.killed) return fail("timeout", `There was no answer within ${Math.round(limit / 1000)} s.`);
+        if (err?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return spends ? lost("answer_too_large", "The answer was too large to read.") : fail("answer_too_large", "The answer was larger than this server passes on, so none of it is shown.", agent("ask_for_less", "Ask for less, for example one venue or one chain."));
+        if (err?.killed) return spends ? lost("timeout", "The command was ended before it answered.") : fail("timeout", `There was no answer within ${Math.round(limit / 1000)} s.`);
         const document = documentOf(stdout, tool);
         if (document) return resolve(document);
         // Its standard error is not shown: only the document has been through the kit's own cleaning.
+        if (spends) return lost("no_result", "The command ended without a result.");
         fail("no_result", "The command ended without a result.");
       });
       const run_ = {
         kill: () => {
+          if (spends) return; // it finishes on its own; the job record says what it did
           cancelled = true;
           child.kill("SIGKILL");
         },
       };
       running.add(run_);
       signal?.addEventListener("abort", run_.kill, { once: true });
+      if (spends) timer = setTimeout(() => lost("timeout", `The command has not finished after ${Math.round(limit / 1000)} s. It is still running.`), limit);
       // The command reads no standard input; closed, so nothing can wait for it.
       child.stdin?.on("error", () => {});
       child.stdin?.end();
     });
+
+  /** An action tool: the dry run that shows the plan and names the job, or the run that acts. */
+  async function act(tool, input, signal) {
+    const { dry_run: dry = true, job_id: given, ...terms } = input;
+    const { plan, jobId } = tool.action;
+    if (plan === null) return needsOwner(await run(tool, terms, signal, { spends: true }));
+    const same = JSON.stringify([tool.name, Object.keys(terms).sort().map((k) => [k, terms[k]])]);
+    const withFlags = (...flags) => ({ ...tool, fixed: [...tool.fixed, ...flags] });
+    if (!dry) {
+      if (given === undefined) return wrongInput(tool, "`job_id` is needed when `dry_run` is false. Call with `dry_run` true first, or give your own job_id. Nothing ran");
+      if (planned.has(given) && planned.get(given) !== same) return refused(tool, new Refused([{ rule: "job_conflict", limit: null, observed: given, message: "this job_id was shown for other terms. Nothing ran. Make a new dry run for the new terms." }]));
+      const done = await run(jobId ? withFlags(`--job-id=${given}`) : tool, terms, signal, { spends: true });
+      return { ...needsOwner(done), mcp: { dry_run: false, job_id: given } };
+    }
+    const id = given ?? newJobId();
+    let document;
+    if (Array.isArray(plan)) document = await run({ ...tool, command: plan, options: {}, fixed: [] }, {}, signal);
+    else document = await run(withFlags("--dry-run", ...(tool.command.join(" ") === "exchange order" ? [`--job-id=${id}`] : [])), terms, signal);
+    if (!document.sato_agent.ok) return needsOwner(document);
+    if (planned.size >= 1000) planned.delete(planned.keys().next().value);
+    planned.set(id, same);
+    return {
+      ...document,
+      mcp: {
+        dry_run: true,
+        job_id: id,
+        request: terms,
+        checked: !Array.isArray(plan),
+        note: Array.isArray(plan) ? "This command has no dry run: nothing about this order was checked or priced. What is shown is the account as it stands; every check runs when it is done." : "Nothing was signed or sent.",
+        to_do_it: `Call \`${tool.name}\` with the same arguments, dry_run: false and this job_id.`,
+      },
+    };
+  }
 
   return {
     offered,
@@ -191,7 +262,9 @@ export function createInvoker({ tools = TOOLS, entry = ENTRY, timeoutMs = null, 
       if (problem) return refused(tool, problem);
       const why = await inputProblem(tool, input ?? {});
       if (why) return wrongInput(tool, why);
-      return tool.command ? run(tool, input ?? {}, signal) : status(tools, await offered());
+      if (tool.action) return act(tool, input ?? {}, signal);
+      if (tool.command) return run(tool, input ?? {}, signal);
+      return tool.name === MCP_STATUS_TOOL ? actionStatus(await offered(), readOnly) : status(tools, await offered());
     },
     /** The client left: ends every run and starts no other. */
     stop() {
@@ -257,7 +330,9 @@ async function status(tools, now) {
   const { stopShown } = await import("../stop.js");
   const stop = stopShown();
   const { chosen, waiting, unreadable } = await moduleState({ look: true });
-  const bound = new Set(tools.filter((t) => t.command).map((t) => t.command.join(" ")));
+  // An action tool counts only while it is offered: otherwise this answer reads as on a server that only looks things up.
+  const acts = now.some((t) => t.action);
+  const bound = new Set(tools.filter((t) => t.command && (!t.action || now.includes(t))).map((t) => t.command.join(" ")));
   const missing = COMMANDS.filter((c) => !bound.has(c.name) && c.name !== "mcp");
   const group = (test) => missing.filter((c) => test(COMMAND_MODULES[c.name])).map((c) => c.name);
   let text = "";
@@ -278,12 +353,80 @@ async function status(tools, now) {
       change: { by: "owner", command: "sato-agent policy set --modules <list>", message: "Only the owner runs it, never an AI by itself. Adding a module waits 24 hours; removing one works at once." },
     },
     tools: now.map((t) => t.name),
-    tools_refused_now: tools.filter((t) => !now.includes(t)).map((t) => t.name),
+    tools_refused_now: tools.filter((t) => !now.includes(t) && (acts || !t.action)).map((t) => t.name),
     not_offered: {
-      message: "This server only looks things up. It has no tool for these commands of the kit, and choosing more modules adds none here: it changes what the command line may run.",
+      message: acts
+        ? "This server looks things up, and acts with its action tools inside the owner's limits. It has no tool for these commands of the kit."
+        : "This server only looks things up. It has no tool for these commands of the kit, and choosing more modules adds none here: it changes what the command line may run.",
       by_module: Object.fromEntries(KIT_MODULES.map((k) => [k, group((v) => v === k)]).filter(([, names]) => names.length)),
       always_on_the_command_line: group((v) => !KIT_MODULES.includes(v)),
     },
+  });
+  m.finish(0);
+  return JSON.parse(text);
+}
+
+/** A wait for the owner: the kit's words name a code, which a model is never to ask for, so the next step is written here. */
+function needsOwner(document) {
+  if (document.sato_agent.result === "needs_approval" && !document.needs_approval?.signer) {
+    document.sato_agent.next = { by: "owner", action: "approve_or_decline", args: null, message: "This needs the owner's approval, and this server takes none. Tell the owner what is asked (`needs_approval`). They can do it on the command line themselves, or change their own limits or approval choice. Do not ask them for a code, and do not try another way." };
+  }
+  return document;
+}
+
+/**
+ * mcp_status: whether the action tools are on, the modules, the wallet that signs for each key family with its address, and each limit
+ * with what is left of it. It reads the owner's files and signs nothing; no key is opened. What cannot be told is null, never 0.
+ */
+async function actionStatus(now, readOnly) {
+  const read = async (f) => {
+    try {
+      return await f();
+    } catch {
+      return null;
+    }
+  };
+  const { chosenSigner } = await import("../wallet-choice.js");
+  const { sealedWallet } = await import("../integrity.js");
+  const { spentLast24h } = await import("../ledger.js");
+  const wallet = await read(() => sealedWallet());
+  const { loadPolicy } = await import("../policy.js");
+  const policy = await read(() => loadPolicy());
+  const { chosen, unreadable } = await moduleState({ look: true });
+  const signers = {};
+  for (const [family, own] of [["evm", wallet?.evm], ["svm", wallet?.solana]]) {
+    const c = await read(() => chosenSigner(family));
+    signers[family] = c ? { signer: c.id, chosen: c.from, address: c.id === "local" ? (own ?? null) : c.address, problem: c.problem ?? null } : null;
+  }
+  const used = policy ? await read(() => spentLast24h().usd) : null;
+  const left = typeof used === "number" && typeof policy?.max_usd_per_day === "number" ? Math.max(0, Math.round((policy.max_usd_per_day - used) * 1e6) / 1e6) : null;
+  let text = "";
+  const m = machineMode({ words: SELF, version: VERSION, write: (t) => (text += t) });
+  m.set({
+    actions: {
+      on: await actionsOn(),
+      starts_at: policy?.pending?.mcp_actions?.effective_at ?? null,
+      read_only_server: readOnly,
+      tools: now.filter((t) => t.action).map((t) => t.name),
+      change: "Only the owner: `sato-agent mcp actions on|off`.",
+    },
+    modules: unreadable ? null : (chosen ?? [...KIT_MODULES]),
+    signers,
+    limits: policy
+      ? {
+          max_usd_per_tx: policy.max_usd_per_tx,
+          max_usd_per_day: policy.max_usd_per_day,
+          used_usd_24h: used,
+          left_usd_24h: left,
+          chains: policy.chains ?? null,
+          approval: policy.approval ?? "auto",
+          purchase_approval: policy.purchase_approval ?? "ask",
+          max_trades_per_day: policy.max_trades_per_day ?? null,
+          max_perp_notional_per_order: policy.max_perp_notional_per_order ?? null,
+          max_perp_notional_per_day: policy.max_perp_notional_per_day ?? null,
+          note: "A limit that is null with a per-transaction or per-day name means the owner chose none. Exchange limits are in `sato-agent exchange limits`.",
+        }
+      : null,
   });
   m.finish(0);
   return JSON.parse(text);

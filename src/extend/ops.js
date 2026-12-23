@@ -1,10 +1,10 @@
 // What the owner can do with an extension. Each function returns { exit, reason, json, lines }, as the Hub commands do.
 //
-// No program is started and no server is contacted before the owner has approved that exact target (src/approvals.js): the program's
-// path, the digests of its files, its arguments and the names of the variables it gets, or the server's address. Choosing among the
-// tools it then lists needs no further approval the first time, or when it narrows; adding a tool is a new grant. After the grant
-// there is no question per call: inside the grant the agent calls, outside it the call is refused. Turning one off or removing it
-// needs no approval.
+// Two approvals (src/approvals.js). First the exact target, before anything is started or contacted: the program's path, the digests of
+// its files, its arguments and the names of the variables it gets, or the server's address. That starts it and lists its tools, and
+// grants none. Then the tools that may be called, bound to their digests: the owner approved a program, not a tool list, and the kit
+// cannot prove a tool only reads. After that, narrowing needs no approval and adding a tool needs one. There is no question per call:
+// inside the grant the agent calls, outside it the call is refused. Turning one off or removing it needs no approval.
 
 import { isAbsolute } from "node:path";
 import fs from "node:fs";
@@ -169,38 +169,31 @@ const addedLines = (id, tools) => [`An AI connected through \`sato-agent mcp\` c
 
 export async function add(name, flags, deps = {}) {
   const id = registry.checkId(name);
+  const selecting = flags.tools !== undefined || flags["all-listed"] === true;
+  if (flags.test !== undefined && !selecting) throw new UsageError("--test calls one of the selected tools: give it with --tools or --all-listed.");
   const all = await registry.readAll();
-  if (Object.hasOwn(all, id)) return choose(id, all[id], flags);
+  if (Object.hasOwn(all, id)) return choose(id, all[id], flags, deps);
   let spec = specFromFlags(flags);
   await screenSpec(spec);
   const wanted = selected(flags);
-  const test = flags.test === undefined ? null : parseTest(flags.test);
-  if (test) await screenArgs(test[1]);
+  if (flags.test !== undefined) {
+    const [tool, args] = parseTest(flags.test);
+    await screenArgs(args);
+    if (wanted && !wanted.includes(tool)) throw new PlainError(`--test calls ${clean(tool, 80)}, which is not one of the tools being selected. Nothing was started.`);
+  }
   spec = pinned(spec);
   // The values are read and checked now, so that an approval is not asked for a variable that would be refused.
   if (spec.kind === "local") await namedEnv(spec.env, deps.env);
 
-  const intent = bound("ext add", id, spec, { tools: flags["all-listed"] ? "all that only read" : (wanted?.join(",") ?? ""), test: flags.test ?? "" });
-  await showFirst(flags, spec, `Extension ${id}: ${spec.kind === "remote" ? "a server reached over HTTPS. It has not been contacted." : "a program on this computer. It has not been started."}`);
-  await approve(intent, flags.approve);
+  // Approval 1: the exact target. It starts it and lists its tools, and grants none of them.
+  await showFirst(flags, spec, `Extension ${id}: ${spec.kind === "remote" ? "a server reached over HTTPS. It has not been contacted." : "a program on this computer. It has not been started."} Approving this lets the kit ${spec.kind === "remote" ? "contact it" : "start it"} and list its tools. The tools are approved separately.`);
+  await approve(bound("ext add", id, spec, { step: "start" }), flags.approve);
 
-  const seen = await visit(spec, async ({ call }, listed, server) => {
-    const l = listing(id, listed);
-    const tools = flags["all-listed"] ? l.selectable : (wanted ?? []);
-    const problem = selectionProblem(tools, l.rows, ` It is approved and saved with no tool selected: \`sato-agent ext add ${id} --tools <names>\` chooses, with no new approval.`);
-    let tested = null;
-    if (test && !problem) {
-      if (!(tools.length ? tools : l.selectable).includes(test[0])) tested = { tool: clean(test[0], 80), is_error: true, content: "not run: it is not one of the selected tools", from: id, untrusted: false };
-      else tested = await call(test[0], test[1]).then((a) => ({ tool: test[0], ...a, from: id }), (e) => ({ tool: test[0], is_error: true, content: e.message, from: id, untrusted: false }));
-    }
-    return { ...l, server, problem, tools: problem ? [] : tools, tested };
-  }, deps);
-
+  const seen = await visit(spec, async (_, listed, server) => ({ ...listing(id, listed), server }), deps);
   const record = {
     ...spec,
     server_name: seen.server,
-    tools: seen.tools,
-    chosen: seen.tools.length > 0,
+    tools: [],
     selectable: seen.selectable,
     known: seen.known,
     definitions: seen.definitions,
@@ -208,43 +201,76 @@ export async function add(name, flags, deps = {}) {
     paused: null,
     granted_at: new Date().toISOString(),
   };
-  await registry.change(id, "granted", (now) => {
+  await registry.change(id, "added", (now) => {
     if (now[id]) throw new PlainError(`${id} was added by another run. Nothing was changed.`);
     now[id] = record;
   });
-  if (seen.problem) throw seen.problem;
 
   const listedLines = [`${seen.server || "The server"} lists ${seen.rows.length} tool(s). ${UNTRUSTED_NOTE}`, ...seen.rows.map((r) => `  ${r.name}${r.why_not ? `  [cannot be selected: ${r.why_not}]` : ""}\n    ${r.description}`)];
-  const testLines = seen.tested ? ["", `Test call of ${seen.tested.tool}:${seen.tested.is_error ? " (it reported an error)" : ""} ${UNTRUSTED_NOTE}`, seen.tested.content] : [];
-  const json = { id, added: true, kind: spec.kind, listed: seen.rows, selected: seen.tools, tools: seen.tools.map((t) => `ext_${id}_${t}`), test: seen.tested };
-  const tail = seen.tools.length
-    ? [`Added ${id}.`, ...addedLines(id, seen.tools)]
-    : [`Added ${id} with no tool selected, so nothing can be called yet. Choose with: sato-agent ext add ${id} --tools ${seen.selectable.slice(0, 3).join(",") || "<names>"} (or --all-listed). No new approval is needed.`];
-  return done(json, [...listedLines, ...testLines, "", ...tail]);
+  if (!selecting) {
+    const json = { id, added: true, kind: spec.kind, listed: seen.rows, selected: [], tools: [] };
+    return done(json, [...listedLines, "", `Added ${id} with no tool granted, so nothing can be called yet. Choose with: sato-agent ext add ${id} --tools ${seen.selectable.slice(0, 3).join(",") || "<names>"} (or --all-listed). The owner approves the tools.`]);
+  }
+  if (!flags.json) process.stderr.write(listedLines.join("\n") + "\n\n");
+  const problem = selectionProblem(wanted ?? seen.selectable, seen.rows, ` ${id} is saved with no tool granted: choose with \`sato-agent ext add ${id} --tools <names>\`.`);
+  if (problem) throw problem;
+  // Approval 2: the tools. The code that was just used cannot be it.
+  return choose(id, record, { ...flags, approve: undefined }, deps);
 }
 
-/** The second step of `add`: which tools of an approved extension may be called. Nothing is started here. */
-async function choose(id, r, flags) {
-  if (flags.url || flags.command || flags.arg?.length || flags.env?.length || flags["allow-local"]) throw new PlainError(`${id} is already added. To point it somewhere else, \`sato-agent ext remove ${id}\` and add it again; \`sato-agent ext review ${id}\` looks at it again as it is.`);
-  if (flags.test !== undefined) throw new UsageError(`--test runs when an extension is first approved. Try a tool with \`sato-agent ext call ${id} <tool> '<json>'\`.`);
-  const wanted = flags["all-listed"] ? r.selectable : selected(flags);
+/** When the command of the first step is run again, it must name the same target. */
+function sameTarget(id, r, flags) {
+  const given = specFromFlags(flags);
+  const fields = (s) => digest(s.kind === "remote" ? [s.kind, s.url, s.allowLocal === true] : [s.kind, s.command, s.args, s.env]);
+  if (fields(given) !== fields(r)) throw new PlainError(`${id} is already added, and this names another target. To point it somewhere else, \`sato-agent ext remove ${id}\` and add it again; \`sato-agent ext review ${id}\` looks at it again as it is.`);
+}
+
+/**
+ * The second step of `add`: which tools of an approved extension may be called, bound to their digests. A tool that is not granted now
+ * needs the owner's approval; taking tools away does not. Nothing is started unless `--test` asks for one call.
+ */
+async function choose(id, r, flags, deps) {
+  if (flags.url || flags.command || flags.arg?.length || flags.env?.length || flags["allow-local"]) sameTarget(id, r, flags);
+  const named = selected(flags);
+  const wanted = flags["all-listed"] ? r.selectable : named;
   if (!wanted?.length) {
-    return done({ id, added: true, changed: false, selectable: r.selectable, selected: r.tools }, [`${id} is added. Selected: ${r.tools.join(", ") || "none"}. Can be selected: ${r.selectable.join(", ") || "none"}.`, `Choose with: sato-agent ext add ${id} --tools a,b (or --all-listed).`]);
+    return done({ id, added: true, changed: false, selectable: r.selectable, selected: r.tools }, [`${id} is added. Granted: ${r.tools.join(", ") || "none"}. Can be selected: ${r.selectable.join(", ") || "none"}.`, `Choose with: sato-agent ext add ${id} --tools a,b (or --all-listed).`]);
   }
   if (r.paused) throw refused("EXT_CHANGED", "what was granted is what runs", id, `${id} is stopped: ${r.paused}. Review it first: \`sato-agent ext review ${id}\`.`);
   const unknown = wanted.find((t) => !r.selectable.includes(t));
   if (unknown !== undefined) throw refused("EXT_TOOL", "a tool that was listed at the approval and only reads", clean(unknown, 80), `${clean(unknown, 80)} cannot be selected: it was not listed when ${id} was approved, or it acts.`);
-  if (r.chosen && wanted.some((t) => !r.tools.includes(t))) {
+  const test = flags.test === undefined ? null : parseTest(flags.test);
+  if (test) {
+    await screenArgs(test[1]);
+    if (!wanted.includes(test[0])) throw new PlainError(`--test calls ${clean(test[0], 80)}, which is not one of the tools being selected. Nothing was changed.`);
+  }
+  const added = wanted.filter((t) => !r.tools.includes(t));
+  if (added.length) {
     const moved = changedFiles(r);
     if (moved.length) throw refused("EXT_CHANGED", "what was granted is what runs", id, `a file of ${id} changed since the approval (${moved.join(", ")}). Review it first: \`sato-agent ext review ${id}\`.`);
     const spec = specOf(r);
-    if (!flags.json && !flags.approve) process.stderr.write([`Extension ${id}: adding a tool to what may be called.`, ...targetLines(spec), ...toolLines(id, r.definitions.filter((d) => wanted.includes(d.name))), ""].join("\n") + "\n");
-    await approve(bound("ext add", id, spec, { tools: wanted.join(","), listed: digest(r.known) }), flags.approve);
+    if (!flags.json && !flags.approve) {
+      const rows = wanted.map((t) => r.definitions.find((d) => d.name === t));
+      process.stderr.write([`Extension ${id}: approving these lets your agent call them without asking again. The kit cannot check that a tool only reads.`, ...targetLines(spec), ...toolLines(id, rows), ...(r.tools.length ? [`  Not granted until now: ${added.join(", ")}`] : []), ""].join("\n") + "\n");
+    }
+    const tool_digests = Object.fromEntries(wanted.map((t) => [t, r.known[t]]));
+    await approve(bound("ext add", id, spec, { step: "tools", tools: wanted.join(","), tool_digests, test: flags.test ?? "" }), flags.approve);
   }
   await registry.change(id, "selected", (all) => {
-    all[id] = { ...all[id], tools: wanted, chosen: true };
+    if (!all[id] || wanted.some((t) => all[id].known[t] !== r.known[t])) throw new PlainError(`${id} was changed by another run. Nothing was granted.`);
+    all[id] = { ...all[id], tools: wanted, granted_at: added.length ? new Date().toISOString() : all[id].granted_at };
   });
-  return done({ id, added: true, changed: true, selected: wanted, tools: wanted.map((t) => `ext_${id}_${t}`) }, addedLines(id, wanted));
+
+  let tested = null;
+  if (test) {
+    tested = await call(id, test[0], JSON.stringify(test[1]), deps).then(
+      (a) => a.json,
+      (e) => ({ tool: test[0], is_error: true, content: e.message, from: id, untrusted: false }),
+    );
+  }
+  const testLines = tested ? [`Test call of ${tested.tool}:${tested.is_error ? " (it reported an error)" : ""} ${UNTRUSTED_NOTE}`, tested.content, ""] : [];
+  const json = { id, added: true, changed: true, selected: wanted, tools: wanted.map((t) => `ext_${id}_${t}`), test: tested };
+  return done(json, [...testLines, ...addedLines(id, wanted)]);
 }
 
 // ---------- using one ----------
@@ -348,7 +374,7 @@ export async function review(id, flags, deps = {}) {
   const problem = selectionProblem(tools, now.rows);
   if (problem) throw problem;
   if (!tools.length && r.tools.length) throw new PlainError(`none of the granted tools can still be selected. \`sato-agent ext remove ${id}\` takes it out.`);
-  const added = r.chosen ? tools.filter((t) => !r.tools.includes(t)) : [];
+  const added = tools.filter((t) => !r.tools.includes(t));
   // With new files, this run's code went to the files; a change in the tools is a second yes.
   if (changed || added.length || (r.paused && !moved.length)) {
     const intent = bound("ext review", id, spec, { tools: tools.join(","), listed: digest(now.known) });
@@ -358,7 +384,7 @@ export async function review(id, flags, deps = {}) {
     await approve(intent, moved.length ? undefined : flags.approve);
   }
   await registry.change(id, "reviewed", (all) => {
-    all[id] = { ...all[id], selectable: now.selectable, known: now.known, tools, chosen: r.chosen || tools.length > 0, definitions: now.definitions, paused: null, granted_at: new Date().toISOString() };
+    all[id] = { ...all[id], selectable: now.selectable, known: now.known, tools, definitions: now.definitions, paused: null, granted_at: new Date().toISOString() };
   });
   return done({ id, changed: true, tools: tools.map((t) => `ext_${id}_${t}`) }, [`${id} is granted again with ${tools.length} tool(s).${r.enabled ? "" : ` It is still off: \`sato-agent ext enable ${id}\`.`}`]);
 }

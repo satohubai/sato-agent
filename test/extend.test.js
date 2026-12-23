@@ -98,11 +98,16 @@ const kit = (p, args, env = {}) =>
 
 const LOCAL = ["--command", process.execPath, `--arg=${SERVER}`, "--env", "FAKE_STATE"];
 
-/** Run a command that needs approval: it asks, the owner's code is read from the test's own folder, and it runs again. */
+/**
+ * Run a command that needs approval: it asks, the owner's code is read from the test's own folder, and it runs again. Adding with
+ * tools asks twice (the program, then the tools).
+ */
 async function approved(p, args) {
   const asked = await kit(p, args);
   assert.equal(asked.status, 5, asked.stdout + asked.stderr);
-  return kit(p, [...args, "--approve", codeAsked(p.kit)]);
+  const run = () => kit(p, [...args, "--approve", codeAsked(p.kit)]);
+  const next = await run();
+  return next.status === 5 ? run() : next;
 }
 
 async function addLocal(p, id = "fake", tools = "lookup,env_dump,hostile") {
@@ -137,19 +142,30 @@ test("nothing is started before the owner approves the exact program: the card n
   const wrong = await kit(p, [...args, "--approve", "000000"]);
   assert.notEqual(wrong.status, 0);
   notStarted(p);
-  const done = await kit(p, [...args, "--approve", codeAsked(p.kit)]);
-  assert.equal(done.status, 0, done.stdout + done.stderr);
+  // The first yes starts it and lists its tools. No tool is granted or called until the second.
+  const first = codeAsked(p.kit);
+  const listed = await kit(p, [...args, "--approve", first]);
+  assert.equal(listed.status, 5, listed.stdout + listed.stderr);
   assert.ok(started(p));
+  assert.match(listed.stderr, /ext_fake_lookup/);
+  assert.doesNotMatch(listed.stdout + listed.stderr, /found: usdc/);
+  assert.deepEqual(registry(p).fake.tools, []);
+  assert.equal((await call(p, "fake", "lookup")).doc.refused[0].rule, "EXT_NOT_GRANTED");
+  const second = codeAsked(p.kit);
+  assert.notEqual((await kit(p, [...args, "--approve", first])).status, 0, "the first code grants no tool");
+  assert.deepEqual(registry(p).fake.tools, []);
+  const done = await kit(p, [...args, "--approve", second]);
+  assert.equal(done.status, 0, done.stdout + done.stderr);
   assert.match(done.stdout, /found: usdc/);
   assert.deepEqual(registry(p).fake.tools, ["lookup"]);
   assert.equal(registry(p).fake.files[SERVER], sha(SERVER));
   assert.equal(registry(p).fake.files[process.execPath], sha(process.execPath));
 });
 
-test("an approval is for one program, its arguments and its selection: anything else is refused and not started", async () => {
+test("an approval is for one program and its arguments: anything else is refused and not started", async () => {
   const p = place();
   const base = ["ext", "add", "fake", ...LOCAL, "--tools", "lookup"];
-  for (const other of [[...base.slice(0, -1), "lookup,env_dump"], [...base, "--arg=--verbose"], [...base, "--env", "LC_ALL"]]) {
+  for (const other of [[...base, "--arg=--verbose"], [...base, "--env", "LC_ALL"]]) {
     assert.equal((await kit(p, base)).status, 5);
     const r = await kit(p, [...other, "--approve", codeAsked(p.kit)], { LC_ALL: "C" });
     assert.notEqual(r.status, 0, r.stdout);
@@ -201,18 +217,27 @@ test("a shell or a script host is taken only with a pinned script and no code on
   for (const [command, args] of [["/usr/bin/python3", ["-m", "server"]], ["/opt/x/npx", ["-y", "pkg"]], ["/opt/x/uvx", ["pkg"]], ["/opt/x/deno", ["eval", "1"]], ["/opt/x/bun", ["-e", "1"]], ["/opt/x/powershell.exe", ["-Command", "x"]], ["/opt/x/cmd.exe", ["/c", "x"]]]) assert.ok(launchProblem(command, args), command);
 });
 
-test("after the approval, choosing tools needs none when it only narrows; adding one is a new approval", async () => {
+test("the tools are a second approval, the first time too: narrowing needs none, adding needs one", async () => {
   const p = place();
   const first = await approved(p, ["ext", "add", "fake", ...LOCAL]);
   assert.equal(first.status, 0, first.stdout + first.stderr);
   assert.match(first.stdout, /send_money {2}\[cannot be selected/);
-  assert.match(first.stdout, /no tool selected/);
+  assert.match(first.stdout, /no tool granted/);
   assert.deepEqual(registry(p).fake.tools, []);
   assert.equal((await call(p, "fake", "lookup")).doc.refused[0].rule, "EXT_NOT_GRANTED");
   fs.rmSync(`${p.state}.started`);
   const acting = await kit(p, ["ext", "add", "fake", "--tools", "send_money"]);
   assert.equal(acting.status, 3, acting.stderr);
-  const chosen = await kit(p, ["ext", "add", "fake", "--tools", "lookup,env_dump"]);
+  // The first selection needs the owner too, and `--all-listed` shows every tool it would grant.
+  const all = await kit(p, ["ext", "add", "fake", "--all-listed"]);
+  assert.equal(all.status, 5, all.stdout + all.stderr);
+  for (const t of ["lookup", "env_dump", "hostile"]) assert.ok(all.stderr.includes(`ext_fake_${t}`), t);
+  assert.ok(!all.stderr.includes("ext_fake_send_money"));
+  assert.match(all.stderr, /cannot check that a tool only reads/);
+  const allCode = codeAsked(p.kit);
+  assert.notEqual((await kit(p, ["ext", "add", "fake", "--tools", "lookup", "--approve", allCode])).status, 0, "another selection");
+  assert.deepEqual(registry(p).fake.tools, []);
+  const chosen = await approved(p, ["ext", "add", "fake", "--tools", "lookup,env_dump"]);
   assert.equal(chosen.status, 0, chosen.stdout + chosen.stderr);
   assert.equal((await kit(p, ["ext", "add", "fake", "--tools", "lookup"])).status, 0, "narrowing");
   const wider = await kit(p, ["ext", "add", "fake", "--tools", "lookup,env_dump"]);
@@ -222,7 +247,8 @@ test("after the approval, choosing tools needs none when it only narrows; adding
   assert.equal(yes.status, 0, yes.stdout + yes.stderr);
   assert.deepEqual(registry(p).fake.tools, ["lookup", "env_dump"]);
   assert.equal(started(p), false, "choosing tools starts nothing");
-  const moved = await kit(p, ["ext", "add", "fake", ...LOCAL]);
+  assert.equal((await kit(p, ["ext", "add", "fake", ...LOCAL])).status, 0, "the same target again changes nothing");
+  const moved = await kit(p, ["ext", "add", "fake", ...LOCAL, "--arg=--other"]);
   assert.equal(moved.status, 1, "an added extension is not pointed elsewhere by add");
   const other = await call(p, "fake", "send_money");
   assert.equal(other.status, 3);

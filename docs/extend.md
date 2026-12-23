@@ -22,9 +22,9 @@ An extension is another MCP server whose tools your agent may call. It is one of
 
 This kit runs no `npm install` or `pip install` for you and no install script. Install the program yourself first.
 
-Adding one takes two steps.
+Adding one takes two approvals from the owner: one for the program or address, one for the tools.
 
-**Step 1: approve the exact program or address.**
+**Approval 1: the exact program or address.**
 
 ```
 sato-agent ext add weather --command /usr/local/bin/node --arg=/opt/weather/server.js --env WEATHER_API_KEY
@@ -36,20 +36,24 @@ prints the address and what its name resolves to. It then asks for the owner's a
 changes). Run the same command again with `--approve <code>`. Only then is the program started or the server contacted.
 
 The code covers exactly those values. If the file, an argument, a variable name or the address is different when the code is used,
-it is refused and nothing starts.
+it is refused and nothing starts. This approval starts the program (or contacts the server) and lists its tools. It grants no tool.
 
-**Step 2: choose the tools.**
+**Approval 2: the tools.**
 
-After the approval the kit lists the server's tools. Select them in the same command (`--tools forecast,history` or `--all-listed`),
-or later:
+You approved a program, not a list of tools, and the kit cannot prove that a tool only reads. So the tools are approved on their own.
+Select them in the same command (`--tools forecast,history` or `--all-listed`), or later:
 
 ```
 sato-agent ext add weather --tools forecast,history
 ```
 
-Choosing for the first time, or choosing fewer tools, needs no new approval. Adding a tool to what was chosen does. After that there
-is no question per call: a selected tool can be called whenever the agent wants, and anything else is refused. `--test
-'forecast {"city":"Oslo"}'` with the step 1 command shows one test answer right after the approval.
+The kit prints every tool it would grant and asks for a second code, bound to those tools as they were listed (name, description,
+input and notes). `--all-listed` asks the same way and prints them all. If the tools were in the first command, run that same command
+with the first code, then with the second.
+
+After that, choosing fewer tools needs no approval and adding one does. There is no question per call: a granted tool can be called
+whenever the agent wants, and anything else is refused. `--test 'forecast {"city":"Oslo"}'`, given with `--tools` or `--all-listed`,
+shows one test answer from a granted tool right after the tools are approved.
 
 ### Shells and script hosts
 

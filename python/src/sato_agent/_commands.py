@@ -53,7 +53,7 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('find-service', 'read', (0, 1, 2,), 'x402 services with their listed prices; calls and pays none'),
     ('add', 'read', (0, 1, 2,), 'what Sato Hub lists for a need, and the command that would add it; changes nothing'),
     ('create', 'local', (0, 1, 2,), 'write a starter project that only reads, in a new or empty folder'),
-    ('ext add', 'owner', (0, 1, 2, 3, 5,), 'approve an exact MCP server (program or address), then select the tools that may be called'),
+    ('ext add', 'owner', (0, 1, 2, 3, 5,), 'approve an exact MCP server (program or address), then approve the tools that may be called'),
     ('ext list', 'read', (0, 1, 2,), 'the extensions added here'),
     ('ext show', 'read', (0, 1, 2,), 'what one extension was granted'),
     ('ext call', 'read', (0, 1, 2, 3,), 'call one granted tool; its answer is untrusted text'),
@@ -303,7 +303,7 @@ class CommandMethods:
         return self.run('create', *args, timeout=timeout)
 
     def ext_add(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`ext add` (owner): approve an exact MCP server (program or address), then select the tools that may be called"""
+        """`ext add` (owner): approve an exact MCP server (program or address), then approve the tools that may be called"""
         return self.run('ext add', *args, timeout=timeout)
 
     def ext_list(self, *args: str, timeout: float | None = None) -> dict[str, Any]:

@@ -397,14 +397,17 @@ An extension is another MCP server, over HTTPS or as a program you already insta
 ```
 sato-agent add "onchain analytics"                                      # what Sato Hub lists; changes nothing
 sato-agent ext add weather --command /usr/local/bin/my-weather-server   # shows what would run and asks for approval
-sato-agent ext add weather --command /usr/local/bin/my-weather-server --approve <code>
-sato-agent ext add weather --tools forecast                             # choose what may be called
+sato-agent ext add weather --command /usr/local/bin/my-weather-server --approve <code>   # starts it and lists its tools
+sato-agent ext add weather --tools forecast                             # shows the tools and asks for a second approval
+sato-agent ext add weather --tools forecast --approve <code>
 sato-agent ext call weather forecast '{"city":"Oslo"}'
 ```
 
-- **Nothing starts before you approve it.** The approval covers the exact program (its path and file digest), each argument and the
-  names of the variables it gets, or the exact address. A change stops it until you approve again.
-- **What an extension can do:** answer calls to the tools you selected, without asking again. Its answers are marked untrusted.
+- **Nothing starts before you approve it.** The first approval covers the exact program (its path and file digest), each argument and
+  the names of the variables it gets, or the exact address. A change stops it until you approve again.
+- **No tool is granted until you approve the tools.** The second approval covers the tools you selected, as they were listed. Taking
+  one away needs no approval; adding one does.
+- **What an extension can do:** answer calls to the tools you granted, without asking again. Its answers are marked untrusted.
 - **What it cannot do through the kit:** get your wallet, a key or the kit's folder path, or have its output signed as a transaction.
 - **A local program is not sandboxed.** It runs as your user, so it can read your files and use the network. Run only programs you
   would run anyway.

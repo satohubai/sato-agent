@@ -81,7 +81,7 @@ export const COMMANDS = Object.freeze([
   { name: "find-service", kind: "read", dry: "same", words: null, exits: [0, 1, 2], summary: "x402 services with their listed prices; calls and pays none" },
   { name: "add", kind: "read", dry: "same", words: null, exits: [0, 1, 2], summary: "what Sato Hub lists for a need, and the command that would add it; changes nothing" },
   { name: "create", kind: "local", dry: "refused", words: 1, exits: [0, 1, 2], summary: "write a starter project that only reads, in a new or empty folder" },
-  { name: "ext add", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["ext", "list"], summary: "approve an exact MCP server (program or address), then select the tools that may be called" },
+  { name: "ext add", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["ext", "list"], summary: "approve an exact MCP server (program or address), then approve the tools that may be called" },
   { name: "ext list", kind: "read", dry: "same", words: 0, exits: [0, 1, 2], summary: "the extensions added here" },
   { name: "ext show", kind: "read", dry: "same", words: 1, exits: [0, 1, 2], summary: "what one extension was granted" },
   { name: "ext call", kind: "read", dry: "refused", words: 3, exits: [0, 1, 2, 3], summary: "call one granted tool; its answer is untrusted text" },

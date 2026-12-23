@@ -322,18 +322,20 @@ test("coinbase-cdp: its send names the network of every chain Coinbase sends on,
     keys(),
   );
   const adapter = cdpAdapter({ family: "evm", client, address: MINE.address });
+  const on = (op, chain) => ({ ...ctxFor(op), expect: { ...ctxFor(op).expect, chain } });
   for (const [chainId, network] of [[8453, "base"], [42161, "arbitrum"], [137, "polygon"], [1, "ethereum"], [10, "optimism"]]) {
-    assert.equal((await adapter.sendTx(evmTx({ chainId }), ctxFor("sendTx"))).status, "sent", network);
+    const sent = await adapter.sendTx(evmTx({ chainId }), on("sendTx", network));
+    assert.equal(sent.status, "sent", `${network}: ${sent.reason ?? ""}`);
     assert.equal(asked.at(-1).network, network);
     assert.equal(asked.at(-1).transaction.to, TO);
   }
   const before = asked.length;
-  const bnb = await adapter.sendTx(evmTx({ chainId: 56 }), ctxFor("sendTx"));
+  const bnb = await adapter.sendTx(evmTx({ chainId: 56 }), on("sendTx", "bnb"));
   assert.equal(bnb.status, "refused");
   assert.match(bnb.reason, /does not send on chain 56; nothing was sent/);
   assert.equal(asked.length, before, "nothing was asked of Coinbase");
-  for (const chainId of [56, 1, 10]) {
-    const signed = await adapter.signTx(evmTx({ chainId }), ctxFor("signTx"));
+  for (const [chainId, chain] of [[56, "bnb"], [1, "ethereum"], [10, "optimism"]]) {
+    const signed = await adapter.signTx(evmTx({ chainId }), on("signTx", chain));
     assert.equal(signed.status, "signed", `chain ${chainId}: ${signed.reason ?? ""}`);
     assert.equal(parseTransaction(signed.payload).chainId, chainId);
   }

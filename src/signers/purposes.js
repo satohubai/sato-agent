@@ -24,6 +24,7 @@ import { address as svmAddress, getCompiledTransactionMessageDecoder, getTransac
 import { findAssociatedTokenPda } from "@solana-program/token";
 import { decodeFunctionData } from "viem";
 import { NATIVE_PLACEHOLDER, getChain } from "../chains.js";
+import { HL_AGENT_NAME, REVOKE_STANDIN_MS } from "../perps/terms.js";
 import { KYBER_ROUTER_ABI, KYBER_SWAP_SELECTOR } from "../swap/kyber-abi.js";
 
 const APPROVE = "0x095ea7b3";
@@ -508,6 +509,25 @@ export const PURPOSES = Object.freeze({
 });
 
 /**
+ * `perps revoke`'s stand-in among agent approvals, told by what is signed: an approval under the kit's own key name that is over
+ * within REVOKE_STANDIN_MS of its own nonce. It takes the real trading key's place; `perps enable` approves a key for a day or more.
+ */
+export function isStandInApproval({ agentName, nonce } = {}) {
+  const until = new RegExp(`^${HL_AGENT_NAME} valid_until ([0-9]{1,16})$`).exec(String(agentName))?.[1];
+  if (!until) return false;
+  const left = Number(until) - Number(nonce);
+  return left > 0 && left <= REVOKE_STANDIN_MS;
+}
+
+/** Is a user-signed Hyperliquid approval one of the two `perps revoke` sends? Both fields it is judged by must be signed. */
+function revokes({ primaryType, types, message }) {
+  if (primaryType === "HyperliquidTransaction:ApproveBuilderFee") return message.maxFeeRate === "0%";
+  if (primaryType !== "HyperliquidTransaction:ApproveAgent") return false;
+  const signed = new Set((types?.[primaryType] ?? []).map((f) => f.name));
+  return signed.has("agentName") && signed.has("nonce") && isStandInApproval(message);
+}
+
+/**
  * What may still be signed while the owner's stop is on: the same three exits as before (close and cancel on Hyperliquid, revoking
  * what `perps revoke` revokes, and cancelling a passport claim). `ctx.exempt` names one; it counts only for the purposes listed, and
  * only when the payload fits. Which order is reduce-only is judged where the order is built (src/perps/signer.js): the payload a
@@ -517,7 +537,7 @@ export const EXEMPTIONS = Object.freeze({
   hyperliquid_exit: { purposes: ["hyperliquid_action"] },
   hyperliquid_revoke: {
     purposes: ["hyperliquid_builder_fee_approval", "hyperliquid_agent_approval"],
-    check: ({ request }) => (request.primaryType === "HyperliquidTransaction:ApproveBuilderFee" && request.message.maxFeeRate !== "0%" ? "only a revocation goes on while the kit is stopped" : null),
+    check: ({ request }) => (revokes(request) ? null : "only a revocation goes on while the kit is stopped"),
   },
   passport_cancel_claim: {
     purposes: ["passport_action"],

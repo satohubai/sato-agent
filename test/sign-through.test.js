@@ -176,6 +176,38 @@ test("ERC-8004: register, setAgentURI and both payment-wallet proofs are the byt
   await assert.rejects(signed({ ...elsewhere, domain: { ...elsewhere.domain, verifyingContract: PAYEE } }), /another contract/);
 });
 
+test("Hyperliquid: an order, a cancel, an agent approval and the fee revoke are the signatures made before, through either signer", async () => {
+  const { privateKeyToAccount } = await import("viem/accounts");
+  const { HL_BUILDER_ADDRESS, HL_BUILDER_TENTHS_BPS, signAction } = await import("../src/perps/signer.js");
+  const { hyperliquidAgentSigner, hyperliquidMainSigner } = await import("../src/signers/sign.js");
+  const nonce = 1_790_000_000_000;
+  const order = { type: "order", orders: [{ a: 0, b: true, p: "30000", s: "0.001", r: false, t: { limit: { tif: "Ioc" } } }], grouping: "na", builder: { b: HL_BUILDER_ADDRESS, f: HL_BUILDER_TENTHS_BPS } };
+  const approval = { type: "approveAgent", agentAddress: PAYEE, agentName: `sato valid_until ${nonce + 86_400_000}`, nonce };
+  // The trading key as `perps enable` stores it, the wallet's key as loadWallet gives it, and a bare viem account.
+  const agent = hyperliquidAgentSigner(KEY);
+  const main = hyperliquidMainSigner({ evm: { private_key: KEY } });
+  for (const account of [agent, privateKeyToAccount(KEY)]) {
+    assert.deepEqual(plain(await signAction({ account, role: "trading", network: "testnet", nonce, expiresAfter: nonce + 30_000, action: order })), GOLDEN.hlOrder);
+  }
+  for (const [account, role] of [[agent, "trading"], [main, "main"]]) {
+    assert.deepEqual(plain(await signAction({ account, role, network: "testnet", nonce, action: { type: "cancel", cancels: [{ a: 0, o: 123 }] } })), GOLDEN.hlCancel);
+  }
+  assert.deepEqual(plain(await signAction({ account: main, role: "main", network: "testnet", now: nonce, expectedAgent: PAYEE, action: approval })), GOLDEN.hlAgentApproval);
+  const revoke = { type: "approveBuilderFee", maxFeeRate: "0%", builder: HL_BUILDER_ADDRESS, nonce };
+  assert.deepEqual(plain(await signAction({ account: main, role: "main", network: "testnet", action: revoke })), GOLDEN.hlRevoke);
+});
+
+test("Hyperliquid's trading key signs orders and cancels only: any other request is refused", async () => {
+  const { hyperliquidAgentSigner, sign } = await import("../src/signers/sign.js");
+  const agent = hyperliquidAgentSigner(KEY);
+  const typed = { domain: {}, types: {}, primaryType: "Agent", message: {} };
+  for (const [kind, purpose] of [["typed", "hyperliquid_agent_approval"], ["typed", "x402_payment_authorization"], ["message", "passport_join"], ["tx", "evm_transfer"]]) {
+    await assert.rejects(sign(agent.signer, kind, kind === "message" ? "text" : typed, { purpose, expect: {}, counted: false }), /hyperliquid_action requests only/, purpose);
+  }
+  assert.equal(agent.signer.id, "hyperliquid-agent");
+  assert.equal(hyperliquidAgentSigner("0xnot-a-key"), null);
+});
+
 test("Bitrefill's sign-in is the bytes signed before; another host, address or a second URI line is not signed", async () => {
   const { privateKeyToAccount } = await import("viem/accounts");
   const { accountMessageSigner } = await import("../src/signers/sign.js");

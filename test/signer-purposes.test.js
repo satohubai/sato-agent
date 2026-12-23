@@ -7,7 +7,9 @@ import { AccountRole, address, appendTransactionMessageInstructions, compileTran
 import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda, getCloseAccountInstruction, getCreateAssociatedTokenIdempotentInstruction, getApproveInstruction, getSetAuthorityInstruction, getTransferCheckedInstruction, getTransferInstruction } from "@solana-program/token";
 import { encodeFunctionData, parseAbi } from "viem";
 import { NATIVE_PLACEHOLDER, getChain } from "../src/chains.js";
-import { PURPOSES, purposeRefusal } from "../src/signers/purposes.js";
+import { goesOnWhileStopped } from "../src/perps/signer.js";
+import { REVOKE_STANDIN_MS } from "../src/perps/terms.js";
+import { PURPOSES, isStandInApproval, purposeRefusal } from "../src/signers/purposes.js";
 import { KYBER_ROUTER_ABI } from "../src/swap/kyber-abi.js";
 
 const ME = "4zvwRjXUKGfvwnParsHAS3HuSVzV5cA4McphgmoCtajS";
@@ -315,6 +317,45 @@ test("Hyperliquid: approvals name the declared key, builder and rate; an order i
   await refused(evm("hyperliquid_action", order({ source: "b" }), declared, "typed"), /another Hyperliquid network/, "network");
   await refused(evm("hyperliquid_action", hlUser("ApproveAgent", { agentAddress: EVIL }), declared, "typed"), /only a Hyperliquid order/, "an approval as an order");
   await refused(evm("hyperliquid_action", order(), { network: "Mainnet" }, "typed"), /does not say/, "no hash");
+});
+
+test("the revoke exemption takes only `perps revoke`'s stand-in approval, told by what is signed", async () => {
+  const nonce = 1_790_000_000_000;
+  const FIELDS = [["hyperliquidChain", "string"], ["agentAddress", "address"], ["agentName", "string"], ["nonce", "uint64"]].map(([name, type]) => ({ name, type }));
+  const approve = (message, fields = FIELDS) => ({ ...hlUser("ApproveAgent", { agentAddress: WHO, agentName: `sato valid_until ${nonce + REVOKE_STANDIN_MS}`, nonce, ...message }), types: { "HyperliquidTransaction:ApproveAgent": fields } });
+  const stopped = (request) => {
+    const asked = evm("hyperliquid_agent_approval", request, { network: "Mainnet", recipient: WHO }, "typed");
+    return { ...asked, ctx: { ...asked.ctx, exempt: "hyperliquid_revoke" } };
+  };
+  await taken(stopped(approve()), "the stand-in");
+  await taken(stopped(approve({ agentName: `sato valid_until ${nonce + 1}`, nonce: BigInt(nonce) })), "a shorter one, with a bigint nonce");
+  const hostile = {
+    "a key for a day": { agentName: `sato valid_until ${nonce + 86_400_000}` },
+    "a key for 180 days": { agentName: `sato valid_until ${nonce + 180 * 86_400_000}` },
+    "one millisecond over the stand-in's life": { agentName: `sato valid_until ${nonce + REVOKE_STANDIN_MS + 1}` },
+    "an expiry at the nonce": { agentName: `sato valid_until ${nonce}` },
+    "an expiry before the nonce": { agentName: `sato valid_until ${nonce - 1}` },
+    "no expiry (Hyperliquid keeps such a key)": { agentName: "sato" },
+    "no name": { agentName: "" },
+    "another name, which replaces nothing": { agentName: `other valid_until ${nonce + 1000}` },
+    "text after the expiry": { agentName: `sato valid_until ${nonce + 1000} valid_until ${nonce + 86_400_000}` },
+    "text before the name": { agentName: `x sato valid_until ${nonce + 1000}` },
+    "a new line": { agentName: `sato valid_until ${nonce + 1000}\n` },
+    "not a number": { agentName: "sato valid_until soon" },
+    "a huge number": { agentName: `sato valid_until ${"9".repeat(30)}` },
+    "no nonce": { nonce: undefined },
+    "a nonce moved forward to hide a day": { nonce: "soon" },
+  };
+  for (const [label, message] of Object.entries(hostile)) await refused(stopped(approve(message)), /only a revocation/, label);
+  await refused(stopped(approve({}, FIELDS.filter((f) => f.name !== "agentName"))), /only a revocation/, "the name is not signed");
+  await refused(stopped(approve({}, FIELDS.filter((f) => f.name !== "nonce"))), /only a revocation/, "the nonce is not signed");
+  await refused(stopped(approve({ agentAddress: EVIL })), /another trading key/, "another key than declared");
+  assert.equal(isStandInApproval(), false);
+  // The same test decides in the perps signer: the flag alone lets nothing through.
+  const standIn = { type: "approveAgent", agentName: `sato valid_until ${nonce + REVOKE_STANDIN_MS}`, nonce };
+  assert.equal(goesOnWhileStopped(standIn, { standIn: true }), true);
+  assert.equal(goesOnWhileStopped(standIn), false);
+  assert.equal(goesOnWhileStopped({ ...standIn, agentName: `sato valid_until ${nonce + 86_400_000}` }, { standIn: true }), false);
 });
 
 const passportText = (action, wallet = EVM_ME) => ["satohub.ai asks you to sign a Sato Passport action.", "domain: satohub.ai", `action: ${action}`, `wallet: eip155:8453:${wallet}`].join("\n");

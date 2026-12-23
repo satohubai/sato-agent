@@ -26,7 +26,7 @@
 
 import { keccak256, concatHex, toHex, isAddress, getAddress } from "viem";
 import { Refused } from "../errors.js";
-import { assertNotStopped } from "../stop.js";
+import { isStandInApproval, signAccountTyped } from "../signers/sign.js";
 import { packb } from "./msgpack.js";
 import { HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, tenthsBpsToPercent } from "./terms.js";
 
@@ -266,15 +266,24 @@ export function splitSignature(sig) {
 }
 
 // ---------- the one entry point ----------
+const venue = (isMainnet) => (isMainnet ? "Mainnet" : "Testnet");
+
+/** What the signer is told an approval is for: the trading key the caller made, or Sato Hub's pinned builder at the kit's rate. */
+const approval = (type, wire, expectedAgent, network) =>
+  type === "approveAgent"
+    ? { purpose: "hyperliquid_agent_approval", expect: { network, recipient: expectedAgent } }
+    : { purpose: "hyperliquid_builder_fee_approval", expect: { network, recipient: HL_BUILDER_ADDRESS, maxFeeRate: wire.maxFeeRate === HL_BUILDER_REVOKE_RATE ? HL_BUILDER_REVOKE_RATE : HL_BUILDER_MAX_FEE_RATE } };
+
 /**
  * What is still signed and sent while the kit is stopped (src/stop.js): what a pause or a freeze lets through too, so an owner can
- * always get out. Closing orders, cancels, and what `perps revoke` sends (the 0% fee, and `standIn`: the key that is erased at once).
+ * always get out. Closing orders, cancels, and what `perps revoke` sends (the 0% fee, and `standIn`: the key that is erased at once;
+ * src/signers/purposes.js also reads that from the approval itself, so `standIn` alone never lets an ordinary approval through).
  */
 export const goesOnWhileStopped = (action, { standIn = false } = {}) =>
   (action?.type === "order" && Array.isArray(action.orders) && action.orders.length > 0 && action.orders.every((o) => o?.r === true && o?.t?.limit?.tif === "Ioc")) ||
   action?.type === "cancel" ||
   (action?.type === "approveBuilderFee" && action.maxFeeRate === HL_BUILDER_REVOKE_RATE) ||
-  (action?.type === "approveAgent" && standIn === true);
+  (action?.type === "approveAgent" && standIn === true && isStandInApproval(action));
 
 /**
  * Check an action against the closed list for `role`, rebuild it canonically and sign it.
@@ -282,7 +291,7 @@ export const goesOnWhileStopped = (action, { standIn = false } = {}) =>
  *
  *  role: "trading" (the approved agent key) or "main" (the wallet's own key)
  *  network: "testnet" or "mainnet" (mainnet is refused only in a build with HL_MAINNET_ENABLED false)
- *  account: a viem local account ({ address, signTypedData })
+ *  account: who signs, { address, signer } (src/signers/hyperliquid-agent.js) or a viem local account ({ address, signTypedData })
  *  nonce: L1 actions only (user-signed actions carry their own nonce/time field)
  *  expectedAgent: approveAgent only, the address of the trading key the kit made; any other agentAddress is refused
  *  standIn: `perps revoke` only, the approveAgent for the key it erases at once (it goes on while the kit is stopped)
@@ -294,7 +303,7 @@ export async function signAction({ account, role, network, action, nonce, expire
   if (role !== "trading" && role !== "main") throw refuse("hl_role_unknown", 'role must be "trading" or "main"', "trading|main", String(role));
   // The clock the expiry checks use: a whole, positive number of milliseconds (a test passes its own; anything else is refused).
   if (!Number.isSafeInteger(now) || now <= 0) throw refuse("hl_clock_invalid", "the clock (now) must be a whole, positive number of milliseconds; nothing was signed", "ms since 1970", String(now));
-  if (!account || typeof account.signTypedData !== "function" || !isAddress(account.address ?? "")) throw notAllowed("no signing key");
+  if (!account || typeof (account.signer ?? account).signTypedData !== "function" || !isAddress(account.address ?? "")) throw notAllowed("no signing key");
   const type = isPlainObject(action) ? action.type : undefined;
   const allowed = role === "trading" ? TRADING_ACTIONS : MAIN_ACTIONS;
   if (typeof type !== "string" || !allowed.includes(type)) {
@@ -314,8 +323,10 @@ export async function signAction({ account, role, network, action, nonce, expire
       }
     }
     const hash = actionHash(wire, nonce, { expiresAfter });
-    if (!goesOnWhileStopped(wire)) assertNotStopped();
-    const sig = await account.signTypedData(l1TypedData(hash, isMainnet));
+    // The signer is told the hash of the action above and the network; which order it is was judged by the closed list here.
+    // The signer looks for the owner's stop right before it signs, unless this is one of the exits (a close or a cancel).
+    const ask = { purpose: "hyperliquid_action", expect: { network: venue(isMainnet), connectionId: hash }, ...(goesOnWhileStopped(wire) ? { exempt: "hyperliquid_exit" } : {}) };
+    const sig = await signAccountTyped({ signer: account.signer, account }, l1TypedData(hash, isMainnet), ask);
     const body = { action: wire, nonce, signature: splitSignature(sig) };
     if (expiresAfter !== null && expiresAfter !== undefined) body.expiresAfter = expiresAfter;
     return body;
@@ -325,8 +336,8 @@ export async function signAction({ account, role, network, action, nonce, expire
   if (nonce !== undefined && nonce !== null) throw notAllowed(`${type} carries its own ${spec.nonceField}; pass no separate nonce`);
   if (expiresAfter !== null && expiresAfter !== undefined) throw notAllowed(`${type} is a user-signed action and takes no expiresAfter`);
   const wire = spec.build(action, { signer, expectedAgent, now });
-  const signed = { ...wire, signatureChainId: HL_SIGNATURE_CHAIN_ID, hyperliquidChain: isMainnet ? "Mainnet" : "Testnet" };
-  if (!goesOnWhileStopped(wire, { standIn })) assertNotStopped();
-  const sig = await account.signTypedData(userTypedData(type, signed));
+  const signed = { ...wire, signatureChainId: HL_SIGNATURE_CHAIN_ID, hyperliquidChain: venue(isMainnet) };
+  const ask = { ...approval(type, wire, expectedAgent, venue(isMainnet)), ...(goesOnWhileStopped(wire, { standIn }) ? { exempt: "hyperliquid_revoke" } : {}) };
+  const sig = await signAccountTyped({ signer: account.signer, account }, userTypedData(type, signed), ask);
   return { action: spec.post ? spec.post(signed) : signed, nonce: signed[spec.nonceField], signature: splitSignature(sig) };
 }

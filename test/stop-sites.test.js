@@ -46,8 +46,6 @@ const GUARDED = [
   ["src/bitrefill.js", 'const second = await request(d, "POST", "/x402/connect", { body: {}, siwx: header });', 'assertNotStoppedBeforeSending("The sign-in message for Bitrefill", { counted: false });'],
   ["src/passport-join.js", 'method: "POST",', 'if (!whileStopped) assertNotStoppedBeforeSending("The passport message for Sato Hub", { counted: false });'],
   ["src/perps/hl.js", "return this.exchange(body);", "if (!goesOnWhileStopped(action, { standIn })) assertNotStoppedBeforeSending(`The Hyperliquid ${action.type} action`, action.type === \"order\" ? { explorer: \"`sato-agent perps orders` (it asks Hyperliquid by client order id)\" } : { counted: false });"],
-  ["src/perps/signer.js", "const sig = await account.signTypedData(l1TypedData(hash, isMainnet));", "if (!goesOnWhileStopped(wire)) assertNotStopped();"],
-  ["src/perps/signer.js", "const sig = await account.signTypedData(userTypedData(type, signed));", "if (!goesOnWhileStopped(wire, { standIn })) assertNotStopped();"],
   ["src/referral-names.js", 'method: "POST",', 'assertNotStoppedBeforeSending("The message for Sato Hub", { counted: false });'],
   ["src/exchange/client.js", 'return call("POST", `${ROOT}/orders`, { body });', "assertNotStopped();"],
   ["src/signers/external-evm.js", "return client ? client.signTransaction({ ...tx, account, chain: viemChain(tx.chainId) }) : wallet.signTransaction(tx);", ADAPTER],
@@ -73,6 +71,8 @@ const ELSEWHERE = [
   ["src/base.js", 'const signature = await signAccountTyped({ signer: deps.signer, account: c.account }, proof, { purpose: "erc8004_agent_wallet", expect: { chain, agentId: id } });', "through the signer, whose operation has the guard"],
   ["src/base.js", "if (purpose) signedTx = await signEvmTx(c, prepared, { signer, chainId: viem.id, purpose, expect: { chain, ...expect }, requestId, counted });", "through the signer, whose operation has the guard"],
   ["src/bitrefill.js", 'const signature = await login.sign(message, { purpose: "bitrefill_login", expect: { recipient: BITREFILL_DOMAIN } });', "through the signer, whose operation has the guard"],
+  ["src/perps/signer.js", "const sig = await signAccountTyped({ signer: account.signer, account }, l1TypedData(hash, isMainnet), ask);", "through the signer, whose operation has the guard; only a close or a cancel is exempt (test/perps-run.test.js stops at every moment)"],
+  ["src/perps/signer.js", "const sig = await signAccountTyped({ signer: account.signer, account }, userTypedData(type, signed), ask);", "through the signer, whose operation has the guard; only what `perps revoke` sends is exempt"],
   ["src/signers/sign.js", "export async function signAccountTyped({ signer, account }, data, ctx) {", "hands typed data to the adapter for a given account or signer, whose operation has the guard"],
   ["src/signers/sign.js", "export async function signEvmTx(c, prepared, { signer, chainId, ...ctx }) {", "hands the plain fields of a prepared transaction to an adapter, whose operation has the guard"],
   ["src/signers/adapter.js", 'export const METHODS = Object.freeze({ tx: "signTx", send: "sendTx", typed: "signTypedData", message: "signMessage" });', "the interface's method names; each adapter's own operation has the guard"],
@@ -95,7 +95,7 @@ const ELSEWHERE = [
   ["src/exchange/client.js", 'cancel: (ids) => call("POST", `${ROOT}/orders/batch_cancel`, { body: { order_ids: ids.map(safeId) } }),', "a cancel only takes an order off the book: allowed while stopped"],
   ["src/exchange/jwt.js", 'const signature = signBytes("sha256", Buffer.from(text), { key: privateKey, dsaEncoding: "ieee-p1363" });', "the login token of one request, also a read or a cancel; a new order has its own guard in client.js"],
   ["src/perps/run.js", 'method: "POST",', "the outcome of an order for Sato Hub: nothing signed goes with it"],
-  ["src/perps/signer.js", 'if (!account || typeof account.signTypedData !== "function" || !isAddress(account.address ?? "")) throw notAllowed("no signing key");', "looks whether there is a signer"],
+  ["src/perps/signer.js", 'if (!account || typeof (account.signer ?? account).signTypedData !== "function" || !isAddress(account.address ?? "")) throw notAllowed("no signing key");', "looks whether there is a signer"],
   ["src/receipts.js", 'method: "POST",', "reads from an RPC node"],
   ["src/referral-names.js", 'return { chain, address: own.address, sign: (message, ctx) => own.sign(message, { ...ctx, ...(whileStopped ? { exempt: "passport_cancel_claim" } : {}) }) };', "makeSigner: each message goes through the signer adapter, whose operation has the guard; only a claim cancel is exempt"],
   ["src/referral-names.js", 'const signature = await signer.sign(message, { purpose: "referral_name", expect: { action: "create", name: "-", payout: payoutAddress } });', MADE_BY_MAKE_SIGNER],
@@ -132,6 +132,7 @@ const IMPORTED = [
   "src/base.js signAccountTyped",
   "src/base.js signEvmTx",
   "src/exchange/jwt.js sign as signBytes",
+  "src/perps/signer.js signAccountTyped",
   "src/signers/local.js partiallySignTransaction",
   "src/signers/local.js signBytes",
   "src/x402.js wrapFetchWithPayment",
@@ -144,7 +145,7 @@ const KEY_FILES = [
   "src/base.js",
   "src/cli/sign.js", // the wallet's address only
   "src/exchange/credentials.js", // the exchange API key from the environment: it signs a request's login token, no transaction
-  "src/perps/setup.js",
+  "src/signers/hyperliquid-agent.js", // the perps trading key (kept in perps.json) and the wallet's key, as signers
   "src/signers/local.js",
   "src/signers/sign.js", // makes the Solana key into a signer for the local adapter
   "src/wallet.js",
@@ -308,8 +309,8 @@ test("the kit's own functions around a signature are defined once, where the lis
   for (const [name, file] of Object.entries(WRAPPERS)) {
     const defined = SOURCES.flatMap((s) => code(s.text).filter((l) => new RegExp(`\\bfunction\\s+${name}\\b|\\b(?:const|let|var)\\s+${name}\\b|[{,]\\s*\\w+\\s*:\\s*${name}\\s*[,}]`).test(l.s)).map(() => s.file));
     assert.deepEqual(defined, [file], name);
-    // The two that sign a Solana transaction hand it to an adapter, and the guard is in the adapter's operation.
-    const guardedIn = ["signSolanaTx", "signWithAgent"].includes(name) ? "src/signers/local.js" : file;
+    // Those that sign a Solana transaction or a Hyperliquid action hand it to an adapter, and the guard is in the adapter's operation.
+    const guardedIn = ["signSolanaTx", "signWithAgent", "signAction"].includes(name) ? "src/signers/local.js" : file;
     assert.ok(GUARDED.some(([f]) => f === guardedIn), `${guardedIn} has a guarded place`);
   }
 });

@@ -27,13 +27,13 @@
 // limit is what the owner deposits on Hyperliquid.
 
 import { randomUUID } from "node:crypto";
-import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { hlClient, nextNonce, HlHttpError, HlUnknownOutcome } from "./hl.js";
 import { HL_AGENT_MAX_VALID_MS, HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_REVOKE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, tenthsBpsToPercent } from "./signer.js";
-import { PERPS_HELP, PERPS_NETWORK_TEXT } from "./terms.js";
+import { HL_AGENT_NAME, PERPS_HELP, PERPS_NETWORK_TEXT, REVOKE_STANDIN_MS } from "./terms.js";
 import { commitPerps, inspect, perpsFile, sealedWallet, sha256 } from "../integrity.js";
 import { PERPS_SET_COMMAND, fold, loadPolicy, perpsOn, perpsRefusals, setPolicy } from "../policy.js";
-import { evmAccount, loadWallet } from "../wallet.js";
+import { hyperliquidAgentSigner, hyperliquidMainSigner, newTradingKey, tradingKeyAddress } from "../signers/sign.js";
+import { loadWallet } from "../wallet.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { NeedsApproval, PlainError, Refused, afterSigning, unknownOutcome } from "../errors.js";
 import { assertNotStopped } from "../stop.js";
@@ -43,10 +43,7 @@ import { clean } from "../text.js";
 export { PERPS_HELP, PERPS_NETWORK_TEXT };
 
 export const PERPS_SCHEMA = "sato-agent.perps/v1";
-/** The name every kit trading key is approved under. Hyperliquid keeps one key per name, so a new one replaces the last. */
-export const HL_AGENT_NAME = "sato";
-/** How long the stand-in key `perps revoke` approves (to push the real one off Hyperliquid) stays valid. Its key is erased at once. */
-export const REVOKE_STANDIN_MS = 10 * 60 * 1000;
+export { HL_AGENT_NAME, REVOKE_STANDIN_MS };
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // ---------- copy (plain words; test/perps-setup.test.js greps it for banned words) ----------
@@ -141,9 +138,8 @@ function retireKey(n, reason, now) {
 function newKey(state) {
   const used = new Set(Object.values(state.networks).flatMap((n) => [n.agent?.address, ...(n.retired ?? []).map((r) => r.address)]).filter(Boolean).map((a) => a.toLowerCase()));
   for (;;) {
-    const pk = generatePrivateKey();
-    const address = privateKeyToAccount(pk).address;
-    if (!used.has(address.toLowerCase())) return { pk, address };
+    const { privateKey, address } = newTradingKey();
+    if (!used.has(address.toLowerCase())) return { pk: privateKey, address };
   }
 }
 
@@ -155,7 +151,7 @@ export function mainAccount() {
   const sealed = sealedWallet();
   let acct;
   try {
-    acct = evmAccount(loadWallet());
+    acct = hyperliquidMainSigner(loadWallet());
   } catch (e) {
     throw new PlainError(/no wallet yet/.test(String(e?.message)) ? "no wallet yet: run `sato-agent init` first" : "the wallet file cannot be read. Nothing was signed. Tell the owner.");
   }
@@ -238,12 +234,7 @@ async function approveSealedAgent(hl, main, network, now, { standIn = false } = 
   const { state } = readState();
   const a = state.networks?.[network]?.agent;
   if (!a?.private_key) throw refuse("hl_agent_key_missing", "there is no sealed trading key to approve; nothing was signed");
-  let derived;
-  try {
-    derived = privateKeyToAccount(a.private_key).address;
-  } catch {
-    derived = null;
-  }
+  const derived = tradingKeyAddress(a.private_key);
   if (!derived || !same(derived, a.address)) throw refuse("perps_tampered", "the sealed trading key does not match its own address; nothing was signed. Tell the owner; only the owner can ask for `sato-agent perps revoke`.", a.address, derived);
   return sendMain(hl, main, { type: "approveAgent", agentAddress: derived, agentName: a.name, nonce: nextNonce() }, { expectedAgent: derived, now, ...(standIn ? { standIn } : {}) });
 }
@@ -389,13 +380,8 @@ export function tradingAccount({ network = perpsNetwork(), now = Date.now() } = 
   const a = state.networks?.[network]?.agent;
   if (!a?.private_key || a.tombstone || !a.approved_at) throw refuse("hl_agent_key_missing", "there is no approved trading key for perps; the owner runs `sato-agent perps enable`");
   if (!(a.valid_until > now)) throw refuse("hl_agent_key_expired", "the trading key has expired; the owner runs `sato-agent perps enable` for a new one (the old one is never used again)", iso(a.valid_until), iso(now));
-  let acct;
-  try {
-    acct = privateKeyToAccount(a.private_key);
-  } catch {
-    // viem's message can quote the value it was given: never pass it on (an error line is machine output too).
-    throw refuse("perps_tampered", "the sealed trading key cannot be read (it is not a valid private key). Nothing was signed. Tell the owner; only the owner can ask for `sato-agent perps revoke`.");
-  }
+  const acct = hyperliquidAgentSigner(a.private_key);
+  if (!acct) throw refuse("perps_tampered", "the sealed trading key cannot be read (it is not a valid private key). Nothing was signed. Tell the owner; only the owner can ask for `sato-agent perps revoke`.");
   if (!same(acct.address, a.address)) throw refuse("perps_tampered", "the sealed trading key does not match its own address. Tell the owner; only the owner can ask for `sato-agent perps revoke`.");
   return acct;
 }

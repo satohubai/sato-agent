@@ -45,6 +45,53 @@
   "issued_at": "2026-12-01T00:00:00.000Z"
  },
  "agentWallet": "0x0be21be9b30a11b53177eded26201c04531f7336ff56bc3e12820cfabfa66eeb58ffcdcc06231fa271f7e4b538744a59f1dfcad667ec5f57244e7368b0d9bdb11c",
+ "hlOrder": {
+  "action": {
+   "type": "order",
+   "orders": [
+    {
+     "a": 0,
+     "b": true,
+     "p": "30000",
+     "s": "0.001",
+     "r": false,
+     "t": {
+      "limit": {
+       "tif": "Ioc"
+      }
+     }
+    }
+   ],
+   "grouping": "na",
+   "builder": {
+    "b": "0xcee53eb001d4d1743ef9df333dcf45bc38622be9",
+    "f": 50
+   }
+  },
+  "nonce": 1790000000000,
+  "signature": {
+   "r": "0xa7ad2b21b146f329fe031b83b46e733713ac3cdb55fe7f9094f234305a903705",
+   "s": "0x2d7a6feae277e20a75fea701e83fd8593cc1a35750356a14a5e1475ff01bae6",
+   "v": 27
+  },
+  "expiresAfter": 1790000030000
+ },
+ "hlAgentApproval": {
+  "action": {
+   "type": "approveAgent",
+   "agentAddress": "0x2222222222222222222222222222222222222222",
+   "agentName": "sato valid_until 1790086400000",
+   "nonce": 1790000000000,
+   "signatureChainId": "0x66eee",
+   "hyperliquidChain": "Testnet"
+  },
+  "nonce": 1790000000000,
+  "signature": {
+   "r": "0x426022052be845eb6216af990750dd6aeedc452d2f0e41092437a0f6a4ce1b40",
+   "s": "0x4ba8eb488154ccf4dc65ca3f2ff6bb09c4f56f5a972a21e5bca84da739865d82",
+   "v": 27
+  }
+ },
  "hlCancel": {
   "action": {
    "type": "cancel",

@@ -20,6 +20,10 @@ import { isRefusal, resolveSigner } from "./select.js";
 
 const METHODS = { tx: "signTx", typed: "signTypedData", message: "signMessage" };
 
+// For Hyperliquid (src/perps/): its two keys as signers, and the test of which agent approval is `perps revoke`'s stand-in.
+export { hyperliquidAgentSigner, hyperliquidMainSigner, newTradingKey, tradingKeyAddress } from "./hyperliquid-agent.js";
+export { isStandInApproval } from "./purposes.js";
+
 /** The signer has the request and somebody has to approve it there. */
 export class SignerAwaiting extends NeedsApproval {
   constructor(signer, ref, purpose) {

@@ -97,14 +97,18 @@ export function createLocalEvmClientAdapter(c) {
   });
 }
 
-/** `deps.account`: what gives the viem account that signs. `deps.address`: its address, when it is not the wallet file's. */
-export function createLocalEvmAdapter({ deps = {}, id = "local" } = {}) {
+/**
+ * `deps.account`: what gives the viem account that signs. `deps.address`: its address, when it is not the wallet file's.
+ * `purposes`: the only purposes this key signs, when it is not the whole list.
+ */
+export function createLocalEvmAdapter({ deps = {}, id = "local", purposes } = {}) {
   const account = deps.account ?? (() => evmAccount());
   return createAdapter({
     ...shared,
     ...(deps.address ? held : {}),
     id,
     family: "evm",
+    purposes,
     address: deps.address ?? (() => addresses().base),
     chains: evmChains(),
     ops: evmOps(account),

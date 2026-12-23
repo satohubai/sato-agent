@@ -155,11 +155,12 @@ export function limitReports(limits) {
  *   ops              { tx?, send?, typed?, message?, lookup? }: each is called with a copy of the request, at most once
  *   timeoutMs        for each operation and lookup; null: none
  *   ownErrors        the kit's own wallet: its errors are the kit's own (see fromError)
+ *   purposes         optional: the only purposes this key signs
  *
  * Each operation is called as op(request, { exempt }). `exempt` is set only when the request's purpose allows it
  * (src/signers/purposes.js): the operation then signs although the owner's stop is on.
  */
-export function createAdapter({ id, family, address, current, chains, custody, approval, limits = () => [], status = () => "ready", ops, timeoutMs = DEFAULT_TIMEOUT_MS, ownErrors = false, keyStore }) {
+export function createAdapter({ id, family, address, current, chains, custody, approval, limits = () => [], status = () => "ready", ops, timeoutMs = DEFAULT_TIMEOUT_MS, ownErrors = false, keyStore, purposes }) {
   /** Everything that must hold before a signer is asked: the account, the request, the chain. */
   async function prepare(kind, payload) {
     const mine = await address();
@@ -176,6 +177,7 @@ export function createAdapter({ id, family, address, current, chains, custody, a
     try {
       if (!validCtx(ctx)) return refused("the request needs a requestId and an intentDigest");
       if (!ops[kind]) return refused(`this wallet cannot ${CANNOT[kind]}`);
+      if (purposes && !purposes.includes(ctx.purpose)) return refused(`this key signs ${purposes.join(", ")} requests only`);
       asked = await prepare(kind, payload);
     } catch (err) {
       if (err instanceof PlainError || err instanceof DamagedFile || (ownErrors && !(err instanceof Rejection))) return withCause(refused(err.message), err);

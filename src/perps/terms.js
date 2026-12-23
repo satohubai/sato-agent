@@ -27,6 +27,11 @@ export const HL_BUILDER_MAX_FEE_RATE = tenthsBpsToPercent(HL_BUILDER_TENTHS_BPS)
 /** Which Hyperliquid network this build trades on, from HL_MAINNET_ENABLED (never typed in copy: flipping the flag flips the words). */
 export const PERPS_NETWORK_TEXT = HL_MAINNET_ENABLED ? "mainnet; testnet with SATO_AGENT_HL_TESTNET=1" : "testnet only in this build";
 
+/** The name every kit trading key is approved under. Hyperliquid keeps one key per name, so a new one replaces the last. */
+export const HL_AGENT_NAME = "sato";
+/** How long the stand-in key `perps revoke` approves (to push the real one off Hyperliquid) stays valid. Its key is erased at once. */
+export const REVOKE_STANDIN_MS = 10 * 60 * 1000;
+
 /** The perps lines of `sato-agent help`. */
 export const PERPS_HELP = `  perps enable --key-days <1-180> [--approve <code>]
                                          perps on Hyperliquid (opt-in; ${PERPS_NETWORK_TEXT}). Needs every perps limit

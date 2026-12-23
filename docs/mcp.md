@@ -5,7 +5,7 @@ had already sent are still answered, for up to 10 seconds, and then the server e
 
 ## Reading is always on
 
-The host can always look things up: the account and what is left of the limits (`overview`, `mcp_status`), what works on each chain (`chains`), jobs and their outcomes (`jobs`, `job`), prices, tokens and Sato Hub's listings. These tools sign nothing, spend nothing and change nothing. With `sato-agent mcp --read-only` they are the only tools.
+The host can always look things up: the account and what is left of the limits (`overview`, `mcp_status`), what works on each chain (`chains`), jobs and their outcomes (`jobs`, `job`), prices, tokens and Sato Hub's listings. These tools sign nothing and spend nothing. One of them writes: `reconcile` records what became of spends whose outcome was not known, and changes nothing else. With `sato-agent mcp --read-only` they are the only tools.
 
 ## Actions are off until the owner turns them on, once
 
@@ -90,3 +90,5 @@ Reads work, and `send`, swaps on EVM chains and `pay` to a server on this comput
 ## What is never offered
 
 No tool approves anything, takes an approval code, raises a limit, changes a setting, a module or the wallet, shows, backs up or restores a key, or turns actions on. Wallet addresses are shown. Private keys, recovery phrases and API secrets are not part of any tool's answer.
+
+That is what makes an MCP-only connection the setup where an agent cannot change its own limits: see `docs/restricted-setup.md`.

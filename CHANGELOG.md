@@ -36,6 +36,8 @@ section "Upgrading to v0.7.0" is the short version.
   A preview (dry run) is kept in the agent's folder and binds its terms for 30 minutes: after a restart or from a second server,
   an execute with a changed payee, a higher price, a minimum lower than the one shown or another wallet is refused before anything is signed. A better
   deal passes. A call that carries the whole instruction and your own job id still runs in one step.
+- **Who can change the limits** (`docs/restricted-setup.md`). What an agent with a shell on the wallet's machine can do to its own
+  limits, what a 24-hour wait and alerts show you, and the setup where it cannot: the agent reaches the kit through `sato-agent mcp` only.
 - **`reconcile` over MCP.** The server lists `reconcile` whether or not the action tools are on. It signs and sends nothing.
   `pay --collect` is on the command line only.
 - **Automation, `auto`** (`docs/automation.md`). A rule the owner approves once runs kit commands on a schedule or a condition,

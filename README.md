@@ -642,7 +642,7 @@ Three things pause spending for 24 hours (`spending_paused`): the first run of v
 
 - **Older versions of the kit ignore the stop.** A process on a version without the `stop` command keeps running and spending under the limits. End that process.
 - **One folder on one computer.** Another folder, another computer with the same wallet, or another program that has the key is not stopped. The `@satohub/kit` library has a stop of its own.
-- **The kit cannot tell who types a command.** The code for `resume` shows that somebody read the plan; an agent that reads it could pass it too. An agent that can write to the folder could remove the stop by hand, or use the key without this kit. To be certain, end the agent's process, or move the funds with the owner's backup.
+- **The kit cannot tell who types a command.** The code for `resume` shows that somebody read the plan; an agent that reads it could pass it too. An agent that can write to the folder could remove the stop by hand, or use the key without this kit. To be certain, end the agent's process, or move the funds with the owner's backup. `docs/restricted-setup.md` says what an agent with a shell can do to the limits, and the setup where it cannot.
 
 **How it is stored:** in `stop.json` and as a sealed line in the ledger; each one alone is a stop. So deleting `stop.json` does not end it, and taking the line out of the ledger freezes the folder. When the ledger cannot be written, only the file holds the stop, and `stop` says that deleting that one file would end it without a trace. After a `repair` of a ledger that was changed, a stop that `resume` had already ended can count again, because the kit no longer relies on the line that ended it: run `resume` again.
 

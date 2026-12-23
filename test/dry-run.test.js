@@ -416,6 +416,7 @@ const READS = {
   status: [],
   overview: [],
   report: [],
+  chains: [],
   fund: [],
   "notify status": [],
   "notify log": [],

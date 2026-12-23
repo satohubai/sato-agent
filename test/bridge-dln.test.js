@@ -116,7 +116,9 @@ test("the registry: DlnSource on every EVM chain, supported as a source on Base,
   for (const k of ["bnb", "solana", "nowhere"]) assert.equal(chains.dlnSourceOf(k), null, k);
   assert.equal(chains.evmChain("bnb").dln.source, DLN_SOURCE, "BNB Chain has the address; the kit does not bridge from it");
   assert.equal(chains.evmChain("bnb").dln.sourceSupported, false);
-  for (const k of chains.evmChainKeys()) assert.equal(chains.debridgeChainIdOf(k), chains.evmChain(k).chainId, k);
+  for (const k of chains.evmChainKeys().filter((x) => !chains.evmChain(x).absent)) assert.equal(chains.debridgeChainIdOf(k), chains.evmChain(k).chainId, k);
+  // Ethereum and Optimism declare deBridge absent: nothing is bridged from or to them
+  for (const k of ["ethereum", "optimism"]) assert.deepEqual([chains.dlnSourceOf(k), chains.evmChain(k).dln, chains.evmChain(k).absent.dln.length > 0], [null, undefined, true], k);
   assert.equal(chains.debridgeChainIdOf("solana"), 7565164);
   assert.throws(() => chains.debridgeChainIdOf("nowhere"));
   assert.equal(BRIDGE_FEE_CEILING_BPS, 25);

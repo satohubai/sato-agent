@@ -12,7 +12,7 @@
 // chain is read from the chain itself or the project's own docs and observed live, never
 // copied from another chain's entry.
 
-import { arbitrum, base, bsc, polygon } from "viem/chains";
+import { arbitrum, base, bsc, mainnet, optimism, polygon } from "viem/chains";
 
 // STABLECOINS A SEND COUNTS 1:1 (owner ruling 2026-10-12: "stables 1:1"). Besides the chain's own `stables` (the ones the kit pays and swaps
 // against), a send of any of these counts its amount as dollars, decimals-aware. Each entry is pinned: the symbol and decimals were read
@@ -290,6 +290,90 @@ const REGISTRY = deepFreeze({
     simulation: { blockTimeS: 2, tipFallbackWei: 30_000_000_000n, prevRandao: false, timedBlocks: false, zeroBaseFee: false, swapGas: 5_000_000n, maxGas: 10_000_000n, exactGasEstimate: false },
     features: { send: true, swap: true, x402: true, giftcards: true, register: true, checkout: true, amazon: false },
   },
+  // Ethereum mainnet and Optimism: balances, send, fund, overview, report and practice. Everything else is off, each with its reason in
+  // src/coverage/chains.js, and the pins those features would need are declared absent below (`absent`). Token sources, read 2026-12-23:
+  //   USDC   Circle's address page, developers.circle.com/stablecoins/usdc-contract-addresses (Ethereum and OP Mainnet)
+  //   USDT   Tether's address page, tether.to/en/supported-protocols (Ethereum only: the page lists no Optimism USDT, so none is pinned there)
+  //   WETH   the chain's own wrapped-ether contract; symbol and 18 decimals read from the chain (also static.optimism.io's token list)
+  //   USDC.e the bridged token on Optimism, from the chain operator's list (static.optimism.io/optimism.tokenlist.json). NOT Circle's:
+  //          it is never the chain's USDC; a send of it counts 1:1 against the limits like Arbitrum's USDC.e
+  // Symbols and decimals of every address were also read from the chain (eth_call) the same day. Chainlink feeds: the proxy addresses in
+  // Chainlink's reference data directory, each read back ("ETH / USD", 8 decimals); the sequencer uptime feed from
+  // docs.chain.link/data-feeds/l2-sequencer-feeds. No wrapped BTC is pinned on either (its issuer's page could not be read).
+  ethereum: {
+    key: "ethereum",
+    label: "Ethereum",
+    kind: "evm",
+    viem: mainnet,
+    chainId: 1,
+    caip2: "eip155:1",
+    hubName: "Ethereum",
+    // publicnode answered eth_simulateV1 on 2026-12-23; drpc could not be reached from the research Mac (docs/chains.md).
+    rpcEnv: "SATO_AGENT_ETHEREUM_RPC",
+    rpcDefaults: ["https://ethereum-rpc.publicnode.com", "https://eth.drpc.org"],
+    explorer: { url: "https://etherscan.io", tx: "/tx/", address: "/address/" },
+    native: { symbol: "ETH", name: "Ether", decimals: 18, oracle: "ETH" },
+    wrappedNative: { symbol: "WETH", name: "Wrapped Ether", address: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", decimals: 18 },
+    // USDT here is the original Tether contract: transfer and approve return nothing, and approve refuses to change a non-zero allowance
+    // to another non-zero amount (`approveZeroFirst`). The kit's send reads an empty return as done; nothing that approves a token is
+    // on here, and a load check below keeps it that way until the approval code writes the zero first.
+    stables: {
+      USDC: { symbol: "USDC", name: "USD Coin", address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", decimals: 6, eip3009: true },
+      USDT: { symbol: "USDT", name: "Tether USD", address: "0xdAC17F958D2ee523a2206206994597C13D831ec7", decimals: 6, eip3009: false, approveZeroFirst: true },
+    },
+    defaultStable: "USDC",
+    otherStables: [],
+    wrappedBtc: [],
+    chainlink: {
+      // ETH/USD: heartbeat 1 h, deviation 0.5%.
+      native: { address: "0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419", maxAgeS: 2 * 3600, tolerancePct: 3 },
+      other: {},
+    },
+    x402: { v1Name: null, caip2: "eip155:1" },
+    absent: {
+      kyber: "swaps are not switched on for this chain",
+      dln: "bridging is not switched on for this chain",
+      erc8004Registry: "agent registration is not switched on for this chain",
+    },
+    simulation: { blockTimeS: 12, tipFallbackWei: 100_000_000n, prevRandao: true, timedBlocks: false, zeroBaseFee: false, swapGas: 2_000_000n, maxGas: 4_000_000n, exactGasEstimate: false },
+    features: { send: true, swap: false, x402: false, giftcards: false, register: false, checkout: false, amazon: false },
+  },
+  optimism: {
+    key: "optimism",
+    label: "Optimism",
+    kind: "evm",
+    viem: optimism,
+    chainId: 10,
+    caip2: "eip155:10",
+    hubName: "Optimism",
+    // All three answered eth_simulateV1 on 2026-12-23. mainnet.optimism.io is rate limited ("not for production", docs.optimism.io).
+    rpcEnv: "SATO_AGENT_OPTIMISM_RPC",
+    rpcDefaults: ["https://optimism-rpc.publicnode.com", "https://mainnet.optimism.io", "https://optimism.drpc.org"],
+    explorer: { url: "https://optimistic.etherscan.io", tx: "/tx/", address: "/address/" },
+    native: { symbol: "ETH", name: "Ether", decimals: 18, oracle: "ETH" },
+    wrappedNative: { symbol: "WETH", name: "Wrapped Ether", address: "0x4200000000000000000000000000000000000006", decimals: 18 },
+    stables: { USDC: { symbol: "USDC", name: "USD Coin", address: "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85", decimals: 6, eip3009: true } },
+    defaultStable: "USDC",
+    otherStables: [stable("USDC.e", "0x7F5c764cBc14f9669B88837ca1490cCa17c31607", 6)],
+    wrappedBtc: [],
+    chainlink: {
+      // ETH/USD: heartbeat 20 min, deviation 0.15%.
+      native: { address: "0x13e3Ee699D1909E989722E753853AE30b17e08c5", maxAgeS: 2 * 3600, tolerancePct: 3 },
+      other: {},
+      sequencer: { address: "0x371EAD81c9102C9BF4874A9075FFFf170F2Ee389", graceS: 3600 },
+    },
+    x402: { v1Name: null, caip2: "eip155:10" },
+    absent: {
+      kyber: "swaps are not switched on for this chain",
+      dln: "bridging is not switched on for this chain",
+      erc8004Registry: "agent registration is not switched on for this chain",
+    },
+    simulation: { blockTimeS: 2, tipFallbackWei: 1_000_000n, prevRandao: true, timedBlocks: false, zeroBaseFee: false, swapGas: 2_000_000n, maxGas: 4_000_000n, exactGasEstimate: false },
+    // OP stack, like Base: the L1 data fee is charged on top of the gas. getL1Fee (0x4200…000F) for a 112-byte transfer was 1,109,805,889 wei
+    // on 2026-12-23; the pad a native `send --amount all` keeps is Base's 0.00005 ETH.
+    sendReserve: { l1DataWei: 50_000_000_000_000n },
+    features: { send: true, swap: false, x402: false, giftcards: false, register: false, checkout: false, amazon: false },
+  },
   solana: {
     key: "solana",
     label: "Solana",
@@ -377,6 +461,8 @@ export const orList = (words) => (words.length <= 1 ? words.join("") : `${words.
 
 // bin/sato-agent.js sets this for every practice run. Read here directly: this file holds facts and imports no store.
 const inPractice = () => process.env.SATO_AGENT_PRACTICE === "1";
+/** What a printed price is called: a practice run's prices are made up (src/practice/state.js), and are never called Chainlink's. */
+export const priceName = () => (inPractice() ? "practice price" : "Chainlink");
 /** "base|solana": chain keys for a usage line. */
 export const pipeList = (words) => words.join("|");
 
@@ -514,13 +600,33 @@ export const lockName = (key, what) => `${getChain(key).key}-${what}`;
 
 // ---------------------------------------------------------------- sanity
 
-/** Checked at load: a malformed entry stops the kit rather than being used. */
-for (const key of evmChainKeys()) {
-  const c = REGISTRY[key];
-  const addrs = [...(c.otherStables ?? []).map((s) => s.address), c.wrappedNative.address, c.kyber.router, c.kyber.executor, c.erc8004Registry, c.dln.source, ...Object.values(c.stables).map((s) => s.address), ...Object.values(c.chainlink.other ?? {}).map((f) => f.address), c.chainlink.native.address, ...(c.chainlink.sequencer ? [c.chainlink.sequencer.address] : [])];
+// The pins an EVM entry may leave out, and only by saying why in its `absent` map: never by silently lacking one.
+const MAY_BE_ABSENT = Object.freeze(["kyber", "erc8004Registry", "dln"]);
+
+/**
+ * The load check of one EVM entry: it throws on a malformed one, so the kit stops rather than use it. An entry either pins each of
+ * MAY_BE_ABSENT or declares it absent with a reason (not both, not neither), and a feature that needs a pin cannot be on without it.
+ */
+export function checkEvmEntry(key, c) {
+  const absent = c.absent ?? {};
+  for (const field of Object.keys(absent)) if (!MAY_BE_ABSENT.includes(field)) throw new Error(`chains.js: ${key} declares ${field} absent, which every EVM chain must have`);
+  for (const field of MAY_BE_ABSENT) {
+    const declared = Object.hasOwn(absent, field);
+    if (declared && !(typeof absent[field] === "string" && absent[field].length > 0)) throw new Error(`chains.js: ${key} declares ${field} absent without saying why`);
+    if ((c[field] === undefined) !== declared) throw new Error(`chains.js: ${key} must pin ${field} or declare it absent with a reason (never both)`);
+  }
+  if (c.features.swap && !c.kyber) throw new Error(`chains.js: ${key} has swaps on but pins no swap router`);
+  if (c.features.register && !c.erc8004Registry) throw new Error(`chains.js: ${key} has agent registration on but pins no registry`);
+  const addrs = [...(c.otherStables ?? []).map((s) => s.address), c.wrappedNative.address, ...(c.kyber ? [c.kyber.router, c.kyber.executor] : []), ...(c.erc8004Registry ? [c.erc8004Registry] : []), ...(c.dln ? [c.dln.source] : []), ...Object.values(c.stables).map((s) => s.address), ...Object.values(c.chainlink.other ?? {}).map((f) => f.address), c.chainlink.native.address, ...(c.chainlink.sequencer ? [c.chainlink.sequencer.address] : [])];
   for (const a of addrs) if (!EVM_ADDRESS.test(a)) throw new Error(`chains.js: ${key} has a malformed address ${String(a).slice(0, 50)}`);
   if (c.caip2 !== `eip155:${c.chainId}` || c.viem.id !== c.chainId || c.x402.caip2 !== c.caip2) throw new Error(`chains.js: ${key}'s chain id disagrees with its caip2 / viem chain / x402 network`);
-  if (c.debridgeChainId !== c.chainId || typeof c.dln.sourceSupported !== "boolean") throw new Error(`chains.js: ${key}'s deBridge chain id must be its chain id, and its DLN source must say whether it is supported`);
+  if (c.dln) {
+    if (c.debridgeChainId !== c.chainId || typeof c.dln.sourceSupported !== "boolean") throw new Error(`chains.js: ${key}'s deBridge chain id must be its chain id, and its DLN source must say whether it is supported`);
+  } else if (c.debridgeChainId !== undefined) throw new Error(`chains.js: ${key} has a deBridge chain id but declares deBridge absent`);
+  // A token whose allowance must go to 0 before it changes: the approval code does not write that zero, so nothing that approves a token may be on.
+  if (Object.values(c.stables).some((s) => s.approveZeroFirst) && (c.features.swap || c.dln?.sourceSupported === true)) {
+    throw new Error(`chains.js: ${key} has a stable that needs approve(0) first, so swaps and bridging from it stay off until the approval code writes the zero`);
+  }
   if (!c.stables[c.defaultStable]) throw new Error(`chains.js: ${key}'s defaultStable is not one of its stables`);
   // A feature that depends on a property of the default stable cannot be switched on where the stable lacks it.
   const d = c.stables[c.defaultStable];
@@ -542,6 +648,7 @@ for (const key of evmChainKeys()) {
   if (pins.length && !c.chainlink.other?.BTC) throw new Error(`chains.js: ${key} pins a wrapped BTC but has no BTC/USD feed`);
   if (!c.rpcDefaults.length) throw new Error(`chains.js: ${key} has no RPC endpoint`);
 }
+for (const key of evmChainKeys()) checkEvmEntry(key, REGISTRY[key]);
 for (const key of chainKeys().filter((k) => REGISTRY[k].kind === "solana")) {
   for (const w of REGISTRY[key].wrappedBtc ?? []) {
     if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(w.mint) || !Number.isInteger(w.decimals) || w.oracle !== "BTC" || !REGISTRY[oracleChainOf(key)]?.chainlink?.other?.BTC) {

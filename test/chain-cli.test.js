@@ -25,8 +25,8 @@ const policy = (chains) => {
 test("init tells the owner the Base address is the address on every EVM chain, and what to fund it with", () => {
   const r = run("init");
   assert.equal(r.status, 0);
-  assert.match(r.stdout, /The Base address is the same address on BNB Chain \(USDT, a little BNB for gas\), Arbitrum \(USDC, a little ETH for gas\) or Polygon \(USDC, a little POL for gas\)\./);
-  assert.match(r.stdout, /policy set --chains <base\|bnb\|arbitrum\|polygon\|solana\|base,bnb,arbitrum,polygon,solana>/);
+  assert.match(r.stdout, /The Base address is the same address on BNB Chain \(USDT, a little BNB for gas\), Arbitrum \(USDC, a little ETH for gas\), Polygon \(USDC, a little POL for gas\), Ethereum \(USDC, a little ETH for gas\) or Optimism \(USDC, a little ETH for gas\)\./);
+  assert.match(r.stdout, /policy set --chains <base\|bnb\|arbitrum\|polygon\|ethereum\|optimism\|solana\|base,bnb,arbitrum,polygon,ethereum,optimism,solana>/);
 });
 
 test("policy: the new chains are accepted, an unknown one is not, and adding a chain is a logged raise", () => {
@@ -40,21 +40,23 @@ test("policy: the new chains are accepted, an unknown one is not, and adding a c
   assert.doesNotMatch(narrow.stdout, /RAISE/, "narrowing is not a raise");
   const bad = policy("avalanche");
   assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /--chains must be one or more of: base, bnb, arbitrum, polygon, solana \(comma-separated\)/);
+  assert.match(bad.stderr, /--chains must be one or more of: base, bnb, arbitrum, polygon, ethereum, optimism, solana \(comma-separated\)/);
 });
 
 test("help names the chains where each command works", () => {
   const h = run("help").stdout;
   assert.match(h, /swap --chain base\|bnb\|arbitrum\|polygon\|solana --from/);
-  assert.match(h, /send --chain base\|bnb\|arbitrum\|polygon\|solana --to/);
+  assert.match(h, /send --chain base\|bnb\|arbitrum\|polygon\|ethereum\|optimism\|solana --to/);
   assert.match(h, /pay <url> \[--chain base\|arbitrum\|polygon\|solana\]/);
   assert.match(h, /order <amazon\.com link\|ASIN> \[--chain base\|solana\]/);
   assert.match(h, /--chain base\|bnb\|arbitrum\|polygon\]\n\s+register in the ERC-8004 registry on this agent's EVM chain/);
-  assert.match(h, /referral create --chain base\|bnb\|arbitrum\|polygon\|solana/);
+  assert.match(h, /referral create --chain base\|bnb\|arbitrum\|polygon\|ethereum\|optimism\|solana/);
+  assert.match(h, /checkout --to <address> --amount <usdc> --chain base\|bnb\|arbitrum\|polygon\|solana \[/);
+  assert.match(h, /bridge --chain base\|arbitrum\|polygon --to-chain base\|bnb\|arbitrum\|polygon\|solana --asset/);
   assert.match(h, /swap with a major on one side: USDC, ETH or WETH on Base; USDT, USDC, BNB or WBNB on BNB Chain; USDC, USDT, ETH or WETH on Arbitrum; USDC, USDT, POL or WPOL on Polygon; USDC or SOL on Solana\./);
   assert.match(h, /paid in USDC on Base, Arbitrum and Polygon \(x402; --chain/);
   assert.match(h, /send anything in the wallet: USDC \(USDT on BNB Chain\) by default, or --asset: the chain's coin\n\s+\(ETH, BNB, POL, SOL\), a stablecoin, the wrapped coin, or ANY token by its 0x contract\n\s+address \(or Solana mint\)\. Sato Hub checks the recipient first\. No Sato Hub fee;\n\s+network gas only\./);
-  assert.match(h, /send --chain base\|bnb\|arbitrum\|polygon\|solana --to <address> --amount <n\|all> \[--asset <symbol\|0xToken\|mint>\]/);
+  assert.match(h, /send --chain base\|bnb\|arbitrum\|polygon\|ethereum\|optimism\|solana --to <address> --amount <n\|all> \[--asset <symbol\|0xToken\|mint>\]/);
   assert.match(h, /x402 runs on Base, Arbitrum, Polygon and Solana/);
 });
 
@@ -99,7 +101,7 @@ test("send on a chain the owner did not choose is refused before any check; on o
   assert.match(arb.stderr, /not a USDC amount: .* at most 6 decimals/);
   const unknown = run("send", "--chain", "avalanche", "--to", ADDR, "--amount", "1", "--skip-check");
   assert.equal(unknown.status, 2);
-  assert.match(unknown.stderr, /send --chain base\|bnb\|arbitrum\|polygon\|solana --to/);
+  assert.match(unknown.stderr, /send --chain base\|bnb\|arbitrum\|polygon\|ethereum\|optimism\|solana --to/);
 });
 
 test("register and token: a bot on one EVM chain uses it; a bot on two must say which (usage error, exit 2)", () => {
@@ -116,13 +118,13 @@ test("register and token: a bot on one EVM chain uses it; a bot on two must say 
   assert.equal(refusedChain.status, 3, "a chain the owner did not choose");
   const sol = run("register", "--name", "n", "--description", "d", "--chain", "solana");
   assert.equal(sol.status, 2, "Solana has no ERC-8004 registry in this kit");
-  assert.match(sol.stderr, /--chain must be base, bnb, arbitrum or polygon here/);
+  assert.match(sol.stderr, /--chain must be base, bnb, arbitrum, polygon, ethereum or optimism here/);
   // a bare 0x address
   const tok = run("token", ADDR);
   assert.equal(tok.status, 2);
   assert.match(tok.stderr, /this agent works on Arbitrum and Polygon: say which with --chain arbitrum\|polygon \(a 0x address is on one of them\)/);
   assert.equal(run("token", ADDR, "--chain", "avalanche").status, 2);
-  assert.match(run("token", ADDR, "--chain", "avalanche").stderr, /--chain must be base, bnb, arbitrum, polygon or solana/);
+  assert.match(run("token", ADDR, "--chain", "avalanche").stderr, /--chain must be base, bnb, arbitrum, polygon, ethereum, optimism or solana/);
 });
 
 test("checkout: a payment link on a chain the owner did not choose is refused; the deposit form takes the new chains", () => {
@@ -134,7 +136,7 @@ test("checkout: a payment link on a chain the owner did not choose is refused; t
   const dep = run("checkout", "--to", ADDR, "--amount", "1", "--chain", "bnb", "--skip-check");
   assert.equal(dep.status, 3);
   assert.match(dep.stderr, /chain_not_allowed/);
-  assert.match(run("checkout", "--to", ADDR, "--amount", "1").stderr, /checkout --to <address> --amount <usdc> --chain base\|bnb\|arbitrum\|polygon\|solana/);
+  assert.match(run("checkout", "--to", ADDR, "--amount", "1").stderr, /checkout --to <address> --amount <usdc> --chain base\|bnb\|arbitrum\|polygon\|ethereum\|optimism\|solana/);
 });
 
 test("checkout: the owner's approval of a payment link names the token and the chain, so a code for 1 USDT never pays 1 USDC", () => {
@@ -173,7 +175,7 @@ test("swap: the chain is validated against the chains that swap; a bot that did 
 test("referral create --chain bnb is accepted (the same EVM key, the class base); an unknown chain is a usage error", () => {
   const bad = run("referral", "create", "--chain", "avalanche");
   assert.equal(bad.status, 2);
-  assert.match(bad.stderr, /referral create --chain base\|bnb\|arbitrum\|polygon\|solana/);
+  assert.match(bad.stderr, /referral create --chain base\|bnb\|arbitrum\|polygon\|ethereum\|optimism\|solana/);
   // a valid chain gets as far as asking Sato Hub (unreachable here): "Couldn't reach Sato Hub", not a usage error
   const ok = run("referral", "create", "--chain", "bnb");
   assert.equal(ok.status, 1);

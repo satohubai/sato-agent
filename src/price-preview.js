@@ -19,6 +19,7 @@
 import { getAddress, isAddress } from "viem";
 import { NATIVE_PLACEHOLDER, chainKeys, explorerAddress, getChain, isKnownChain, labelOf, majorSymbols, majorTokens, orList, otherStableByAddress, otherStablesOf, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal } from "./chains.js";
 import { stableUnits, unitsToText } from "./amount.js";
+import { reasonFor } from "./coverage/chains.js";
 import { HubSignatureError, PINNED_HUB_KEYS, verifyHubSignature } from "./hub-signature.js";
 import { MCP_URL } from "./satohub.js";
 import { clean } from "./text.js";
@@ -378,7 +379,7 @@ async function run(input, deps) {
   const chain = input.chain === undefined ? PREVIEW_CHAIN : String(input.chain).trim().toLowerCase();
   if (chain !== PREVIEW_CHAIN) {
     if (!isKnownChain(chain)) throw new AskError(`--chain must be ${PREVIEW_CHAIN} for a price preview ("${clean(input.chain, 40)}" is not one of the kit's chains: ${orList(chainKeys())})`, ["--chain"]);
-    return noPrice(2, "chain_not_supported", `price previews are not supported on ${labelOf(chain)} yet, only on ${labelOf(PREVIEW_CHAIN)}. Sato Hub was not asked.`, { needed: ["--chain"] });
+    return noPrice(2, "chain_not_supported", `${reasonFor(chain, "price_preview")} Sato Hub was not asked.`, { needed: ["--chain"] });
   }
   const ask = readAsk(input);
   const hubChain = getChain(ask.chain).hubName;

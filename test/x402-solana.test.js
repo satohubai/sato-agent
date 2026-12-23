@@ -256,7 +256,7 @@ test("no limits set: nothing is reserved or signed", async () => {
 });
 
 test("an unknown chain is refused", async () => {
-  await assert.rejects(pay(`${origin}/a`, { chain: "ethereum" }), /--chain base\|arbitrum\|polygon\|solana/);
+  await assert.rejects(pay(`${origin}/a`, { chain: "avalanche" }), /--chain base\|arbitrum\|polygon\|solana/);
 });
 
 test("wrong mint, wrong network, Base-only offers: refused with the rule, nothing signed", async () => {
@@ -652,7 +652,7 @@ test("CLI --json for a settled Solana payment includes chain, network, asset, am
 
 test("CLI: --chain must be base or solana (exit 2)", async () => {
   const bin = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
-  const code = await new Promise((resolve) => spawn(process.execPath, [bin, "pay", `${origin}/cli`, "--chain", "ethereum", "--skip-check"], { env: process.env, stdio: "ignore" }).on("exit", resolve));
+  const code = await new Promise((resolve) => spawn(process.execPath, [bin, "pay", `${origin}/cli`, "--chain", "avalanche", "--skip-check"], { env: process.env, stdio: "ignore" }).on("exit", resolve));
   assert.equal(code, 2);
 });
 

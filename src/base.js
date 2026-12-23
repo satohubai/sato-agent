@@ -22,6 +22,7 @@ import {
 } from "viem";
 import { usdcUnits, unitsToUsd } from "./amount.js";
 import { DEFAULT_EVM_CHAIN, defaultStable, evmChain, explorerTx, lockName, stableBySymbol } from "./chains.js";
+import { assertEstimateUnderCap, assertPreparedUnderCap, gasEstimate } from "./gas.js";
 import { chainTransport } from "./rpc.js";
 import { CHAINS_USAGE, allowedChains, evmChainFor, loadPolicy } from "./policy.js";
 import { entries, record, release, reserve } from "./ledger.js";
@@ -196,6 +197,8 @@ export async function signAndSend(c, { to, data, value = 0n, gas, nonce }, onSig
         chain: viem,
       });
       await assertFeeCovered(c, prepared, chain);
+      // The owner's optional cap on one transaction's network fee (src/gas.js): refused here, before anything is signed.
+      await assertPreparedUnderCap({ chain, prepared, c, purpose, expect });
       await requireModules(needs);
       // `purpose` and `expect` say what this transaction is for; the signer refuses one that does anything else, or that names no
       // purpose, and looks at the owner's stop itself just before it signs.
@@ -309,7 +312,19 @@ export async function dryRunSendStable({ to, amount, chain = DEFAULT_EVM_CHAIN, 
   if (!isAddress(to)) throw new Error(`not a ${evmChain(chain).label} address: ${to}`);
   const units = usdcUnits(amount, stable.decimals, stable.symbol);
   await c.pub.simulateContract({ account: c.account, address: stable.address, abi: erc20Abi, functionName: "transfer", args: [to, units] });
-  return { dry_run: true, chain, usd: unitsToUsd(units, stable.decimals), to, simulated: true };
+  // What the transfer's network fee can come to; unknown when it cannot be read. Over the owner's cap, the dry run refuses like the send.
+  let gas;
+  let maxFeePerGas;
+  try {
+    gas = await c.pub.estimateContractGas({ account: c.account, address: stable.address, abi: erc20Abi, functionName: "transfer", args: [to, units] });
+    const fees = await c.pub.estimateFeesPerGas();
+    maxFeePerGas = fees.maxFeePerGas ?? fees.gasPrice;
+  } catch {
+    // unknown
+  }
+  const gas_estimate = await gasEstimate({ chain, gas, maxFeePerGas, c });
+  assertEstimateUnderCap(gas_estimate, chain);
+  return { dry_run: true, chain, usd: unitsToUsd(units, stable.decimals), to, simulated: true, gas_estimate };
 }
 
 export const dryRunSendUsdc = (args, c) => dryRunSendStable({ symbol: "USDC", ...args }, c ?? clients(undefined, args.chain ?? DEFAULT_EVM_CHAIN));

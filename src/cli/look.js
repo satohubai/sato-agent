@@ -5,7 +5,7 @@ import { roundUsd } from "../amount.js";
 import { actionsOf, standingAllowances } from "../overview/ledger.js";
 import * as baseChain from "../base.js";
 import { bridgeRowText } from "../bridge/run.js";
-import { DEFAULT_EVM_CHAIN, evmChain, explorerAddress, getChain, isEvm, labelOf, stablesOf } from "../chains.js";
+import { DEFAULT_EVM_CHAIN, evmChain, evmChainKeys, explorerAddress, getChain, isEvm, labelOf, stablesOf } from "../chains.js";
 import { PlainError, UsageError } from "../errors.js";
 import { REFERRAL_SHARE_PERCENT } from "../facts.js";
 import { inspect, PAUSE_ENDED, pauseCauseText, UNPAUSE_HINT } from "../integrity.js";
@@ -181,7 +181,7 @@ export async function main(command, args) {
       const fmt = (e) => `  ${c(e.ts, 40)} ${c(e.status, 40)} ${c(kindLabel(e), 30)} ${c(e.chain, 20)} ${usdText(e)} ${e.kind === "bridge" ? c(bridgeRowText(e), 300) : c(e.to)} ${c(e.tx)}`.trimEnd() + (e.kind === "x402" ? `\n      ${x402FactsText(e)}` : "");
       return out(
         [
-          wallet ? `wallet:          ${wallet.base} (Base, BNB Chain, Arbitrum, Polygon) · Solana ${wallet.solana}${restoredRow ? ` (restored from a backup ${c(restoredRow.ts, 40)})` : ""}` : "wallet:          none here",
+          wallet ? `wallet:          ${wallet.base} (${evmChainKeys().map(labelOf).join(", ")}) · Solana ${wallet.solana}${restoredRow ? ` (restored from a backup ${c(restoredRow.ts, 40)})` : ""}` : "wallet:          none here",
           keyStore ? `private keys:    ${keyStore === "keychain" ? "in the operating system's keychain (preview)" : "in wallet.json in the agent folder"} (key_store: ${keyStore})` : null,
           ...signerLines(signers),
           stopped ? `⛔ STOPPED: ${stopLine(stopped)}` : null,

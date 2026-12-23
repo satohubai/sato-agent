@@ -116,7 +116,13 @@ test("every kind of loosening waits; each is its own part", () => {
     assert.ok(setPolicy(opts).queued.some((q) => q.part === part), part);
     cancelPending();
   }
-  assert.equal(PARTS.length, 19);
+  // the network fee cap: setting one is at once; raising or removing it waits
+  assert.deepEqual(setPolicy({ maxGasUsdPerTx: "5" }).queued, []);
+  for (const maxGasUsdPerTx of ["6", "none"]) {
+    assert.ok(setPolicy({ maxGasUsdPerTx }).queued.some((q) => q.part === "gas"), maxGasUsdPerTx);
+    cancelPending();
+  }
+  assert.equal(PARTS.length, 20);
 });
 
 test("tightening is instant, and drops a raise queued for the same part; a mixed change splits", () => {
@@ -382,7 +388,7 @@ test("CLI: frozen → status says so; policy set is refused (exit 3); repair (ex
   fs.rmSync(file("ledger.jsonl"));
   const st = cli(["status"]).stdout;
   assert.match(st, /⛔ FROZEN \(ledger_tampered\)/);
-  assert.match(st, /^wallet: +0x[0-9a-fA-F]{40} \(Base, BNB Chain, Arbitrum, Polygon\) · Solana /m);
+  assert.match(st, /^wallet: +0x[0-9a-fA-F]{40} \(Base, BNB Chain, Arbitrum, Polygon, Ethereum, Optimism\) · Solana /m);
   assert.equal(cli(["policy", "set", "--per-day", "1"]).status, 3);
   assert.equal(cli(["register", "--name", "a", "--description", "b"]).status, 3, "register signs with the key: frozen too");
   const r = cli(["repair"]);

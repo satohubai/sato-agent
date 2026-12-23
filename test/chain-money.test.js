@@ -352,7 +352,7 @@ test("Amazon orders stay Base and Solana: a bot on another chain gets a plain re
   assert.throws(() => purchaseChain("bnb", amazon, { chains: ["base", "bnb"] }), refused("chain_not_supported"));
   assert.throws(() => purchaseChain(undefined, amazon, { chains: ["arbitrum"] }), (e) => refused("chain_not_supported")(e) && /not available on Arbitrum; it works on Base and Solana/.test(e.message));
   assert.throws(() => purchaseChain("bnb", amazon, { chains: ["base"] }), refused("chain_not_allowed"));
-  assert.throws(() => purchaseChain("eth", amazon, { chains: ["base"] }), /--chain must be base, bnb, arbitrum, polygon or solana/);
+  assert.throws(() => purchaseChain("eth", amazon, { chains: ["base"] }), /--chain must be base, bnb, arbitrum, polygon, ethereum, optimism or solana/);
   // payment links and deposit addresses are on all five
   assert.equal(purchaseChain("bnb", undefined, { chains: ["bnb"] }), "bnb");
 });
@@ -375,7 +375,7 @@ test("referral create on any EVM chain signs with the same key and keeps the pay
   assert.equal(loadSettings().referral_chain, "base");
   const again = await names.createReferralName({ chain: "polygon" }, { fetchImpl: hub, origin: "https://hub.test" });
   assert.equal(again.name, "sunny-otter");
-  await assert.rejects(names.createReferralName({ chain: "nope" }, { fetchImpl: hub }), /referral create needs --chain base, bnb, arbitrum, polygon or solana\./);
+  await assert.rejects(names.createReferralName({ chain: "nope" }, { fetchImpl: hub }), /referral create needs --chain base, bnb, arbitrum, polygon, ethereum, optimism or solana\./);
   assert.equal(names.payoutClass("arbitrum"), "base");
   assert.equal(names.payoutClass("solana"), "solana");
 

@@ -1,6 +1,7 @@
 // The commands that need no wallet: `price`, `research` and `help`. Of this agent's files, only `help` reads any: the owner's choice of
 // modules (src/grants.js), to show what is there.
 
+import { CAPABILITIES, chainLines, chainMatrix } from "../coverage/chains.js";
 import { moduleState } from "../grants.js";
 import { helpDocument } from "../machine.js";
 import { documentFor, helpFor } from "../modules.js";
@@ -28,6 +29,11 @@ export async function main(command, args) {
       else console.error(r.lines.join("\n"));
       process.exitCode = r.exit;
       return;
+    }
+    case "chains": {
+      // What the kit does on each chain (src/coverage/chains.js). Static: no wallet, no file of this agent, no network.
+      const matrix = chainMatrix();
+      return out(chainLines(matrix).join("\n"), { command: "chains", capabilities: CAPABILITIES, chains: matrix });
     }
     case "help": {
       // Only what this agent may run (src/modules.js). With no choice of modules it is the whole text, unchanged.

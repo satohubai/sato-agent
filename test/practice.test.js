@@ -102,6 +102,9 @@ test("a full practice session: send, swap, pay a local seller, perps refused; no
     ["send", "--chain", "base", "--to", TO, "--amount", "5"],
     ["send", "--chain", "base", "--asset", "ETH", "--to", TO, "--amount", "0.001"],
     ["send", "--chain", "bnb", "--to", TO, "--amount", "3"],
+    ["send", "--chain", "ethereum", "--to", TO, "--amount", "4"],
+    ["send", "--chain", "optimism", "--to", TO, "--amount", "4"],
+    ["send", "--chain", "optimism", "--asset", "ETH", "--to", TO, "--amount", "0.001"],
     ["swap", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "20"],
     ["swap", "--chain", "arbitrum", "--from", "ETH", "--to", "USDC", "--amount", "0.002"],
     ["send", "--chain", "solana", "--to", SOL_TO, "--amount", "2"],
@@ -113,6 +116,12 @@ test("a full practice session: send, swap, pay a local seller, perps refused; no
     assert.match(r.text, /PRACTICE MODE/, args.join(" "));
   }
   assert.equal(paid, 1, "the local seller was paid with a practice signature");
+  // A practice price is called that, never Chainlink's.
+  const priced = await cli(["send", "--chain", "optimism", "--asset", "ETH", "--to", TO, "--amount", "0.001", "--dry-run", "--practice"]);
+  assert.equal(priced.code, 0, priced.text);
+  assert.match(priced.text, /\(ETH at \$2500\.00, practice price, /);
+  assert.match(priced.text, /Network fee on Optimism: at most /);
+  assert.doesNotMatch(priced.text, /Chainlink/);
 
   for (const args of [["perps", "status"], ["join"], ["register"], ["bridge", "--from", "base"], ["swap", "--chain", "solana", "--from", "USDC", "--to", "SOL", "--amount", "5"], ["backup"]]) {
     r = await cli([...args, "--practice"]);

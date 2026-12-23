@@ -42,6 +42,7 @@ import { userAgent } from "../version.js";
 import { MAX_AGE_MS, SATO_FEE_RECIPIENT, assetDeltas, decimalToUnits, defaultSimulate, exactGasLimit, simGasSwap, swapGasLimit, unitsToDecimal } from "../swap/evm.js";
 import { PUBLISHED_FEE_BPS, feePercent } from "../swap/fee-tier.js";
 import { BRIDGE_SOURCES } from "../facts.js";
+import { reasonFor } from "../coverage/chains.js";
 import { encodeDestAddress } from "./dln.js";
 
 // ---------------------------------------------------------------- pinned values
@@ -214,7 +215,9 @@ export async function sizeBridge({ chain, toChain, asset, amount, receive }, dep
   if (!isKnownChain(src)) throw new BridgeUsage(`--chain must be one of the chains the kit knows (${orList(BRIDGE_SOURCES)} to bridge from)`);
   if (!isKnownChain(dst)) throw new BridgeUsage("--to-chain must be one of the chains the kit knows");
   if (src === dst) throw new BridgeUsage("--chain and --to-chain are the same chain; a bridge moves funds to another chain");
-  if (!BRIDGE_SOURCES.includes(src)) throw refuse("bridge_source_unsupported", `cannot bridge from ${labelOf(src)}: ${SOURCE_REFUSALS[src] ?? "this version bridges from Base, Arbitrum or Polygon"}`, BRIDGE_SOURCES.join(","), src);
+  if (!BRIDGE_SOURCES.includes(src)) throw refuse("bridge_source_unsupported", `cannot bridge from ${labelOf(src)}: ${SOURCE_REFUSALS[src] ?? reasonFor(src, "bridge_from") ?? "this version bridges from Base, Arbitrum or Polygon"}`, BRIDGE_SOURCES.join(","), src);
+  const dstRefusal = reasonFor(dst, "bridge_to");
+  if (dstRefusal) throw refuse("bridge_destination_unsupported", `cannot bridge to ${labelOf(dst)}: ${dstRefusal}`, null, dst);
 
   const policy = deps.policy ?? loadPolicy();
   // The cheap refusals first (limits set, the source chain, bridges on): nothing is read from a chain for a bridge the owner hasn't allowed.

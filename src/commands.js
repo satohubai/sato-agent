@@ -112,6 +112,7 @@ export const COMMANDS = Object.freeze([
   { name: "status", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "choices, spend in the last 24 hours, unfinished spends, pauses, recent spends" },
   { name: "overview", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one view of balances, limits, unfinished spends, open commitments and perps" },
   { name: "report",kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], writes: "with --out it writes the report to the new file you name", summary: "what the agent did, what is left of the limits, fees and what needs you" },
+  { name: "chains", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "what the kit does on each chain and why the rest is off; reads no wallet" },
   { name: "fund", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "where to send money to this agent: address, network, asset, link and QR code; buys nothing" },
   { name: "notify status", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "where alerts go and which ones" },
   { name: "notify log", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "the last alerts and whether they were delivered" },

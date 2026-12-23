@@ -20,7 +20,7 @@
 //     decides what to do without a check; this module never invents a price.
 
 import { createPublicClient, formatUnits } from "viem";
-import { DEFAULT_EVM_CHAIN, chainlinkFeed, evmChain, sequencerFeed } from "./chains.js";
+import { DEFAULT_EVM_CHAIN, chainlinkFeed, evmChain, priceName, sequencerFeed } from "./chains.js";
 import { chainTransport } from "./rpc.js";
 
 // The feeds themselves (addresses, how stale one may be, the tolerance) are pinned per chain in src/chains.js.
@@ -95,7 +95,8 @@ function defaultClient(chain) {
 export async function oraclePrice(asset, { publicClient, now = Date.now(), chain = DEFAULT_EVM_CHAIN } = {}) {
   const feed = chainlinkFeed(chain, asset);
   if (!feed) throw new PriceUnavailable(`no price feed for ${asset} on ${evmChain(chain).label}; only the feeds the kit pins (the chain's coin, SOL and BTC where Chainlink publishes them) are supported`, { asset });
-  const source = `chainlink:${chain}:${feed.address}`;
+  // A practice run's price is made up: it is named as that, never as the feed it stands in for.
+  const source = priceName() === "Chainlink" ? `chainlink:${chain}:${feed.address}` : priceName();
   const c = publicClient ?? defaultClient(chain);
 
   // An L2 whose sequencer is down (or has just come back) can show a price that is not the market's: Chainlink's own guidance is to

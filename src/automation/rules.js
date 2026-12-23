@@ -4,7 +4,7 @@
 // A rule can only name a command and options listed in ACTIONS. It can never carry `--approve`, `--skip-check`, a header or any
 // other option, so a run has exactly the checks and limits a person typing the command has.
 
-import { chainlinkFeed, chainsWith, getChain, isKnownChain, isStableSymbol, labelOf, oracleChainOf, orList, stablesOf } from "../chains.js";
+import { chainlinkFeed, chainsWith, getChain, isKnownChain, isStableSymbol, labelOf, oracleChainOf, orList, priceName, stablesOf } from "../chains.js";
 import { UsageError } from "../errors.js";
 import { parseSchedule } from "./schedule.js";
 
@@ -312,7 +312,7 @@ export function describe(def) {
     ? null
     : w.kind === "changes"
       ? `Sato Hub's change feed shows something new${w.slug ? ` about ${w.slug}` : ""}`
-      : `the ${w.kind === "price" ? `independent (Chainlink) price of ${w.asset} in USD` : `${w.asset} balance on ${labelOf(w.chain)}`} is at or ${w.side} ${w.level}`;
+      : `the ${w.kind === "price" ? `independent (${priceName()}) price of ${w.asset} in USD` : `${w.asset} balance on ${labelOf(w.chain)}`} is at or ${w.side} ${w.level}`;
   const lines = [];
   if (def.type === "recurring") lines.push(`Runs ${what()} on the schedule "${def.schedule}".`);
   if (def.type === "when") lines.push(`When ${condition}, runs ${what()}. ${def.repeat ? `It can run again after ${span(def.cooldown_ms)} while the condition holds.` : "It runs once."}`);

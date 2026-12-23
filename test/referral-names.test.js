@@ -502,7 +502,7 @@ test("CLI: referral create with --payout: another address (either chain) is the 
   assert.match(ok.stdout, /Payouts go to AKnL…RSZ9 on Solana/);
   // usage
   assert.equal((await b.run(["referral", "create"])).status, 2);
-  assert.equal((await b.run(["referral", "create", "--chain", "ethereum"])).status, 2);
+  assert.equal((await b.run(["referral", "create", "--chain", "avalanche"])).status, 2);
   assert.equal((await b.run(["referral", "nope"])).status, 2);
 });
 

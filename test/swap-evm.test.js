@@ -582,6 +582,21 @@ test("a dry run is plan + verify and returns the summary; nothing is reserved", 
   assert.equal(entries().filter((e) => e.kind === "swap").length, 0);
 });
 
+test("a swap's dry run shows the network fee, and the owner's cap refuses the plan", async () => {
+  const response = satoResponse("usdc-to-eth");
+  const args = { from: "USDC", to: "ETH", amount: "100", slippageBps: 50 };
+  const c = { pub: { estimateFeesPerGas: async () => ({ maxFeePerGas: 1_000_000_000n }) } };
+  const deps = { taker: SENDER, usdNotional: 100, callTool: async () => ({ text: "", structured: response, isError: false }), verifySignature: passes, simulate: replay(recordedSimulation("usdc-to-eth")), readAllowance: async () => 0n, c, oraclePrice: async () => ({ usd: 3000 }) };
+  const out = await dryRunBaseSwap(args, deps);
+  assert.equal(out.gas_estimate.symbol, "ETH");
+  assert.ok(out.gas_estimate.usd > 0);
+  await assert.rejects(dryRunBaseSwap(args, { ...deps, policy: { max_gas_usd_per_tx: 0.0001 } }), (e) => e.refusals[0].rule === "max_gas_usd_per_tx");
+  // with no fee quote the figure is unknown, never 0, and a set cap refuses
+  const blind = { ...deps, c: undefined };
+  assert.equal((await dryRunBaseSwap(args, blind)).gas_estimate.usd, null);
+  await assert.rejects(dryRunBaseSwap(args, { ...blind, policy: { max_gas_usd_per_tx: 100 } }), (e) => e.refusals[0].rule === "max_gas_usd_per_tx");
+});
+
 // ------------------------------------------------------------------ execute (scripted chain)
 
 setPolicy({ chains: "base", perTx: "150", perDay: "100000", swapSlippageBps: "500", maxTradesPerDay: "none" });

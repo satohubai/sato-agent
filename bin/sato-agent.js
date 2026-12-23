@@ -32,7 +32,7 @@ import { begin, errLine, kindLabel, scrub, scrubWith } from "../src/cli/io.js";
 /** The "Sato Hub data" commands: reads of the library. */
 const HUB_WORDS = ["search", "resource", "skills", "preflight", "install-steps", "plan", "agents", "changes", "find-service"];
 const LOADERS = [
-  [["help", "price", "research"], () => import("../src/cli/light.js")],
+  [["help", "price", "research", "chains"], () => import("../src/cli/light.js")],
   [["token", "check", "recommend"], () => import("../src/cli/lookup.js")],
   [HUB_WORDS, () => import("../src/cli/hub.js")],
   [["mcp"], () => import("../src/cli/mcp.js")],
@@ -123,6 +123,7 @@ try {
       bridges: { type: "string" },
       swaps: { type: "string" },
       "max-trades-per-day": { type: "string" },
+      "max-gas-usd-per-tx": { type: "string" },
       from: { type: "string" },
       "from-decimals": { type: "string" },
       "to-decimals": { type: "string" },
@@ -329,7 +330,7 @@ if (machine) {
 begin({ flags, machine });
 
 async function main() {
-  if (practiceRun && !["help", "price", "research", "practice"].includes(cmd)) {
+  if (practiceRun && !["help", "price", "research", "practice", "chains"].includes(cmd)) {
     // Said on every run. On stderr for a command whose output ends in something that is copied or piped.
     // On stderr for `mcp` too: its stdout carries the protocol.
     if (!machine) (endsInData || cmd === "mcp" ? errLine : console.log)(PRACTICE_BANNER);
@@ -456,7 +457,7 @@ async function alerts(error = null) {
  * a command that was turned away before it ran.
  */
 async function sayAlertSettingsChanged(error = null) {
-  if (!typed || notGranted || error instanceof UsageError || ["help", "price", "research", "mcp"].includes(cmd)) return;
+  if (!typed || notGranted || error instanceof UsageError || ["help", "price", "research", "chains", "mcp"].includes(cmd)) return;
   try {
     const { loadConfig } = await import("../src/notify/config.js");
     if (loadConfig().tampered) process.stderr.write("sato-agent: the alert settings (notify/config.json) were changed outside the kit. Nothing is sent to the destinations saved in them until the owner approves them again (`sato-agent notify status`).\n");

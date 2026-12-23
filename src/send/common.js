@@ -3,6 +3,8 @@
 
 import { Refused } from "../errors.js";
 import { unitsToText } from "../amount.js";
+import { priceName } from "../chains.js";
+import { gasLine } from "../gas.js";
 
 /** A policy-style refusal (exit 3, nothing signed) with a rule name and a plain sentence. */
 export const refuse = (rule, message, limit = null, observed = null) => new Refused([{ rule, limit, observed, message }]);
@@ -80,9 +82,10 @@ export function sendLines(plan) {
     ? UNPRICED_LINE
     : plan.valuation.basis === "stable"
       ? `Counts as $${plan.usd} against your USD limits (a stablecoin, 1:1).`
-      : `Counts as about $${plan.usd} against your USD limits (${plan.valuation.oracle.asset} at $${Number(plan.valuation.oracle.usd).toFixed(2)}, Chainlink, ${plan.valuation.oracle.age_s} s old).`;
+      : `Counts as about $${plan.usd} against your USD limits (${plan.valuation.oracle.asset} at $${Number(plan.valuation.oracle.usd).toFixed(2)}, ${priceName()}, ${plan.valuation.oracle.age_s} s old).`;
   const ceiling = approvalBound(plan);
-  return [`Send ${plan.amountText} ${plan.asset.label} on ${where} to ${plan.to}`, `  ${value}`, ...(ceiling ? [`  An approval of this covers at most ${plan.amountText} ${plan.asset.label}; if gas costs more when it is used, less is sent.`] : []), ...plan.notes.map((n) => `  ${n}`), `  ${NO_FEE_LINE}`];
+  const fee = plan.gas_estimate ? [`  ${gasLine(plan.gas_estimate, plan.chain)}`] : [];
+  return [`Send ${plan.amountText} ${plan.asset.label} on ${where} to ${plan.to}`, `  ${value}`, ...(ceiling ? [`  An approval of this covers at most ${plan.amountText} ${plan.asset.label}; if gas costs more when it is used, less is sent.`] : []), ...plan.notes.map((n) => `  ${n}`), ...fee, `  ${NO_FEE_LINE}`];
 }
 
 /** The fields a send adds to its --json output. */
@@ -99,6 +102,7 @@ export function sendFields(plan) {
     ...(plan.received ? { received: plan.received.text } : {}),
     ...(plan.stays ? { stays_for_gas: plan.stays.text } : {}),
     ...(plan.rent ? { recipient_account_rent_sol: plan.rent.text } : {}),
+    ...(plan.gas_estimate ? { gas_estimate: plan.gas_estimate } : {}),
     notes: plan.notes,
   };
 }

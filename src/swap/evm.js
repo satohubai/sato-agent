@@ -61,6 +61,7 @@ import { Pending, Refused, afterSigning } from "../errors.js";
 import { assertJobMinimum, requestIdFor } from "../jobs.js";
 import { assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
 import { DEFAULT_EVM_CHAIN, NATIVE_PLACEHOLDER, defaultStable, evmChain, explorerTx, isStableSymbol, isWrappedBtcId, kyberApiBase, lockName, majorTokens, orList, stableByAddress, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal, wrappedBtcSymbols } from "../chains.js";
+import { assertEstimateUnderCap, gasEstimate } from "../gas.js";
 import { loadPolicy } from "../policy.js";
 import { record, release, reserve } from "../ledger.js";
 import { withLock } from "../store.js";
@@ -176,6 +177,21 @@ export function swapGasLimit(plan) {
   if (g <= 0n) return cap;
   const limit = (g * 3n) / 2n + 50_000n;
   return limit > cap ? cap : limit;
+}
+
+/**
+ * The most the swap transaction's network fee can come to: the gas limit it would be signed with times the network's current maximum
+ * fee, in the chain's coin and in USD (src/gas.js). Read from the client this plan already used; with none, unknown.
+ */
+async function swapFeeEstimate({ chain, sim, c, deps }) {
+  let fee = null;
+  try {
+    const f = await c.pub.estimateFeesPerGas();
+    fee = f?.maxFeePerGas ?? f?.gasPrice ?? null;
+  } catch {
+    // unknown
+  }
+  return gasEstimate({ chain, gas: swapGasLimit({ chain, simulation: sim }), maxFeePerGas: fee, c: c ?? {} }, deps);
 }
 
 /**
@@ -1356,7 +1372,11 @@ export async function verifyBaseSwapPlan(response, intent, deps = {}) {
   // The major side's amount as the simulation measured it (fee included on a sale), for the caller's own pricing of an ETH leg.
   const majorLeg = intent.longTail === null ? null : intent.longTail === "out" ? { asset: intent.from, units: intent.amountIn } : { asset: intent.to, units: sim.out_delta + (feeOut ? sim.fee_seen : 0n) };
 
+  // Shown with the quote; an owner's network fee cap refuses here, before anything is reserved or any approval is signed.
+  const gas_estimate = await swapFeeEstimate({ chain, sim, c: deps.c ?? client, deps });
+  assertEstimateUnderCap(gas_estimate, chain, deps.policy ?? loadPolicy());
   const plan = deepFreeze({
+    gas_estimate,
     verified: true,
     verified_at: new Date(now).toISOString(),
     verified_at_ms: now,
@@ -1456,6 +1476,7 @@ export function summarizeBaseSwapPlan(plan) {
         }
       : null,
     ...(plan.kit_update ? { kit_update: plan.kit_update } : {}),
+    ...(plan.gas_estimate ? { gas_estimate: plan.gas_estimate } : {}),
     simulation: {
       source: plan.simulation.source,
       sell_leaves: d(-plan.simulation.in_delta, plan.token_in),

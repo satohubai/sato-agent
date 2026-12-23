@@ -37,8 +37,11 @@ Each Bot keeps its own wallet, limits and ledger, even on the same Grok Bot comp
 | BNB Chain | `bnb` | BNB | USDT | USDC (Binance-Peg) | yes | **no** | **no** | yes | yes |
 | Arbitrum | `arbitrum` | ETH | USDC (Circle) | USDT (USDT0) | yes | yes | yes | yes | yes |
 | Polygon | `polygon` | POL | USDC (Circle) | USDT (USDT0) | yes | yes | yes | yes | yes |
+| Ethereum | `ethereum` | ETH | USDC (Circle) | USDT | **no** | **no** | **no** | **no** | **no** |
+| Optimism | `optimism` | ETH | USDC (Circle) | USDC.e (bridged) | **no** | **no** | **no** | **no** | **no** |
 | Solana | `solana` | SOL | USDC | none | yes | yes | no | yes | no |
 
+- **Ethereum and Optimism** hold balances and send the coin and the pinned stablecoins; swaps, bridges, x402, gift cards, payment links and ERC-8004 are off there. A wallet set up before them does not get them by itself: the owner adds one with `policy set --chains`. `sato-agent chains` prints what is on per chain and why, and [docs/chains.md](docs/chains.md) has the token addresses, the public endpoints and how network fees relate to your limits.
 - **BNB Chain's stablecoins have 18 decimals.** Every amount is counted in the token's own decimals and every limit is in USD, so `--amount 1.5` is 1.5 USDT there and 1.5 USDC elsewhere; more decimals than the token has is refused, never rounded.
 - **The bridged USDC.e** on Arbitrum and Polygon is not Circle's USDC and is never treated as the stablecoin.
 - **Swaps are refused when the chain's own simulation (`eth_simulateV1`) cannot run**, never guessed. The public endpoints the kit tries first answer it on BNB Chain and Arbitrum; Polygon's list now starts with keyless endpoints that answered it (and every other read the kit makes) in a read-only probe on 2026-10-19 (rpc.sentio.xyz, publicnode, thirdweb); several of the older ones rate-limit or failed their handshake from the owner's Mac, so a keyed endpoint is still the dependable choice there. Avalanche is not supported.

@@ -22,6 +22,7 @@ import { randomUUID } from "node:crypto";
 import { paths, readJson } from "./store.js";
 import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChainKeys, hasFeature, isEvm, labelList, labelOf, orList, pipeList } from "./chains.js";
 import { PlainError, Refused } from "./errors.js";
+import { capabilityOfFeature, reasonFor } from "./coverage/chains.js";
 import { RAISE_DELAY_MS } from "./facts.js";
 import { KIT_MODULES, modulesOf, parseModules, speaksOfModules, validModules } from "./modules.js";
 import { PAUSE_ENDED, appendRow, commitPolicy, folderHasHistory, lastLedgerRepair, lastRecordedPolicy, pauseRefusal, policyFileText, sha256, snapshot, withLedgerLock } from "./integrity.js";
@@ -217,6 +218,7 @@ export function policyShapeProblems(p) {
   if (!(n.unit_caps === undefined || (Array.isArray(n.unit_caps) && n.unit_caps.every(validUnitCap)))) bad.push("unit_caps");
   if (!isCount(n.max_slippage_bps)) bad.push("max_slippage_bps");
   if (!isCount(n.max_trades_per_day)) bad.push("max_trades_per_day");
+  if (n.max_gas_usd_per_tx !== undefined && !isLimit(n.max_gas_usd_per_tx)) bad.push("max_gas_usd_per_tx");
   if (!oneOf(n.check_gate, CHECK_GATES)) bad.push("check_gate");
   if (!oneOf(n.approval, APPROVAL_MODES)) bad.push("approval");
   if (!oneOf(n.on_check_unavailable, UNAVAILABLE_MODES)) bad.push("on_check_unavailable");
@@ -260,6 +262,8 @@ export function raisesBetween(prev, next) {
   if (swapsEnabled(next) && !swapsEnabled(prev)) r.push("swaps turned on");
   // Bridges (v0.5): turning them on lets the agent do more.
   if (bridgesEnabled(next) && !bridgesEnabled(prev)) r.push("bridges turned on");
+  // The optional cap on one transaction's network fee: setting or lowering it applies at once; raising or removing it waits.
+  if (typeof prev.max_gas_usd_per_tx === "number" && !(typeof next.max_gas_usd_per_tx === "number" && next.max_gas_usd_per_tx <= prev.max_gas_usd_per_tx)) r.push("max_gas_usd_per_tx");
   if (swapsEnabled(prev) && swapsEnabled(next)) {
     if (Number.isInteger(prev.max_slippage_bps) && !(Number.isInteger(next.max_slippage_bps) && next.max_slippage_bps <= prev.max_slippage_bps)) r.push("max_slippage_bps");
     if (Number.isInteger(prev.max_trades_per_day) && !(Number.isInteger(next.max_trades_per_day) && next.max_trades_per_day <= prev.max_trades_per_day)) r.push("max_trades_per_day");
@@ -460,6 +464,7 @@ export const PARTS = [
   { key: "swaps", fields: ["swaps_off"], opts: ["swaps"], raise: ["swaps turned on"], meet: (_n, c) => ({ swaps_off: !swapsEnabled(c) }), text: () => "swaps: off → on" },
   { key: "slippage", fields: ["max_slippage_bps"], opts: ["swapSlippageBps"], raise: ["max_slippage_bps"], text: (c, n) => `swap slippage cap: ${c.max_slippage_bps ?? "none"} bps → ${Number.isInteger(n.max_slippage_bps) ? `${n.max_slippage_bps} bps` : "no cap"}` },
   { key: "trades", fields: ["max_trades_per_day"], opts: ["maxTradesPerDay"], raise: ["max_trades_per_day"], text: (c, n) => `swaps per 24 hours: ${c.max_trades_per_day ?? "no cap"} → ${Number.isInteger(n.max_trades_per_day) ? n.max_trades_per_day : "no cap"}` },
+  { key: "gas", fields: ["max_gas_usd_per_tx"], opts: ["maxGasUsdPerTx"], raise: ["max_gas_usd_per_tx"], text: (c, n) => `network fee cap per transaction: ${typeof c.max_gas_usd_per_tx === "number" ? `$${c.max_gas_usd_per_tx}` : "no cap"} → ${typeof n.max_gas_usd_per_tx === "number" ? `$${n.max_gas_usd_per_tx}` : "no cap"}` },
   { key: "bridges", fields: ["bridges_off"], opts: ["bridges"], raise: ["bridges turned on"], meet: (_n, c) => ({ bridges_off: !bridgesEnabled(c) }), text: () => "bridges: off → on" },
   // Perps (Hyperliquid). While a raise waits, a part keeps its old value, and a part never set stays unset (never "no limit").
   { key: "perps", fields: ["perps_off"], opts: ["perps"], raise: ["perps turned on"], meet: (_n, c) => ({ perps_off: !perpsOn(c) }), text: () => "perps: off → on" },
@@ -514,7 +519,7 @@ export function setPolicy(opts, o = {}) {
 }
 
 function setPolicyLocked(opts, { now = Date.now() } = {}) {
-  const { perTx, perDay, allowRecipients, chains, checkGate, approval, onCheckUnavailable, swapSlippageBps, maxTradesPerDay, swaps, purchases, bridges, perps, perpMarkets, perpMaxOrder, perpMaxDay, perpMaxLeverage, perpMaxOrdersPerDay, modules, unitCaps } = opts;
+  const { perTx, perDay, allowRecipients, chains, checkGate, approval, onCheckUnavailable, swapSlippageBps, maxTradesPerDay, maxGasUsdPerTx, swaps, purchases, bridges, perps, perpMarkets, perpMaxOrder, perpMaxDay, perpMaxLeverage, perpMaxOrdersPerDay, modules, unitCaps } = opts;
   const { stored, rows, modulesChosen } = verifiedStored();
   // If policy.json is gone (removed by a repair, or never written after a crash) but the
   // ledger recorded one, compare against that: starting over must still show up as a raise,
@@ -579,6 +584,9 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
   const nextTrades = trades !== undefined ? trades : prev?.max_trades_per_day;
   if (Number.isInteger(nextBps)) next.max_slippage_bps = nextBps;
   if (Number.isInteger(nextTrades)) next.max_trades_per_day = nextTrades;
+  // The optional network fee cap: written only while one is set, on every EVM chain.
+  const gasCap = maxGasUsdPerTx === undefined ? prev?.max_gas_usd_per_tx : parseLimit(maxGasUsdPerTx, "--max-gas-usd-per-tx");
+  if (typeof gasCap === "number") next.max_gas_usd_per_tx = gasCap;
   // Perps (Hyperliquid): off unless the owner turns them on, and no part has a default. A part is written only once the owner sets
   // it (absent = not set), and `perps_off` only once perps were ever mentioned, so a policy that never touched perps is unchanged.
   const perpsChoice = parseChoice(perps, ["on", "off"], "--perps");
@@ -847,7 +855,7 @@ export function evmChainFor(requested, feature, policy = loadPolicy()) {
   const wanted = requested === undefined || requested === null ? undefined : String(requested).toLowerCase();
   if (wanted !== undefined) {
     if (!isEvm(wanted)) throw new Error(`--chain must be ${orList(evmChainKeys())} here`);
-    if (!has(wanted)) throw new Refused([{ rule: "chain_no_feature", limit: chainsWith(feature), observed: wanted, message: `${feature} is not available on ${labelOf(wanted)}; it works on ${labelList(chainsWith(feature).filter(isEvm))}` }]);
+    if (!has(wanted)) throw new Refused([{ rule: "chain_no_feature", limit: chainsWith(feature), observed: wanted, message: `${reasonFor(wanted, capabilityOfFeature(feature))}; ${feature} works on ${labelList(chainsWith(feature).filter(isEvm))}` }]);
     if (chains && !chains.includes(wanted)) throw new Refused([{ rule: "chain_not_allowed", limit: chains, observed: wanted, message: `this agent is set to work on ${chains.join(" and ")} only` }]);
     return wanted;
   }

@@ -195,6 +195,7 @@ const CASES = {
   help: { run: ["help"], exit: 0, bad: ["help", "--nope"] },
   overview: { run: ["overview"], exit: 0, bad: ["overview", "--nope"] },
   report: { run: ["report"], exit: 0, bad: ["report", "--nope"] },
+  chains: { run: ["chains"], exit: 0, bad: ["chains", "--nope"] },
   fund: { run: ["fund"], exit: 0, bad: ["fund", "--nope"] },
   "notify status": { run: ["notify", "status"], exit: 0, bad: ["notify", "nope"], badCommand: null },
   "notify log": { run: ["notify", "log"], exit: 0, bad: ["notify", "log", "--nope"] },
@@ -451,7 +452,7 @@ test("without --json, a command and an error print what they printed before --js
   assert.equal(cli(dir, ["init"]).status, 0);
   same(["policy", "cancel"], 0, "No raise is pending.\n", "");
   same(["referral", "share-text"], 1, "", "Run referral create first.\n");
-  same(SEND, 3, "", "REFUSED limits_not_set: no spending limits are set yet: the owner runs `sato-agent policy set --chains <base|bnb|arbitrum|polygon|solana|base,bnb,arbitrum,polygon,solana> --per-tx <usd|none> --per-day <usd|none>`\n");
+  same(SEND, 3, "", "REFUSED limits_not_set: no spending limits are set yet: the owner runs `sato-agent policy set --chains <base|bnb|arbitrum|polygon|ethereum|optimism|solana|base,bnb,arbitrum,polygon,ethereum,optimism,solana> --per-tx <usd|none> --per-day <usd|none>`\n");
   same(["address", "--nope"], 2, "", "usage error: Unknown option '--nope'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--nope\"\nRun `sato-agent help`.\n");
   assert.equal(cli(dir, ["policy", "set", "--chains", "base", "--per-tx", "5", "--per-day", "50", "--approval", "ask"]).status, 0);
   same([...SEND, "--approve", "deadbeef"], 1, "", "error: approval deadbeef not found (it may have been used already or expired)\nThis code may already have been used: an earlier run of this command may have gone through. Do not ask the owner for a new code yet. Look first: `sato-agent history --since 24h`. That command only looks. Tell the owner what it shows; the owner decides.\n");

@@ -187,7 +187,10 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          against the USD limits (the output says so); the simulation shows what the recipient
                                          would receive, and a transfer that would revert is refused. On Solana the recipient's
                                          token account is created only if missing (its rent is shown)
-  pay <url> [--chain ${CHAIN_PAY}] [--method POST --data <body> --header 'k: v' ...] [--approve <code>] [--dry-run]
+  pay <url> [--chain ${CHAIN_PAY}] [--method POST --data <body> --header 'k: v' ...] [--max-price <usd>] [--approve <code>] [--dry-run]
+                                         --max-price is the most this one payment may cost. A --dry-run of anything but GET
+                                         or HEAD sends nothing, so its price is unknown; with no per-transaction limit,
+                                         paying such a request needs --max-price
                                          --data-file <path|-> and --header-file <path|-> (one 'name: value' a line) read
                                          them from a file or standard input, so they are not process arguments
                                          pay for an x402 resource in USDC on this agent's chain (--chain is

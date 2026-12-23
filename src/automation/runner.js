@@ -178,22 +178,37 @@ function declaredUsd(doc) {
 }
 
 /**
+ * A paid request other than GET or HEAD has no price until it is sent, and its dry run sends nothing. The most it may pay is then
+ * what the rule's own caps leave (given to the command as --max-price). Null: not such a request, or the rule has no USD cap.
+ */
+function unpricedCap(rule, past, now, id) {
+  if (rule.action.do !== "pay" || ["GET", "HEAD"].includes(String(rule.action.args.method ?? "GET").toUpperCase())) return null;
+  const { max_usd_per_run: perRun, max_usd_per_day: perDay } = rule.caps;
+  const left = perDay === null ? null : Math.floor((perDay - usdInDay(past, rule.id, now, id)) * 1e6) / 1e6;
+  const caps = [perRun, left].filter((x) => x !== null);
+  return caps.length ? Math.min(...caps) : null;
+}
+
+/**
  * Before the command: its dry run (so a run that would be refused or need approval never starts), and the rule's USD caps.
- * `{ usd }` to go ahead, or `{ state, message, rules }` to record instead.
+ * `{ usd }` to go ahead (with `command` when a price cap was added to it), or `{ state, message, rules }` to record instead.
  */
 async function preflight(rule, command, { id, io, past, now }) {
   const action = ACTIONS[rule.action.do];
   if (!action.spends) return { usd: 0 };
   const { max_usd_per_run: perRun, max_usd_per_day: perDay } = rule.caps;
+  const atMost = unpricedCap(rule, past, now, id);
+  if (atMost !== null && !(atMost > 0)) return { state: "capped", message: `The rule's cap of $${perDay} in 24 hours is used up, so it did not run.` };
+  const asked = atMost === null ? command : { ...command, args: [...command.args, `--max-price=${atMost}`] };
   let usd = null;
   if (action.dry) {
-    const dry = await io.run(command, { dryRun: true });
+    const dry = await io.run(asked, { dryRun: true });
     if (dry.exit !== 0) return outcomeOf(dry, false);
     if (dry.doc?.would_need_approval) {
       const why = Array.isArray(dry.doc.confirm_reasons) ? `: ${dry.doc.confirm_reasons.map((x) => x?.message ?? x).join("; ")}` : "";
       return { state: "needs_approval", message: clean(`This run would need the owner's approval${why}. It did not run; automation asks for none.`, 400) };
     }
-    usd = declaredUsd(dry.doc);
+    usd = declaredUsd(dry.doc) ?? atMost; // unpriced: the most it may pay is what the caps are held to
   } else if (action.reduces) {
     // Closing only reduces a position.
     usd = 0;
@@ -211,7 +226,7 @@ async function preflight(rule, command, { id, io, past, now }) {
   if (perRun !== null && usd > perRun + 1e-9) return { state: "capped", message: `This run is $${usd.toFixed(2)}, over the rule's cap of $${perRun} a run.` };
   const spent = usdInDay(past, rule.id, now, id);
   if (perDay !== null && spent + usd > perDay + 1e-9) return { state: "capped", message: `The rule has used $${spent.toFixed(2)} in the last 24 hours and this run is $${usd.toFixed(2)}, over its cap of $${perDay}.` };
-  return { usd };
+  return { usd, ...(asked === command ? {} : { command: asked }) };
 }
 
 /**
@@ -234,7 +249,7 @@ async function runOne(rule, id, command, shown, { io, now, extra = {} }) {
   if (readStop().stopped) return { ...base, state: "stopped", message: "The kit is stopped." };
   const started = { ...base, state: "started", usd: before.usd };
   logRun(started);
-  const r = await io.run(withJobId(command, id), { dryRun: false });
+  const r = await io.run(withJobId(before.command ?? command, id), { dryRun: false });
   const end = outcomeOf(r, spends(rule));
   const line = { ...started, ...end, receipt: receiptOf(r.doc), finished_at: iso(Math.max(now, Date.now())) };
   logRun(line);

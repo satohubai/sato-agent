@@ -12,7 +12,7 @@ import { Refused } from "./errors.js";
 export const JOB_COMMANDS = Object.freeze(["send", "pay", "swap", "bridge", "buy", "checkout", "giftcard buy", "order", "perps open", "perps close", "perps close-all"]);
 
 /** Flags that change how a command answers or is approved, not what it spends. */
-const NOT_TERMS = new Set(["json", "approve", "job-id", "dry-run", "wait"]);
+const NOT_TERMS = new Set(["json", "approve", "job-id", "dry-run", "wait", "max-price"]); // max-price only narrows one run
 
 /** Letters, digits and . _ : - ; "ledger:" is how the authority names rows it imported. */
 const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;

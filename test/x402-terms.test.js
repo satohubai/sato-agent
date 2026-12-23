@@ -349,8 +349,10 @@ test("CLI: a free server (HTTP 200) is not paid, asks no approval and uses no pa
 test("CLI: a POST pay sends x402_method to Sato Hub, never the body or headers; the quote (before approval) sends neither the body nor the headers", async () => {
   reset();
   const secret = "Bearer sk-SECRET-TERMS-123";
-  const r = await run(["pay", `${origin}/post`, "--method", "post", "--data", '{"q":"hello world"}', "--header", `authorization: ${secret}`, "--dry-run", "--json"]);
-  assert.equal(r.code, 0, r.stderr);
+  // The preview of a POST sends nothing, so it is the run that stops for the owner's yes that asks here.
+  setPolicy({ approval: "ask" });
+  const r = await run(["pay", `${origin}/post`, "--method", "post", "--data", '{"q":"hello world"}', "--header", `authorization: ${secret}`, "--json"]);
+  assert.equal(r.code, 5, r.stderr);
   assert.equal(hubCalls.length, 1);
   assert.deepEqual(hubCalls[0], { x402: `${origin}/post`, x402_method: "POST" });
   assert.doesNotMatch(JSON.stringify(hubCalls), /hello world|sk-SECRET/);
@@ -360,11 +362,65 @@ test("CLI: a POST pay sends x402_method to Sato Hub, never the body or headers; 
   assert.equal(q.auth, null, "nor the owner's headers (an API key)");
   assert.equal(q.type, "application/json");
   assert.equal(q.sig, null);
-  assert.equal(JSON.parse(r.stdout).terms.usd, 0.01, "the empty-body ask still read the price");
+  assert.match(r.stdout + r.stderr, /0\.01/, "the empty-body ask still read the price");
+  setPolicy({ approval: "auto" });
   // A GET sends the URL alone, as before.
   hubCalls = [];
   await run(["pay", `${origin}/v2/ok`, "--dry-run", "--json"]);
   assert.deepEqual(hubCalls[0], { x402: `${origin}/v2/ok` });
+});
+
+test("CLI: --dry-run of a POST, PUT, PATCH or DELETE sends no request and asks Sato Hub nothing: the price is unknown", async () => {
+  reset();
+  const spendsBefore = spends().length;
+  for (const m of ["POST", "PUT", "PATCH", "DELETE"]) {
+    const r = await run(["pay", `${origin}/post`, "--method", m, "--data", '{"q":"x"}', "--dry-run", "--json"]);
+    assert.equal(r.code, 0, `${m}: ${r.stderr}`);
+    const j = JSON.parse(r.stdout);
+    assert.deepEqual([j.dry_run, j.request_made, j.price_usd, j.terms, j.sato_hub_check], [true, false, null, null, null], m);
+  }
+  const text = await run(["pay", `${origin}/post`, "--method", "POST", "--dry-run"]);
+  assert.match(text.stdout, /nothing was sent\. The price of a POST request is not known until it is executed/);
+  assert.doesNotMatch(text.stdout, /--max-price/, "a per-transaction limit already caps it");
+  assert.equal(hits.length, 0);
+  assert.equal(hubCalls.length, 0);
+  assert.equal(spends().length, spendsBefore);
+  // The limits that need no request still apply to the preview.
+  setPolicy({ perTx: "none" });
+  const bare = await run(["pay", `${origin}/post`, "--method", "POST", "--dry-run"]);
+  assert.equal(bare.code, 0, bare.stderr);
+  assert.match(bare.stdout, /Executing it needs --max-price/);
+  setPolicy({ perTx: "1" });
+});
+
+test("CLI: with no per-transaction limit a request that is not GET or HEAD needs --max-price, which refuses a higher price", async () => {
+  reset();
+  setPolicy({ perTx: "none" });
+  const args = ["pay", `${origin}/post`, "--method", "POST", "--data", '{"q":"x"}', "--skip-check"];
+  const bare = await run(args);
+  assert.equal(bare.code, 3, bare.stderr);
+  assert.match(bare.stderr, /max_price_required/);
+  assert.equal(hits.length, 0, "nothing was sent");
+  const low = await run([...args, "--max-price", "0.005"]);
+  assert.equal(low.code, 3, low.stderr);
+  assert.match(low.stderr, /price_over_max/);
+  assert.equal(hits.filter((h) => h.sig).length, 0, "nothing was signed");
+  const paid = await run([...args, "--max-price", "0.01", "--json"]);
+  assert.equal(paid.code, 0, paid.stderr);
+  assert.equal(JSON.parse(paid.stdout).settled, true);
+  // A GET is quoted first and needs none; a --max-price on it still refuses a higher price.
+  const get = await run(["pay", `${origin}/v2/ok`, "--max-price", "0.000001", "--skip-check"]);
+  assert.equal(get.code, 3, get.stderr);
+  assert.match(get.stderr, /price_over_max/);
+  for (const bad of ["0", "-1", "abc", "1.0000001", ""]) {
+    const r = await run(["pay", `${origin}/v2/ok`, `--max-price=${bad}`, "--skip-check"]);
+    assert.equal(r.code, 2, `${bad}: ${r.stderr}`);
+  }
+  // Only an x402 link reads it: another route of `buy` refuses rather than dropping the cap.
+  const other = await run(["buy", "B08N5WRWNW", "--max-price", "1"]);
+  assert.equal(other.code, 2, other.stderr);
+  assert.match(other.stderr, /--max-price is for an x402 link only/);
+  setPolicy({ perTx: "1" });
 });
 
 test("CLI: a POST seller that checks the body before its paywall is unquoted: the approval says the price is not known, and the real body goes out only after it", async () => {
@@ -398,8 +454,12 @@ test("CLI: an unquoted approval says the price and payee are NOT bound, names th
   setPolicy({ perTx: "none" });
   const none = await run(args);
   assert.equal(none.code, 3, none.stderr);
-  assert.match(none.stderr, /price_unknown_no_limit/);
+  assert.match(none.stderr, /max_price_required/);
   assert.doesNotMatch(none.stdout + none.stderr, /--approve/);
+  // --max-price is then the cap the owner is asked about
+  const given = await run([...args, "--max-price", "0.5"]);
+  assert.equal(given.code, 5, given.stderr);
+  assert.match(given.stdout + given.stderr, /up to \$0\.5 \(the max price given\)/);
   setPolicy({ perTx: "1", approval: "auto" });
 });
 

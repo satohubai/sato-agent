@@ -316,6 +316,31 @@ test("the dry run says what would run and writes nothing", async () => {
   assert.deepEqual([io.calls.length, mine(r.id).length, readState().rules[r.id]], [0, 0, undefined]);
 });
 
+test("a pay rule whose method is not GET or HEAD is given its own caps as --max-price, since its dry run can show no price", async () => {
+  rmSync(runLogFile, { force: true });
+  const unpriced = () => ({ exit: 0, doc: { dry_run: true, request_made: false, price_usd: null, terms: null }, timedOut: false });
+  const paid = () => ({ exit: 0, doc: { status: 200, settled: true }, timedOut: false });
+  const r = only("recurring", { do: "pay", url: "https://api.example/run", method: "POST", schedule: "every 1h", "max-usd-per-run": "2", "max-usd-per-day": "3" });
+  const io = fake({ dry: unpriced, real: paid });
+  const prices = () => io.spent().map((c) => c.args.filter((a) => a.startsWith("--max-price=")));
+  await tick(io, T0);
+  assert.deepEqual(states(r.id), ["ok"]);
+  assert.deepEqual(io.calls.map((c) => [c.dryRun, c.args.filter((a) => a.startsWith("--max-price="))]), [[true, ["--max-price=2"]], [false, ["--max-price=2"]]]);
+  assert.equal(mine(r.id)[0].usd, 2, "the most it may pay is what the caps are held to");
+  // $2 of the day's $3 is used (from the run log: nothing is in the ledger here), so the next one may pay at most $1.
+  await tick(io, T0 + HOUR);
+  assert.deepEqual(prices(), [["--max-price=2"], ["--max-price=1"]]);
+  await tick(io, T0 + 2 * HOUR);
+  assert.deepEqual(states(r.id), ["ok", "ok", "capped"]);
+  assert.equal(io.spent().length, 2);
+  // A GET rule is quoted by its dry run and is given no cap of this kind.
+  only("recurring", { do: "pay", url: "https://api.example/read", schedule: "every 1h", "max-usd-per-run": "20" });
+  const get = fake();
+  await tick(get, T0);
+  assert.equal(get.calls.length, 2);
+  assert.equal(get.calls.some((c) => c.args.some((a) => a.startsWith("--max-price="))), false);
+});
+
 // Last: the stop stays on in this folder.
 test("when the kit is stopped nothing runs", async () => {
   only("recurring", { ...SEND, schedule: "every 1h" });

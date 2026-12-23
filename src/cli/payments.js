@@ -65,6 +65,21 @@ async function giveUpPayment(request) {
   return out(`Given up: ${paymentText(row)}.\n  ${x402FactsText(row)}\n${next} Nothing was signed or sent.`, { given_up: true, ledger_id: row.id, ...x402Facts(row) });
 }
 
+/**
+ * `--max-price`: the most this run may pay, in dollars. It is the same cap an MCP call's `max_price` passes (src/x402.js reads it
+ * from SATO_AGENT_MAX_PRICE_USD), so it only narrows what the owner's limits allow. Returns the cap in force, or null.
+ */
+function runCap() {
+  const given = flags["max-price"];
+  if (given !== undefined) {
+    if (!/^\d{1,9}(\.\d{1,6})?$/.test(given) || !(Number(given) > 0)) throw new UsageError("--max-price takes an amount in dollars above 0, for example 0.5");
+    const set = process.env.SATO_AGENT_MAX_PRICE_USD;
+    if (set === undefined || Number(set) > Number(given)) process.env.SATO_AGENT_MAX_PRICE_USD = given;
+  }
+  const cap = Number(process.env.SATO_AGENT_MAX_PRICE_USD ?? NaN);
+  return Number.isFinite(cap) ? cap : null;
+}
+
 export async function main(command, args) {
   const rest = args;
   switch (command) {
@@ -142,9 +157,12 @@ export async function main(command, args) {
     }
     case "pay": {
       const url = rest[0];
-      if (!url) throw new UsageError(`pay <url> [--chain ${CHAIN_PAY}] [--method POST --data <body> --header 'k: v'] [--dry-run]`);
+      if (!url) throw new UsageError(`pay <url> [--chain ${CHAIN_PAY}] [--method POST --data <body> --header 'k: v'] [--max-price <usd>] [--dry-run]`);
       const headers = parseHeaders();
       const method = (flags.method || "GET").toUpperCase();
+      // GET and HEAD only read. Any other request acts when it is sent, so no price can be asked for it beforehand.
+      const reading = method === "GET" || method === "HEAD";
+      const cap = runCap();
       const request = { method, url, body: flags.data };
       if (flags["give-up"]) return giveUpPayment(request);
       if (flags.collect) return collectAnswer(url, { method, body: flags.data, headers });
@@ -167,6 +185,23 @@ export async function main(command, args) {
       const earlier = duplicateRefusals(soFar, request);
       if (earlier.length) throw new Refused(earlier);
       const known = paymentsKnown(soFar);
+      const perTx = policy?.max_usd_per_tx ?? null;
+      // A preview of a request that acts sends nothing: not to the server, and not to Sato Hub, whose check would ask the server.
+      // The checks that need no request (the owner's limits, the purchase setting) still run.
+      if (!reading && flags["dry-run"]) {
+        await beforeSpend({
+          chain: payChain,
+          intent: { cmd: "pay", chain: payChain, url, method, data: flags.data ?? null, headers: redactHeaders(headers) },
+          expectKind: "x402",
+          purchase: viaBuy,
+          card: viaBuy ? [`Pay a link: ${clean(url, 300)}`, "Price: not known until the request is sent."] : [],
+        });
+        const needs = perTx === null && cap === null ? " Executing it needs --max-price <usd>, or a per-transaction limit set by the owner." : "";
+        return out(`DRY RUN: nothing was sent. The price of a ${method} request is not known until it is executed, because sending it can act on the server. It is checked against your limits then, before anything is paid.${needs} Nothing was asked of the server or of Sato Hub.`, { dry_run: true, request_made: false, price_usd: null, url, terms: null, sato_hub_check: null });
+      }
+      if (!reading && perTx === null && cap === null) {
+        throw new Refused([{ rule: "max_price_required", limit: "a per-transaction limit or --max-price", observed: null, message: `the price of a ${method} request is not known before it is sent, and there is no per-transaction limit to cap it; nothing was sent or paid. Give the most this one may pay with --max-price <usd>, or the owner sets \`policy set --per-tx <usd>\`.` }]);
+      }
       // Ask the server what it charges FIRST: one unpaid request, nothing reserved or
       // signed. The owner is then asked about a real price and payee, and a server that
       // only takes another chain or asset is refused before anyone is asked.
@@ -180,13 +215,13 @@ export async function main(command, args) {
       if (!quote.unquoted && !quote.offers.length) throw new Refused(quote.refusals);
       // Unquoted: a non-GET request whose terms an empty-body ask did not show. The real
       // request goes out only after approval; the price is then the server's, capped by
-      // the per-transaction limit (the approval says so).
+      // the per-transaction limit or --max-price, the lower of the two (the approval says so).
       const chosen = quote.unquoted ? null : quote.offers[0]; // cheapest first
-      // An unknown price needs a cap the owner chose: with no per-transaction limit it could be anything.
-      const perTx = policy?.max_usd_per_tx ?? null;
-      if (!chosen && perTx === null) {
+      // An unknown price needs a cap: with neither it could be anything.
+      if (!chosen && perTx === null && cap === null) {
         throw new Refused([{ rule: "price_unknown_no_limit", limit: "a per-transaction limit", observed: null, message: "the server did not state its price before the real request, and there is no per-transaction limit to cap it; nothing was sent or paid. The owner can set one with `policy set --per-tx <usd>`." }]);
       }
+      const capText = cap !== null && (perTx === null || cap < perTx) ? `$${cap} (the max price given)` : `$${perTx} (the per-transaction limit)`;
       const check = await beforeSpend({
         chain: payChain,
         // The approval covers the quoted price and payee; `pay` refuses a higher price
@@ -198,9 +233,9 @@ export async function main(command, args) {
           method,
           data: flags.data ?? null,
           headers: redactHeaders(headers),
-          price: chosen ? `${chosen.usd} USDC on ${payChain} to ${chosen.pay_to}` : `not stated before the real request; set by the server at pay time, up to $${perTx} (the per-transaction limit); payee not bound`,
+          price: chosen ? `${chosen.usd} USDC on ${payChain} to ${chosen.pay_to}` : `not stated before the real request; set by the server at pay time, up to ${capText}; payee not bound`,
           price_bound: Boolean(chosen),
-          ...(chosen ? {} : { price_cap: `$${perTx} (the per-transaction limit)` }),
+          ...(chosen ? {} : { price_cap: capText }),
         },
         // Sato Hub probes with GET unless told the method (never the body or headers).
         checkArgs: { x402: url, ...(method !== "GET" ? { x402_method: method } : {}) },
@@ -213,13 +248,13 @@ export async function main(command, args) {
         card: viaBuy
           ? [
               `Pay a link: ${clean(url, 300)}`,
-              chosen ? `Price: ${chosen.usd} USDC on ${labelOf(payChain)}, paid to ${chosen.pay_to} (the price the server asked just now; a higher one at pay time is refused).` : `Price: not stated before the real request; the server can charge up to $${perTx} (the per-transaction limit), and the payee is not known yet.`,
+              chosen ? `Price: ${chosen.usd} USDC on ${labelOf(payChain)}, paid to ${chosen.pay_to} (the price the server asked just now; a higher one at pay time is refused).` : `Price: not stated before the real request; the server can charge up to ${capText}, and the payee is not known yet.`,
             ]
           : [],
       });
       if (flags["dry-run"]) {
         if (!chosen) {
-          return out(`DRY RUN: the checks passed. The price is not known until the real request, which is sent only after approval; the server can then charge up to $${perTx} (the per-transaction limit), and the price and payee are not bound. Nothing was paid or signed.`, { dry_run: true, url, terms: null, sato_hub_check: check });
+          return out(`DRY RUN: the checks passed. The price is not known until the real request, which is sent only after approval; the server can then charge up to ${capText}, and the price and payee are not bound. Nothing was paid or signed.`, { dry_run: true, url, terms: null, sato_hub_check: check });
         }
         const terms = { usd: chosen.usd, chain: payChain, pay_to: chosen.pay_to, network: chosen.network, x402_version: chosen.version, offers: quote.offers };
         return out(`DRY RUN: the server asks ${chosen.usd} USDC on ${payChain} to ${chosen.pay_to}, and the checks passed (Sato Hub's check is above). Nothing was paid or signed.`, { dry_run: true, url, terms, sato_hub_check: check });
@@ -245,6 +280,8 @@ export async function main(command, args) {
       const c = classifyBuy(input);
       if (!c.route) throw new UsageError(`that is not something buy can pay for. ${accepts}`);
       if ((flags.collect || flags["give-up"]) && c.route !== "pay") throw new UsageError("--collect and --give-up are for an x402 link only");
+      // Any other route would not read it, and a cap that is silently dropped is no cap.
+      if (flags["max-price"] !== undefined && c.route !== "pay") throw new UsageError("--max-price is for an x402 link only");
       say({ checkout: `Reading this as a payment request (${c.kind}).`, order: "Reading this as an Amazon product.", pay: "Reading this as an x402 link (a server that asks for payment in USDC)." }[c.route]);
       if (c.route === "pay") viaBuy = true; // a link paid through buy is a purchase (see the pay case)
       return main(c.route, [input]);

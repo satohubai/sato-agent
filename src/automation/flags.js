@@ -14,6 +14,6 @@ const SHARED = ["price", "url"];
 
 export const AUTO_FLAGS = Object.freeze({
   ...Object.fromEntries([...STRINGS, ...BOOLEANS].filter((f) => !SHARED.includes(f)).map((f) => [f, ["auto"]])),
-  "max-price": ["find-service", "auto"],
+  "max-price": ["find-service", "auto", "pay", "buy"], // on `pay`: the most one payment may cost (src/cli/payments.js)
   "min-out": ["swap"],
 });

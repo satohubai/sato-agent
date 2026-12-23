@@ -14,7 +14,7 @@ import { storeOf } from "../keystore/index.js";
 import { assertNotStopped } from "../stop.js";
 import { paths, readJson } from "../store.js";
 import { ownAddresses as addresses, evmAccount, solanaSecret, walletExists } from "../wallet.js";
-import { outsideAddress } from "../wallet-choice.js";
+import { otherWalletChosen, outsideAddress } from "../wallet-choice.js";
 import { createAdapter } from "./adapter.js";
 
 /**
@@ -83,14 +83,15 @@ const SIGNING = new WeakMap();
  * The account a viem client is made with (src/base.js clients): the wallet's address, with signing methods that refuse. The adapters
  * here find the account that signs (`signingAccount`), so what holds a client holds no key. `account`: one handed in by code.
  */
-export function clientAccount(account) {
+export function clientAccount(account, { own: identity = false } = {}) {
   const refuse = async () => {
     throw new Error("nothing signs with a client's account: a signature goes through the signer adapter (src/signers/)");
   };
-  // Another wallet chosen for EVM: the client carries its approved address and the kit's key is not loaded.
-  const outside = account ? null : outsideAddress("evm");
-  const own = outside ? null : (account ?? evmAccount());
-  const shown = toAccount({ address: outside ?? own.address, signMessage: refuse, signTransaction: refuse, signTypedData: refuse });
+  // Another wallet chosen (or named) for EVM: the client carries the approved address and the kit's key is not loaded. `identity`:
+  // what proves the kit's own identity (ERC-8004 registration) is signed by the kit's own key whichever wallet is chosen.
+  const other = !account && !identity && otherWalletChosen("evm");
+  const own = other ? null : (account ?? evmAccount());
+  const shown = toAccount({ address: own ? own.address : (outsideAddress("evm") ?? addresses().base), signMessage: refuse, signTransaction: refuse, signTypedData: refuse });
   if (own) SIGNING.set(shown, own);
   else OUTSIDE.add(shown);
   return shown;

@@ -202,7 +202,10 @@ export function createAdapter({ id, family, address, current, chains, custody, a
     }
   }
 
-  /** Ask what became of a pending or unknown request. A signature is only handed on when `asked` says what was requested. */
+  /**
+   * Ask what became of a pending or unknown request. A signature is only handed on when `asked` ({ op, payload, ctx }) says what
+   * was requested and for what, and passes the same purpose check as a signature asked for now.
+   */
   async function lookup(ref, asked) {
     const known = safeRef(ref);
     if (!ops.lookup) return refused("this wallet cannot look up a pending request");
@@ -218,7 +221,12 @@ export function createAdapter({ id, family, address, current, chains, custody, a
       if (answer.status !== "signed") return await settle({ family, kind: "send" }, answer);
       const kind = Object.keys(METHODS).find((k) => METHODS[k] === asked?.op);
       if (!kind || kind === "send") return { ...refused("the wallet has a signature, but it cannot be checked without what was asked for ({ op, payload }); it was not used"), signed: true };
-      return await settle(await prepare(kind, asked.payload), answer);
+      const about = asked.ctx ?? {};
+      if (purposes && !purposes.includes(about.purpose)) return { ...refused(`this key signs ${purposes.join(", ")} requests only`), signed: true };
+      const prepared = await prepare(kind, asked.payload);
+      const wrong = await purposeRefusal({ family, kind, request: prepared.request, address: prepared.address, ctx: about });
+      if (wrong) return { ...refused(wrong), signed: true };
+      return await settle(prepared, answer);
     } catch (err) {
       return err instanceof Rejection ? refused(err.message) : unknown(known);
     }

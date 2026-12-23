@@ -125,14 +125,16 @@ export function ownAddresses(w = loadWallet()) {
 
 /**
  * The addresses that hold and spend the agent's money: per family, the chosen wallet's approved address, else this folder's own.
- * The one helper for balances, receiving and quoting. The kit's wallet file is not opened when both families are another wallet.
+ * The one helper for balances, receiving and quoting. The answer is read now, not later, and the kit's wallet file is opened only
+ * when a family still uses the kit's own wallet.
  */
 export function addresses(w) {
   if (w) return ownAddresses(w);
-  const evm = outsideAddress("evm");
-  const svm = outsideAddress("svm");
-  const own = evm && svm ? null : ownAddresses();
-  return { base: evm ?? own.base, solana: svm ?? own.solana };
+  const base = outsideAddress("evm");
+  const solana = outsideAddress("svm");
+  if (base && solana) return { base, solana };
+  const own = ownAddresses();
+  return { base: base ?? own.base, solana: solana ?? own.solana };
 }
 
 /** One family's active address ("evm" or "svm"). */

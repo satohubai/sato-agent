@@ -8,7 +8,9 @@ const ENFORCER = { chain: "the chain", provider: "the signer's provider", kit: "
 const KIND = { "per-tx": "per payment", window: "over time", recipient: "recipients", chain: "chains", contract: "contracts", expiry: "expires" };
 
 /** "enforced by this kit's commands: per payment 25 USD; recipients any" for each enforcer that has a limit. */
-function limitsText(limits) {
+function limitsText({ limits, status }) {
+  // Another wallet, which these lines never ask: its own rules are unread, and the kit's limits still apply to what the kit does.
+  if (limits === null && status === "not checked") return "limits: that wallet's own rules are not read here; this kit's limits apply to its own commands";
   if (limits === null) return "limits: could not be read";
   if (!limits.length) return "limits: none on record";
   const by = new Map();
@@ -21,7 +23,7 @@ export function signerLines(signers) {
   if (!signers) return [];
   const rows = [signers.evm, signers.svm];
   const head = (s) => `signer (${FAMILY[s.family] ?? s.family}): ${s.id} · ${s.address ?? "no address"} · ${s.status ?? "not checked here"} · custody: ${s.custody ?? "unknown"}${s.key_store ? ` · key_store: ${s.key_store}` : ""}`;
-  const same = limitsText(rows[0].limits) === limitsText(rows[1].limits);
-  const lines = same ? [...rows.map(head), `  ${limitsText(rows[0].limits)}`] : rows.flatMap((s) => [head(s), `  ${limitsText(s.limits)}`]);
+  const same = limitsText(rows[0]) === limitsText(rows[1]);
+  const lines = same ? [...rows.map(head), `  ${limitsText(rows[0])}`] : rows.flatMap((s) => [head(s), `  ${limitsText(s)}`]);
   return lines.map((l) => clean(l, 600));
 }

@@ -3,6 +3,7 @@
 // this computer whatever is chosen.
 
 import { PlainError, UsageError } from "../errors.js";
+import { sealedWallet } from "../integrity.js";
 import { chosenSigner, storeSigner } from "../wallet-choice.js";
 import { describeSigner } from "../signers/describe.js";
 import { openProvider, providerIds, PROVIDERS } from "../signers/providers/index.js";
@@ -73,21 +74,27 @@ async function use(id, word) {
   if (!id || word === undefined) throw new UsageError(USAGE);
   const family = familyOf(word);
   if (id !== "local" && !providerIds().includes(id)) throw new UsageError(`no signer named "${String(id).slice(0, 40)}" (known: local, ${providerIds().join(", ")})`);
+  const sealed = sealedWallet(); // the choice is saved under the folder's seal
+  if (!sealed) throw new PlainError("this folder has no wallet and seal yet: run `sato-agent init` first. Nothing was changed.");
   const row = id === "local" ? null : await look(id, family);
   if (row && !row.set_up) throw new PlainError(`${id} is not ready to be chosen: ${row.note ?? row.status}`);
   const address = row?.address ?? null;
   const fields = { family, signer: id, address, commands_use_choice: COMMANDS_USE_CHOICE };
   const now = chosenSigner(family);
   if (!now.problem && now.id === id && (now.address ?? null) === address) return out(`${NAME[family]} signer is already ${id}.`, { ...fields, changed: false });
+  // Hyperliquid's approvals belong to the account that made them, and only that account can end them.
+  const held = family === "evm" ? (await import("../perps/setup.js")).perpsHolder() : null;
+  if (held && held.account?.toLowerCase() !== (address ?? sealed.evm).toLowerCase()) {
+    throw new PlainError(`Hyperliquid perps are still set up for ${held.account ?? "an account that cannot be read"}. Run \`sato-agent perps revoke\` first, so those approvals end while that wallet is still the chosen one; then \`wallet use\` again and \`perps enable\`. Nothing was changed.`);
+  }
   const card = [
     `Use a different signer for ${NAME[family]}:`,
     `  from  ${now.id ?? "unknown"}${now.address ? ` (${now.address})` : ""}`,
     `  to    ${id}${address ? ` (${address})` : " (the kit's own wallet on this computer)"}`,
     ...(row?.approval === "per-tx" ? ["  Each request will wait for you on your device."] : []),
     ...(now.problem ? [`  ${now.problem} The other family goes back to the kit's own wallet unless it is chosen again.`] : []),
-    ...(family === "evm" ? ["If Hyperliquid perps are set up, run `perps revoke` BEFORE this change: its approvals stay on the old account."] : []),
     "Balances, limits and receiving follow this address from now. The kit's own wallet and its key stay on this computer.",
-  ].join("\n");
+  ]; // lines, not one string: bin/sato-agent.js joins them when it prints the card
   await authorizeOwner({ cmd: "wallet use", family, signer: id, address: address ?? "local" }, card);
   storeSigner(family, id, address);
   return out(`${NAME[family]} signer is now ${id}${address ? ` (${address})` : ""}.`, { ...fields, changed: true });

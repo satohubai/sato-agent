@@ -116,6 +116,19 @@ function readState({ allowTampered = false } = {}) {
   return { state, problem: f.problem };
 }
 
+/**
+ * The account Hyperliquid approvals still stand on (perps were enabled with it and `perps revoke` has not run since), or null.
+ * `account` is null when the file cannot be read. For `wallet use`, which must not leave approvals behind on the old account.
+ */
+export function perpsHolder() {
+  const { state, problem } = readState({ allowTampered: true });
+  if (problem) return { account: null };
+  for (const n of Object.values(state.networks)) {
+    if (n?.jurisdiction?.wallet || n?.agent || (n?.builder_fee && !n.builder_fee.revoked_at)) return { account: n.jurisdiction?.wallet ?? null };
+  }
+  return null;
+}
+
 const netOf = (state, network) => {
   state.networks[network] ??= {};
   state.networks[network].retired ??= [];

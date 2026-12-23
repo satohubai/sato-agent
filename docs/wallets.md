@@ -11,9 +11,21 @@ Your addresses are shown. Private keys, API secrets and credentials are never pr
 
 ## State of this version
 
-- **The spending commands (`send`, `swap`, `pay` and the rest) still sign with the kit's own wallet.** `wallet use` saves a
-  choice that the signer interface (`src/signers/select.js`, see [signers.md](signers.md)) reads. `wallet list --json` says
-  `commands_use_choice: false` until those commands go through it.
+- **The spending commands (`send`, `swap`, `pay` and the rest) sign with the wallet you chose** with `wallet use`, per family.
+  `wallet list --json` says `commands_use_choice: true`. Balances, `status`, `overview`, `fund` and receiving addresses show that
+  wallet too.
+- You choose once, with your approval; the address is shown and pinned. After that the agent is not asked anything more: your
+  limits apply as before. A wallet that shows another address signs nothing until you run `wallet use` again.
+- A spend that wallet cannot sign is refused before anything is counted against your limits. The kit's own key is never used in
+  its place. A wallet that can only send by itself (`sendTx`) is refused for `send` and `swap` in this version: the kit needs a
+  signed transaction (`signTx`) to check before it is broadcast.
+- These stay on the kit's own key, because they prove this kit's identity: passport and referral-name messages, and the on-chain
+  agent registration. A Bitrefill login is signed by the chosen wallet.
+- Hyperliquid perps: the trading key stays the kit's own. The two approvals on your account are signed by your chosen EVM wallet,
+  which needs `signTypedData`. While those approvals stand, `wallet use` refuses another EVM wallet: run `sato-agent perps revoke`
+  first, then `wallet use`, then `perps enable`.
+- Switching never deletes, exports or reads the kit's own key. Its backup still covers only the kit's own wallet, not money held
+  by another wallet.
 - Kinds 2, 3 and 4 are **preview**. Kinds 2 and 3 were tested only against a fake of the provider, written from its
   documentation and types: no real account, network or key was used. Kind 4 was tested with a local script.
 - A Coinbase exchange account (orders, balances) is not a wallet and is not connected in this version.
@@ -28,17 +40,14 @@ sato-agent wallet unpair
 ```
 
 `wallet use` needs your approval: it prints what changes and a one-time code, and runs again with `--approve <code>`. It
-never deletes or exports the kit's own key.
+never deletes or exports the kit's own key. It needs a folder that has run `sato-agent init`.
 
-The signer for each family is taken from, in this order:
+The choice is kept in `signers.json` (a signer name and a public address per family) and sealed with the folder's other choices.
+If the file is changed by anything else, every spend is refused and `wallet list` says so, until you run `wallet use` again.
 
-1. `SATO_AGENT_SIGNER_EVM` or `SATO_AGENT_SIGNER_SVM`
-2. `SATO_AGENT_SIGNER` (both families)
-3. the choice saved by `wallet use`, in `settings.json`
-4. `local`
-
-The environment and `settings.json` are not sealed. Whoever can set the agent's environment or edit its folder can change
-which signer is used.
+Once a choice is saved, the environment cannot change it. Before that, `SATO_AGENT_SIGNER_EVM`, `SATO_AGENT_SIGNER_SVM` or
+`SATO_AGENT_SIGNER` can name a signer: it is listed and described, and it signs nothing until `wallet use` has approved it.
+With neither, the kit's own wallet signs.
 
 ## What each can do on its own
 
@@ -51,7 +60,14 @@ which signer is used.
 | `walletconnect` | **yes, every request** | your device | you, on the device | EVM yes, Solana no |
 | `external-command` | as that wallet does | whatever the command reaches | that wallet, and the kit | if you list `sendTx` |
 
-The kit's limits are counted by the kit's commands, not by a signer. `wallet list` shows the limits it could **read back**
+With nobody watching: `local` signs inside your limits. `coinbase-cdp`, `privy` and `turnkey` sign without you unless the
+provider's policy asks. `walletconnect` cannot: each request waits for you on the device, so it does not suit automation. An
+`external-command` wallet does what that command does. A request that waits for approval ends with exit 5 and stays counted
+against your limits; `sign pending` lists it and `reconcile` asks the same wallet what became of it. A request whose outcome is
+unknown stays counted and the kit does not send it again.
+
+The kit's limits are counted by the kit's commands, not by a signer: they do not bind anyone who uses that wallet outside the
+kit. `wallet list` shows the limits it could **read back**
 from a provider, each with the time it was read. A limit without a time is not confirmed. A policy that was read is the
 policy at that moment: the provider applies it, the kit does not check how.
 

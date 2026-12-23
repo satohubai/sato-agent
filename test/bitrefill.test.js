@@ -243,7 +243,8 @@ test("only the Bitrefill sign-in, the referral name request (v0.3.2) and the one
   const signing = files.filter((f) => /signMessage\(|signTypedData\(/.test(readFileSync(join(src, f), "utf8"))).sort();
   const adapters = ["external-evm.js", "external-svm.js", "local.js"].map((f) => join("signers", f));
   const providers = ["cdp.js", "privy.js"].map((f) => join("signers", "providers", f)); // they hand a request to the user's own provider
-  assert.deepEqual(signing, [...adapters, ...providers]);
+  // signers/sign.js names signTypedData once, to hand Hyperliquid's approvals on to the wallet the owner chose.
+  assert.deepEqual(signing, [...adapters, ...providers, join("signers", "sign.js")]);
   // The signer adapters (src/signers/) sign with this wallet's key, after the purpose check (src/signers/purposes.js). The files
   // that may load them are these, each only through src/signers/sign.js (a transaction; x402's one typed authorization; reconcile.js
   // only asks what became of a request; the two perps files get Hyperliquid's keys as signers; cli/sign.js only the Solana key's address) and never by importing the bare `sign`.
@@ -253,8 +254,12 @@ test("only the Bitrefill sign-in, the referral name request (v0.3.2) and the one
   assert.doesNotMatch(readFileSync(chooser, "utf8"), /sign(?:Tx|Transaction|TypedData|Message)\(|send(?:Tx|Transaction)\(|resolveSigner/);
   const LOADS = /["'](?:\.{1,2}\/)+(?:src\/)?signers\/|["']\.\/signers\//;
   const loading = outside.filter((f) => f !== chooser && LOADS.test(readFileSync(f, "utf8")));
-  assert.deepEqual(loading.map((f) => f.slice(src.length)).sort(), ["base.js", "bitrefill.js", "checkout.js", join("cli", "doctor.js"), join("cli", "look.js"), join("cli", "sign.js"), join("overview", "read.js"), "commerce.js", join("perps", "setup.js"), join("perps", "signer.js"), "reconcile.js", "purchase-solana.js", join("send", "solana.js"), "solana.js", join("swap", "solana.js"), "x402-solana.js", "x402.js", "referral-names.js"].sort());
-  for (const f of loading) {
+  assert.deepEqual(loading.map((f) => f.slice(src.length)).sort(), ["base.js", "bitrefill.js", "checkout.js", join("cli", "doctor.js"), join("cli", "look.js"), join("cli", "sign.js"), join("overview", "read.js"), "commerce.js", "ledger.js", join("perps", "setup.js"), join("perps", "signer.js"), "reconcile.js", "purchase-solana.js", join("send", "solana.js"), "solana.js", join("swap", "solana.js"), "x402-solana.js", "x402.js", "referral-names.js"].sort());
+  // ledger.js: walletGate only, so an outside wallet that cannot do a spend is refused before it is reserved. It asks for no
+  // signature. Loaded when used, so a folder on its own wallet never loads it there.
+  const ledger = join(src, "ledger.js");
+  assert.deepEqual(readFileSync(ledger, "utf8").split("\n").filter((l) => LOADS.test(l)).map((l) => l.trim()), ['const signsOutside = choice.id === "local" ? null : await (await import("./signers/sign.js")).walletGate(spend);']);
+  for (const f of loading.filter((file) => file !== ledger)) {
     for (const line of readFileSync(f, "utf8").split("\n").filter((l) => LOADS.test(l))) {
       assert.match(line, /^import \{ [\w, ]+ \} from "[./]+signers\/sign\.js";$/, f);
       assert.doesNotMatch(line, /\b(?:sign|signerFor)\b(?!\.js)/, f);

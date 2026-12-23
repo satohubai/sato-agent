@@ -59,10 +59,11 @@ const transport = (chain) => chainTransport(chain);
  * Viem clients for an EVM chain. `chainKey` rides on the object so the helpers below know which chain they are on. The account here
  * is the wallet's address: it signs nothing by itself (clientAccount). `signAndSend` signs through the signer adapter.
  */
-export function clients(account, chain = DEFAULT_EVM_CHAIN) {
+/** `identity`: the kit's own key whichever wallet is chosen, for what proves the kit's identity (ERC-8004). */
+export function clients(account, chain = DEFAULT_EVM_CHAIN, { identity = false } = {}) {
   const t = transport(chain);
   const viem = evmChain(chain).viem;
-  const own = clientAccount(account);
+  const own = clientAccount(account, { own: identity });
   return {
     account: own,
     chainKey: chain,
@@ -509,7 +510,7 @@ export async function registerAgent({ name, description, image, services = [], x
     leftOut: saved !== null && pp.passport !== saved ? saved : null,
     notes: passportNotes(pp, standing, { given: passport !== undefined, last: standing.id === null ? null : lastPassportOf(standing.id, chain) }),
   });
-  c ??= clients(undefined, chain);
+  c ??= clients(undefined, chain, { identity: true });
   let agentId;
   let r1; // step one's receipt (a fresh registration only)
   if (resume !== undefined) {
@@ -731,7 +732,7 @@ export async function registerAgent({ name, description, image, services = [], x
  * `dryRun` stops after the checks. deps: authorize, expectedWallet (the address derived from the key, refused if the client signs as another), deadline (seconds, for the tests), env, signer (an adapter from code, for both signatures).
  * Returns { already: true, ... } when nothing needed doing, { dry_run: true, ... } for a dry run, else { tx, explorer, ... }.
  */
-export async function setAgentWallet({ agentId, chain = DEFAULT_EVM_CHAIN, dryRun = false }, c = clients(undefined, chain), deps = {}) {
+export async function setAgentWallet({ agentId, chain = DEFAULT_EVM_CHAIN, dryRun = false }, c = clients(undefined, chain, { identity: true }), deps = {}) {
   if (!/^\d+$/.test(String(agentId))) throw new PlainError("--agent-id takes the ERC-8004 agent id (a whole number)");
   const env = deps.env ?? process.env;
   if (chain === DEFAULT_EVM_CHAIN) builderCodeFromEnv(env); // a bad SATO_BUILDER_CODE stops it now, before anything is read or signed

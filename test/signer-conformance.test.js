@@ -314,7 +314,14 @@ test("lookup: only where the signer has it, and a signature it returns is checke
   const other = await privateKeyToAccount(generatePrivateKey()).signMessage({ message: later });
   let answer;
   const adapter = createExternalEvmAdapter({ address: account.address, signMessage: async () => ({ status: "awaiting_approval", ref: "req-9" }), lookup: async () => answer });
-  const asked = { op: "signMessage", payload: later };
+  const asked = { op: "signMessage", payload: later, ctx: ctxFor("signMessage", "evm", "approved later") };
+
+  // A signature is passed on only with the purpose it was asked for, and only when the request passes that purpose's check.
+  answer = { status: "signed", payload: good };
+  for (const about of [{ op: "signMessage", payload: later }, { ...asked, ctx: { ...asked.ctx, purpose: "x402_payment_authorization" } }]) {
+    const out = await adapter.lookup("req-9", about);
+    assert.deepEqual([out.status, out.signed], ["refused", true]);
+  }
 
   answer = { status: "awaiting_approval", ref: "req-9" };
   assert.deepEqual(await adapter.lookup("req-9", asked), answer);

@@ -130,7 +130,7 @@ export async function reserve(policy, spend, also = null) {
   const family = isKnownChain(spend.chain) && getChain(spend.chain).kind !== "evm" ? "svm" : "evm";
   const choice = chosenSigner(family);
   if (choice.problem) throw new Refused([{ rule: "wallet_choice_changed", limit: null, observed: null, message: choice.problem }]);
-  const outside = choice.id === "local" ? null : await (await import("./signers/sign.js")).walletGate(spend);
+  const signsOutside = choice.id === "local" ? null : await (await import("./signers/sign.js")).walletGate(spend);
   const judged = withLock(async () =>
     withLedgerLock(() => {
       // Everything the decision rests on is read once, under the ledger lock, and checked against the seal: the 24-hour total and
@@ -163,8 +163,8 @@ export async function reserve(policy, spend, also = null) {
       if (refusals.length) throw new Refused(refusals);
       // A library caller has no job of its own: its row carries the authority's job id, so the two stay one job.
       // Every row says which signer and which address spent.
-      const ownAddress = s.wallet?.[family === "svm" ? "solana" : "evm"];
-      const by = outside ?? { signer: "local", ...(ownAddress ? { signer_address: ownAddress } : {}) };
+      const ownAddress = family === "svm" ? s.wallet?.solana : s.wallet?.evm;
+      const by = signsOutside ?? { signer: "local", ...(ownAddress ? { signer_address: ownAddress } : {}) };
       const row = record({ status: "submitted", ...spend, ...by, ...(theirs ? { job_id: theirs.job_id } : {}), ...jobFields() });
       noteRow(row.id);
       if (theirs) trackSend(row.id, theirs.job_id);

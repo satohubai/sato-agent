@@ -5,7 +5,7 @@ import { stableUnits } from "../amount.js";
 import { DEFAULT_EVM_CHAIN, chainKeys, getChain, isKnownChain, isSolana, orList } from "../chains.js";
 import { PlainError, UsageError } from "../errors.js";
 import { peekSeal } from "../integrity.js";
-import { activeSealed } from "../wallet-choice.js";
+import { activeSealed, assertChoiceReadable } from "../wallet-choice.js";
 import { read } from "../ledger.js";
 
 export function eip681({ address, chainId, token = null, units = null }) {
@@ -31,6 +31,7 @@ function sealedAddresses() {
   }
   const other = rows.find((r) => r?.kind === "wallet" && ((r.evm && r.evm.toLowerCase() !== seal.wallet.evm.toLowerCase()) || (r.solana && r.solana !== seal.wallet.solana)));
   if (other) throw new PlainError("this folder's seal and its ledger name different wallets. Do not send anything until the owner has looked: `sato-agent doctor`.");
+  assertChoiceReadable(); // a changed wallet choice gives no receiving address, not the folder's own in its place
   return { wallet: activeSealed(seal.wallet), frozen: seal.problems.length > 0 };
 }
 

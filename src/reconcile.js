@@ -590,13 +590,23 @@ export function releaseAtSigner(id) {
   });
 }
 
-/** The adapter a waiting request was made with, or null. `deps.signer(family, chain)`: one handed in by code. */
+/**
+ * The adapter a waiting request was made with: the signer named on the ledger row, holding the address recorded there, whatever
+ * is chosen today. null when it cannot be opened or shows another account. `deps.signer(family, chain)`: one handed in by code.
+ */
 async function signerOf(o, deps) {
   const chain = o.chain ?? DEFAULT_EVM_CHAIN;
   const family = isEvm(chain) ? "evm" : "svm";
   try {
-    const adapter = deps.signer ? await deps.signer(family, chain) : await lookupSigner({ family, chain });
-    return adapter?.id === o.row.signer ? adapter : null;
+    const adapter = deps.signer ? await deps.signer(family, chain) : await lookupSigner({ family, chain, signer: o.row.signer });
+    if (adapter?.id !== o.row.signer) return null;
+    const approved = o.row.signer_address;
+    if (approved && adapter.address) {
+      const shown = await adapter.address();
+      const same = family === "evm" ? String(shown).toLowerCase() === String(approved).toLowerCase() : shown === approved;
+      if (!same) return null;
+    }
+    return adapter;
   } catch {
     return null;
   }
@@ -621,6 +631,12 @@ async function judgeSigner(o, deps) {
 
 // ---------------------------------------------------------------- one spend
 
+/**
+ * The address a row's money left from, as recorded when it was reserved: never the wallet chosen today, which may be another.
+ * null (held) for an outside wallet's row with no address. A row from before signers were recorded is the folder's own.
+ */
+const spentFrom = (o, own) => o.row.signer_address ?? (o.row.signer && o.row.signer !== "local" ? null : (own ?? null));
+
 async function judge(o, ledger, wallet, deps) {
   if (!statusOf(o.kind).unfinished.includes(o.status)) return hold(`its status "${clean(o.status, 40)}" is not one this version knows`);
   // The status its row starts with: `submitted` for a spend, `signed` for a registration file.
@@ -629,10 +645,12 @@ async function judge(o, ledger, wallet, deps) {
   if (!wallet) return hold("this folder has no sealed wallet, so there is no address to compare with");
   const chain = o.chain ?? DEFAULT_EVM_CHAIN;
   if (!isKnownChain(chain)) return hold(`the ledger names a chain this version does not know (${clean(chain, 30)})`);
+  const from = spentFrom(o, isEvm(chain) ? wallet.evm : wallet.solana);
+  if (!from) return hold("it was asked of another wallet and the ledger records no address for it, so nothing can be proven from a chain; it stays counted");
   try {
-    if (!isEvm(chain)) return await judgeSolana(o, wallet.solana, deps);
+    if (!isEvm(chain)) return await judgeSolana(o, from, deps);
     if (isHung(chain)) return skipped(labelOf(chain));
-    return await asking(chain, () => (o.kind === "x402" ? judgeAuthorization(o, wallet.evm, deps) : judgeEvm(o, ledger, wallet.evm, deps)));
+    return await asking(chain, () => (o.kind === "x402" ? judgeAuthorization(o, from, deps) : judgeEvm(o, ledger, from, deps)));
   } catch (err) {
     return hold(`${getChain(chain).label} could not be asked (${said(err)})`);
   }
@@ -716,7 +734,7 @@ async function settlePerps(open, wallet, deps) {
         for (const o of round) {
           if (o.status === "reserved") say(o, hold("no signed order was recorded; the next perps command settles it"));
           else if (o.network !== "mainnet" && o.network !== "testnet") say(o, hold("the ledger does not say which Hyperliquid network it was for"));
-          else if (!wallet?.evm) say(o, hold("this folder has no sealed wallet, so there is no account to ask about"));
+          else if (!(o.account ?? wallet?.evm)) say(o, hold("this folder has no sealed wallet, so there is no account to ask about"));
           else if (timeLeft() <= 0) out.push(entry(o, hold(OUT_OF_TIME), false));
           else {
             const who = `Hyperliquid ${o.network}`;
@@ -725,11 +743,13 @@ async function settlePerps(open, wallet, deps) {
               continue;
             }
             const hl = (deps.hl ?? ((network) => hlClient({ network })))(o.network);
+            // The account the order was placed for (an older row has none: it was the folder's own).
+            const account = o.account ?? wallet.evm;
             // "Hyperliquid has no such order" is final only once ITS clock, not this computer's, is past the order's expiry.
             const { v: r } = await oneSpend(() =>
               asking(who, async () => {
-                const venueNow = await bounded(() => hyperliquidTime(hl, wallet.evm)).catch(() => -Infinity);
-                return bounded(() => readOrderStatus(hl, wallet.evm, o, venueNow)).catch(() => null);
+                const venueNow = await bounded(() => hyperliquidTime(hl, account)).catch(() => -Infinity);
+                return bounded(() => readOrderStatus(hl, account, o, venueNow)).catch(() => null);
               }),
             );
             if (!r && timeLeft() <= 0) out.push(entry(o, hold(OUT_OF_TIME), false));

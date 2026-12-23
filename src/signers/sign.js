@@ -16,7 +16,7 @@ import { NeedsApproval, Pending, Refused } from "../errors.js";
 import { record } from "../ledger.js";
 import { clean } from "../text.js";
 import { evmAccount, solanaSecret } from "../wallet.js";
-import { chosenSigner, otherWalletChosen, outsideAddress } from "../wallet-choice.js";
+import { chosenSigner, notApproved, otherWalletChosen, outsideAddress } from "../wallet-choice.js";
 import { getChain } from "../chains.js";
 import { describeSigner } from "./describe.js";
 import { createLocalEvmAdapter, createLocalEvmClientAdapter, createLocalSvmAdapter, isOutsideAccount, signingAccount } from "./local.js";
@@ -93,11 +93,6 @@ export async function signerFor({ family, chain, need }, given) {
   throw signerRefused(got.reason);
 }
 
-/** Ask a signer the environment names for its address (resolveSigner keeps it). One that cannot answer is said where it is used. */
-export async function prepareNamedWallet() {
-  for (const family of ["evm", "svm"]) if (chosenSigner(family).from === "environment") await resolveSigner({ family }).catch(() => {});
-}
-
 const WHAT = { signTx: "sign a transaction", sendTx: "send a transaction", signTypedData: "sign typed data", signMessage: "sign a message", chain: "work on that chain" };
 
 /**
@@ -124,6 +119,7 @@ export function outsideEvmAccount() {
   const choice = chosenSigner("evm");
   if (choice.problem) throw signerRefused(choice.problem);
   if (choice.id === "local") return null;
+  if (choice.from !== "saved") throw signerRefused(`${notApproved(choice.id, "evm")} Nothing was signed.`);
   const address = outsideAddress("evm");
   const signer = {
     id: choice.id,
@@ -137,10 +133,14 @@ export function outsideEvmAccount() {
   return { address, signer };
 }
 
-/** For asking what became of a waiting request (src/reconcile.js): the adapter's name and its `lookup`, and nothing that signs. */
-export async function lookupSigner({ family, chain }, given) {
-  const a = await signerFor({ family, chain, need: [] }, given);
-  return { id: a.id, canLookup: a.canLookup, lookup: (ref) => a.lookup(ref) };
+/**
+ * For asking what became of a waiting request (src/reconcile.js): the adapter's name, its address and its `lookup`, and nothing
+ * that signs. `signer`: the one named on the ledger row, whatever is chosen today.
+ */
+export async function lookupSigner({ family, chain, signer }, given) {
+  const a = await resolveSigner({ family, chain }, given ? { adapters: { [family]: given } } : { signer });
+  if (isRefusal(a)) throw signerRefused(a.reason);
+  return { id: a.id, canLookup: a.canLookup, address: () => a.address(), lookup: (ref) => a.lookup(ref) };
 }
 
 /**
@@ -270,7 +270,13 @@ export async function sign(adapter, kind, payload, { requestId, counted = true, 
 export async function signEvmTx(c, prepared, { signer, chainId, ...ctx }) {
   const request = { chainId: prepared.chainId ?? chainId };
   for (const k of ["type", "to", "data", "value", "nonce", "gas", "gasPrice", "maxFeePerGas", "maxPriorityFeePerGas", "accessList"]) if (prepared[k] !== undefined && prepared[k] !== null) request[k] = prepared[k];
-  const adapter = signer ?? (otherWalletChosen("evm") ? await signerFor({ family: "evm", chain: c.chainKey, need: ["signTx"] }) : createLocalEvmClientAdapter(c));
+  // The client decides: a stand-in for another wallet is signed by that wallet; an account the kit holds (the chosen local
+  // wallet, or the kit's own identity) signs for itself.
+  const adapter = signer ?? (isOutsideAccount(c.account) ? await signerFor({ family: "evm", chain: c.chainKey, need: ["signTx"] }) : createLocalEvmClientAdapter(c));
+  // The transaction was built for the client's address: a wallet chosen anew while this command ran must not sign it.
+  if (!signer && isOutsideAccount(c.account) && String(await adapter.address()).toLowerCase() !== c.account.address.toLowerCase()) {
+    throw signerRefused("the chosen wallet changed while this command ran, so nothing was signed. Run it again.");
+  }
   return sign(adapter, "tx", request, ctx);
 }
 

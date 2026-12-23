@@ -311,10 +311,11 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   // `overview` reads the limits, so it also asks whether policy.json is there, and keystore.json (no secret) to say where the key is kept.
   // The exchange reads look at the exchange's own record, which this folder does not have.
   // Every command run for a tool looks whether the alert settings (notify/config.json) still match their seal.
+  // A tool that names an address reads the owner's wallet choice (signers.json: a signer id and a public address, no key).
   // `job`, `jobs` and `holds` also read the spending authority's record (the openSync is inside each read): no lock, no write.
   // The `auto_` tools read the rules and their run log, and the run lock to tell a run in progress from one that was cut off.
   const record = ["existsSync journal.jsonl", "openSync base.json", "openSync journal.jsonl", "openSync snapshot.json", "readFileSync base.json", "readFileSync journal.jsonl", "readFileSync snapshot.json"];
-  assert.deepEqual(s.touched(), [...record, "existsSync extensions.json", "existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync config.json", "readFileSync exchange-ledger.jsonl", "readFileSync exchange-seal.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json", "existsSync automation-runs.jsonl", "existsSync automation-state.json", "readFileSync automation-run.lock", "readFileSync automation.json"].sort());
+  assert.deepEqual(s.touched(), [...record, "existsSync extensions.json", "existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync config.json", "readFileSync exchange-ledger.jsonl", "readFileSync exchange-seal.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json", "readFileSync signers.json", "existsSync automation-runs.jsonl", "existsSync automation-state.json", "readFileSync automation-run.lock", "readFileSync automation.json"].sort());
   assert.deepEqual(snapshot(home), before, "the folder is as it was");
   assert.deepEqual(s.lines("net").filter((l) => !/^fetch https:\/\/(satohub\.ai|registry\.npmjs\.org|api\.mainnet-beta\.solana\.com|[\w.-]*base[\w.-]*)\//.test(`${l}/`)), []);
 });

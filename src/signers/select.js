@@ -44,7 +44,7 @@ export async function resolveSigner({ family, chain, need = [] } = {}, config = 
   if (unknown.length) return no(`there is no signer capability "${String(unknown[0]).slice(0, 40)}"`, unknown);
 
   let adapter;
-  let approved = null;
+  let approved = null; // the address `wallet use` pinned
   let fromEnvironment = false;
   if (config.adapters) {
     adapter = config.adapters[fam];
@@ -86,16 +86,23 @@ export async function resolveSigner({ family, chain, need = [] } = {}, config = 
   if (on && !can.chains.includes(on.caip2)) return no(`the ${adapter.id} signer is not set up for ${on.key}`, ["chain"]);
   const missing = need.filter((n) => can[n] !== true);
   if (missing.length) return no(`the ${adapter.id} signer lacks: ${missing.join(", ")}`, missing);
-  if (!approved && !fromEnvironment) return adapter;
+  // Named only by the environment: nobody approved it, so a job that needs a signature is refused. It can still be asked what it
+  // is (`need: []`), and every signature through the adapter it hands back is refused.
+  if (fromEnvironment && adapter.id !== "local") {
+    const reason = (await import("../wallet-choice.js")).notApproved(adapter.id, fam);
+    if (need.length) return no(reason, ["approval"]);
+    const never = async () => refused(reason, adapter.id);
+    return { ...adapter, ...Object.fromEntries(NEEDS.map((n) => [n, never])) };
+  }
+  if (!approved) return adapter;
   let shown;
   try {
     shown = await adapter.address();
   } catch {
     return no(`the ${adapter.id} signer could not be asked for its address`, ["signer"]);
   }
-  if (approved && !sameAddress(fam, shown, approved)) return no(changedAddress(adapter.id, fam, shown, approved), ["address"]);
-  if (fromEnvironment) (await import("../wallet-choice.js")).rememberAddress(fam, adapter.id, shown);
-  return approved ? boundTo(adapter, fam, approved) : adapter;
+  if (!sameAddress(fam, shown, approved)) return no(changedAddress(adapter.id, fam, shown, approved), ["address"]);
+  return boundTo(adapter, fam, approved);
 }
 
 // An EVM address is the same in either letter case; a Solana address is not.

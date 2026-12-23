@@ -8,8 +8,10 @@
   is for. A request with no purpose, or one that does not fit what it declares, is refused and nothing is signed.
 - The adapters: `local` (the kit's wallet), `hyperliquid-agent` (the Hyperliquid trading key that `perps enable` approves, which
   signs order actions and nothing else), and two that wrap an account of your own (EVM and Solana).
-- The spending commands do not use a chosen signer yet: they sign with the kit's own wallet. `wallet list|use|pair|unpair` choose
-  and show a signer (the provider adapters are in [wallets.md](wallets.md)). The package exports no module.
+- The spending commands sign with the wallet the owner chose with `wallet use` (the provider adapters are in
+  [wallets.md](wallets.md)). Its approved address is checked when the signer is opened and again before every signature. The
+  ledger row records the signer and address, and `reconcile` and `sign pending` ask that one, whatever is chosen later. Passport
+  and referral-name messages and the agent registration are signed by the kit's own key. The package exports no module.
 - The Coinbase exchange commands do not sign with a wallet. They authenticate with the owner's API key (`src/exchange/`) and do not
   go through this interface.
 
@@ -173,8 +175,9 @@ const signer = await resolveSigner({ chain: "base", need: ["signTx"] }, { adapte
 if (isRefusal(signer)) console.log(signer.reason, signer.missing);
 ```
 
-Without `adapters`, the signer is the one named by `SATO_AGENT_SIGNER_EVM` / `_SVM`, then `SATO_AGENT_SIGNER`, then
-`wallet use`, else the kit's own wallet ([wallets.md](wallets.md)).
+Without `adapters`, the signer is the owner's `wallet use` choice, which the environment cannot override. Before any choice is
+saved, `SATO_AGENT_SIGNER_EVM` / `_SVM` or `SATO_AGENT_SIGNER` name a signer that can be described and signs nothing. With
+neither, the kit's own wallet ([wallets.md](wallets.md)).
 
 ## A new adapter
 

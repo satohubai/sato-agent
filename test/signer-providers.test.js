@@ -24,7 +24,7 @@ const { externalCommandAdapter, readConfig } = await import("../src/signers/prov
 const { openProvider, providerIds } = await import("../src/signers/providers/index.js");
 const { isRefusal, resolveSigner } = await import("../src/signers/select.js");
 const { describeSigner } = await import("../src/signers/describe.js");
-const { chosenSigner, storeSigner } = await import("../src/signers/choice.js");
+const { chosenSigner, storeSigner } = await import("../src/wallet-choice.js");
 
 const HASH = `0x${"12".repeat(32)}`;
 const SVM_REF = getBase58Decoder().decode(new Uint8Array(64).fill(7));
@@ -465,18 +465,20 @@ test("external-command: a settings file others can write, a relative program or 
   }
 });
 
-test("the choice of signer: environment, then the owner's stored choice, then the local wallet; no stand-in", async () => {
-  assert.deepEqual(chosenSigner("evm", {}), { id: "local", from: "default" });
-  storeSigner("evm", "privy");
-  assert.deepEqual(chosenSigner("evm", {}), { id: "privy", from: "settings" });
-  assert.deepEqual(chosenSigner("svm", {}), { id: "local", from: "default" });
-  assert.deepEqual(chosenSigner("evm", { SATO_AGENT_SIGNER: "turnkey" }), { id: "turnkey", from: "environment" });
-  assert.deepEqual(chosenSigner("evm", { SATO_AGENT_SIGNER: "turnkey", SATO_AGENT_SIGNER_EVM: "local" }), { id: "local", from: "environment" });
+test("the choice of signer: the owner's saved choice, which the environment cannot override; before one, the environment names and nothing more", async () => {
+  const local = { id: "local", address: null, from: "default" };
+  assert.deepEqual(chosenSigner("evm", {}), local);
+  assert.deepEqual(chosenSigner("evm", { SATO_AGENT_SIGNER: "turnkey" }), { id: "turnkey", address: null, from: "environment" });
+  assert.deepEqual(chosenSigner("evm", { SATO_AGENT_SIGNER: "turnkey", SATO_AGENT_SIGNER_EVM: "local" }), local);
+  (await import("../src/wallet.js")).initWallet(); // a choice is saved under the folder's seal
+  storeSigner("evm", "privy", MINE.address);
+  assert.deepEqual(chosenSigner("evm", { SATO_AGENT_SIGNER: "turnkey", SATO_AGENT_SIGNER_EVM: "walletconnect" }), { id: "privy", address: MINE.address, from: "saved" });
+  assert.deepEqual(chosenSigner("svm", { SATO_AGENT_SIGNER: "turnkey" }), { id: "local", address: null, from: "saved" });
   const result = await resolveSigner({ chain: "base" });
-  assert.ok(isRefusal(result), "the stored choice is not ready here, so nothing else signs");
+  assert.ok(isRefusal(result), "the saved choice is not ready here, so nothing else signs");
   assert.match(result.reason, /privy/);
   storeSigner("evm", "local");
-  assert.deepEqual(chosenSigner("evm", {}), { id: "local", from: "default" });
+  assert.deepEqual(chosenSigner("evm", { SATO_AGENT_SIGNER: "turnkey" }), { id: "local", address: null, from: "saved" });
 });
 
 test("wallet use: the owner approves the change, the list shows it with its address, and no credential is printed", () => {
@@ -491,6 +493,11 @@ test("wallet use: the owner approves the change, the list shows it with its addr
     return { code: r.status, doc: JSON.parse(r.stdout) };
   };
   const chosen = () => run("wallet", "list").doc.chosen.evm;
+  // With no wallet here yet there is nothing to save a choice under: said before the owner is asked for anything.
+  const early = run("wallet", "use", "external-command", "evm");
+  assert.equal(early.code, 1, JSON.stringify(early.doc));
+  assert.match(early.doc.sato_agent.error.message, /sato-agent init/);
+  assert.equal(run("init").code, 0);
 
   const asked = run("wallet", "use", "external-command", "evm");
   assert.equal(asked.code, 5, JSON.stringify(asked.doc));
@@ -500,8 +507,8 @@ test("wallet use: the owner approves the change, the list shows it with its addr
   const used = run("wallet", "use", "external-command", "evm", "--approve", code);
   assert.equal(used.code, 0, JSON.stringify(used.doc));
   assert.equal(used.doc.address, account);
-  assert.equal(used.doc.commands_use_choice, false);
-  assert.deepEqual(chosen(), { id: "external-command", from: "settings" });
+  assert.equal(used.doc.commands_use_choice, true);
+  assert.deepEqual(chosen(), { id: "external-command", address: account, from: "saved" });
   const row = run("wallet", "list").doc.signers.find((s) => s.id === "external-command" && s.family === "evm");
   assert.equal(row.address, account);
   assert.equal(run("wallet", "use", "nobody", "evm").code, 2);

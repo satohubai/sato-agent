@@ -505,7 +505,7 @@ export async function resolvePending(hl, user, pending, { notes = [], deps = {} 
       continue;
     }
     venueNow ??= await hyperliquidTime(hl, user);
-    const r = await readOrderStatus(hl, user, o, venueNow);
+    const r = await readOrderStatus(hl, o.account ?? user, o, venueNow); // the account the order was placed for
     if (!r) {
       still.push(o);
       continue;
@@ -709,6 +709,7 @@ async function openLocked(req, opts, deps) {
     if (again.length) throw new Refused(again);
     return recordPerp({
       status: "reserved",
+      account: user, // whose order this is, so it is asked about there after the owner chooses another wallet
       network,
       coin,
       asset: market.asset,
@@ -975,7 +976,7 @@ async function closeLocked({ market, all, flagBand }, deps) {
     // A close without the builder field is recorded builder null, fee 0, so a fee reader never counts it.
     let reserved;
     try {
-      reserved = recordPerp({ status: "reserved", network, coin: p.coin, asset: m.asset, sz_decimals: m.szDecimals, side: isBuy ? "buy" : "sell", reduce_only: true, size, limit_px: limitPx, mid, band_bps: band, notional_usd: 0, cloid, builder: fee.sent ? HL_BUILDER_ADDRESS : null, fee_tenths_bps: fee.sent ? HL_BUILDER_TENTHS_BPS : 0, signed_by: signer.role });
+      reserved = recordPerp({ status: "reserved", account: user, network, coin: p.coin, asset: m.asset, sz_decimals: m.szDecimals, side: isBuy ? "buy" : "sell", reduce_only: true, size, limit_px: limitPx, mid, band_bps: band, notional_usd: 0, cloid, builder: fee.sent ? HL_BUILDER_ADDRESS : null, fee_tenths_bps: fee.sent ? HL_BUILDER_TENTHS_BPS : 0, signed_by: signer.role });
     } catch (e) {
       notSent(p, e);
       continue;
@@ -1070,7 +1071,7 @@ export async function perpsOrders(deps = {}) {
     const row = { market: o.coin, side: o.side, size: o.size, reduce_only: o.reduce_only === true, limit_px: o.limit_px, cloid: o.cloid, oid: o.oid ?? null, status: o.status, filled_size: o.filled_size ?? null, at: o.reserved_at };
     if (unresolved && o.status !== "reserved") {
       venueNow ??= await hyperliquidTime(hl, user);
-      row.venue_now = (await readOrderStatus(hl, user, o, venueNow))?.status ?? "unknown";
+      row.venue_now = (await readOrderStatus(hl, o.account ?? user, o, venueNow))?.status ?? "unknown";
     }
     mine.push(row);
   }

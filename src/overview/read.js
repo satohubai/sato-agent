@@ -58,7 +58,7 @@ export async function readOverview({ chain = null, now = Date.now() } = {}) {
 
   return {
     read_at,
-    wallet: wallet ? { evm: wallet.evm, solana: wallet.solana, key_store: notedStore(), source: "integrity.json (the seal of this folder); key_store from keystore.json, or `file` when there is none", read_at } : null,
+    wallet: wallet ? { evm: wallet.evm, solana: wallet.solana, key_store: notedStore(), source: `integrity.json (the seal of this folder)${wallet.evm === seal.wallet.evm && wallet.solana === seal.wallet.solana ? "" : ", with the wallet the owner chose (signers.json) in its place"}; key_store from keystore.json, or \`file\` when there is none`, read_at } : null,
     // The seal's addresses again: no wallet file is opened and no key is loaded, so whether it can sign is not checked here.
     signers: await describeSigners({ evm: wallet?.evm, svm: wallet?.solana, keyStore: wallet ? notedStore() : null }),
     chains: views,

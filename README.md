@@ -378,6 +378,7 @@ It has been run with the client of the official MCP SDK, not with any particular
 | `check` | `check "<install command>"`. Installs nothing |
 | `recommend` | `recommend "<goal>"` |
 | `search`, `resource`, `skills`, `preflight`, `install_steps`, `plan`, `agents`, `find_service` | The commands under "Sato Hub data" (`install-steps`, `find-service`) |
+| `reconcile` | `reconcile`: looks up spends whose outcome is not known and records it. It signs and sends nothing. It is the one tool here that writes |
 | `changes` | `changes --no-save`: it writes no file. The caller keeps its own place and gives it as `since` |
 | `overview` | `overview`. The wallet's addresses, balances, limits, unfinished spends, open commitments and, when enabled, perps |
 | `jobs`, `job`, `holds` | `jobs` (`--open`, `--limit`), `job <job-id>`, `holds`: the spends on record, each with its job id and state, and the ones held because their outcome is not known. `holds clear` is not offered |

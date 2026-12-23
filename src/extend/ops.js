@@ -45,7 +45,6 @@ async function about(kind, env, run) {
     throw err;
   }
 }
-const kindOf = async (id) => (await registry.get(id)).kind;
 
 const oneLine = (v, max = 160) => clean(v ?? "", max) || "(no description)";
 const target = (spec) => (spec.kind === "remote" ? spec.url : [spec.command, ...spec.args].map(shellWord).join(" "));

@@ -19,8 +19,8 @@ section "Upgrading to v0.7.0" is the short version.
 - **`pay --collect` and `pay --give-up`.** Ask again for an x402 answer that was lost or failed, without paying twice, or stop
   waiting for it. Payment and delivery are shown as two facts.
 - **Practice mode.** `practice start` makes a separate folder with a throwaway wallet, play money and a simulated network
-  (`docs/practice.md`). Payments and chain calls are simulated, including paying an x402 seller on your own computer on an
-  EVM chain or on Solana; read-only Sato Hub lookups still go out.
+  (`docs/practice.md`). Payments and chain calls are simulated, including paying an x402 seller on your own computer on
+  Base or on Solana; read-only Sato Hub lookups still go out.
 - **More views.** `overview`, `report` (`docs/report.md`), `chains` (what is on for each chain and why), `fund` (where to send
   money, with a link and a QR code, `docs/fund.md`) and `price` (an estimate of a swap on Base before there is a wallet).
 - **Ethereum and Optimism**, for balances and for sending the coin and the listed stablecoins only. The owner adds them with
@@ -33,6 +33,8 @@ section "Upgrading to v0.7.0" is the short version.
   24 hours) adds tools that act: each is one command of the kit, with the same limits and checks, and outside the limits it is
   refused with the rule. Asked for a chain that cannot do that action, a tool says why. New dependency:
   `@modelcontextprotocol/sdk` 1.32.3, pinned.
+- **`reconcile` over MCP.** The server lists `reconcile` whether or not the action tools are on. It signs and sends nothing.
+  `pay --collect` is on the command line only.
 - **Automation, `auto`** (`docs/automation.md`). A rule the owner approves once runs kit commands on a schedule or a condition,
   inside the wallet's limits and its own caps. `swap` also takes `--min-out`.
   A rule that runs once turns itself off after a run that spent, or was cut off; `auto resume` lets it run once more.

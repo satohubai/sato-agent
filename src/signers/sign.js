@@ -13,7 +13,7 @@ import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { createKeyPairSignerFromBytes, createKeyPairSignerFromPrivateKeyBytes, getBase58Decoder, getTransactionDecoder, getTransactionEncoder } from "@solana/kit";
 import { privateKeyToAccount } from "viem/accounts";
 import { NeedsApproval, Pending, Refused } from "../errors.js";
-import { record } from "../ledger.js";
+import { entries, record } from "../ledger.js";
 import { clean } from "../text.js";
 import { evmAccount, solanaSecret } from "../wallet.js";
 import { choiceChanged, chosenSigner, notApproved, otherWalletChosen, outsideAddress } from "../wallet-choice.js";
@@ -252,8 +252,9 @@ export async function sign(adapter, kind, payload, { requestId, counted = true, 
   const about = payload?.account ? { chainId: payload.chainId, to: payload.to, data: payload.data, value: payload.value, nonce: payload.nonce } : payload;
   const full = { ...ctx, requestId: requestId ?? `sign-${intentDigest(ctx.purpose, about).slice(7, 23)}`, intentDigest: intentDigest(ctx.purpose, about) };
   // A reservation made under another wallet choice is not signed: the caller gives it back.
+  // The one exception takes back this job's own approval, signed by the wallet on its row.
   const changed = choiceChanged(full.requestId, adapter, providerIds());
-  if (changed) throw new Refused([{ rule: "wallet_choice_changed", limit: null, observed: null, message: changed }]);
+  if (changed && !(kind === "tx" && (await resetByItsOwnWallet(adapter, full)))) throw new Refused([{ rule: "wallet_choice_changed", limit: null, observed: null, message: changed }]);
   const out = await adapter[METHODS[kind]](payload, full);
   if (out.status === "signed") return out.payload;
   if (out.status === "awaiting_approval") throw new SignerAwaiting(adapter.id, out.ref, ctx.purpose);
@@ -266,6 +267,47 @@ export async function sign(adapter, kind, payload, { requestId, counted = true, 
   throw new SignerUnknown(adapter.id, out.ref, { counted });
 }
 
+// ---------------------------------------------------------------- taking back this job's own approval
+
+const sameAddress = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+
+/**
+ * The reservation whose own approval this request takes back, or null. It must be request `<job>:reset`, approve(spender, 0), on the
+ * chain, token and spender of that job's swap or bridge row, after that job signed an approval. The row names the wallet.
+ */
+function approvalBeingReset({ requestId, purpose, expect }) {
+  if (purpose !== "evm_approve_exact" || expect?.amountUnits !== 0n || !String(requestId).endsWith(":reset")) return null;
+  const job = requestId.slice(0, -":reset".length);
+  const rows = entries().filter((r) => typeof r?.id === "string");
+  const approved = new Set(rows.filter((r) => r.approve_tx).map((r) => r.id));
+  // The reservation line itself: it alone says who pays, which token and which spender.
+  const reservation = (r) => r.status === "submitted" && (r.kind === "swap" || r.kind === "bridge") && (r.job_id ?? r.id) === job && approved.has(r.id);
+  const matches = (r) => r.chain === expect.chain && sameAddress(r.token_in, expect.asset) && sameAddress(r.to, expect.spender);
+  return rows.find((r) => reservation(r) && matches(r) && r.signer && r.signer_address) ?? null;
+}
+
+/** Is `adapter` the wallet named on the row whose approval this request takes back? The one signature a changed choice does not stop. */
+async function resetByItsOwnWallet(adapter, request) {
+  const row = approvalBeingReset(request);
+  return Boolean(row) && adapter.id === row.signer && sameAddress(await adapter.address(), row.signer_address);
+}
+
+/** The wallet named on `row`, whatever is chosen now. Throws (`walletUnreachable`) when it cannot be opened or shows another address. */
+async function walletOfApproval(c, row) {
+  if (row.signer === "local" && !isOutsideAccount(c.account)) return createLocalEvmClientAdapter(c);
+  let got = null;
+  try {
+    const opened = await resolveSigner({ family: "evm", chain: c.chainKey, need: ["signTx"] }, { signer: row.signer });
+    if (!isRefusal(opened) && sameAddress(await opened.address(), row.signer_address)) got = opened;
+  } catch {
+    got = null; // told below, without the signer's own words
+  }
+  if (got) return got;
+  const err = signerRefused(`the wallet that signed the approval (the ${clean(row.signer, 40)} signer at ${clean(row.signer_address, 66)}) cannot be reached`);
+  err.walletUnreachable = true;
+  throw err;
+}
+
 /**
  * The signed bytes of a transaction viem's client prepared (`c`: src/base.js clients). The adapter gets the plain fields only;
  * `chainId` is the chain the command is for where the prepared object names none. `signer`: an adapter handed in by code.
@@ -275,9 +317,12 @@ export async function signEvmTx(c, prepared, { signer, chainId, ...ctx }) {
   for (const k of ["type", "to", "data", "value", "nonce", "gas", "gasPrice", "maxFeePerGas", "maxPriorityFeePerGas", "accessList"]) if (prepared[k] !== undefined && prepared[k] !== null) request[k] = prepared[k];
   // The client decides: a stand-in for another wallet is signed by that wallet; an account the kit holds (the chosen local
   // wallet, or the kit's own identity) signs for itself.
-  const adapter = signer ?? (isOutsideAccount(c.account) ? await signerFor({ family: "evm", chain: c.chainKey, need: ["signTx"] }) : createLocalEvmClientAdapter(c));
+  // Taking back this job's own approval is signed by the wallet that signed the approval, whatever is chosen now.
+  const reset = signer ? null : approvalBeingReset(ctx);
+  const chosen = async () => (isOutsideAccount(c.account) ? signerFor({ family: "evm", chain: c.chainKey, need: ["signTx"] }) : createLocalEvmClientAdapter(c));
+  const adapter = signer ?? (reset ? await walletOfApproval(c, reset) : await chosen());
   // The transaction was built for the client's address: a wallet chosen anew while this command ran must not sign it.
-  if (!signer && isOutsideAccount(c.account) && String(await adapter.address()).toLowerCase() !== c.account.address.toLowerCase()) {
+  if (!signer && (reset || isOutsideAccount(c.account)) && !sameAddress(await adapter.address(), c.account.address)) {
     throw signerRefused("the chosen wallet changed while this command ran, so nothing was signed. Run it again.");
   }
   return sign(adapter, "tx", request, ctx);

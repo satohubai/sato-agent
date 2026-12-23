@@ -1,6 +1,8 @@
 // The commands that show what this agent has and what it did, and look up what became of an unfinished spend.
 
+import { erc20Abi } from "viem";
 import { roundUsd } from "../amount.js";
+import { actionsOf, standingAllowances } from "../overview/ledger.js";
 import * as baseChain from "../base.js";
 import { bridgeRowText } from "../bridge/run.js";
 import { DEFAULT_EVM_CHAIN, evmChain, explorerAddress, getChain, isEvm, labelOf, stablesOf } from "../chains.js";
@@ -41,6 +43,21 @@ async function releaseSigner(given) {
   let cleared = false;
   if (authority.state().imported) for (const job_id of [done.job_id, `ledger:${done.id}`]) if (job_id && !cleared) cleared = authority.clearHold(job_id, { by: "owner", note: "released by the owner with `sato-agent sign release`; not proof it was not signed" }).ok === true;
   return out(`Released ${done.id}: it no longer counts against the limits.\n${RELEASE_NOTE}`, { released: done.id, job_id: done.job_id, signer: p.signer, ref: p.ref, authority_hold_cleared: cleared, note: RELEASE_NOTE });
+}
+
+/** Each standing approval read again on its chain: one that reads 0 was removed and is left out; one not read stays, as recorded. */
+async function stillStanding(list) {
+  const rows = await Promise.all(
+    list.map(async (a) => {
+      try {
+        const units = await baseChain.reader(a.chain).pub.readContract({ address: a.token, abi: erc20Abi, functionName: "allowance", args: [a.held_by, a.spender] });
+        return units === 0n ? null : { ...a, amount_units: units.toString(), source: `allowance read on ${labelOf(a.chain)}` };
+      } catch {
+        return { ...a, source: "from ledger, not re-read" };
+      }
+    }),
+  );
+  return rows.filter(Boolean);
 }
 
 export async function main(command, args) {
@@ -226,9 +243,17 @@ export async function main(command, args) {
       const pending = signerPending(read());
       const c = (v) => clean(String(v ?? ""), 200);
       const lines = pending.map((p) => `${c(p.id).slice(0, 8)}  ${c(p.kind)}  ${usdText(p)}  ${c(p.chain)}  ${c(p.signer)}: ${p.state === "awaiting_approval" ? "waiting for approval" : "outcome not known"}${p.ref ? ` (reference ${c(p.ref)})` : ""}`);
-      if (!pending.length) return out("Nothing is waiting on an outside signer.", { pending });
+      // Approvals the kit could not take back: only the wallet that signed them can.
+      const open = await stillStanding(standingAllowances(actionsOf(read().rows)));
+      const openLines = open.map((a) => `Open approval: ${a.amount_units === null ? "an unknown amount" : `${c(a.amount_units)} units`} of ${c(a.symbol ?? "a token")} (${c(a.token)}) to ${c(a.spender)} on ${c(a.chain)} (${a.source}). ${a.how_to_remove}`);
+      const shown = { pending, ...(open.length ? { open_allowances: open } : {}) };
+      if (!pending.length && !open.length) return out("Nothing is waiting on an outside signer.", shown);
+      if (!pending.length) {
+        const message = "The kit could not set these approvals back to 0. The owner removes each one from the wallet that signed it.";
+        return out(["Nothing is waiting on an outside signer.", ...openLines, message].join("\n"), shown, { next: { by: "owner", action: "remove_approval", args: null, message } });
+      }
       const message = "The owner approves or declines each one in its signer. Each stays counted until the signer's answer is recorded. Do not send any of them again. If one is stuck, `sign release <id>` stops counting it, with the owner's approval.";
-      return out([...lines, message].join("\n"), { pending }, { next: { by: "owner", action: "resolve_at_signer", args: null, message } });
+      return out([...lines, ...openLines, message].join("\n"), shown, { next: { by: "owner", action: "resolve_at_signer", args: null, message } });
     }
   }
 }

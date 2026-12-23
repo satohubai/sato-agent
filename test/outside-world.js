@@ -2,7 +2,7 @@
 // node, a signed Sato Hub and a Jupiter, all on 127.0.0.1, and kit folders with the external-command signer chosen.
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign as ed25519 } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -50,9 +50,12 @@ function signed(body) {
   return { ...body, meta: { signature: { alg: "EdDSA", kid: hubKid, signed_at, sig: ed25519(null, message, hubKeys.privateKey).toString("base64url") } } };
 }
 
-/** What the stand-in nodes and Sato Hub were asked and given. */
-export const seen = { sent: [], solSent: [], asked: [], recipients: [] };
+/** What the stand-in nodes and Sato Hub were asked and given. `allowanceOwners`: whose allowance was read. */
+export const seen = { sent: [], solSent: [], asked: [], recipients: [], allowanceOwners: [] };
 let allowance = 0n;
+/** `afterApproval`: run once, before the node answers the next approval it is given (a change made in the middle of a swap). */
+export const hooks = { afterApproval: null };
+export const setAllowance = (units) => void (allowance = units);
 let server;
 let base;
 let solFixture = null;
@@ -82,7 +85,7 @@ function evmRpc(method, params) {
       }
       if (sel === "0x313ce567") return word(6);
       if (sel === "0x70a08231") return word(1_000_000_000n);
-      if (sel === "0xdd62ed3e") return word(allowance);
+      if (sel === "0xdd62ed3e") return seen.allowanceOwners.push(`0x${String(p.data).slice(34, 74)}`), word(allowance);
       return word(0);
     }
     case "eth_getBalance":
@@ -114,7 +117,12 @@ function evmRpc(method, params) {
     case "eth_sendRawTransaction": {
       const tx = parseTransaction(params[0]);
       seen.sent.push(params[0]);
-      if (approvals(tx)) allowance = BigInt(`0x${tx.data.slice(74, 138)}`);
+      if (approvals(tx)) {
+        allowance = BigInt(`0x${tx.data.slice(74, 138)}`);
+        const hook = hooks.afterApproval;
+        hooks.afterApproval = null;
+        hook?.();
+      }
       else if (String(tx.to).toLowerCase() === ROUTER.toLowerCase()) allowance = 0n;
       return keccak256(params[0]);
     }
@@ -313,6 +321,13 @@ export async function folder({ choose = ["evm", "solana"], ops = ["signTx"], cha
     assert.equal(r.status, 0, r.all);
     return r;
   };
+  /** `owner`, without yielding: for `hooks.afterApproval`. */
+  const ownerSync = (...args) => {
+    const once = (extra) => spawnSync(process.execPath, ["--import", PRELOAD, BIN, ...args, ...extra], { env: env(), encoding: "utf8", timeout: 60_000 });
+    let r = once([]);
+    if (r.status === 5) r = once(["--approve", /--approve ([0-9a-f]{8})/.exec(r.stdout + r.stderr)[1]]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  };
   const mine = await json("init");
   assert.ok(mine.solana, JSON.stringify(mine));
   await fundSolana(mine.solana);
@@ -336,5 +351,5 @@ export async function folder({ choose = ["evm", "solana"], ops = ["signTx"], cha
     w.solana.secret_key_b64 = "bm90IGEga2V5";
     fs.writeFileSync(file, JSON.stringify(w, null, 2) + "\n");
   };
-  return { home, env, mine, run, json, owner, ledger, spends, breakOwnKeys, signed: () => lines(signerLog), ids: () => lines(idLog) };
+  return { home, config, env, mine, run, json, owner, ownerSync, ledger, spends, breakOwnKeys, signed: () => lines(signerLog), ids: () => lines(idLog) };
 }

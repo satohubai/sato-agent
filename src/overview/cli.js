@@ -60,7 +60,7 @@ export function overviewLines(v) {
   const c = v.commitments;
   if (!c) lines.push("Commitments: the ledger could not be read");
   else {
-    for (const a of c.allowances) lines.push(`Open approval: ${a.symbol ?? a.token} to ${a.spender} on ${a.chain}, ${a.amount_units === null ? "amount unknown" : `${a.amount_units} units`} (${a.source})`);
+    for (const a of c.allowances) lines.push(`Open approval: ${a.symbol ?? a.token} to ${a.spender} on ${a.chain}, ${a.amount_units === null ? "amount unknown" : `${a.amount_units} units`} (${a.source})${a.how_to_remove ? `. ${a.how_to_remove}` : ""}`);
     for (const b of c.bridges) lines.push(`Pending bridge: ${b.amount_in ?? "?"} ${b.asset_in ?? "?"} ${b.from_chain} -> ${b.to_chain}: ${b.status} (from ledger)`);
     for (const p of c.purchases.shown) lines.push(`Purchase: ${p.type} ${p.title ?? p.reference ?? ""} ${p.usd === null ? "" : `$${p.usd}`}: ${p.state} (from ledger; the seller was not asked)`);
     for (const x of c.x402_awaiting.shown) lines.push(`Paid request not collected: ${x.resource ?? x.to} $${x.usd ?? "?"}: payment ${x.payment}, delivery ${x.delivery}`);

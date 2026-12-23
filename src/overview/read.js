@@ -137,7 +137,7 @@ async function allowanceViews(list, readers, read_at) {
       const allowance = readers.get(a.chain);
       if (!allowance || !isAddress(a.token ?? "", { strict: false }) || !isAddress(a.spender ?? "", { strict: false })) return unread;
       try {
-        const units = await allowance(a.token, a.spender);
+        const units = await allowance(a.token, a.spender, isAddress(a.held_by ?? "", { strict: false }) ? a.held_by : undefined);
         return units === 0n ? null : { ...a, amount_units: units.toString(), source: `allowance read on ${labelOf(a.chain)}`, read_at };
       } catch {
         return unread;

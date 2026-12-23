@@ -92,7 +92,8 @@ export function openAllowances(actions) {
     if (!a.allowance && ["confirmed", "filled", "sent", "cancelled"].includes(a.status)) continue;
     const spender = a.allowance_spender ?? a.to ?? null;
     const token = a.allowance_token ?? a.token_in ?? null;
-    out.set(`${a.chain} ${String(token).toLowerCase()} ${String(spender).toLowerCase()}`, {
+    const holder = cleanOrNull(a.signer_address, 66); // the wallet that signed the approval, whatever is chosen today
+    out.set(`${a.chain} ${String(token).toLowerCase()} ${String(spender).toLowerCase()} ${String(holder).toLowerCase()}`, {
       job: a.id,
       chain: a.chain ?? null,
       token: cleanOrNull(token, 66),
@@ -101,10 +102,16 @@ export function openAllowances(actions) {
       recorded: cleanOrNull(a.allowance ?? `${a.kind} ${a.status}`, 40),
       amount_units: cleanOrNull(a.allowance_left_units, 80),
       approve_tx: cleanOrNull(a.approve_tx, 100),
+      ...(holder ? { held_by: holder } : {}),
+      ...(holder && a.allowance === "left_open" ? { how_to_remove: `From the wallet ${holder}, send approve(${cleanOrNull(spender, 66)}, 0) on the token contract ${cleanOrNull(token, 66)} on ${a.chain}. It moves no tokens and costs gas.` } : {}),
     });
   }
   return [...out.values()];
 }
+
+/** The open approvals the kit tried to take back and could not, where only the wallet that signed them can: `sign pending` lists these. */
+export const standingAllowances = (actions) =>
+  openAllowances(actions.filter((a) => a.allowance === "left_open" && a.allowance_error && (a.allowance_wallet_unreachable === true || (a.signer && a.signer !== "local"))));
 
 /** Bridges with no end on record. */
 export function pendingBridges(actions) {

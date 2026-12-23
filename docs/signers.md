@@ -95,6 +95,14 @@ the network or counts a spending limit. No EVM check bounds the gas limit or the
 The owner's stop refuses every signature, with any signer, with three exits that stay open and are checked against the payload:
 closing or cancelling on Hyperliquid, revoking what `perps revoke` revokes, and cancelling a Sato Passport claim.
 
+## Taking back a job's own approval after the wallet choice changed
+
+A changed wallet choice stops every later signature of that command, with one exception. A swap or bridge whose EVM approval is
+already signed may still ask for `<job>:reset`, approve(spender, 0), on the same token and spender as the job's ledger row, signed by
+the wallet recorded on that row. If that wallet cannot be opened, the ledger row says so, and `overview` and `sign pending`
+(`open_allowances`) show the token, spender, amount and holding wallet, with how to remove it from that wallet. The owner's stop
+still refuses the reset.
+
 ## A request still open at the signer
 
 A command that gets `awaiting_approval` or `dispatch_unknown` keeps the spend counted and records the signer and its reference.

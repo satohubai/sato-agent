@@ -100,7 +100,7 @@ async function readEvm(chain, owner, tokens) {
     native,
     stables: stables.map((s, i) => ({ ...s, units: held[i] })),
     tokens: bought,
-    allowance: (token, spender) => client.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [owner, spender] }),
+    allowance: (token, spender, holder = owner) => client.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [holder, spender] }),
   };
 }
 

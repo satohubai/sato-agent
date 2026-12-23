@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { decodeFunctionData, parseTransaction, recoverTransactionAddress } from "viem";
 import { KYBER_ROUTER_ABI } from "../src/swap/kyber-abi.js";
-import { compiledOf, EVM, folder, ROUTER, seen, signedBy, SVM, USDC, useSolanaSwap } from "./outside-world.js";
+import { compiledOf, EVM, folder, hooks, ROUTER, seen, setAllowance, signedBy, SVM, USDC, useSolanaSwap } from "./outside-world.js";
 
 const SWAP_EVM = ["swap", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "100", "--skip-check"];
 const SWAP_SVM = ["swap", "--chain", "solana", "--from", "USDC", "--to", "SOL", "--amount", "25", "--skip-check"];
@@ -105,4 +105,80 @@ test("pay on Solana is signed by the chosen wallet", async () => {
   assert.deepEqual(w.ids(), ["svm signTx pay-job-2"]);
   const [row] = w.spends();
   assert.deepEqual([row.kind, row.chain, row.signer, row.signer_address], ["x402", "solana", "external-command", SVM]);
+});
+
+// ---------------------------------------------------------------- the wallet choice changes between the approval and the swap
+
+/** The two transactions of this run are the exact approval and approve(router, 0), both signed by `signer`, and no swap. */
+async function approvalTakenBack(before, signer) {
+  const sent = seen.sent.slice(before);
+  assert.equal(sent.length, 2, "the approval and the reset; no swap");
+  for (const raw of sent) {
+    const tx = parseTransaction(raw);
+    assert.equal(tx.to.toLowerCase(), USDC.toLowerCase());
+    assert.equal(approveSpender(tx.data).toLowerCase(), ROUTER.toLowerCase());
+    assert.equal(await recoverTransactionAddress({ serializedTransaction: raw }), signer);
+  }
+  assert.equal(BigInt(`0x${parseTransaction(sent[1]).data.slice(74)}`), 0n, "the second sets it back to 0");
+}
+
+test("choice changed from the outside wallet to the kit's after the approval: the swap is not signed, the approval is set back to 0 by the wallet that signed it", async () => {
+  const w = await folder({ choose: ["evm"] });
+  const before = seen.sent.length;
+  hooks.afterApproval = () => w.ownerSync("wallet", "use", "local", "evm");
+  const r = await w.run([...SWAP_EVM, "--job-id", "change-1"]);
+  assert.notEqual(r.status, 0, r.all);
+  assert.match(r.all, /set back to 0/);
+  await approvalTakenBack(before, EVM);
+  assert.deepEqual(w.ids(), ["evm signTx change-1:approve", "evm signTx change-1:reset"]);
+  const [row] = w.spends();
+  assert.deepEqual([row.status, row.allowance, row.signer_address], ["failed", "reset", EVM]);
+});
+
+test("choice changed from the kit's wallet to an outside one after the approval: the kit's wallet takes its approval back, and the outside one is asked nothing", async () => {
+  const w = await folder({ choose: [] });
+  const before = seen.sent.length;
+  hooks.afterApproval = () => w.ownerSync("wallet", "use", "external-command", "evm");
+  const r = await w.run([...SWAP_EVM, "--job-id", "change-2"]);
+  assert.notEqual(r.status, 0, r.all);
+  assert.match(r.all, /wallet choice changed/);
+  const own = await recoverTransactionAddress({ serializedTransaction: seen.sent[before] });
+  assert.notEqual(own, EVM);
+  await approvalTakenBack(before, own);
+  assert.deepEqual(w.signed(), [], "the newly chosen wallet signed nothing");
+  const [row] = w.spends();
+  assert.deepEqual([row.status, row.allowance, row.signer], ["failed", "reset", "local"]);
+});
+
+test("the wallet that signed the approval cannot be reached: the standing allowance is recorded and shown with how to remove it", async () => {
+  const w = await folder({ choose: ["evm"] });
+  const before = seen.sent.length;
+  hooks.afterApproval = () => {
+    w.ownerSync("wallet", "use", "local", "evm");
+    fs.rmSync(w.config);
+  };
+  const r = await w.run([...SWAP_EVM, "--job-id", "change-3"]);
+  assert.notEqual(r.status, 0, r.all);
+  assert.match(r.all, /could not be set back to 0 \(REFUSED signer_refused: the wallet that signed the approval \(.*cannot be reached\)/);
+  assert.equal(seen.sent.length, before + 1, "only the approval went out: nothing else was signed in its place");
+  assert.deepEqual(w.ids(), ["evm signTx change-3:approve"]);
+  const [row] = w.spends();
+  assert.deepEqual([row.allowance, row.allowance_wallet_unreachable, row.allowance_left_units, row.allowance_token, row.allowance_spender], ["left_open", true, "100000000", USDC, ROUTER]);
+
+  const want = { token: USDC, spender: ROUTER, amount_units: "100000000", held_by: EVM };
+  const pick = (a) => Object.fromEntries(Object.keys(want).map((k) => [k, a[k]]));
+  seen.allowanceOwners.length = 0;
+  const pending = await w.json("sign", "pending");
+  assert.deepEqual(pending.open_allowances.map(pick), [want]);
+  assert.match(pending.open_allowances[0].how_to_remove, new RegExp(`${EVM}, send approve\\(${ROUTER}, 0\\) on the token contract ${USDC}`));
+  const over = await w.json("overview", "--chain", "base");
+  assert.deepEqual(over.commitments.allowances.map(pick), [want]);
+  assert.ok(seen.allowanceOwners.length >= 2 && seen.allowanceOwners.every((o) => o === EVM.toLowerCase()), "read as the wallet that holds it, not the one chosen now");
+  const text = await w.run(["sign", "pending"]);
+  assert.match(text.stdout, /Open approval: 100000000 units of USDC/);
+
+  setAllowance(0n); // the owner removed it from that wallet
+  const after = await w.json("sign", "pending");
+  assert.deepEqual([after.pending, after.open_allowances], [[], undefined]);
+  assert.deepEqual((await w.json("overview", "--chain", "base")).commitments.allowances, []);
 });

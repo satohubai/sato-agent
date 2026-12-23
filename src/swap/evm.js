@@ -1639,7 +1639,7 @@ async function executeLocked(plan, deps) {
       noted({ allowance: "reset", allowance_tx: r.transactionHash, allowance_spender: router }); // it landed: 0, whatever the ledger does
       return { state: "reset", tx: r.transactionHash };
     } catch (err) {
-      noted({ allowance: "left_open", allowance_left_units: left === null ? null : left.toString(), allowance_spender: router, allowance_token: plan.token_in.address, allowance_error: errText(err) });
+      noted({ allowance: "left_open", allowance_left_units: left === null ? null : left.toString(), allowance_spender: router, allowance_token: plan.token_in.address, allowance_error: errText(err), ...(err.walletUnreachable ? { allowance_wallet_unreachable: true } : {}) });
       return { state: "left_open", amount: left, error: errText(err) };
     }
   };

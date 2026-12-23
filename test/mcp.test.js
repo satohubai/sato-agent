@@ -573,6 +573,9 @@ test("a failure keeps the kit's code and next step, and shows no private RPC add
   for (const [name, [input]] of Object.entries(GOOD)) {
     // The automation reads ask no network, so none can fail that way.
     if (name.startsWith("auto_")) continue;
+    // With nothing to look up, `reconcile` asks no network either. It reads wallet.json for the seal, which the last check here
+    // is about, so it is not called: it has its own test above.
+    if (name === "reconcile") continue;
     const d = await s.call(name, input);
     // No exchange key is configured here, so these ask nobody and succeed. Their failures are in test/exchange.test.js.
     if (name.startsWith("exchange_")) continue;

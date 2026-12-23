@@ -432,25 +432,29 @@ Every limit change is written to the ledger and shown in `status`; a raise is sh
 
 ## Add a capability
 
-An extension is another MCP server, over HTTPS or as a program you already installed, whose tools your agent may call.
+An extension is another MCP server whose tools your agent may call, reached over HTTPS.
 
 ```
-sato-agent add "onchain analytics"                                      # what Sato Hub lists; changes nothing
-sato-agent ext add weather --command /usr/local/bin/my-weather-server   # shows what would run and asks for approval
-sato-agent ext add weather --command /usr/local/bin/my-weather-server --approve <code>   # starts it and lists its tools
-sato-agent ext add weather --tools forecast                             # shows the tools and asks for a second approval
+sato-agent add "onchain analytics"                                     # what Sato Hub lists; changes nothing
+sato-agent ext add weather --url https://weather.example.com/mcp       # shows the address and asks for approval
+sato-agent ext add weather --url https://weather.example.com/mcp --approve <code>   # contacts it and lists its tools
+sato-agent ext add weather --tools forecast                            # shows the tools and asks for a second approval
 sato-agent ext add weather --tools forecast --approve <code>
 sato-agent ext call weather forecast '{"city":"Oslo"}'
 ```
 
-- **Nothing starts before you approve it.** The first approval covers the exact program (its path and file digest), each argument and
-  the names of the variables it gets, or the exact address. A change stops it until you approve again.
+**A program on this computer (`ext add --command /full/path`) is an owner-enabled preview without isolation.** It is off unless
+the owner sets `SATO_AGENT_EXT_LOCAL=1`: such a program runs with your own access to files and network, and the kit does not
+isolate it.
+
+- **Nothing is contacted or started before you approve it.** The first approval covers the exact address, or the exact program (its
+  path and file digest), each argument and the names of the variables it gets. A change stops it until you approve again.
 - **No tool is granted until you approve the tools.** The second approval covers the tools you selected, as they were listed. Taking
   one away needs no approval; adding one does.
 - **What an extension can do:** answer calls to the tools you granted, without asking again. Its answers are marked untrusted.
 - **What it cannot do through the kit:** get your wallet, a key or the kit's folder path, or have its output signed as a transaction.
-- **A local program is not sandboxed.** It runs as your user, so it can read your files and use the network. Run only programs you
-  would run anyway.
+- **A local program is not sandboxed.** It runs as your user, so it can read your files and use the network. Switch the preview on
+  only for programs you would run anyway.
 - **The kit cannot prove a tool only reads.** It refuses tools that say or look like they act; what a tool really does is up to it.
 
 [docs/extend.md](docs/extend.md) has the details, and `create "<goal>"` for a starter project.

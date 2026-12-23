@@ -142,7 +142,7 @@ const CASES = {
   "find-service": { run: ["find-service", "price data"], exit: 1, bad: ["find-service"] },
   add: { run: ["add", "a wallet"], exit: 1, bad: ["add", "a wallet", "--nope"] },
   create: { run: ["create", "an agent", "--dir", join(mkdtempSync(join(tmpdir(), "sato-agent-create-")), "p")], exit: 0, bad: ["create", "x", "--nope"] },
-  "ext add": { run: ["ext", "add", "x", "--command", "/nonexistent"], exit: 1, bad: ["ext", "add", "--nope"] },
+  "ext add": { run: ["ext", "add", "x", "--command", "/nonexistent"], exit: 3, bad: ["ext", "add", "--nope"] }, // local programs are off by default: ext_local_off
   "ext list": { run: ["ext", "list"], exit: 0, bad: ["ext", "list", "--nope"] },
   "ext show": { run: ["ext", "show", "nope"], exit: 2, bad: ["ext", "show", "--nope"] },
   "ext call": { run: ["ext", "call", "nope", "a-tool", "{}"], exit: 2, bad: ["ext", "call", "--nope"] },

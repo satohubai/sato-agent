@@ -36,8 +36,11 @@ section "Upgrading to v0.7.0" is the short version.
   With a dollar cap, a payment carries the cap as `--max-price` and `--amount all` runs for the amount the dry run showed.
 - **Charge for your agent's service, `sell`** (`docs/sell.md`): one command, local server or file behind a price in USDC, over
   x402. You choose the facilitator; there is no default. No sales or income are promised.
-- **Extensions and starter projects**, `add`, `ext` and `create` (`docs/extend.md`). Another MCP server's tools, after the owner
-  approves the program or address and then each tool. A local program runs as your user and is not sandboxed.
+- **Extensions and starter projects**, `add`, `ext` and `create` (`docs/extend.md`). Another MCP server's tools over HTTPS, after
+  the owner approves the address and then each tool.
+- **Local-program extensions are an owner-enabled preview without isolation.** `ext add --command` is off unless the owner sets
+  `SATO_AGENT_EXT_LOCAL=1`: the program runs with your own access to files and network, and the kit does not isolate it. One added
+  with an earlier candidate stays listed and is not started without the variable.
 - **Modules.** `policy set --modules research,trading,payments,identity,automation` limits which parts of the kit an agent has.
   Nothing changes for an owner who chooses nothing. Removing a module takes effect at once; adding one waits 24 hours.
 - **Network fees shown, and an optional cap.** A send's and an EVM swap's dry run show the most the network fee can come to, and

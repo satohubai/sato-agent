@@ -18,7 +18,22 @@ granting is the owner's.
 An extension is another MCP server whose tools your agent may call. It is one of:
 
 - a server reached over HTTPS (`--url`), or
-- a program already on this computer (`--command /full/path`, with `--arg` for each argument).
+- a program already on this computer (`--command /full/path`, with `--arg` for each argument). **A preview, off by default.**
+
+### Local programs are off unless you switch them on
+
+A local program runs with your own access to files and network, and the kit does not isolate it. So this release does not start one
+unless the owner sets `SATO_AGENT_EXT_LOCAL=1` in the environment of the command (and of `sato-agent mcp`, if the agent connects
+through it). Without it:
+
+- `ext add --command ...` is refused (`ext_local_off`), and so are `ext call`, `ext review` and granting or testing a tool of a
+  local program added earlier. Nothing is started.
+- A local program added earlier stays in `ext list` and `ext show`, marked as not started. `ext disable`, `ext remove` and granting
+  fewer tools still work.
+- `sato-agent mcp` does not offer its tools.
+
+With it, every answer about a local program says what it can reach. Servers over HTTPS do not need the variable. `add "<need>"`
+and `create` do not either.
 
 This kit runs no `npm install` or `pip install` for you and no install script. Install the program yourself first.
 
@@ -27,8 +42,10 @@ Adding one takes two approvals from the owner: one for the program or address, o
 **Approval 1: the exact program or address.**
 
 ```
-sato-agent ext add weather --command /usr/local/bin/node --arg=/opt/weather/server.js --env WEATHER_API_KEY
+SATO_AGENT_EXT_LOCAL=1 sato-agent ext add weather --command /usr/local/bin/node --arg=/opt/weather/server.js --env WEATHER_API_KEY
 ```
+
+(The variable stays set for the commands that follow with the same program.)
 
 Nothing is started and no server is contacted yet. The kit prints what would run: the program's full path, its file digest (sha256),
 each argument, the names of the variables it would get, and the digest of every other file named in the arguments. For a server it

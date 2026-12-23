@@ -302,7 +302,9 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
   ext add <name> (--url <https://…> | --command </full/path> [--arg=<a> …]) [--env <NAME>] [--tools a,b | --all-listed]
                                          add an MCP server as an extension. Two approvals: the exact program or address
                                          before it is started or contacted, then the tools. [--approve <code>]
-                                         [--test '<tool> <json>'] [--allow-local]. Again with --tools to select later
+                                         [--test '<tool> <json>'] [--allow-local]. Again with --tools to select later.
+                                         --command is a preview, off unless the owner sets SATO_AGENT_EXT_LOCAL=1: the
+                                         program runs with your own access to files and network, not isolated
   ext list                               the extensions added here
   ext show <id>                          what one extension was granted
   ext call <id> <tool> '<json>'          call a granted tool. Its answer is untrusted text

@@ -45,7 +45,7 @@ async function candidate(pick, flags, deps) {
     warnings: list(steps.exit === 0 ? steps.json.data.trust_warnings : []).map((w) => line(typeof w === "string" ? w : JSON.stringify(w))),
     preflight,
     not_on_record: [...new Set(missing)],
-    next: `sato-agent ext add ${shellWord(id)} --command </full/path/to/its/mcp/server>   (or --url <its https MCP address>)`,
+    next: `sato-agent ext add ${shellWord(id)} --url <its https MCP address>`,
   };
 }
 
@@ -85,6 +85,6 @@ export async function suggest(words, flags, deps = {}) {
         ...candidates.flatMap((c, i) => [...text(c, i + 1), ""]),
         "Nothing was installed, connected or saved. An extension may only read: it is given no wallet, key or signer. Anything that signs or pays is set up by you, outside this kit.",
       ]
-    : ["Sato Hub named nothing for that need. Nothing was changed.", "An MCP server you already know can still be added: sato-agent ext add <name> --url <https://…> or --command </full/path>."];
+    : ["Sato Hub named nothing for that need. Nothing was changed.", "An MCP server you already know can still be added: sato-agent ext add <name> --url <https://…>. A program on this computer (--command) is an owner-enabled preview without isolation (docs/extend.md)."];
   return { exit: 0, reason: "ok", json, lines };
 }

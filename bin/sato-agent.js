@@ -135,6 +135,7 @@ try {
       limit: { type: "string" },
       offset: { type: "string" },
       "max-price": { type: "string" },
+      "fail-on": { type: "string" },
       "no-save": { type: "boolean" },
       "ship-name": { type: "string" },
       "ship-line1": { type: "string" },

@@ -82,7 +82,7 @@ export const COMMANDS = Object.freeze([
   { name: "search", kind: "read", dry: "same", words: null, exits: [0, 1, 2], summary: "search Sato Hub's listings; needs no wallet" },
   { name: "resource", kind: "read", dry: "same", words: 1, exits: [0, 1, 2], summary: "one listing's record; needs no wallet" },
   { name: "skills", kind: "read", dry: "same", words: null, exits: [0, 1, 2], summary: "search agent skills and what they disclose; needs no wallet" },
-  { name: "preflight", kind: "read", dry: "same", words: 1, exits: [0, 1, 2], summary: "Sato Hub's dated evidence on one target, with what it did not read; needs no wallet" },
+  { name: "preflight", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "Sato Hub's dated evidence on one target, with what it did not read; needs no wallet" },
   { name: "install-steps", kind: "read", dry: "same", words: 1, exits: [0, 1, 2], summary: "a listing's recorded install steps; runs none of them" },
   { name: "plan", kind: "read", dry: "same", words: null, exits: [0, 1, 2], summary: "Sato Hub's build plan for a goal; saves nothing" },
   { name: "agents", kind: "read", dry: "same", words: null, exits: [0, 1, 2], summary: "search registered agents; needs no wallet" },

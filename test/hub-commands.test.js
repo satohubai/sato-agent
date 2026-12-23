@@ -174,6 +174,40 @@ test("preflight: the target is sent as typed, a kind is only guessed when there 
   assert.match(text, /Read:\n {2}listing: unknown \(2026-12-21\)\nNot read:\n {2}package\n/);
 });
 
+test("preflight --fail-on: exit 3 at or below the level, the same result plus failed_on; unknown and no verdict never fail", async () => {
+  const body = fixtures.answers[HUB_READS.preflight.tool];
+  const target = ["https://github.com/a/b"];
+  for (const [verdict, level, exit] of [["no", "no", 3], ["caution", "no", 0], ["go", "no", 0], ["unknown", "no", 0], ["no", "caution", 3], ["caution", "caution", 3], ["go", "caution", 0], ["unknown", "caution", 0], [undefined, "caution", 0]]) {
+    answer = { ...body, verdict };
+    const plain = await run("preflight", { words: target, flags: {} });
+    const gated = await run("preflight", { words: target, flags: { "fail-on": level } });
+    assert.equal(plain.exit, 0);
+    assert.equal(gated.exit, exit, `${verdict} with --fail-on ${level}`);
+    assert.deepEqual(gated.json, exit === 3 ? { ...plain.json, failed_on: level } : plain.json);
+    assert.equal(gated.json.ok, true, "the check itself ran");
+  }
+  asked.length = 0;
+  for (const level of ["go", "unknown", "", "toString"]) {
+    const r = await run("preflight", { words: target, flags: { "fail-on": level } });
+    assert.deepEqual([r.exit, r.json.error.code], [2, "usage"], level);
+  }
+  assert.equal(asked.length, 0);
+});
+
+test("preflight --fail-on through the command line: exit 3, the report on stdout, one JSON document", async () => {
+  answer = { ...fixtures.answers[HUB_READS.preflight.tool], verdict: "caution" };
+  const home = mkdtempSync(join(root, "home-"));
+  const cli = (...args) => new Promise((resolve) => execFile(process.execPath, [ENTRY, "preflight", "https://github.com/a/b", ...args], { env: { PATH: process.env.PATH, HOME: home, SATO_AGENT_MCP_URL: endpoint, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "" } }, (err, stdout, stderr) => resolve({ code: err?.code ?? 0, stdout, stderr })));
+  const json = await cli("--fail-on", "caution", "--json");
+  assert.equal(json.code, 3, json.stderr);
+  const doc = JSON.parse(json.stdout);
+  assert.deepEqual([doc.failed_on, doc.data.verdict, doc.sato_agent.result, doc.sato_agent.error.code, doc.sato_agent.next.action], ["caution", "caution", "refused", "check_caution", "tell_owner"]);
+  const text = await cli("--fail-on", "caution");
+  assert.equal(text.code, 3);
+  assert.match(text.stdout, /Exit 3: the verdict is "caution"/);
+  assert.equal((await cli("--fail-on", "no")).code, 0);
+});
+
 test("something shaped like a key or a recovery phrase is not sent, and is not repeated", async () => {
   const key = `0x${"ab".repeat(32)}`;
   const phrase = "test test test test test test test test test test test junk";

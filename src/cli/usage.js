@@ -281,9 +281,11 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          need no wallet, and take --json
   resource <slug>                        one listing's record
   skills <query> [--limit 1-50]          agent skills, with what each one discloses
-  preflight <target> [--kind skill|repo|package|mcp|address|token|x402|erc8004] [--chain <c>]
+  preflight <target> [--kind skill|repo|package|mcp|address|token|x402|erc8004] [--chain <c>] [--fail-on no|caution]
                                          Sato Hub's dated evidence on one target, and what it did not read. The target is
-                                         sent as typed. address and token need --chain; erc8004 is <chain>:<id>
+                                         sent as typed. address and token need --chain; erc8004 is <chain>:<id>.
+                                         --fail-on: exit 3 on a "no" verdict (caution: on "caution" or "no"); "unknown"
+                                         means no record and never fails
   install-steps <slug>                   a listing's recorded install steps; none of them is run
   plan "<goal>" [--chain <c>]            a build plan for a goal; nothing is saved
   add "<need>" [--chain <c>]             what Sato Hub lists for a need, and the command that would add it. Changes nothing

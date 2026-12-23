@@ -58,6 +58,8 @@ const defined = (object) => Object.fromEntries(Object.entries(object).filter(([,
 
 const TAKES_CHAIN = ["address", "token", "x402"];
 const NEEDS_CHAIN = ["address", "token"];
+/** `--fail-on <level>`: the verdicts that end the run with exit 3. `unknown` (no record) and a missing verdict are in neither. */
+const FAILS_ON = Object.freeze({ no: ["no"], caution: ["caution", "no"] });
 
 /** Only forms that can be one thing. Anything else (a 0x address, a name, a link) needs --kind. */
 function inferKind(target) {
@@ -186,7 +188,9 @@ const COMMANDS = {
       const chain = await optional(f.chain, "--chain", 40);
       if (chain !== undefined && !TAKES_CHAIN.includes(kind)) throw usage(`--chain is not part of a ${kind} check (it is for ${TAKES_CHAIN.join(", ")}).`);
       if (chain === undefined && NEEDS_CHAIN.includes(kind)) throw usage(`a ${kind} check needs --chain.`);
-      return { sent: defined({ [KIND_ARG[kind]]: target, chain }), kind, target };
+      const failOn = f["fail-on"];
+      if (failOn !== undefined && !Object.hasOwn(FAILS_ON, failOn)) throw usage(`--fail-on is ${Object.keys(FAILS_ON).join(" or ")}.`);
+      return { sent: defined({ [KIND_ARG[kind]]: target, chain }), kind, target, failOn };
     },
     shape: (body, asked) => ({ data: { requested: { kind: asked.kind, target: asked.target, chain: asked.sent.chain ?? null }, ...scrubbed(body) }, freshness: defined({ checked_at: body.checked_at ?? undefined }) }),
     text(data) {
@@ -383,6 +387,7 @@ export async function hub(command, words, flags, deps = {}) {
     let shaped;
     let text;
     let untrusted;
+    let failOn;
     if (command === "changes") {
       shaped = await changes(words, flags, meta, deps);
       text = changesText(shaped.data);
@@ -391,6 +396,7 @@ export async function hub(command, words, flags, deps = {}) {
       const spec = COMMANDS[command];
       const input = await spec.input(words, flags);
       const asked = input.sent ? input : { sent: input };
+      failOn = asked.failOn;
       shaped = spec.shape(await read(command, asked.sent, meta, deps), asked);
       text = spec.text(shaped.data, asked);
       untrusted = spec.untrusted;
@@ -399,6 +405,11 @@ export async function hub(command, words, flags, deps = {}) {
     const source = sourceOf(meta);
     const json = defined({ ok: true, data, source, fetched_at: now(), freshness: freshness && Object.keys(freshness).length ? freshness : undefined, next, untrusted_fields: untrusted.filter((k) => Object.hasOwn(data, k)) });
     const tail = [otherHost(meta), `From Sato Hub, read ${json.fetched_at}. ${OTHERS_TEXT}`].filter(Boolean);
+    const verdict = typeof data.verdict === "string" ? data.verdict.toLowerCase() : null;
+    if (failOn && FAILS_ON[failOn].includes(verdict)) {
+      const failed = `Exit 3: the verdict is "${verdict}", which --fail-on ${failOn} fails on.`;
+      return { exit: 3, reason: `check_${verdict}`, failed, json: { ...json, failed_on: failOn }, lines: [...text, failed, ...tail] };
+    }
     return { exit: 0, reason: "ok", json, lines: [...text, ...tail] };
   } catch (err) {
     if (!(err instanceof ResearchStop)) throw err;

@@ -299,7 +299,7 @@ Nine commands read Sato Hub's library and checks. They need no wallet and no `in
 | `search <query> [--category <name>] [--chain <name>] [--limit <1-50>] [--offset <n>]` | Listings in the directory |
 | `resource <slug>` | One listing's record, with what is not on record |
 | `skills <query> [--limit <1-50>]` | Agent skills Sato Hub has read, with the hosts and settings they declare |
-| `preflight <target> [--kind skill\|repo\|package\|mcp\|address\|token\|x402\|erc8004] [--chain <name>]` | Dated evidence on one target, and what was not read. The target is sent exactly as typed. `--kind` can be left out only for a GitHub repository link, a `clawhub/` or `skillssh/` skill id, or `<chain>:<number>` (ERC-8004). `address` and `token` need `--chain` |
+| `preflight <target> [--kind skill\|repo\|package\|mcp\|address\|token\|x402\|erc8004] [--chain <name>] [--fail-on no\|caution]` | Dated evidence on one target, and what was not read. The target is sent exactly as typed. `--kind` can be left out only for a GitHub repository link, a `clawhub/` or `skillssh/` skill id, or `<chain>:<number>` (ERC-8004). `address` and `token` need `--chain`. With `--fail-on`, a `no` verdict (`caution`: a `caution` or `no` verdict) ends with exit 3 and the result carries `failed_on`; `unknown` never fails |
 | `install-steps <slug>` | The install steps on record and whether they were reproduced. Nothing is run |
 | `plan "<goal>" [--chain <name>]` | A build plan. Nothing is saved |
 | `agents <query> [--chain <name>]` | Registered agents |

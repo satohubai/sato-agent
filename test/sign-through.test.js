@@ -94,3 +94,11 @@ test("EVM: a swap is the bytes signed before; one that pays another address is n
   await notSigned(call(USDC, 2_000_000n, { dstReceiver: PAYEE }), what(USDC, 2_000_000n), /another address than the signing wallet/);
   await notSigned(call(USDC, 2_000_001n), what(USDC, 2_000_000n), /another amount/);
 });
+
+test("EVM: a bridge order is the bytes signed before; another contract or another fee is not signed", async () => {
+  const call = { to: DLN, data: "0xb930370100000000000000000000000000000000000000000000000000000000000000ef", value: 10n ** 15n };
+  const what = (recipient, nativeUnits) => ({ purpose: "evm_bridge", expect: { asset: USDC, amountUnits: 2_000_000n, recipient, nativeUnits } });
+  assert.equal(await broadcast(call, what(DLN, 10n ** 15n)), GOLDEN.bridge);
+  await notSigned(call, what(ROUTER, 10n ** 15n), /another contract/);
+  await notSigned(call, what(DLN, 10n ** 14n), /native coin/);
+});

@@ -68,7 +68,7 @@ function mangledFlag(words, tokens) {
 }
 
 /** Could this hold a key or an address? 32 letters and digits (or base64's + and /) in a row. */
-export const KEY_SHAPED = /[0-9a-z+/]{32}/i;
+export const KEY_SHAPED = /[0-9a-z+/]{32}|organizations\/|apiKeys\/|PRIVATE KEY|eyJ[\w-]{8}/i; // the last four: an exchange API key or its token
 /** Something typed, in quotes for a message; `instead` when it could hold a key or an address. */
 export const shownWord = (word, instead = "(not shown: it could be a key)") => (KEY_SHAPED.test(word) ? instead : `"${clean(word, 40)}"`);
 

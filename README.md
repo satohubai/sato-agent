@@ -126,7 +126,7 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 
 Add `--json` to any command for machine-readable output, errors included. See "JSON mode" below.
 
-`--dry-run` works only on `send`, `pay`, `swap`, `bridge`, `buy`, `checkout`, `order`, `giftcard buy` and `passport set-wallet`: the checks run, and no payment or transaction is signed. **Perps have no dry run:** `perps open`, `close`, `close-all`, `enable` and `revoke` refuse the flag (exit 2, before anything is read, sent or signed), and so does every other command that signs, spends, saves or registers something. Read-only commands ignore it. So do two that spend nothing but can write a little, with or without the flag: `giftcard search`, `detail` and `status` sign in to Bitrefill when there is no valid session (a sign-in message, a saved session, a ledger row), and `bridge status` can update its own ledger row. `passport pending` only reads too, but it signs its request with the wallet every time, so it refuses the flag. Up to v0.6.7 the commands named so far that refuse the flag accepted it and ran for real; see CHANGELOG.md. `reconcile`, which is newer than v0.6.7, refuses the flag as well: it signs and sends nothing, but it writes what it finds to the ledger, which can take a spend out of the 24-hour total.
+`--dry-run` works only on `send`, `pay`, `swap`, `bridge`, `buy`, `checkout`, `order`, `giftcard buy`, `passport set-wallet` and `exchange order`: the checks run, and no payment or transaction is signed. **Perps have no dry run:** `perps open`, `close`, `close-all`, `enable` and `revoke` refuse the flag (exit 2, before anything is read, sent or signed), and so does every other command that signs, spends, saves or registers something. Read-only commands ignore it. So do two that spend nothing but can write a little, with or without the flag: `giftcard search`, `detail` and `status` sign in to Bitrefill when there is no valid session (a sign-in message, a saved session, a ledger row), and `bridge status` can update its own ledger row. `passport pending` only reads too, but it signs its request with the wallet every time, so it refuses the flag. Up to v0.6.7 the commands named so far that refuse the flag accepted it and ran for real; see CHANGELOG.md. `reconcile`, which is newer than v0.6.7, refuses the flag as well: it signs and sends nothing, but it writes what it finds to the ledger, which can take a spend out of the 24-hour total.
 
 **A word a command does not know stops it.** Every command that acts, and every `perps` command, refuses an extra word (exit 2, nothing done), because it may be a mistyped `--dry-run`: `—dry-run`, `dry run`, `[--dry-run]`. The same goes for one that ended up as another option's value, as in `--approve —dry-run`, or at the end of a quoted text, as in `--name "My agent —dry-run"`. `perps close-all` refuses `--market`, because it closes every position. Options start with two plain hyphens; put quotes around a value that has spaces.
 
@@ -389,6 +389,31 @@ Every limit change is written to the ledger and shown in `status`; a raise is sh
 
 - **Python.** [`python/`](python/README.md) is a small package that starts this kit from a Python agent: every command with `--json`, the local MCP server, and examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. It is not a port, and it is not on PyPI.
 - **Docker and hosts.** [`deploy/`](deploy/README.md) has a Dockerfile and a compose file, and says where the wallet lives, how to back it up, and what to set on a home computer, a VPS, a Grok Bot computer, Fly.io or Railway.
+
+## Add a capability (unreleased)
+
+An extension is another MCP server, over HTTPS or as a program you already installed, whose tools your agent may call.
+
+```
+sato-agent add "onchain analytics"                                      # what Sato Hub lists; changes nothing
+sato-agent ext add weather --command /usr/local/bin/my-weather-server   # shows what would run and asks for approval
+sato-agent ext add weather --command /usr/local/bin/my-weather-server --approve <code>   # starts it and lists its tools
+sato-agent ext add weather --tools forecast                             # shows the tools and asks for a second approval
+sato-agent ext add weather --tools forecast --approve <code>
+sato-agent ext call weather forecast '{"city":"Oslo"}'
+```
+
+- **Nothing starts before you approve it.** The first approval covers the exact program (its path and file digest), each argument and
+  the names of the variables it gets, or the exact address. A change stops it until you approve again.
+- **No tool is granted until you approve the tools.** The second approval covers the tools you selected, as they were listed. Taking
+  one away needs no approval; adding one does.
+- **What an extension can do:** answer calls to the tools you granted, without asking again. Its answers are marked untrusted.
+- **What it cannot do through the kit:** get your wallet, a key or the kit's folder path, or have its output signed as a transaction.
+- **A local program is not sandboxed.** It runs as your user, so it can read your files and use the network. Run only programs you
+  would run anyway.
+- **The kit cannot prove a tool only reads.** It refuses tools that say or look like they act; what a tool really does is up to it.
+
+[docs/extend.md](docs/extend.md) has the details, and `create "<goal>"` for a starter project.
 
 ## What the limits protect against
 

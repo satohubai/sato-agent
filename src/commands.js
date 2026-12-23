@@ -79,6 +79,16 @@ export const COMMANDS = Object.freeze([
   { name: "agents", kind: "read", dry: "same", words: null, exits: [0, 1, 2], summary: "search registered agents; needs no wallet" },
   { name: "changes", kind: "read", dry: "same", words: 0, exits: [0, 1, 2], writes: "it saves the place it got to in its own small file, outside the wallet's folder", summary: "what changed in Sato Hub's listings since the last run; keeps its place in its own file" },
   { name: "find-service", kind: "read", dry: "same", words: null, exits: [0, 1, 2], summary: "x402 services with their listed prices; calls and pays none" },
+  { name: "add", kind: "read", dry: "same", words: null, exits: [0, 1, 2], summary: "what Sato Hub lists for a need, and the command that would add it; changes nothing" },
+  { name: "create", kind: "local", dry: "refused", words: 1, exits: [0, 1, 2], summary: "write a starter project that only reads, in a new or empty folder" },
+  { name: "ext add", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["ext", "list"], summary: "approve an exact MCP server (program or address), then approve the tools that may be called" },
+  { name: "ext list", kind: "read", dry: "same", words: 0, exits: [0, 1, 2], summary: "the extensions added here" },
+  { name: "ext show", kind: "read", dry: "same", words: 1, exits: [0, 1, 2], summary: "what one extension was granted" },
+  { name: "ext call", kind: "read", dry: "refused", words: 3, exits: [0, 1, 2, 3], summary: "call one granted tool; its answer is untrusted text" },
+  { name: "ext review", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["ext", "list"], summary: "look at a changed extension again and, with the owner's approval, grant it" },
+  { name: "ext enable", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["ext", "list"], summary: "turn an extension back on, with the owner's approval" },
+  { name: "ext disable", kind: "local", dry: "refused", words: 1, exits: [0, 1, 2], verify: ["ext", "list"], summary: "turn an extension off; needs no approval" },
+  { name: "ext remove", kind: "local", dry: "refused", words: 1, exits: [0, 1, 2], verify: ["ext", "list"], summary: "remove an extension and its grant; needs no approval" },
   { name: "research market", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "agent-token listings and the ERC-8004 count, each with its gaps; needs no wallet" },
   { name: "research token", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one token's market listing, dated; needs no wallet" },
   { name: "research economy", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "agent venues by chain and stage; needs no wallet" },
@@ -118,6 +128,18 @@ export const COMMANDS = Object.freeze([
   { name: "perps close-all", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "positions"], look: CLOSE, summary: "close every position (reduce-only)" },
   { name: "perps orders", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "open orders, and orders whose outcome was unknown" },
   { name: "perps positions", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "open positions" },
+  { name: "exchange status", kind: "read", dry: "same", words: 0, exits: [0, 1, 2], summary: "the exchange account: what the key may do, the limits, and why an order would be refused" },
+  { name: "exchange balances", kind: "read", dry: "same", words: 0, exits: [0, 1, 2], summary: "balances on the exchange account" },
+  { name: "exchange products", kind: "read", dry: "same", words: 0, exits: [0, 1, 2], summary: "the exchange's spot markets priced in dollars" },
+  { name: "exchange quote", kind: "read", dry: "same", words: 2, exits: [0, 1, 2, 3], summary: "the exchange's preview of an order, with its fee; places nothing" },
+  { name: "exchange order", kind: "spend", dry: "honoured", words: 2, exits: SPEND_EXITS, verify: ["exchange", "orders"], summary: "place a spot limit order on the exchange, inside the owner's exchange limits" },
+  { name: "exchange orders", kind: "read", dry: "same", words: 0, exits: [0, 1, 2], summary: "the exchange orders this kit placed" },
+  { name: "exchange order-status", kind: "read", dry: "same", words: 1, exits: [0, 1, 2], summary: "one exchange order" },
+  { name: "exchange cancel", kind: "spend", dry: "refused", words: 1, exits: SPEND_EXITS, verify: ["exchange", "orders"], summary: "cancel an exchange order, or with --all every open one; also while stopped" },
+  { name: "exchange reconcile", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], verify: ["exchange", "orders"], summary: "look up exchange orders that are not over and record what became of them; places nothing" },
+  { name: "exchange enable", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["exchange", "status"], summary: "let this agent place exchange orders inside limits, with the owner's approval" },
+  { name: "exchange limits", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["exchange", "status"], summary: "show or change the exchange limits; a raise needs approval and waits 24 hours" },
+  { name: "exchange disable", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2], verify: ["exchange", "status"], summary: "end new exchange orders at once" },
   { name: "doctor", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "health check, no network call" },
   { name: "help", kind: "read", dry: "same", words: null, exits: [0, 2], summary: "this list" },
 ]);
@@ -160,7 +182,7 @@ export function formOf(row, typed, flags = {}) {
 export const isDryRun = (command, asked) => Boolean(asked) && command?.dry === "honoured";
 
 /** What still runs while the owner's stop is on, although it signs: each only closes a position or takes something back. */
-export const RUNS_WHILE_STOPPED = Object.freeze(["perps close", "perps close-all", "perps revoke", "passport cancel-claim"]);
+export const RUNS_WHILE_STOPPED = Object.freeze(["perps close", "perps close-all", "perps revoke", "passport cancel-claim", "exchange cancel"]);
 
 /**
  * Is this command refused at its start while the kit is stopped (src/stop.js)? Everything that can sign, and `passport pending`, a read

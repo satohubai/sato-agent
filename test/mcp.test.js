@@ -115,6 +115,13 @@ const GOOD = {
   changes: [{ since: "2026-12-15" }, ["changes", "--json", "--no-save", "--since=2026-12-15"], ["onchain_agent_get_changes"]],
   find_service: [{ query: "price data" }, ["find-service", "--json", "--", "price data"], ["onchain_agent_find_x402_service"]],
   overview: [{ chain: "base" }, ["overview", "--json", "--chain=base"], []],
+  // No exchange key here: each says so, with nothing asked of anyone (test/exchange.test.js has them with a key and a stand-in).
+  exchange_status: [{}, ["exchange", "status", "--json"], []],
+  exchange_balances: [{}, ["exchange", "balances", "--json"], []],
+  exchange_products: [{}, ["exchange", "products", "--json"], []],
+  exchange_quote: [{ product: "BTC-USD", side: "buy", quote_size: "10" }, ["exchange", "quote", "--json", "--side=buy", "--quote-size=10", "--", "BTC-USD"], []],
+  exchange_orders: [{}, ["exchange", "orders", "--json"], []],
+  exchange_order_status: [{ id: "no-such-order" }, ["exchange", "order-status", "--json", "--", "no-such-order"], []],
 };
 /** The fields the inputs above leave out. */
 const MORE = {
@@ -128,6 +135,7 @@ const MORE = {
   plan: [{ goal: "an agent that pays for data", chain: "base" }],
   agents: [{ query: "trading", chain: "base" }],
   find_service: [{ query: "price data", chain: "base", max_price: "0.05", count: 2 }],
+  exchange_quote: [{ product: "BTC-USD", side: "sell", size: "0.001" }],
 };
 const BOUND = TOOLS.filter((t) => t.command);
 const toolNamed = (name) => TOOLS.find((t) => t.name === name);
@@ -161,6 +169,12 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     ["changes", "changes", LOOKS],
     ["find_service", "find-service", LOOKS],
     ["overview", "overview", LOOKS],
+    ["exchange_status", "exchange status", LOOKS],
+    ["exchange_balances", "exchange balances", LOOKS],
+    ["exchange_products", "exchange products", LOOKS],
+    ["exchange_quote", "exchange quote", LOOKS],
+    ["exchange_orders", "exchange orders", LOOKS],
+    ["exchange_order_status", "exchange order-status", LOOKS],
   ]);
   for (const t of BOUND) {
     const row = COMMANDS.find((c) => c.name === t.command.join(" "));
@@ -263,7 +277,8 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   // The policy and its seal say which modules are chosen, as for `help`. A failed lookup asks for a shipping address to keep out of its error.
   // kit_status looks in the two places a stop is kept (src/stop.js).
   // `overview` reads the limits, so it also asks whether policy.json is there, and keystore.json (no secret) to say where the key is kept.
-  assert.deepEqual(s.touched(), ["existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json"]);
+  // The exchange reads look at the exchange's own record, which this folder does not have.
+  assert.deepEqual(s.touched(), ["existsSync extensions.json", "existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync exchange-ledger.jsonl", "readFileSync exchange-seal.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json"]);
   assert.deepEqual(snapshot(home), before, "the folder is as it was");
   assert.deepEqual(s.lines("net").filter((l) => !/^fetch https:\/\/(satohub\.ai|registry\.npmjs\.org|api\.mainnet-beta\.solana\.com|[\w.-]*base[\w.-]*)\//.test(`${l}/`)), []);
 });
@@ -496,6 +511,8 @@ test("a failure keeps the kit's code and next step, and shows no private RPC add
   const s = await connect(t, { home, world: { down: true }, env: { SATO_AGENT_BASE_RPC: `https://user:${part}@rpc.example.com/v2/${part}` } });
   for (const [name, [input]] of Object.entries(GOOD)) {
     const d = await s.call(name, input);
+    // No exchange key is configured here, so these ask nobody and succeed. Their failures are in test/exchange.test.js.
+    if (name.startsWith("exchange_")) continue;
     if (name === "overview") {
       // It prints what it could read: a chain that does not answer is `unread`, not a failed run.
       assert.deepEqual([d.sato_agent.ok, d.chains.map((c) => c.status)], [true, ["unread"]], name);

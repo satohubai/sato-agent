@@ -51,6 +51,7 @@ const GUARDED = [
   ["src/perps/signer.js", "const sig = await account.signTypedData(l1TypedData(hash, isMainnet));", "if (!goesOnWhileStopped(wire)) assertNotStopped();"],
   ["src/perps/signer.js", "const sig = await account.signTypedData(userTypedData(type, signed));", "if (!goesOnWhileStopped(wire, { standIn })) assertNotStopped();"],
   ["src/referral-names.js", 'method: "POST",', 'assertNotStoppedBeforeSending("The message for Sato Hub", { counted: false });'],
+  ["src/exchange/client.js", 'return call("POST", `${ROOT}/orders`, { body });', "assertNotStopped();"],
   ["src/signers/external-evm.js", "return client ? client.signTransaction({ ...tx, account, chain: viemChain(tx.chainId) }) : wallet.signTransaction(tx);", ADAPTER],
   ["src/signers/external-evm.js", "return client ? client.sendTransaction({ ...tx, account, chain: viemChain(tx.chainId) }) : wallet.sendTransaction(tx);", ADAPTER],
   ["src/signers/external-evm.js", "return client ? client.signTypedData({ ...data, account }) : wallet.signTypedData(data);", ADAPTER],
@@ -88,6 +89,10 @@ const ELSEWHERE = [
   ["src/passport-join.js", 'const signature = await signer.sign(message, { purpose: "passport_action", expect: { action } });', MADE_BY_MAKE_SIGNER],
   ["src/perps/hl.js", 'method: "POST",', "the one request function of the client: /info asks, /exchange is reached only through `exchange` below"],
   ["src/perps/hl.js", 'return post("/exchange", body, { write: true });', "inside `exchange`; `send` is its only caller in the kit, and it has the guard"],
+  ["src/cli/exchange.js", 'const request = { method: "POST", url: "https://api.coinbase.com/api/v3/brokerage/orders", body: r.request };', "a dry run prints the request it would send; nothing is sent"],
+  ["src/exchange/client.js", 'preview: (body) => call("POST", `${ROOT}/orders/preview`, { body }),', "the exchange's price preview: it places nothing"],
+  ["src/exchange/client.js", 'cancel: (ids) => call("POST", `${ROOT}/orders/batch_cancel`, { body: { order_ids: ids.map(safeId) } }),', "a cancel only takes an order off the book: allowed while stopped"],
+  ["src/exchange/jwt.js", 'const signature = signBytes("sha256", Buffer.from(text), { key: privateKey, dsaEncoding: "ieee-p1363" });', "the login token of one request, also a read or a cancel; a new order has its own guard in client.js"],
   ["src/perps/run.js", 'method: "POST",', "the outcome of an order for Sato Hub: nothing signed goes with it"],
   ["src/perps/signer.js", 'if (!account || typeof account.signTypedData !== "function" || !isAddress(account.address ?? "")) throw notAllowed("no signing key");', "looks whether there is a signer"],
   ["src/receipts.js", 'method: "POST",', "reads from an RPC node"],
@@ -124,6 +129,7 @@ const ELSEWHERE = [
 /** The signing and sending names that are imported from a dependency, as they are written: a new one, or a new name for one, is looked at. */
 const IMPORTED = [
   "src/base.js signEvmTx",
+  "src/exchange/jwt.js sign as signBytes",
   "src/signers/local.js partiallySignTransaction",
   "src/signers/local.js signBytes",
   "src/x402.js wrapFetchWithPayment",
@@ -136,6 +142,7 @@ const KEY_FILES = [
   "src/base.js",
   "src/bitrefill.js",
   "src/cli/sign.js", // the wallet's address only
+  "src/exchange/credentials.js", // the exchange API key from the environment: it signs a request's login token, no transaction
   "src/perps/setup.js",
   "src/signers/local.js",
   "src/signers/sign.js", // makes the Solana key into a signer for the local adapter

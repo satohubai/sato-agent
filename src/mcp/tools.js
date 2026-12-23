@@ -1,6 +1,7 @@
 // The tools of `sato-agent mcp`: one explicit list. A tool is one read-only command of this kit with a typed input, plus `kit_status`,
 // which runs no command. What is not here does not exist for a host: no tool runs a command by name, passes a call on to another server or
-// an address, signs, spends, approves, or changes a module or a limit.
+// an address, signs, spends, approves, or changes a module or a limit. The tools of extensions the owner added are not in this table:
+// they are another server's, named ext_… and offered by src/extend/mcp.js.
 //
 // Before a line is added: read the command's code to its end. It must sign nothing, write nothing and open no wallet or key file, whatever
 // its row in src/commands.js says. `passport pending` is a "read" that signs, the gift card reads sign in to Bitrefill, and `bridge status`
@@ -239,6 +240,45 @@ export const TOOLS = Object.freeze([
       chain: ["chain", { type: "string", enum: chainKeys(), description: "Read one chain only. Without it, every chain the owner chose." }],
     },
     timeoutMs: 120_000,
+  }),
+  tool("exchange_status", "exchange status", {
+    title: "Exchange account status",
+    description: "The owner's Coinbase Advanced Trade account as this kit sees it: what the key may do, the exchange limits, the last 24 hours, and why an order would be refused. It only looks.",
+    timeoutMs: 90_000,
+  }),
+  tool("exchange_balances", "exchange balances", {
+    title: "Exchange balances",
+    description: "Balances on the owner's exchange account, as the exchange reports them now. null is unknown, never 0. It only looks.",
+    timeoutMs: 90_000,
+  }),
+  tool("exchange_products", "exchange products", {
+    title: "Exchange markets",
+    description: `The exchange's spot markets priced in USD or USDC, with their size steps and which the owner's list allows. It only looks. ${THIRD_PARTY}`,
+    timeoutMs: 90_000,
+  }),
+  tool("exchange_quote", "exchange quote", {
+    title: "Exchange order preview",
+    description: "The exchange's preview of a market order of this size: total and exchange fee. It places nothing; the kit places limit orders only.",
+    fields: {
+      product: [WORD, text(30, "A market id such as BTC-USD.")],
+      side: ["side", { type: "string", enum: ["buy", "sell"], description: "buy or sell." }],
+      size: ["size", text(30, "In the coin. Give this or quote_size.", { pattern: "^[0-9]+(\\.[0-9]+)?$" })],
+      quote_size: ["quote-size", text(30, "In dollars. Give this or size.", { pattern: "^[0-9]+(\\.[0-9]+)?$" })],
+    },
+    required: ["product", "side"],
+    timeoutMs: 90_000,
+  }),
+  tool("exchange_orders", "exchange orders", {
+    title: "Exchange orders",
+    description: "The exchange orders this kit placed, with what the exchange says about the open ones now. It places, cancels and writes nothing.",
+    timeoutMs: 120_000,
+  }),
+  tool("exchange_order_status", "exchange order-status", {
+    title: "One exchange order",
+    description: "One exchange order this kit placed, by order id or job id. It places, cancels and writes nothing.",
+    fields: { id: [WORD, text(80, "An order id or a job id.", { pattern: "^[A-Za-z0-9._:-]+$" })] },
+    required: ["id"],
+    timeoutMs: 90_000,
   }),
 ]);
 

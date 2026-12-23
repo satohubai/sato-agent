@@ -12,7 +12,7 @@ import { sha256 } from "../integrity.js";
 import { LockTimeout, paths, withLock } from "../store.js";
 import { readStop, stopLine, stopRefusals, stopShown } from "../stop.js";
 import { clean } from "../text.js";
-import { ACTIONS, applyChanges, buildRule, changesOf, commandText, describe, expiryAt, shownUrl, spends, TYPES } from "./rules.js";
+import { ACTIONS, applyChanges, buildRule, changesOf, commandText, describe, expiryAt, hiddenParts, shownUrl, spends, TYPES } from "./rules.js";
 import { countedRuns, dueTimes, earlierRun, firesOnce, runDue, spendsWithoutFee, usdInDay } from "./runner.js";
 import { next, parseSchedule } from "./schedule.js";
 import { clearOwnLeftover, commitRules, dropState, readRules, readState, runLines, runs, saveState, TAMPERED } from "./store.js";
@@ -300,8 +300,12 @@ function show(id) {
   if (v.last_check?.note) lines.push(`  last check: ${clean(v.last_check.note, 300)}`);
   const noFee = spendsWithoutFee(rule.id, Date.now());
   if (noFee) lines.push(`  ${noFee} swap or bridge in the last 24 hours ${noFee === 1 ? "has" : "have"} no fee on the ledger row, and ${noFee === 1 ? "is" : "are"} counted without it`);
+  // What the card only measures is printed in full for the owner at a terminal, never into a tool's answer to an AI (MCP):
+  // a link's query can hold an access key. JSON.stringify keeps control characters from reaching the terminal.
+  const full = process.env.SATO_AGENT_MCP === "1" ? [] : hiddenParts(rule);
+  lines.push(...full.map((h) => `  the ${h.what}, in full: ${JSON.stringify(h.value)}`));
   lines.push(...recent.map((r) => `  ${runLine(r)}`));
-  return out(lines.join("\n"), { rule: v, plain: describe(rule), runs: recent, ...(noFee ? { spends_without_fee_recorded: noFee } : {}) });
+  return out(lines.join("\n"), { rule: v, plain: describe(rule), runs: recent, ...(full.length ? { full: Object.fromEntries(full.map((h) => [h.key, h.value])) } : {}), ...(noFee ? { spends_without_fee_recorded: noFee } : {}) });
 }
 
 function listRuns(id) {

@@ -4,6 +4,7 @@
 // A rule can only name a command and options listed in ACTIONS. It can never carry `--approve`, `--skip-check`, a header or any
 // other option, so a run has exactly the checks and limits a person typing the command has.
 
+import { createHash } from "node:crypto";
 import { chainlinkFeed, chainsWith, getChain, isKnownChain, isStableSymbol, labelOf, oracleChainOf, orList, priceName, stablesOf } from "../chains.js";
 import { UsageError } from "../errors.js";
 import { parseSchedule } from "./schedule.js";
@@ -282,6 +283,15 @@ export const shownUrl = (url) => String(url).replace(/\?.*$/s, "?…").replace(/
 
 const quoted = (v) => (/^[A-Za-z0-9._:\/@=…?-]+$/.test(v) ? v : `'${v.replace(/'/g, "'\\''")}'`);
 
+/** What the shown command leaves out (a pay rule's body, and what follows `?` in its link), each with its size and digest. */
+export function hiddenParts(def) {
+  const { url, data } = def.action?.args ?? {};
+  const at = url === undefined ? -1 : String(url).indexOf("?");
+  return [["request body", "data", data], ["query of the link (after `?`)", "query", at < 0 ? undefined : String(url).slice(at + 1)]]
+    .filter(([, , v]) => v !== undefined)
+    .map(([what, key, v]) => ({ what, key, value: String(v), bytes: Buffer.byteLength(String(v)), sha256: createHash("sha256").update(String(v)).digest("hex") }));
+}
+
 /** The command as a person would type it, for showing. */
 export function commandText(def, extra) {
   const { words, args, positionals } = commandOf(def, extra);
@@ -330,6 +340,7 @@ export function describe(def) {
     lines.push(`On the schedule "${def.schedule}", brings ${labelOf(r.chain)} holdings back to ${Object.entries(r.weights).map(([s, p]) => `${p}% ${s}`).join(", ")} when one is off by more than ${r.drift_pct} points, with at most ${r.max_swaps} swaps a run. $${r.keep_gas_usd} of the gas coin is left out. Stablecoins are counted as $1.`);
   }
   if (def.missed) lines.push(def.missed === "skip" ? "A run missed while this was not running is recorded, not made up." : "After a gap, at most one missed run is made up.");
+  for (const h of hiddenParts(def)) lines.push(`The ${h.what} is not shown here: ${h.bytes} bytes, sha256 ${h.sha256}. \`sato-agent auto show <id>\` prints it in full in a terminal.`);
   lines.push(capsText(def.caps), `It turns itself off after ${def.max_failures} failures in a row.`);
   if (spends(def)) lines.push("Every run is held to the wallet's limits, checks and fees as if it were typed, and asks no one.");
   return lines;

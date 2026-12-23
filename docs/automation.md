@@ -99,6 +99,9 @@ and `--expires` (`30d`, or a date). A run that would pass a cap is refused befor
 `capped`. The dollar amount is what the command says it would move, plus Sato Hub's fee where it states one. Past runs count the
 same way, from the ledger's amount plus the rate on its row; a swap or bridge row with no rate is counted without it, and
 `auto show` says how many there are.
+
+The approval card does not show a `pay` rule's request body or what follows `?` in its link: it gives the size and sha256 of
+each. `sato-agent auto show <id>` prints both in full in a terminal, not to an MCP tool.
 If it cannot be known and the rule has a dollar cap, the run is refused.
 
 With a dollar cap, a `pay` rule also gives the payment the cap as `--max-price`, and a `swap` or `send` of

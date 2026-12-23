@@ -108,6 +108,8 @@ expect differences.
   (`docs/wallets.md`). The kit's own wallet is the default.
   With another EVM wallet chosen, a gift card is signed in to and paid by that one wallet; if the choice changes in between,
   nothing is paid.
+- A `pay` automation rule's approval card gives the size and digest of the body and link query it does not show, and
+  `auto show <id>` prints them in full (not over MCP).
 - An outside wallet that does not answer a request to sign a transaction in time now counts as unknown (held, not retried),
   not as refused.
 - The Coinbase Advanced Trade connector, `exchange` (`docs/exchange.md`). No request has been sent to Coinbase from this code.

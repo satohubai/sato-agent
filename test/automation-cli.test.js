@@ -2,6 +2,7 @@
 // `run-due` killed in the middle of a command. Every spawned CLI runs with test/stubs/only-local.mjs.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { utimesSync } from "node:fs";
 import test from "node:test";
@@ -147,6 +148,31 @@ test("a limit order killed after `started` never spends again by itself; `auto r
   await runDue({ io, clock: () => at + 5 * 3_600_000 });
   assert.equal(calls.filter((x) => !x.dry).length, 1);
   assert.equal(rules()[0].enabled, false);
+});
+
+test("a pay rule's card gives the size and digest of the body and query; `auto show` prints them, but never to an MCP tool", async () => {
+  const digest = (v) => createHash("sha256").update(v).digest("hex");
+  const data = '{"q":"weather"}';
+  const add = ["auto", "add", "recurring", "--do", "pay", "--url", "https://api.example.test/x?city=oslo&days=3", "--data", data, "--method", "POST", "--schedule", "every 1d"];
+  const card = await cli(...add);
+  assert.equal(card.status, 5, card.stdout + card.stderr);
+  assert.ok(card.stdout.includes(`request body is not shown here: ${data.length} bytes, sha256 ${digest(data)}`), card.stdout);
+  assert.ok(card.stdout.includes(`query of the link (after \`?\`) is not shown here: 16 bytes, sha256 ${digest("city=oslo&days=3")}`), card.stdout);
+  assert.ok(!card.stdout.includes("city=oslo") && !card.stdout.includes("weather"), card.stdout);
+  const added = await cli(...add, "--approve", /--approve ([0-9a-f]{8})/.exec(card.stdout + card.stderr)[1]);
+  assert.equal(added.status, 0, added.stdout + added.stderr);
+  const { id } = rules().at(-1);
+  const shown = await cli("auto", "show", id);
+  assert.ok(shown.stdout.includes("city=oslo&days=3") && shown.stdout.includes(JSON.stringify(data)), shown.stdout);
+  assert.deepEqual((await json("auto", "show", id)).doc.full, { data, query: "city=oslo&days=3" });
+  process.env.SATO_AGENT_MCP = "1"; // what the MCP server sets for the command it runs
+  try {
+    const asTool = await cli("auto", "show", id, "--json");
+    assert.ok(!asTool.stdout.includes("city=oslo") && !asTool.stdout.includes("weather"), asTool.stdout);
+  } finally {
+    delete process.env.SATO_AGENT_MCP;
+  }
+  assert.equal((await cli("auto", "remove", id)).status, 0);
 });
 
 test("removing needs no approval, and a rule that spends is not added to a wallet whose owner asks before every spend", async () => {

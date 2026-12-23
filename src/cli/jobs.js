@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { authorityMode, peekJobs, syncJobs } from "../authority/send.js";
 import { createAuthority } from "../authority/index.js";
 import { baseFile, journalFile } from "../authority/journal.js";
-import { jobsFromRows } from "../authority/import.js";
+import { jobsFromRows, readKitFolder } from "../authority/import.js";
 import { shadowReport, trimShadow } from "../authority/shadow-log.js";
 import { OPEN } from "../authority/state.js";
 import { PlainError, UsageError } from "../errors.js";
@@ -148,10 +148,13 @@ async function clearHeld(id) {
   await authorizeOwner({ cmd: "holds clear", job: id, chain: hold.chain, usd: hold.usd, amount_units: hold.amount_units, to: hold.to }, [`Stop counting held job ${id}: ${hold.kind} of ${amount} on ${hold.chain}, ${hold.age_hours}h old.`, ...(hold.references.length ? [`Reference: ${hold.references.join(", ")}`] : []), NOT_PROOF]);
   const authority = createAuthority();
   const { rows } = read();
-  if (authorityMode() === "on") authority.adopt(rows); // a held spend made with the switch off is listed before it is written down
+  // A held spend made with the switch off is listed before it is written down. As at a send, nothing is taken from a ledger
+  // that does not check out: a hold already in the authority's record can still be cleared.
+  const { frozen } = readKitFolder();
+  if (authorityMode() === "on" && !frozen.length) authority.adopt(rows);
   syncJobs(authority, rows);
   const r = authority.clearHold(id, { by: "owner", note: "cleared by the owner with `sato-agent holds clear`" });
-  if (!r.ok) throw new PlainError(`the hold was not cleared: ${r.reason}`);
+  if (!r.ok) throw new PlainError(`the hold was not cleared: ${r.reason}${frozen.length ? ". The folder is frozen, so nothing from its ledger is written down; see `sato-agent status`" : ""}`);
   return out(`Cleared the hold on ${id}. ${NOT_PROOF}\nThe ledger is unchanged: an unfinished spend of the last 24 hours still counts there.`, { cleared: id, note: NOT_PROOF });
 }
 

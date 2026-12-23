@@ -130,11 +130,14 @@ export function jobsFromRows(rows) {
   return { jobs, skipped: { perp } };
 }
 
+/** Does a job with the terms `mine` take at least what `row` takes: dollars, and units of the same token? */
+const atLeast = (mine, row) => chargedMicro(mine) >= chargedMicro(row) && (row.amount_units === null || (mine.chain === row.chain && mine.asset === row.asset && BigInt(mine.amount_units ?? -1) >= BigInt(row.amount_units)));
+
 /**
  * The ledger's spends of the last 24 hours that `held` (the authority's own jobs) does not have: made with the switch off or in
  * shadow mode, or of a kind the authority does not decide. They come in the shape of imported jobs; one with no final ledger
  * line is "held". A released one is not listed. One spend is never listed twice: a job covers the row with its `ledger:<row id>`,
- * or else one row with its job id (a refused job took nothing, so it covers none).
+ * or else one row with its job id that takes no more than the job does (a refused job took nothing, so it covers none).
  */
 export function missingJobs(held, rows, now = Date.now()) {
   const own = new Map(held.filter((j) => j.owner_scope === "local").map((j) => [j.job_id, j]));
@@ -150,7 +153,7 @@ export function missingJobs(held, rows, now = Date.now()) {
     if (job.state === "failed" || own.has(job.job_id)) continue;
     const id = jobIdOfRow.get(row);
     const mine = own.get(id);
-    if (mine && mine.state !== "refused" && !used.has(id)) {
+    if (mine && mine.state !== "refused" && !used.has(id) && atLeast(mine.terms, job.terms)) {
       used.add(id);
       continue;
     }

@@ -242,13 +242,17 @@ test("only the Bitrefill sign-in, the referral name request (v0.3.2) and the one
   const files = readdirSync(src, { recursive: true }).filter((f) => f.endsWith(".js"));
   const signing = files.filter((f) => /signMessage\(|signTypedData\(/.test(readFileSync(join(src, f), "utf8"))).sort();
   const adapters = ["external-evm.js", "external-svm.js", "local.js"].map((f) => join("signers", f));
-  assert.deepEqual(signing, adapters);
+  const providers = ["cdp.js", "privy.js"].map((f) => join("signers", "providers", f)); // they hand a request to the user's own provider
+  assert.deepEqual(signing, [...adapters, ...providers]);
   // The signer adapters (src/signers/) sign with this wallet's key, after the purpose check (src/signers/purposes.js). The files
   // that may load them are these, each only through src/signers/sign.js (a transaction; x402's one typed authorization; reconcile.js
   // only asks what became of a request; the two perps files get Hyperliquid's keys as signers; cli/sign.js only the Solana key's address) and never by importing the bare `sign`.
   const outside = [...files.map((f) => join(src, f)).filter((f) => !f.startsWith(join(src, "signers"))), ...["bin"].flatMap((d) => readdirSync(join(src, "..", d), { recursive: true }).filter((f) => f.endsWith(".js")).map((f) => join(src, "..", d, f)))];
+  // src/cli/wallet.js loads them to choose a signer and show its address. It asks none of them to sign or send anything.
+  const chooser = join(src, "cli", "wallet.js");
+  assert.doesNotMatch(readFileSync(chooser, "utf8"), /sign(?:Tx|Transaction|TypedData|Message)\(|send(?:Tx|Transaction)\(|resolveSigner/);
   const LOADS = /["'](?:\.{1,2}\/)+(?:src\/)?signers\/|["']\.\/signers\//;
-  const loading = outside.filter((f) => LOADS.test(readFileSync(f, "utf8")));
+  const loading = outside.filter((f) => f !== chooser && LOADS.test(readFileSync(f, "utf8")));
   assert.deepEqual(loading.map((f) => f.slice(src.length)).sort(), ["base.js", "bitrefill.js", "checkout.js", join("cli", "doctor.js"), join("cli", "look.js"), join("cli", "sign.js"), join("overview", "read.js"), "commerce.js", join("perps", "setup.js"), join("perps", "signer.js"), "reconcile.js", "purchase-solana.js", join("send", "solana.js"), "solana.js", join("swap", "solana.js"), "x402-solana.js", "x402.js", "referral-names.js"].sort());
   for (const f of loading) {
     for (const line of readFileSync(f, "utf8").split("\n").filter((l) => LOADS.test(l))) {

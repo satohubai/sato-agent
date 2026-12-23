@@ -157,6 +157,10 @@ export const COMMAND_MODULES = Object.freeze({
   "exchange enable": "trading",
   "exchange limits": "trading", // a raise; showing and lowering go through the same command
   "exchange disable": LOWERS,
+  "wallet list": LOOKS,
+  "wallet use": UPKEEP,
+  "wallet pair": UPKEEP,
+  "wallet unpair": LOWERS,
   doctor: LOOKS,
   help: LOOKS,
 });

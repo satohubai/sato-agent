@@ -30,5 +30,6 @@ export async function describeSigner(adapter) {
     can: can ? Object.values(METHODS).filter((name) => can[name] === true) : null,
     chains: can ? [...can.chains] : null,
     limits: can ? limitReports(can.limits) : null,
+    ...(adapter.facts ? { facts: Object.fromEntries(Object.entries(adapter.facts).map(([k, v]) => [k, clean(String(v), 300)])) } : {}),
   };
 }

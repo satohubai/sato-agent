@@ -8,8 +8,8 @@
   is for. A request with no purpose, or one that does not fit what it declares, is refused and nothing is signed.
 - The adapters: `local` (the kit's wallet), `hyperliquid-agent` (the Hyperliquid trading key that `perps enable` approves, which
   signs order actions and nothing else), and two that wrap an account of your own (EVM and Solana).
-- From the command line the signer is always the kit's own wallet. There is no flag to choose another, and the package exports no
-  module, so an outside adapter can only be connected by code inside the package.
+- The spending commands do not use a chosen signer yet: they sign with the kit's own wallet. `wallet list|use|pair|unpair` choose
+  and show a signer (the provider adapters are in [wallets.md](wallets.md)). The package exports no module.
 - The Coinbase exchange commands do not sign with a wallet. They authenticate with the owner's API key (`src/exchange/`) and do not
   go through this interface.
 
@@ -173,7 +173,8 @@ const signer = await resolveSigner({ chain: "base", need: ["signTx"] }, { adapte
 if (isRefusal(signer)) console.log(signer.reason, signer.missing);
 ```
 
-Without `adapters`, the kit's own wallet is used (`SATO_AGENT_SIGNER`, default `local`, the only name there is so far).
+Without `adapters`, the signer is the one named by `SATO_AGENT_SIGNER_EVM` / `_SVM`, then `SATO_AGENT_SIGNER`, then
+`wallet use`, else the kit's own wallet ([wallets.md](wallets.md)).
 
 ## A new adapter
 

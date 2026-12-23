@@ -52,6 +52,7 @@ const LOADERS = [
   [["notify"], () => import("../src/notify/cli.js")],
   [["report"], () => import("../src/report/cli.js")],
   [["fund"], () => import("../src/fund/cli.js")],
+  [["wallet"], () => import("../src/cli/wallet.js")],
 ];
 /** These read none of this agent's files, not even to word an error (`stop` reads the stop itself, and must work when the rest is damaged). */
 const READS_NOTHING = [...LOADERS[0][0], ...HUB_WORDS, "mcp", "stop", "add", "ext", "create"];

@@ -152,15 +152,16 @@ export function limitReports(limits) {
  *   chains           CAIP-2 ids
  *   custody, approval, limits()
  *   status()         optional; "ready" when absent
+ *   facts            optional: who holds the key, who changes the rules, how to query, cancel and revoke (for describeSigner)
  *   ops              { tx?, send?, typed?, message?, lookup? }: each is called with a copy of the request, at most once
  *   timeoutMs        for each operation and lookup; null: none
  *   ownErrors        the kit's own wallet: its errors are the kit's own (see fromError)
  *   purposes         optional: the only purposes this key signs
  *
- * Each operation is called as op(request, { exempt }). `exempt` is set only when the request's purpose allows it
- * (src/signers/purposes.js): the operation then signs although the owner's stop is on.
+ * Each operation is called as op(request, { requestId, intentDigest, exempt }). `exempt` is set only when the request's purpose
+ * allows it (src/signers/purposes.js): the operation then signs although the owner's stop is on.
  */
-export function createAdapter({ id, family, address, current, chains, custody, approval, limits = () => [], status = () => "ready", ops, timeoutMs = DEFAULT_TIMEOUT_MS, ownErrors = false, keyStore, purposes }) {
+export function createAdapter({ id, family, address, current, chains, custody, approval, limits = () => [], status = () => "ready", facts, ops, timeoutMs = DEFAULT_TIMEOUT_MS, ownErrors = false, keyStore, purposes }) {
   /** Everything that must hold before a signer is asked: the account, the request, the chain. */
   async function prepare(kind, payload) {
     const mine = await address();
@@ -190,7 +191,7 @@ export function createAdapter({ id, family, address, current, chains, custody, a
     const exempt = ctx.exempt;
     let answer;
     try {
-      answer = await within(() => ops[kind](structuredClone(asked.request), { exempt }), timeoutMs);
+      answer = await within(() => ops[kind](structuredClone(asked.request), { requestId: ctx.requestId, intentDigest: ctx.intentDigest, exempt }), timeoutMs);
     } catch (err) {
       return fromError(err, kind, timeoutMs, ownErrors);
     }
@@ -247,6 +248,7 @@ export function createAdapter({ id, family, address, current, chains, custody, a
     canLookup: Boolean(ops.lookup),
     // Where the kit keeps the key, for a signer whose key the kit keeps.
     ...(keyStore ? { keyStore: async () => keyStore() } : {}),
+    ...(facts ? { facts: Object.freeze({ ...facts }) } : {}),
   };
   for (const [kind, name] of Object.entries(METHODS)) adapter[name] = (payload, ctx) => run(kind, payload, ctx);
   return Object.freeze(adapter);

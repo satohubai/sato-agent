@@ -47,8 +47,9 @@ export function standingCapCovers(policy, plan, rows) {
   const same = (a, b) => (a?.startsWith("0x") ? a.toLowerCase() === String(b).toLowerCase() : a === b);
   const cap = (policy?.unit_caps ?? []).find((c) => c.chain === plan.chain && same(c.asset, asset) && (c.per_tx_units === null || c.per_tx_units === undefined || plan.units <= BigInt(c.per_tx_units)));
   if (!cap) return false;
-  const own = fs.existsSync(journalFile()) || fs.existsSync(baseFile()) ? createAuthority().jobs() : [];
-  const jobs = [...own, ...missingJobs(own, rows)];
+  const own = fs.existsSync(journalFile()) || fs.existsSync(baseFile()) ? createAuthority().jobs() : null;
+  // With no record yet, the whole history the first import would take; else the record and what the ledger has beside it.
+  const jobs = own === null ? jobsFromRows(rows).jobs : [...own, ...missingJobs(own, rows)];
   const [wanted] = normalizeGrant({ ...grantFromPolicy(policy), unit_caps: [cap] }).unit_caps;
   return unitsUsed(jobs, wanted, Date.now()) + plan.units <= BigInt(cap.per_24h_units);
 }

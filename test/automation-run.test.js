@@ -9,7 +9,7 @@ import { freshHome } from "./helpers.js";
 freshHome();
 const { initWallet } = await import("../src/wallet.js");
 const { buildRule } = await import("../src/automation/rules.js");
-const { countedRuns, rebalanceLegs, runDue } = await import("../src/automation/runner.js");
+const { countedRuns, rebalanceLegs, runDue, spendsWithoutFee, usdInDay } = await import("../src/automation/runner.js");
 const { commitRules, readRules, readState, runLines, runs, saveState } = await import("../src/automation/store.js");
 const { record } = await import("../src/ledger.js");
 const { runsPath } = await import("../src/automation/store.js");
@@ -82,6 +82,30 @@ const spending = (usd, at) => (command) => {
   record({ kind: "send", status: "submitted", usd, job_id: jobIdOf(command), ts: new Date(at()).toISOString() });
   return { exit: 0, doc: { status: "confirmed", hash: "0xabc" }, timedOut: false };
 };
+
+test("past runs count Sato Hub's fee from the ledger, as the run being checked does: a daily cap exactly reached refuses the next", async () => {
+  for (const [cap, want] of [["20.03", ["ok", "ok", "capped"]], ["20.02", ["ok", "capped", "capped"]]]) {
+    const r = only("recurring", { ...SEND, schedule: "every 1h", "max-usd-per-day": cap });
+    let at = T0;
+    const swapRow = (command) => {
+      record({ kind: "swap", status: "submitted", usd: 10, sato_fee_bps: 15, job_id: jobIdOf(command), ts: new Date(at).toISOString() });
+      return { exit: 0, doc: { status: "confirmed", hash: "0xabc" }, timedOut: false };
+    };
+    const io = fake({ real: swapRow });
+    for (at of [T0, T0 + HOUR, T0 + 2 * HOUR]) await tick(io, at);
+    assert.deepEqual(states(r.id), want, `a cap of $${cap}`);
+    assert.equal(usdInDay(runs(runLines()), r.id, at), io.spent().length * 10.015);
+    assert.equal(spendsWithoutFee(r.id, at), 0);
+  }
+});
+
+test("a swap row with no rate on it is counted at its amount and told apart; a send row has no fee to miss", async () => {
+  const r = only("recurring", { ...SEND, schedule: "every 1h" });
+  record({ kind: "swap", status: "submitted", usd: 10, job_id: `auto:${r.id}:2027-01-01T00:00:00.000Z`, ts: new Date(T0).toISOString() });
+  record({ kind: "send", status: "submitted", usd: 5, job_id: `auto:${r.id}:2027-01-01T01:00:00.000Z`, ts: new Date(T0 + HOUR).toISOString() });
+  assert.equal(usdInDay([], r.id, T0 + 2 * HOUR), 15);
+  assert.equal(spendsWithoutFee(r.id, T0 + 2 * HOUR), 1);
+});
 
 test("every spending command of a rule is given the occurrence's job id", async () => {
   const r = only("recurring", { ...SEND, schedule: "every 1h" });

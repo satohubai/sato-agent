@@ -95,7 +95,9 @@ and cancel them and to count what they hold against your limits.
 
 On top of the wallet's limits: `--max-usd-per-run`, `--max-usd-per-day` (any 24 hours), `--max-runs` (in all)
 and `--expires` (`30d`, or a date). A run that would pass a cap is refused before it starts and recorded as
-`capped`. The dollar amount is what the command says it would move, plus Sato Hub's fee where it states one.
+`capped`. The dollar amount is what the command says it would move, plus Sato Hub's fee where it states one. Past runs count the
+same way, from the ledger's amount plus the rate on its row; a swap or bridge row with no rate is counted without it, and
+`auto show` says how many there are.
 If it cannot be known and the rule has a dollar cap, the run is refused.
 
 What a rule has already spent, and how many runs it has made, are counted from the kit's sealed ledger, by

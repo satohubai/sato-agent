@@ -13,7 +13,7 @@ import { LockTimeout, paths, withLock } from "../store.js";
 import { readStop, stopLine, stopRefusals, stopShown } from "../stop.js";
 import { clean } from "../text.js";
 import { ACTIONS, applyChanges, buildRule, changesOf, commandText, describe, expiryAt, shownUrl, spends, TYPES } from "./rules.js";
-import { countedRuns, dueTimes, runDue } from "./runner.js";
+import { countedRuns, dueTimes, runDue, spendsWithoutFee, usdInDay } from "./runner.js";
 import { next, parseSchedule } from "./schedule.js";
 import { clearOwnLeftover, commitRules, dropState, readRules, readState, runLines, runs, saveState, TAMPERED } from "./store.js";
 
@@ -71,7 +71,7 @@ function view(rule, state, past, now) {
     next: nextOf(rule, state, now),
     runs_counted: countedRuns(past, rule.id),
     failures_in_a_row: state.failures ?? 0,
-    usd_last_24h: Math.round(mine.filter((r) => ["ok", "unknown", "started"].includes(r.state) && now - Date.parse(r.at) < 86_400_000).reduce((a, r) => a + (Number(r.usd) || 0), 0) * 100) / 100,
+    usd_last_24h: Math.round(usdInDay(past, rule.id, now) * 100) / 100, // the figure the daily cap is counted from
     last_run: mine.at(-1) ?? null,
     last_check: state.last_check ?? null,
   };
@@ -295,8 +295,10 @@ function show(id) {
   const lines = [...warnings(read), listLine(v), ...describe(rule).map((l) => `  ${l}`), `  runs counted: ${v.runs_counted}; USD in 24 h: ${v.usd_last_24h}; failures in a row: ${v.failures_in_a_row}`];
   if (rule.pending) lines.push(`  waiting until ${rule.pending.at}: ${rule.pending.changes.map((c) => `--${c.flag} ${c.value ?? "none"}`).join(" ")}`);
   if (v.last_check?.note) lines.push(`  last check: ${clean(v.last_check.note, 300)}`);
+  const noFee = spendsWithoutFee(rule.id, Date.now());
+  if (noFee) lines.push(`  ${noFee} swap or bridge in the last 24 hours ${noFee === 1 ? "has" : "have"} no fee on the ledger row, and ${noFee === 1 ? "is" : "are"} counted without it`);
   lines.push(...recent.map((r) => `  ${runLine(r)}`));
-  return out(lines.join("\n"), { rule: v, plain: describe(rule), runs: recent });
+  return out(lines.join("\n"), { rule: v, plain: describe(rule), runs: recent, ...(noFee ? { spends_without_fee_recorded: noFee } : {}) });
 }
 
 function listRuns(id) {

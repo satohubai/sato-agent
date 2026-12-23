@@ -109,6 +109,17 @@ const FINISHED = ["ok", "unknown", "started"];
 /** The time a job id stands for: a rebalance leg `<time>:<n>` belongs to its run. */
 const occurrenceOf = (id) => id.replace(/Z:\d+$/, "Z");
 
+/** An amount plus Sato Hub's fee at `bps`; the amount alone where no rate is stated. */
+function withFee(usd, bps) {
+  const rate = Number(bps);
+  return usd + (Number.isFinite(rate) && rate > 0 ? (usd * rate) / 10_000 : 0);
+}
+
+/** How many of this rule's swaps and bridges in the last 24 hours have no fee on their ledger row, so are counted without one. */
+export function spendsWithoutFee(ruleId, now, rows = ledgerLines().rows) {
+  return ledgerUse(rows, ruleId).filter((u) => u.feeMissing && now - u.at < DAY_MS).length;
+}
+
 /**
  * What the ledger shows this rule put to work: its rows carry the job id of the occurrence (`auto:<rule>:<time>[:leg]`). The
  * ledger is chained and sealed, so a cap is counted from it. Returns `[{ id, usd, at, live }]`; `live` is false for a spend
@@ -118,7 +129,14 @@ function ledgerUse(rows, ruleId) {
   const prefix = `auto:${ruleId}:`;
   const ours = (r) => typeof r?.job_id === "string" && r.job_id.startsWith(prefix);
   const failed = new Set(rows.filter((r) => r?.status === "failed").map((r) => r.id));
-  const spends = rows.filter((r) => ours(r) && r.kind !== "perp" && r.status === "submitted").map((r) => ({ id: r.job_id, usd: failed.has(r.id) ? 0 : Number(r.usd) || 0, at: Date.parse(r.ts), live: !failed.has(r.id) }));
+  // A swap or bridge row holds Sato Hub's rate beside `usd`, so a past run counts the way the run being checked does.
+  const spends = rows
+    .filter((r) => ours(r) && r.kind !== "perp" && r.status === "submitted")
+    .map((r) => {
+      const live = !failed.has(r.id);
+      const feeMissing = live && (r.kind === "swap" || r.kind === "bridge") && !Number.isInteger(r.sato_fee_bps);
+      return { id: r.job_id, usd: live ? withFee(Number(r.usd) || 0, r.sato_fee_bps) : 0, at: Date.parse(r.ts), live, feeMissing };
+    });
   // A closing order only reduces a position. An order the venue never took opened nothing.
   const orders = perpOrders({ rows })
     .filter(ours)
@@ -135,7 +153,7 @@ const logged = (past, ruleId) => past.filter((r) => r.rule === ruleId && FINISHE
  * USD this rule put to work in the last 24 hours, from the ledger. The run log only adds an occurrence the ledger says nothing
  * about (a run that ended before it reserved), so editing the log never lowers the total. `except`: the run being made now.
  */
-function usdInDay(past, ruleId, now, except = null, rows = ledgerLines().rows) {
+export function usdInDay(past, ruleId, now, except = null, rows = ledgerLines().rows) {
   const used = ledgerUse(rows, ruleId);
   const known = new Set(used.map((u) => u.id));
   const inDay = (at) => now - at < DAY_MS;
@@ -156,9 +174,7 @@ export function countedRuns(past, ruleId, rows = ledgerLines().rows) {
 function declaredUsd(doc) {
   const usd = doc?.usd_held_to_limits ?? (doc?.unpriced ? null : doc?.usd) ?? doc?.terms?.usd ?? (doc?.free ? 0 : null);
   const n = usd === null || usd === undefined ? NaN : Number(usd);
-  if (!Number.isFinite(n) || n < 0) return null;
-  const bps = Number(doc?.sato_fee?.bps);
-  return n + (Number.isFinite(bps) && bps > 0 ? (n * bps) / 10_000 : 0);
+  return Number.isFinite(n) && n >= 0 ? withFee(n, doc?.sato_fee?.bps) : null;
 }
 
 /**

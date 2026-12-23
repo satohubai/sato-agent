@@ -1891,6 +1891,7 @@ export async function executeSolanaSwap(plan, deps = {}) {
     amount_in: plan.amount_in,
     min_out: plan.quote.min_out,
     slippage_bps: plan.quote.slippage_bps, // held to the owner's cap again, under the lock
+    sato_fee_bps: plan.fee?.bps, // beside usd, as on EVM: a rule's caps count it
   });
 
   let signed;

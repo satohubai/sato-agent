@@ -28,8 +28,21 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { DamagedFile } from "./errors.js";
 
+/**
+ * The folder in use. Practice mode (docs/practice.md) keeps everything in its own folder, `practice/` inside the kit's: with
+ * `--practice` or SATO_AGENT_PRACTICE=1 that folder is used, and SATO_AGENT_HOME may also point straight at it.
+ */
 export function home() {
-  return process.env.SATO_AGENT_HOME || join(homedir(), ".sato-agent");
+  const base = process.env.SATO_AGENT_HOME || join(homedir(), ".sato-agent");
+  return process.env.SATO_AGENT_PRACTICE === "1" && !fs.existsSync(join(base, PRACTICE_MARKER)) ? join(base, "practice") : base;
+}
+
+/** The file that makes a folder a practice folder. */
+export const PRACTICE_MARKER = "practice.json";
+
+/** Is the folder in use a practice folder? Its network is then simulated, whatever the command line says. */
+export function isPractice() {
+  return process.env.SATO_AGENT_PRACTICE === "1" || fs.existsSync(join(home(), PRACTICE_MARKER));
 }
 
 export const paths = {

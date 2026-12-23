@@ -11,9 +11,9 @@ import { generateKeyPairSync, createPrivateKey, createPublicKey, randomUUID } fr
 import { dirname, join, resolve } from "node:path";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { getBase58Decoder, getBase58Encoder } from "@solana/kit";
-import { home, paths, readJson, writePrivate } from "./store.js";
+import { home, isPractice, paths, readJson, writePrivate } from "./store.js";
 import { isEvm } from "./chains.js";
-import { PlainError } from "./errors.js";
+import { PlainError, Refused } from "./errors.js";
 import { PAUSE_MS, SEALED_WALLET_VERSION, commitWallet, expectedWallet, inspect, sameWallet, sealedWallet, withLedgerLock, withoutKeys } from "./integrity.js";
 import { accountFor, keychainKeys, keysIn, KeystoreError, markStore, packKeys, storeForNewWallet, storeOf, STORES } from "./keystore/index.js";
 import * as keychain from "./keystore/keychain.js";
@@ -53,13 +53,16 @@ export function initWallet() {
       );
     }
     assertRecordIntact();
-    const store = storeForNewWallet();
+    const practice = isPractice();
+    // A practice wallet is throwaway: it stays in its folder, never in the computer's keychain.
+    const store = practice ? "file" : storeForNewWallet();
     const evmKey = generatePrivateKey();
     const sol = solanaKeypair();
     const created_at = new Date().toISOString();
-    const a = { evm: privateKeyToAccount(evmKey).address, solana: sol.address };
-    writeWallet({ version: SEALED_WALLET_VERSION, created_at }, a, { private_key: evmKey, secret_key_b64: sol.secret.toString("base64") }, store, { exclusive: true });
-    commitWallet(a, { id: randomUUID(), ts: created_at, kind: "wallet", status: "created", evm: a.evm, solana: a.solana });
+    const mark = practice ? { practice: true } : {};
+    const a = { evm: privateKeyToAccount(evmKey).address, solana: sol.address, ...mark };
+    writeWallet({ version: SEALED_WALLET_VERSION, created_at, ...mark }, a, { private_key: evmKey, secret_key_b64: sol.secret.toString("base64") }, store, { exclusive: true });
+    commitWallet(a, { id: randomUUID(), ts: created_at, kind: "wallet", status: "created", evm: a.evm, solana: a.solana, ...mark });
     return { base: a.evm, solana: a.solana };
   });
 }
@@ -94,6 +97,7 @@ function assertRecordIntact() {
 export function loadWallet() {
   const w = readJson(paths.wallet());
   if (!w) throw new Error("no wallet yet: run `sato-agent init` first");
+  assertPracticeMatch(w);
   if (storeOf(w) === "file") {
     ownerOnly(paths.wallet());
     return w;
@@ -107,6 +111,19 @@ export function loadWallet() {
     if (part) Object.defineProperty(part, field, { get: () => (keys ??= keychainKeys(w))[field], enumerable: false });
   }
   return w;
+}
+
+/**
+ * A practice wallet's keys are used in a practice folder only, and a practice folder uses no other wallet's: what was signed for
+ * the simulated network must never be valid money elsewhere, and a real key has no business near it. Checked where keys load.
+ */
+function assertPracticeMatch(w) {
+  const marked = w?.practice === true || sealedWallet()?.practice === true;
+  if (marked === isPractice()) return;
+  const message = marked
+    ? "this is a practice wallet, and this folder is not in practice mode: its keys are not used. Nothing was signed. A practice wallet never holds real money."
+    : "this folder is in practice mode and the wallet in it is not a practice wallet: its keys are not used. Nothing was signed. `sato-agent practice reset` makes a new practice folder.";
+  throw new Refused([{ rule: "practice_wallet_mismatch", limit: null, observed: marked ? "practice wallet" : "real wallet", message }]);
 }
 
 /** Close a wallet file that others on this computer could read (a copy made by hand can be). */

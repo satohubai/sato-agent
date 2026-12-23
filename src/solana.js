@@ -39,6 +39,9 @@ import { activeAddress } from "./wallet.js";
 import { assertNotStoppedBeforeSending } from "./stop.js";
 import { holdOpen, signSolanaTx, solanaAdapter } from "./signers/sign.js";
 import { userAgent } from "./version.js";
+import { isPractice } from "./store.js";
+import { armPracticeGuard } from "./practice/guard.js";
+import { practiceSolanaRpc } from "./practice/solana.js";
 
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 // From @solana-program/token-2022 0.19.0 (TOKEN_2022_PROGRAM_ADDRESS); confirmed
@@ -46,7 +49,7 @@ export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 // token accounts slipped past the recipient check.)
 export const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 const LAMPORTS = 1_000_000_000;
-export const explorer = (sig) => `https://solscan.io/tx/${sig}`;
+export const explorer = (sig) => (isPractice() ? `practice://solana/tx/${sig}` : `https://solscan.io/tx/${sig}`);
 
 export const PUBLIC_SOLANA_RPC = "https://api.mainnet-beta.solana.com";
 
@@ -63,7 +66,9 @@ function secondRpcAdvice() {
 }
 
 export function rpc(url = process.env.SATO_AGENT_SOLANA_RPC || PUBLIC_SOLANA_RPC) {
-  const r = createSolanaRpc(url, { headers: { "user-agent": userAgent() } });
+  // A practice folder is answered by the simulated network, whatever RPC is set.
+  if (isPractice()) armPracticeGuard();
+  const r = isPractice() ? practiceSolanaRpc() : createSolanaRpc(url, { headers: { "user-agent": userAgent() } });
   ownRpcs.add(r);
   return r;
 }

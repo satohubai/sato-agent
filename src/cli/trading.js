@@ -9,6 +9,7 @@ import { swapOffer } from "../referral-names.js";
 import { reportSettlement, settlementLine } from "../swap/referral.js";
 import { runSwap, swapLines } from "../swap/run.js";
 import { assertMinOut } from "../automation/bound.js";
+import { isPractice } from "../store.js";
 import { clean } from "../text.js";
 import { flags, out, say } from "./io.js";
 import { CHAIN_ALL, CHAIN_BRIDGE_FROM, CHAIN_SWAP } from "./usage.js";
@@ -53,7 +54,8 @@ export async function main(command, args) {
       const settleNote = settlement ? `\n${settlementLine(settlement)}` : "";
       // Once ever, after a confirmed swap only (never a dry run, a failure, exit 4/5, or another command): the offer to share this
       // bot. It never changes the swap's result or exit code (swapOffer cannot throw).
-      const offer = swapOffer();
+      // Nothing to share in practice mode: it was not a real swap.
+      const offer = isPractice() ? null : swapOffer();
       return out(`Swapped. ${r.explorer}${rebuilt}${r.received ? `\nReceived ${r.received.amount} ${r.received.asset}.` : r.amount_out ? `\nReceived ${r.amount_out} base units of ${d.buy.asset}.` : ""}${r.warnings?.length ? `\nNote: ${r.warnings.join("; ")}` : ""}${settleNote}${offer ? `\n\n${offer}` : ""}`, { ...r, plan: d, ...(settlement ? { referral_settlement: settlement } : {}), ...(offer ? { referral_offer: offer } : {}) });
     }
     case "bridge": {

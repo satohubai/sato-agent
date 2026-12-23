@@ -13,6 +13,7 @@
 import { isKnownChain } from "./chains.js";
 import { OUTCOME_HEADER, takeSwapOutcome } from "./last-outcome.js";
 import { userAgent } from "./version.js";
+import { isPractice } from "./store.js";
 
 export const DEFAULT_MCP_URL = "https://satohub.ai/api/mcp";
 export const MCP_URL = process.env.SATO_AGENT_MCP_URL || DEFAULT_MCP_URL;
@@ -49,6 +50,9 @@ const VERDICTS = ["go", "caution", "no", "unknown"];
  * apply the owner's `on_check_unavailable` choice.
  */
 export async function runCheck(args, expectKind) {
+  // Practice mode sends Sato Hub nothing about a spend. The check reads as unavailable, so the owner's check gate acts as it
+  // would when Sato Hub cannot answer.
+  if (isPractice()) return { unavailable: true, verdict: null, text: "Sato Hub check: not run in practice mode.", reason: "not run in practice mode" };
   try {
     const r = await preflight(args);
     const s = r.structured;

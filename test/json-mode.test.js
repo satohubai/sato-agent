@@ -233,6 +233,10 @@ const CASES = {
   "auto remove": { run: ["auto", "remove", "all"], exit: 0, bad: ["auto", "remove"] },
   "auto run-due": { run: ["auto", "run-due"], exit: 0, bad: ["auto", "run-due", "--nope"] },
   "auto daemon": { run: ["auto", "daemon", "--once"], exit: 0, bad: ["auto", "daemon", "extra"] },
+  "practice start": { run: ["practice", "start"], own: "practice-case", exit: 0, bad: ["practice", "start", "--nope"] },
+  "practice status": { run: ["practice", "status"], own: "practice-case", exit: 0, bad: ["practice", "status", "--nope"] },
+  "practice reset": { run: ["practice", "reset"], own: "practice-case", exit: 0, bad: ["practice", "reset", "--nope"] },
+  "practice stop": { run: ["practice", "stop"], own: "practice-case", exit: 0, bad: ["practice", "stop", "--nope"] },
 };
 
 /** The commands bin/sato-agent.js really has: each `case` of main(), and the subcommands its body names. */

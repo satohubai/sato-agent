@@ -15,6 +15,10 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('unpause', 'owner', (0, 1, 2, 3, 5,), "end a 24-hour pause early, with the owner's approval"),
     ('stop', 'local', (0, 1, 2,), 'end every new spend from this folder at once; needs no approval and no network'),
     ('resume', 'owner', (0, 1, 2, 3, 5,), "end a stop, with the owner's approval"),
+    ('practice start', 'local', (0, 1, 2, 3,), 'make a practice folder: a throwaway wallet, play money and a simulated network'),
+    ('practice status', 'read', (0, 1, 2, 3,), "the practice folder's addresses, play balances and limits"),
+    ('practice reset', 'local', (0, 1, 2, 3,), 'start the practice folder over'),
+    ('practice stop', 'local', (0, 1, 2, 3,), 'remove the practice folder; the real folder is not touched'),
     ('address', 'read', (0, 1, 2, 3,), "the wallet's addresses on the owner's chains"),
     ('balance', 'read', (0, 1, 2, 3,), "balances on the owner's chains"),
     ('policy show', 'read', (0, 1, 2, 3,), "the owner's choices and limits"),
@@ -181,6 +185,22 @@ class CommandMethods:
     def resume(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`resume` (owner): end a stop, with the owner's approval"""
         return self.run('resume', *args, timeout=timeout)
+
+    def practice_start(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`practice start` (local): make a practice folder: a throwaway wallet, play money and a simulated network"""
+        return self.run('practice start', *args, timeout=timeout)
+
+    def practice_status(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`practice status` (read): the practice folder's addresses, play balances and limits"""
+        return self.run('practice status', *args, timeout=timeout)
+
+    def practice_reset(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`practice reset` (local): start the practice folder over"""
+        return self.run('practice reset', *args, timeout=timeout)
+
+    def practice_stop(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`practice stop` (local): remove the practice folder; the real folder is not touched"""
+        return self.run('practice stop', *args, timeout=timeout)
 
     def address(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`address` (read): the wallet's addresses on the owner's chains"""

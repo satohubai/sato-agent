@@ -374,18 +374,22 @@ export function labelList(keys) {
 
 /** "base or solana", "a, b or c": chain keys (or any words) for a sentence. */
 export const orList = (words) => (words.length <= 1 ? words.join("") : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`);
+
+// bin/sato-agent.js sets this for every practice run. Read here directly: this file holds facts and imports no store.
+const inPractice = () => process.env.SATO_AGENT_PRACTICE === "1";
 /** "base|solana": chain keys for a usage line. */
 export const pipeList = (words) => words.join("|");
 
 // ---------------------------------------------------------------- explorers
 
+// A practice folder's transactions are simulated: no explorer has them, and a link that looked real would say otherwise.
 export const explorerTx = (key, hash) => {
   const e = getChain(key).explorer;
-  return `${e.url}${e.tx}${hash}`;
+  return inPractice() ? `practice://${key}/tx/${hash}` : `${e.url}${e.tx}${hash}`;
 };
 export const explorerAddress = (key, address) => {
   const e = getChain(key).explorer;
-  return `${e.url}${e.address}${address}`;
+  return inPractice() ? `practice://${key}/address/${address}` : `${e.url}${e.address}${address}`;
 };
 
 // ---------------------------------------------------------------- RPC

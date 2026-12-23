@@ -47,6 +47,8 @@ import { clean, cleanBody, kitUpdateLine, satoPausedMessage } from "../text.js";
 import { noteKitUpdate, verifiedKitUpdate } from "../kit-update.js";
 import { clients as baseClients, reader as baseReader } from "../base.js";
 import * as evm from "./evm.js";
+import { isPractice } from "../store.js";
+import { preparePracticeSwap } from "../practice/swap.js";
 import * as sol from "./solana.js";
 import { rpc as solanaRpc } from "../solana.js";
 import { approvalFeeCeiling, approvalFeeLine, feePercent, feeText, feeTierRefusals, pairTier } from "./fee-tier.js";
@@ -655,6 +657,8 @@ export function swapIntent(sized, reasonCodes = [], { skipCheck = false } = {}) 
 export async function prepareSwap(req, deps = {}) {
   noteKitUpdate(null); // a notice is only ever from THIS swap's verified answer
   const sized = deps.sized ?? (await sizeSwap(req, deps));
+  // Practice mode: the same sizing and limits, then a simulated swap at a fixed practice price. No venue is asked.
+  if (isPractice()) return preparePracticeSwap(sized);
   return isEvm(sized.chain) ? prepareEvm(sized, deps) : prepareSolana(sized, deps);
 }
 

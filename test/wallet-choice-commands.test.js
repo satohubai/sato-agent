@@ -115,7 +115,7 @@ before(async () => {
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   await new Promise((r) => sol.listen(0, "127.0.0.1", r));
-  env = { SATO_AGENT_BASE_RPC: `http://127.0.0.1:${server.address().port}`, SATO_AGENT_SOLANA_RPC: `http://127.0.0.1:${sol.address().port}`, TEST_OUTSIDE_EVM_KEY: EVM_KEY, TEST_OUTSIDE_SVM_KEY: svmSecret.toString("base64") };
+  env = { SATO_AGENT_MCP_URL: "http://127.0.0.1:9/api/mcp", SATO_AGENT_BASE_RPC: `http://127.0.0.1:${server.address().port}`,SATO_AGENT_SOLANA_RPC: `http://127.0.0.1:${sol.address().port}`, TEST_OUTSIDE_EVM_KEY: EVM_KEY, TEST_OUTSIDE_SVM_KEY: svmSecret.toString("base64") };
 });
 after(() => {
   for (const s of [server, sol]) s?.closeAllConnections?.() ?? s?.close();

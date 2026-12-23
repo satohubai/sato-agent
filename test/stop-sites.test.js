@@ -86,6 +86,12 @@ const GUARDED = [
 const HUB_ASK = "a question to Sato Hub: nothing signed goes with it";
 const MADE_BY_MAKE_SIGNER = "the signer comes from makeSigner (src/referral-names.js), whose `sign` goes through the signer adapter, whose operation has the guard";
 const ELSEWHERE = [
+  // Practice mode (docs/practice.md): the in-process stand-in that RECEIVES a send. It signs nothing and nothing leaves the process;
+  // the send that reaches it went through the guarded place above it, so a stop is honoured in practice as for real.
+  ["src/practice/chain.js", "async function sendRaw(chainKey, raw) {", "the simulated node's handler for a send: nothing leaves the process"],
+  ["src/practice/chain.js", 'if (method === "eth_sendRawTransaction") return sendRaw(chainKey, params[0]);', "the simulated node's method table: nothing leaves the process"],
+  ["src/practice/solana.js", 'case "sendTransaction": {', "the simulated Solana node's method table: nothing leaves the process"],
+  ["src/practice/guard.js", 'const WRITE_METHOD = /"method"\\s*:\\s*"(eth_send\\w*|send\\w*(Transaction|Bundle)\\w*)"/i;', "the pattern practice mode refuses a send by"],
   ["src/notify/channels.js", 'method: "POST",', "an alert to the owner's own webhook: no wallet signature, nothing moves, and it must go out while the kit is stopped"],
   ["src/notify/channels.js", 'method: "POST",', "an alert to the owner's own Telegram chat: no wallet signature, nothing moves, and it must go out while the kit is stopped"],
   ["src/base.js", 'const signature = await signAccountTyped({ signer: deps.signer, account: c.account }, proof, { purpose: "erc8004_agent_wallet", expect: { chain, agentId: id } });', "through the signer, whose operation has the guard"],

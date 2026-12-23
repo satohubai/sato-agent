@@ -1,6 +1,7 @@
 // The report as text, markdown or one static HTML page. All three come from one list of blocks, and every value in a block is
 // treated as untrusted: a token name or memo from the ledger can hold anything.
 
+import { isPractice } from "../store.js";
 import { clean } from "../text.js";
 
 const na = (v) => (v === null || v === undefined || v === "" ? "unknown" : String(v));
@@ -62,7 +63,7 @@ export function blocks(r) {
   return out;
 }
 
-const heading = (r) => `Sato Agent report, made ${r.generated_at}, covering ${r.since ? `from ${r.since}` : "everything in the ledger"}`;
+const heading = (r) => `${isPractice() ? "PRACTICE (simulated network, play money). " : ""}Sato Agent report, made ${r.generated_at}, covering ${r.since ? `from ${r.since}` : "everything in the ledger"}`;
 const cell = (v) => clean(String(v), 400);
 
 export function renderText(r) {

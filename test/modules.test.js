@@ -165,7 +165,7 @@ for (const [module, lines] of Object.entries(TYPED)) {
       assert.deepEqual([d.sato_agent.ok, d.sato_agent.result, d.sato_agent.exit_code, d.sato_agent.error.code], [false, "refused", 3, "module_not_enabled"]);
       assert.deepEqual([d.sato_agent.next.by, d.sato_agent.next.action], ["owner", "choose_modules"]);
       assert.equal(d.refused[0].command, "sato-agent policy set --modules research,trading,payments,identity");
-      assert.deepEqual(r.touched, ["integrity.json", "policy.json"], `${name} read only the choice and its seal`);
+      assert.deepEqual(r.touched, ["integrity.json", "policy.json", "practice.json"], `${name} read only the choice and its seal`);
       assert.deepEqual(r.net, [], name);
       assert.deepEqual(r.loaded.filter((f) => HOLDS_KEYS.test(f) || f === "src/ledger.js"), [], name);
     }

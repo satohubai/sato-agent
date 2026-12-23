@@ -2,6 +2,8 @@
 // codes work at once, so a test can use the code a command just printed. test/hardening.test.js turns the wait back on
 // (SATO_TEST_APPROVAL_WAIT=1) to test it.
 import { fileURLToPath } from "node:url";
+// Refuses every connection to a host other than this computer, here and in every process a test starts.
+import "./network-guard.js";
 import { approvalTiming } from "../src/approvals.js";
 
 if (process.env.SATO_TEST_APPROVAL_WAIT !== "1") approvalTiming.minWaitMs = 0;

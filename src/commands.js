@@ -43,6 +43,11 @@ export const COMMANDS = Object.freeze([
   { name: "unpause", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["status"], summary: "end a 24-hour pause early, with the owner's approval" },
   { name: "stop", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2], verify: ["status"], summary: "end every new spend from this folder at once; needs no approval and no network" },
   { name: "resume", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["status"], summary: "end a stop, with the owner's approval" },
+  // Practice mode (docs/practice.md). These act on the practice folder only; `--practice` on any other command uses it.
+  { name: "practice start", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], verify: ["practice", "status"], summary: "make a practice folder: a throwaway wallet, play money and a simulated network" },
+  { name: "practice status", kind: "read", dry: "same", words: 0, bare: true, exits: [0, 1, 2, 3], summary: "the practice folder's addresses, play balances and limits" },
+  { name: "practice reset", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], verify: ["practice", "status"], summary: "start the practice folder over" },
+  { name: "practice stop", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], verify: ["practice", "status"], summary: "remove the practice folder; the real folder is not touched" },
   { name: "address", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "the wallet's addresses on the owner's chains" },
   { name: "balance", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "balances on the owner's chains" },
   { name: "policy show", kind: "read", dry: "same", words: null, bare: true, exits: [0, 1, 2, 3], summary: "the owner's choices and limits" },

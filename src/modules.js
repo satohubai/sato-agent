@@ -163,6 +163,11 @@ export const COMMAND_MODULES = Object.freeze({
   "wallet pair": UPKEEP,
   "wallet unpair": LOWERS,
   doctor: LOOKS,
+  // Practice mode: a folder of its own with play money (docs/practice.md).
+  "practice start": UPKEEP,
+  "practice status": LOOKS,
+  "practice reset": UPKEEP,
+  "practice stop": LOWERS,
   help: LOOKS,
 });
 

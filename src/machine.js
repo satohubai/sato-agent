@@ -157,7 +157,7 @@ function mapStrings(value, f, name = "") {
  * error's text. `secrets` are the one-time code this run was given. `words` are the command as typed, `typed` every argument: one that
  * looks like a private key is left out of the document and, through `clean`, of stderr.
  */
-export function machineMode({ words = [], version, write, dryRun: asked = false, restore = false, secrets = [], typed = [] }) {
+export function machineMode({ words = [], version, write, dryRun: asked = false, restore = false, secrets = [], typed = [], practice = false }) {
   const command = findCommand(words, { restore });
   const dryRun = isDryRun(command, asked);
   const codes = new Set();
@@ -201,6 +201,8 @@ export function machineMode({ words = [], version, write, dryRun: asked = false,
     const doc = {
       ...mapStrings(own, (s) => field(scrub(s))),
       ...typedWrong,
+      // Set from what the run is, after the command's own fields, so no command can leave it out or say otherwise.
+      ...(practice ? { practice: true } : {}),
       sato_agent: {
         schema: SCHEMA,
         version,

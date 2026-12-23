@@ -9,10 +9,12 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { decodeFunctionData, parseTransaction, parseUnits } from "viem";
+import { KYBER_ROUTER_ABI } from "../src/swap/kyber-abi.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { raisesTakeEffect } from "./helpers.js";
-import { folder } from "./outside-world.js";
+import { folder, market, ROUTER, seen } from "./outside-world.js";
 
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const PRELOAD = pathToFileURL(fileURLToPath(new URL("./stubs/swap-hub-preload.mjs", import.meta.url))).href;
@@ -236,4 +238,50 @@ test("a row written by an earlier version (the flags as typed) is still the same
   const digest = (f, environment) => requestDigests(["send"], f, { environment, wallet: null }).digest;
   assert.equal(digest(flags, "practice"), digest({ ...flags, practice: true, amount: "2.00", chain: "Base" }, "practice"));
   assert.notEqual(digest(flags, "practice"), digest(flags, "real"));
+});
+
+// ------------------------------------------------------------------ a swap whose price moved between preview and execute
+
+const SWAP = { chain: "base", from: "USDC", to: "ETH", amount: "100" };
+/** A preview of the swap, then the price moves to `quoteBps` of what it was. */
+async function previewedSwap(t, quoteBps) {
+  const f = await ready(t);
+  market.quoteBps = 10_000;
+  market.built.length = 0;
+  t.after(() => (market.quoteBps = null));
+  const s = await connect(t);
+  const dry = ok(await s.call("swap", SWAP), "preview");
+  const shownMin = parseUnits(dry.buy.minimum_in_transaction, 18);
+  market.quoteBps = quoteBps;
+  return { f, s, dry, shownMin };
+}
+/** The minimum written into the swap transaction that was signed and sent. */
+function signedMin() {
+  const txs = seen.sent.map((raw) => parseTransaction(raw)).filter((tx) => tx.to.toLowerCase() === ROUTER.toLowerCase());
+  return decodeFunctionData({ abi: KYBER_ROUTER_ABI, data: txs.at(-1).data }).args[0].desc.minReturnAmount;
+}
+
+test("swap: the price moved down but the preview's minimum can still be delivered: it executes, with that minimum in the transaction", async (t) => {
+  const { s, dry, shownMin } = await previewedSwap(t, 9_980);
+  const done = ok(await s.call("swap", go(dry, SWAP)), "execute");
+  const min = signedMin();
+  assert.ok(min >= shownMin, `${min} is under the previewed ${shownMin}`);
+  assert.ok(min - shownMin <= shownMin / 9_000n, "within a basis point of the previewed minimum");
+  assert.ok(market.built.at(-1).slippage_bps < market.built[0].slippage_bps, "less slippage, never more");
+});
+
+test("swap: the price moved below the preview's minimum: nothing is signed, and the job can be previewed again", async (t) => {
+  const { f, s, dry } = await previewedSwap(t, 9_850);
+  const sent = seen.sent.length;
+  await refused(f, s, "swap", go(dry, SWAP), "price_bound");
+  assert.equal(seen.sent.length, sent);
+  const again = ok(await s.call("swap", SWAP), "a new preview");
+  ok(await s.call("swap", go(again, SWAP)), "execute of the new preview");
+});
+
+test("swap: the price moved up: it executes at the slippage asked for", async (t) => {
+  const { s, dry, shownMin } = await previewedSwap(t, 10_020);
+  ok(await s.call("swap", go(dry, SWAP)), "execute");
+  assert.ok(signedMin() > shownMin);
+  assert.equal(market.built.at(-1).slippage_bps, market.built[0].slippage_bps);
 });

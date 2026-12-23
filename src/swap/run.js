@@ -664,13 +664,41 @@ export async function prepareSwap(req, deps = {}) {
   return isEvm(sized.chain) ? prepareEvm(sized, deps) : prepareSolana(sized, deps);
 }
 
+const baseUnits = (text, decimals) => (/^\d+(\.\d+)?$/.test(String(text)) ? evm.decimalToUnits(String(text), decimals, "minimum") : BigInt(Math.ceil(Number(text) * 10 ** decimals)));
+const tightenedNote = (bps, asked) => `The price moved down since the preview, so this was quoted again with ${bps} bps of slippage instead of ${asked}: the transaction keeps the minimum the preview showed.`;
+
+/**
+ * The minimum a preview showed (`deps.keepMinimum`, in the bought asset) has to be kept by the transaction itself. A venue writes the
+ * quote less the slippage into it, so when the quote has moved down since the preview the swap is quoted again with less slippage
+ * (never more): the most whole basis points whose minimum is still at least the one shown. `margin` is the venue's own rounding, in
+ * base units. With under 1 bp of room nothing is quoted again, and the caller refuses (src/preview.js, before anything is signed).
+ */
+async function keepingMinimum(quote, slippageBps, keepMinimum, read, margin) {
+  const first = await quote(slippageBps);
+  if (keepMinimum === undefined || keepMinimum === null) return first;
+  const { out, enforced, decimals } = read(first);
+  const floor = baseUnits(keepMinimum, decimals);
+  if (enforced >= floor) return first;
+  const room = out - floor - margin;
+  const bps = room > 0n ? Number((room * 10_000n) / out) : 0;
+  return bps >= 1 && bps < slippageBps ? quote(bps) : first;
+}
+
 async function prepareEvm(sized, deps) {
   const baseDeps = evmDeps(deps, sized.chain);
   const publicOut = await presizeTokenSale(sized, deps); // before Sato Hub is asked: its quote writes a public record
-  const plan = await (deps.planAndVerifyBaseSwap ?? evm.planAndVerifyBaseSwap)(
-    { from: sized.fromAsset.arg, to: sized.toAsset.arg, amount: sized.amount, slippageBps: sized.slippageBps },
-    // A token sale has no USD figure before the quote; nothing made up is sent to Sato Hub.
-    { ...(sized.usd !== null ? { usdNotional: sized.usd } : { usdFromQuote: true }), referrer: referrerFor(deps), ...baseDeps },
+  const plan = await keepingMinimum(
+    (slippageBps) =>
+      (deps.planAndVerifyBaseSwap ?? evm.planAndVerifyBaseSwap)(
+        { from: sized.fromAsset.arg, to: sized.toAsset.arg, amount: sized.amount, slippageBps },
+        // A token sale has no USD figure before the quote; nothing made up is sent to Sato Hub. The sell-back test of a token
+        // keeps the tolerance of the owner's slippage: a tighter minimum says nothing about the token.
+        { ...(sized.usd !== null ? { usdNotional: sized.usd } : { usdFromQuote: true }), referrer: referrerFor(deps), ...baseDeps, sellBackSlippageBps: sized.slippageBps },
+      ),
+    sized.slippageBps,
+    deps.keepMinimum,
+    (p) => ({ out: p.quoted_out, enforced: p.min_out_in_transaction, decimals: p.token_out.decimals }),
+    3n, // Kyber's rounding puts the calldata minimum up to this many base units under the quote less the slippage
   );
   // The owner's check gate (`policy set --check-gate`) applies to the verdict Sato Hub's signed answer carries (plan.gate), as on a
   // Solana swap: for a swap it stops on `no` only (Sato Hub's swap gate answers `caution` on almost every swap by design; a caution
@@ -717,7 +745,7 @@ async function prepareEvm(sized, deps) {
       ...(gateSeen ? { sato_hub_gate: gateSeen } : {}),
       ...(isStablePair(sized) ? { stable_peg: { deviation_pct: deviation, tolerance_pct: STABLE_PEG_TOLERANCE_PCT } } : {}),
       confirm_reasons: confirm,
-      notes: sized.notes,
+      notes: plan.slippage_bps < sized.slippageBps ? [...(sized.notes ?? []), tightenedNote(plan.slippage_bps, sized.slippageBps)] : sized.notes,
       resolved_from_link: sized.resolvedFromLink,
     },
     execute: () => (deps.executeBaseSwap ?? evm.executeBaseSwap)(plan, { ...baseDeps, usdNotional: held }),
@@ -736,7 +764,14 @@ function majorOutUsd(plan, sized, oracleUsd) {
 async function prepareSolana(sized, deps) {
   await presizeTokenSale(sized, deps); // before Sato Hub is asked: its quote writes a public record
   const fee = await satoSolanaDisclosure(sized, deps);
-  const planOnce = () => (deps.planSolanaSwap ?? sol.planSolanaSwap)({ from: sized.fromAsset.arg, to: sized.toAsset.arg, amount: sized.amount, slippageBps: sized.slippageBps }, { satoFeeBps: fee.feeBps, satoFeeTier: fee.tier, ...(deps.solDeps ?? {}) });
+  const planOnce = () =>
+    keepingMinimum(
+      (slippageBps) => (deps.planSolanaSwap ?? sol.planSolanaSwap)({ from: sized.fromAsset.arg, to: sized.toAsset.arg, amount: sized.amount, slippageBps }, { satoFeeBps: fee.feeBps, satoFeeTier: fee.tier, ...(deps.solDeps ?? {}) }),
+      sized.slippageBps,
+      deps.keepMinimum,
+      (p) => ({ out: BigInt(p.quote.out_amount), enforced: BigInt(p.quote.min_out), decimals: solDecimals(p, "out", sized) }),
+      0n,
+    );
   // The bound the transaction is held to: the owner's slippage and the fee Sato Hub disclosed, never the plan's own values.
   const intentFor = (p) => ({ agent: p.agent, from: p.from, to: p.to, amount_in: p.amount_in, slippage_bps: sized.slippageBps, fee_bps: fee.feeBps, fee_tier: fee.tier });
   let plan = await planOnce();
@@ -767,7 +802,7 @@ async function prepareSolana(sized, deps) {
       quoted: String(outNum),
       minimum: String(Number(plan.quote.min_out) / 10 ** outDecimals),
       minimum_in_transaction: verification.jupiter?.enforced_min_out ? String(Number(verification.jupiter.enforced_min_out) / 10 ** outDecimals) : null,
-      slippage_bps: sized.slippageBps,
+      slippage_bps: plan.quote.slippage_bps ?? sized.slippageBps,
     },
     slippage: sized.slippage,
     usd_held_to_limits: held,
@@ -782,7 +817,7 @@ async function prepareSolana(sized, deps) {
     market: sized.longTail ? { price_impact_bps: plan.quote.price_impact_bps ?? null, route_hops: plan.quote.route_hops ?? null, source: "Jupiter's quote" } : null,
     long_tail: tail ? { side: sized.longTail, role: sized.longTail === "out" ? "buying" : "selling", asset: sized.tail.symbol, address: tail.mint, program: tail.program_name, decimals: tail.decimals, mint_authority: tail.mint_authority, freeze_authority: tail.freeze_authority, extensions: tail.extensions, transfer_fee_bps: tail.transfer_fee?.bps ?? null } : null,
     confirm_reasons: confirm,
-    notes: sized.notes,
+    notes: plan.quote.slippage_bps < sized.slippageBps ? [...(sized.notes ?? []), tightenedNote(plan.quote.slippage_bps, sized.slippageBps)] : sized.notes,
     resolved_from_link: sized.resolvedFromLink,
   };
   // What arrived, in whole units of the output asset (the module reports base units).

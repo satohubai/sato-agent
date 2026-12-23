@@ -1215,7 +1215,7 @@ async function sellBackCheck({ intent, facts, tx, approvalNeeded, sim, deps, get
   const feeBps = BigInt(facts.feeBps);
   // ONE Sato fee: the buy leg pays it; the sell leg is simulated with no fee (below), so a second fee's worth of room would
   // only hide a sell tax (at 75 bps, three-quarters of a percent of it).
-  const allowedLossBps = BigInt(2 * intent.slippageBps) + feeBps + BigInt(ROUND_TRIP_MARGIN_BPS);
+  const allowedLossBps = BigInt(2 * (deps.sellBackSlippageBps ?? intent.slippageBps)) + feeBps + BigInt(ROUND_TRIP_MARGIN_BPS);
   const minReturn = (intent.amountIn * (10_000n - allowedLossBps)) / 10_000n;
 
   let units = sim.out_delta;

@@ -31,7 +31,7 @@ section "Upgrading to v0.7.0" is the short version.
   refused with the rule. Asked for a chain that cannot do that action, a tool says why. New dependency:
   `@modelcontextprotocol/sdk` 1.32.3, pinned.
   A preview (dry run) is kept in the agent's folder and binds its terms for 30 minutes: after a restart or from a second server,
-  an execute with a changed payee, a higher price, less received or another wallet is refused before anything is signed. A better
+  an execute with a changed payee, a higher price, a minimum lower than the one shown or another wallet is refused before anything is signed. A better
   deal passes. A call that carries the whole instruction and your own job id still runs in one step.
 - **Automation, `auto`** (`docs/automation.md`). A rule the owner approves once runs kit commands on a schedule or a condition,
   inside the wallet's limits and its own caps. `swap` also takes `--min-out`.

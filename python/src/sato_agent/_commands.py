@@ -53,7 +53,7 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('search', 'read', (0, 1, 2,), "search Sato Hub's listings; needs no wallet"),
     ('resource', 'read', (0, 1, 2,), "one listing's record; needs no wallet"),
     ('skills', 'read', (0, 1, 2,), 'search agent skills and what they disclose; needs no wallet'),
-    ('preflight', 'read', (0, 1, 2,), "Sato Hub's dated evidence on one target, with what it did not read; needs no wallet"),
+    ('preflight', 'read', (0, 1, 2, 3,), "Sato Hub's dated evidence on one target, with what it did not read; needs no wallet"),
     ('install-steps', 'read', (0, 1, 2,), "a listing's recorded install steps; runs none of them"),
     ('plan', 'read', (0, 1, 2,), "Sato Hub's build plan for a goal; saves nothing"),
     ('agents', 'read', (0, 1, 2,), 'search registered agents; needs no wallet'),

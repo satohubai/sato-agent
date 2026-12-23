@@ -22,6 +22,9 @@ export const EVENT_TYPES = Object.freeze({
   automation_refused: "Automation rule refused",
   automation_disabled: "Automation rule disabled",
   sale_settled: "Sale settled",
+  exchange_order_placed: "Exchange order placed",
+  exchange_order_filled: "Exchange order filled",
+  exchange_order_cancelled: "Exchange order cancelled",
   low_balance: "Low balance",
   daily_summary: "Daily summary",
 });
@@ -32,7 +35,7 @@ export const DEFAULT_EVENTS = Object.freeze(Object.keys(EVENT_TYPES).filter((t) 
 const FIELDS = [
   "kind", "cmd", "chain", "to_chain", "amount", "asset", "to_asset", "usd", "to", "token", "market", "side", "size", "avg_price", "tx", "explorer",
   "rule", "rules", "status", "change", "part", "effective_at", "expires_at", "since", "approval_ref", "rule_id", "payer", "balance", "floor", "symbol",
-  "what", "next", "spends", "refusals", "open_items", "day",
+  "what", "next", "spends", "refusals", "open_items", "day", "venue", "order_id", "limit_price", "filled_size", "fee",
 ];
 
 /** A link or URL is kept as its origin only: a path or query can carry a token. */

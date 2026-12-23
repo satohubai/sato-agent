@@ -3,10 +3,21 @@
 Alerts tell you what an unattended agent did, so you do not have to watch it. They change nothing: no limit, approval or
 spend depends on an alert being sent or read.
 
-## Setting up a channel
+## What needs your approval
 
-Adding or changing a destination needs your approval, the same one-time code as other owner settings: run the command,
-read what it asks for, then run it again with `--approve <code>`. Removing a channel needs no approval.
+The agent must not be able to silence its own alerts. These need your approval, the same one-time code as other owner
+settings (run the command, read what it asks for, then run it again with `--approve <code>`):
+
+- adding or changing a destination;
+- removing a channel;
+- switching an event off;
+- lowering or removing a balance floor.
+
+Switching events on, adding or raising a floor, `notify status`, `log`, `test` and `flush` need none.
+
+Set alerts up after `sato-agent init`: the settings are saved under the folder's seal.
+
+## Setting up a channel
 
 ### Webhook
 
@@ -71,10 +82,11 @@ sato-agent notify events --set default|all|none
 | `spend_refused` | a spend command was refused, with the rule |
 | `needs_owner` | an approval was asked for. The alert gives a reference, never the code |
 | `spend_unknown` | the outcome is not known; it stays counted against the limits |
-| `raise_scheduled`, `raise_effective` | a limit raise was queued, or its wait ended |
+| `raise_scheduled`, `raise_effective` | a limit raise was queued, or its wait ended (exchange limits too) |
 | `stopped`, `resumed` | the owner's stop |
 | `automation_ran` (off by default), `automation_refused`, `automation_disabled` | automation rules, where the kit has them |
 | `sale_settled` | a sale was settled |
+| `exchange_order_placed`, `exchange_order_filled`, `exchange_order_cancelled` | an exchange order was taken, filled, or cancelled or expired |
 | `low_balance` | gas or the stablecoin is below a floor you set; at most once a day each |
 | `daily_summary` (off by default) | counts for the last 24 hours |
 
@@ -85,16 +97,29 @@ sato-agent notify set floors --chain base --gas 0.001 --stable 20
 sato-agent notify set floors --chain base --gas none
 ```
 
-Low balances and the daily summary are checked by `sato-agent notify flush`. To get them without running it by hand, run
-`notify flush` on a schedule.
+Low balances and the daily summary are checked by `sato-agent notify flush`.
+
+A fill or cancel on the exchange is alerted when the kit records it, which it does when it looks: `sato-agent exchange
+reconcile`, the next exchange order, or a cancel. To hear of a fill soon, run `exchange reconcile` on a schedule too.
 
 ## How delivery works
+
+**What guarantees delivery is `sato-agent notify flush`, run on a schedule (cron or a daemon).** For example, every five
+minutes:
+
+```
+*/5 * * * * sato-agent notify flush >/dev/null 2>&1
+```
+
+Give the schedule the same env vars (secret, token, `SATO_AGENT_HOME` if you use it). The attempt at the end of a command
+is only a short first try.
 
 - Alerts are made from what is already recorded (the ledger, the stop, the sales list), after the record is on disk.
 - Each one is written to `notify/outbox.jsonl` in the agent's folder before anything is sent.
 - Delivery is at least once. A repeat carries the same id.
-- A command that can change something tries to send at the end, for a few seconds at most. A dead channel can add that delay to the end of a command; it does not change the command's result or exit code.
+- A command that can change something tries to send at the end, for 1.5 seconds in all. What is not sent by then stays in the outbox, and a send cut off by that short time is not counted against the channel. It does not change the command's result or exit code.
 - A failed delivery is retried later with growing waits, and given up after 8 attempts. `notify flush` sends what is due; `notify log` shows what happened.
+- A waiting alert is only ever sent to the destination it was queued for. If you change or remove that destination, it is marked `dropped: destination removed` and stays in `notify log`; it is never sent to the new one. One queued for a destination named by an env var waits until a run has that same value again.
 - With no channel set up, nothing is collected, except that refused spends are noted for `sato-agent report`.
 - Alerting starts when the first channel is added. Older history is not sent.
 
@@ -104,10 +129,20 @@ No private key, no seed or backup content, no approval code, no API secret or bo
 hold wallet addresses, amounts, chains, transaction links and rule names. A link to a seller or service is cut to its
 site name.
 
+## A settings file changed by hand
+
+`notify/config.json` is under the folder's seal, like the other owner settings. If it does not match (edited, deleted or
+written by something else), none of it is used: nothing is sent to the destinations saved in it, commands say so on
+stderr (all but `help`, `price`, `research` and `mcp`, and commands turned away before they run), and `notify status` says so too. What happens meanwhile is not lost: it is queued once you approve the
+destinations again (`sato-agent notify set ...`), which starts the settings over from that one change. Spending is not
+affected. `sato-agent repair` keeps the digest; it does not accept an edited file.
+
 ## Limits to know about
 
-- `notify/config.json` is not covered by the folder's seal. A program that can write the agent's folder can change where alerts go without an approval. It cannot change what may be spent.
-- Removing a channel and turning events off need no approval, so an agent that runs commands can silence alerts.
+- The seal catches a hand edit, not a program that rewrites both the file and the seal.
+- A program that can write the agent's folder can still delete `notify/outbox.jsonl` or damage the settings. Damaging them holds back alerts to saved destinations; you hear of it only if you look at `notify status` or a command's stderr. If silence matters to you, turn on `daily_summary` and treat a missing day as a warning.
+- A destination named only by an env var is as protected as the agent's environment. Save it with `notify set` to bind it.
+- Refusals that happen while the settings file does not match are only alerted to a destination named by an env var.
 - A receiver learns what the agent does. Use one you control.
 
 ## For code in the kit

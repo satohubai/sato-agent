@@ -1,14 +1,15 @@
 // Where alerts go and which ones: notify/config.json in the agent's folder, with env vars as the other way to name a destination.
 // Secrets (the webhook's signing secret, the Telegram bot token) are read from env vars only and are never written or printed.
-// This file is not part of the kit's seal: it changes what is told, never what may be spent.
+// The file is under the kit's seal (integrity.js, `notify_sha256`): a file that does not match it is not used at all.
 
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute } from "node:path";
 import { UsageError } from "../errors.js";
-import { readJson, writePrivate } from "../store.js";
+import { commitNotify, notifyConfigFile, notifyFile, sha256 } from "../integrity.js";
+import { paths } from "../store.js";
 import { clean } from "../text.js";
 import { DEFAULT_EVENTS, EVENT_TYPES } from "./events.js";
-import { ensureNotifyDir, notifyDir } from "./outbox.js";
 
 export const CHANNELS = Object.freeze(["webhook", "telegram", "command"]);
 export const ENV = Object.freeze({
@@ -18,16 +19,50 @@ export const ENV = Object.freeze({
   chat: "SATO_AGENT_NOTIFY_TELEGRAM_CHAT_ID",
 });
 
-export const configFile = () => join(notifyDir(), "config.json");
+export const configFile = notifyConfigFile;
 
-export function readConfig() {
-  const c = readJson(configFile()) ?? {};
-  return { events: Array.isArray(c.events) ? c.events : null, channels: c.channels ?? {}, floors: c.floors ?? {} };
+// The file and the seal are read without the ledger lock first: a command in a folder where they agree takes no lock and writes
+// nothing for it. Only a mismatch is looked at again under the lock, so a save that is half done is never called a change.
+function readSettingsFile() {
+  try {
+    let text = null;
+    try {
+      text = fs.readFileSync(notifyConfigFile(), "utf8");
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+    }
+    let want = null;
+    try {
+      want = JSON.parse(fs.readFileSync(paths.integrity(), "utf8"))?.notify_sha256 ?? null;
+    } catch {
+      /* no seal, or a damaged one: with a settings file there, the locked read says what that means */
+    }
+    return (text === null ? null : sha256(text)) === want ? { text, problem: null } : notifyFile();
+  } catch {
+    return { text: null, problem: "cannot be read" };
+  }
 }
 
-export function writeConfig(c) {
-  ensureNotifyDir();
-  writePrivate(configFile(), JSON.stringify(c, null, 2) + "\n", { atomic: true });
+/** The settings in use, and `tampered`: how the file differs from the seal (then none of it is read), else null. */
+export function loadConfig() {
+  const { text, problem } = readSettingsFile();
+  let c = {};
+  let tampered = problem;
+  if (!problem && text !== null) {
+    try {
+      c = JSON.parse(text) ?? {};
+    } catch {
+      tampered = "cannot be read";
+    }
+  }
+  return { config: { events: Array.isArray(c.events) ? c.events : null, channels: c.channels ?? {}, floors: c.floors ?? {} }, tampered };
+}
+
+export const readConfig = () => loadConfig().config;
+
+/** Save and seal. `change`: what the ledger keeps of it (never a webhook path or a program's arguments). */
+export function writeConfig(config, change = {}) {
+  commitNotify(JSON.stringify(config, null, 2) + "\n", { id: randomUUID(), ts: new Date().toISOString(), kind: "notify", status: "changed", change });
 }
 
 export const selectedEvents = (config) => config.events ?? [...DEFAULT_EVENTS];
@@ -103,3 +138,6 @@ export function channelsOf(config = readConfig(), env = process.env) {
   if (saved.command?.program) out.command = { program: saved.command.program, args: saved.command.args ?? [], source: "saved", missing: null };
   return out;
 }
+
+/** A short digest of where a channel sends: an alert stays bound to the one it was queued for. */
+export const destinationOf = (name, c) => sha256(JSON.stringify(name === "webhook" ? [name, c.url] : name === "telegram" ? [name, c.chat_id] : [name, c.program, c.args]));

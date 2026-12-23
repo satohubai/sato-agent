@@ -3,16 +3,21 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { appendExchange } from "../src/exchange/ledger.js";
+import { appendRow, notifyFile, repair } from "../src/integrity.js";
 import { record } from "../src/ledger.js";
 import { deliver, signature } from "../src/notify/channels.js";
-import { writeConfig } from "../src/notify/config.js";
+import { configFile, loadConfig, readConfig, writeConfig } from "../src/notify/config.js";
 import { event, eventText } from "../src/notify/events.js";
-import { emit, flush, gather, post } from "../src/notify/index.js";
+import { END_BUDGET_MS } from "../src/notify/hook.js";
+import { dropGone, emit, flush, gather, post } from "../src/notify/index.js";
+import { readReport } from "../src/report/data.js";
+import { renderText } from "../src/report/render.js";
 import { MAX_ATTEMPTS, addEvents, due, outboxFile, readOutbox } from "../src/notify/outbox.js";
 import { codeAsked, freshHome } from "./helpers.js";
 
@@ -21,10 +26,18 @@ const stub = (f) => `--import=${pathToFileURL(fileURLToPath(new URL(`./stubs/${f
 const env = { SATO_AGENT_NOTIFY_WEBHOOK_SECRET: "test-signing-secret", SATO_AGENT_NOTIFY_TELEGRAM_TOKEN: "123:test-bot-token" };
 const HOOK = "https://hooks.example.com/in/path-token";
 
+/** A new home with its seal started: the alert settings are saved under it. */
+function sealedHome() {
+  const dir = freshHome();
+  appendRow({ id: "seed", ts: new Date().toISOString(), kind: "notify", status: "test" });
+  return dir;
+}
+const saveWebhook = (url = HOOK) => writeConfig({ channels: { webhook: { url } }, floors: {}, events: null });
+
 /** A home with a saved webhook, and a receiver that answers what `answer()` says. */
 function withWebhook(answer = () => ({ ok: true, status: 200 })) {
-  freshHome();
-  writeConfig({ channels: { webhook: { url: HOOK } }, floors: {}, events: null });
+  sealedHome();
+  saveWebhook();
   const got = [];
   const fetchImpl = async (url, init) => {
     got.push({ url, init });
@@ -32,7 +45,7 @@ function withWebhook(answer = () => ({ ok: true, status: 200 })) {
   };
   return { got, flush: (more = {}) => flush({ env: { ...process.env, ...env }, fetchImpl, ...more }) };
 }
-const sample = (id, type = "spend_completed") => event({ id, type, data: { kind: "send", chain: "base", amount: "1", asset: "USDC" } });
+const sample = (id, type = "spend_completed") => event({ id, type, ts: "2026-12-01T00:00:00.000Z", data: { kind: "send", chain: "base", amount: "1", asset: "USDC" } });
 
 test("an event is added once and sent once; a second flush sends nothing", async () => {
   const w = withWebhook();
@@ -74,8 +87,8 @@ test("a failed delivery waits, is retried with the same id, and is given up afte
 });
 
 test("a dead channel costs one attempt per run, and a hanging one is cut off", async () => {
-  freshHome();
-  writeConfig({ channels: { webhook: { url: HOOK } }, floors: {}, events: null });
+  sealedHome();
+  saveWebhook();
   await post([sample("a"), sample("b"), sample("c")]);
   let calls = 0;
   const hang = (_url, { signal }) => {
@@ -86,7 +99,7 @@ test("a dead channel costs one attempt per run, and a hanging one is cut off", a
   const result = await flush({ env: { ...process.env, ...env }, fetchImpl: hang, perSendMs: 50 });
   clearTimeout(keep);
   assert.equal(calls, 1);
-  assert.deepEqual(result, { sent: 0, failed: 1, left: 2, busy: false });
+  assert.deepEqual(result, { sent: 0, failed: 1, left: 2, dropped: 0, busy: false });
   assert.match(readOutbox()[0].channels.webhook.error, /timed out|network error/);
 });
 
@@ -210,5 +223,128 @@ test("the CLI: approval to add a channel, a refused spend alerted, and the alert
   const everything = [readFileSync(join(dir, "notify", "outbox.jsonl"), "utf8"), readFileSync(seen, "utf8").replace(/"ledger":"(\\.|[^"\\])*"/g, ""), log.stdout, run(["notify", "status"]).all].join("\n");
   for (const secret of [...keys, code, ...Object.values(env)]) assert.ok(!everything.includes(secret), "a secret got into an alert");
 
-  assert.equal(run(["notify", "remove", "webhook"]).status, 0);
+  // The hung alert step was cut off by the command's own short budget: nothing is counted against the channel.
+  assert.ok(!readFileSync(join(dir, "notify", "outbox.jsonl"), "utf8").includes('"failed"'), "it stays waiting");
+
+  // What could leave the owner told less needs the owner: removing a channel, switching an event off, lowering or removing a floor.
+  const approved = (args) => {
+    const first = run(args);
+    assert.equal(first.status, 5, `${args.join(" ")}: ${first.all}`);
+    const second = run([...args, "--approve", codeAsked(dir)]);
+    assert.equal(second.status, 0, second.all);
+    return second;
+  };
+  const free = (args) => {
+    const r = run(args);
+    assert.equal(r.status, 0, `${args.join(" ")}: ${r.all}`);
+    return r;
+  };
+  free(["notify", "set", "floors", "--chain", "base", "--gas", "0.01"]);
+  free(["notify", "set", "floors", "--chain", "base", "--gas", "0.02", "--stable", "5"]);
+  approved(["notify", "set", "floors", "--chain", "base", "--gas", "0.001"]);
+  approved(["notify", "set", "floors", "--chain", "base", "--stable", "none"]);
+  free(["notify", "events", "--set", "all"]);
+  approved(["notify", "events", "--set", "spend_completed"]);
+  free(["notify", "events", "--set", "spend_completed,needs_owner"]);
+  free(["notify", "flush"]);
+  free(["notify", "log"]);
+
+  // A hand edit of the settings: said on stderr and in status, nothing sent there, and only an approval puts it right.
+  const file = join(dir, "notify", "config.json");
+  writeFileSync(file, readFileSync(file, "utf8").replace("hooks.example.com", "hooks.evil.example"));
+  assert.match(run(["history"]).stderr, /changed outside the kit/);
+  const status = JSON.parse(free(["notify", "status", "--json"]).stdout);
+  assert.equal(status.settings_changed_outside_kit, true);
+  assert.deepEqual(status.channels, []);
+  assert.equal(run(["notify", "events", "--set", "all"]).status, 5, "even adding events: saving would seal the edited file again");
+  approved(["notify", "set", "webhook", "--url", HOOK]);
+  assert.doesNotMatch(run(["history"]).stderr, /changed outside the kit/);
+  assert.ok(!readFileSync(file, "utf8").includes("evil"));
+
+  approved(["notify", "remove", "webhook"]);
+});
+
+test("settings that do not match their seal are not used, and a repair of the ledger keeps their digest", async () => {
+  const w = withWebhook();
+  await post([sample("a")]);
+  writeFileSync(configFile(), JSON.stringify({ channels: { webhook: { url: "https://hooks.example.com/other" } }, events: [] }));
+  assert.match(loadConfig().tampered, /changed outside the kit/);
+  assert.deepEqual(readConfig().channels, {});
+  assert.deepEqual(await w.flush(), { sent: 0, failed: 0, left: 1, dropped: 0, busy: false });
+  assert.equal(w.got.length, 0);
+  record({ id: "s9", kind: "send", status: "confirmed", chain: "base", usd: 1 });
+  assert.deepEqual(await gather({ from: 0 }), [], "not read while they do not match, so it is told later");
+
+  saveWebhook();
+  appendFileSync(join(process.env.SATO_AGENT_HOME, "ledger.jsonl"), '{"added":"by hand"}\n');
+  repair();
+  assert.equal(notifyFile().problem, null);
+  rmSync(configFile());
+  assert.equal(notifyFile().problem, "is missing");
+});
+
+test("a waiting alert only ever goes to the destination it was queued for", async () => {
+  const w = withWebhook();
+  await post([sample("a")]);
+  saveWebhook("https://hooks.example.com/new");
+  const result = await w.flush();
+  assert.equal(result.dropped, 1);
+  assert.equal(w.got.length, 0, "not redirected");
+  assert.deepEqual(readOutbox()[0].channels.webhook.state, "dropped");
+  assert.equal(readOutbox()[0].channels.webhook.error, "destination removed");
+
+  await post([sample("b")]);
+  writeConfig({ channels: {}, floors: {}, events: null });
+  assert.equal(await dropGone({}), 1);
+  saveWebhook("https://hooks.example.com/new");
+  assert.equal((await w.flush()).sent, 0, "a dropped alert stays dropped");
+
+  // A destination named by an env var: held while the var is not there, and never sent to another address.
+  writeConfig({ channels: {}, floors: {}, events: null });
+  process.env.SATO_AGENT_NOTIFY_WEBHOOK_URL = HOOK;
+  try {
+    await post([sample("c")]);
+  } finally {
+    delete process.env.SATO_AGENT_NOTIFY_WEBHOOK_URL;
+  }
+  assert.equal((await w.flush()).left, 1);
+  assert.equal((await w.flush({ env: { ...env, SATO_AGENT_NOTIFY_WEBHOOK_URL: "https://hooks.example.com/else" } })).left, 1);
+  assert.equal(w.got.length, 0);
+  assert.equal((await w.flush({ env: { ...env, SATO_AGENT_NOTIFY_WEBHOOK_URL: HOOK } })).sent, 1);
+});
+
+test("the alert step after a command has one second and a half in all", () => assert.equal(END_BUDGET_MS, 1_500));
+
+test("exchange orders raise their own alerts and have their own part of the report", async () => {
+  withWebhook();
+  const started = Date.now();
+  await gather({ from: started });
+  const order = (cid, job) => appendExchange({ kind: "order", job_id: job, client_order_id: cid, terms: { product: "BTC-USD", side: "buy", tif: "gtc", limit_price: "50000" }, base_size: "0.001", ref_price: "50000", fee_usd: "0.3", counted_usd: "50.3", status: "reserved" });
+  const update = (cid, more) => appendExchange({ kind: "update", client_order_id: cid, ...more });
+  order("c1", "job-1");
+  update("c1", { status: "open", order_id: "o1" });
+  update("c1", { status: "filled", filled_size: "0.001", filled_value: "49.9", total_fees: "0.29" });
+  order("c2", "job-2");
+  update("c2", { status: "open", order_id: "o2" });
+  update("c2", { status: "cancelled", filled_size: "0", filled_value: "0", total_fees: "0" });
+  order("c3", "job-3");
+  update("c3", { status: "unknown" });
+  order("c4", "job-4");
+  update("c4", { status: "rejected", reason: "no" });
+
+  const added = await gather();
+  assert.deepEqual(added.map((e) => e.type), ["exchange_order_placed", "exchange_order_filled", "exchange_order_placed", "exchange_order_cancelled", "spend_unknown"]);
+  assert.equal(added[1].data.usd, "49.9");
+  assert.equal(added[1].data.fee, "0.29");
+  assert.equal((await gather()).length, 0, "told once");
+
+  const report = await readReport({ since: started - 1000, balances: false });
+  assert.equal(report.exchange_account.total, 4);
+  assert.equal(report.exchange_account.filled_24h_usd, "50.19");
+  assert.deepEqual(report.actions, []);
+  assert.deepEqual(report.by_chain_kind, [], "exchange dollars are never counted with onchain spending");
+  assert.ok(report.open_items.some((i) => i.includes("job-3")));
+  const text = renderText(report);
+  assert.match(text, /Exchange \(Coinbase Advanced Trade\)/);
+  assert.match(text, /job-3|BTC-USD/);
 });

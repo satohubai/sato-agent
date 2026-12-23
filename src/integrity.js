@@ -9,6 +9,8 @@
 //                   them. With perps set up, the seal also holds `perps_sha256`, the SHA-256 of perps.json (the trading key):
 //                   a hand edit there stops perps (perps_tampered), not other spending. Once the owner chose modules, it says so
 //                   for good (`modules_chosen`), so a lost choice is never taken for one that was never made (choiceOf below).
+//                   With alerts set up, the seal holds `notify_sha256`, the SHA-256 of notify/config.json: a hand edit there stops
+//                   sending to the destinations saved in it (notifyFile), and changes no spending.
 //
 // If anything is missing, cut short, out of order or does not match, every spend is refused (ledger_tampered, policy_tampered,
 // wallet_tampered, wallet_missing) until the owner asks for `sato-agent repair`. Deleting a file never unlocks spending: a wallet
@@ -24,7 +26,8 @@
 
 import fs from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { parsePrivate, paths, withLockSync, writePrivate } from "./store.js";
+import { join } from "node:path";
+import { home, parsePrivate, paths, withLockSync, writePrivate } from "./store.js";
 import { speaksOfModules } from "./modules.js";
 import { policyShapeProblems, queuedFromNothing, raisesBetween } from "./policy.js";
 import { PlainError } from "./errors.js";
@@ -624,6 +627,36 @@ export function perpsFile() {
   });
 }
 
+export const notifyConfigFile = () => join(home(), "notify", "config.json");
+
+/** Write notify/config.json (where alerts go and which ones), record `row` and seal the new digest as `notify_sha256`, like commitPerps. */
+export function commitNotify(text, row) {
+  return withLedgerLock(() => {
+    const integ = readJsonOr(paths.integrity());
+    if (!integ || integ === UNREADABLE) throw new PlainError("This folder has no readable seal (integrity.json), so alert settings cannot be saved here. Run `sato-agent init` first. Nothing was changed.");
+    fs.mkdirSync(join(home(), "notify"), { recursive: true, mode: 0o700 });
+    writePrivate(notifyConfigFile(), text, { atomic: true });
+    appendRow(row);
+    const now = readJsonOr(paths.integrity());
+    if (now && now !== UNREADABLE) writeSeal({ ...strip(now), notify_sha256: sha256(text) });
+    return row;
+  });
+}
+
+/**
+ * notify/config.json as the kit last wrote it: `{ text, problem }`. `problem` says how the file differs from the seal's
+ * `notify_sha256` (changed, deleted, or there with no digest sealed), else null. It stops alerts to saved destinations only.
+ */
+export function notifyFile() {
+  return withLedgerLock(() => {
+    const text = readText(notifyConfigFile());
+    const integ = readJsonOr(paths.integrity());
+    const want = integ && integ !== UNREADABLE ? (integ.notify_sha256 ?? null) : null;
+    const have = text === null ? null : sha256(text);
+    return { text, problem: have === want ? null : text === null ? "is missing" : want === null ? "appeared outside the kit" : "was changed outside the kit" };
+  });
+}
+
 /** The wallet this folder was sealed with, or null. */
 export function sealedWallet() {
   const integ = withLedgerLock(() => readJsonOr(paths.integrity()));
@@ -709,7 +742,8 @@ export function repair({ now = Date.now() } = {}) {
       fs.appendFileSync(paths.ledger(), `${text}\n`, { mode: 0o600 });
       // The perps file's digest is carried over from a readable seal (without one, perps stop until `perps revoke`).
       const perps = integ && integ !== UNREADABLE && typeof integ.perps_sha256 === "string" ? { perps_sha256: integ.perps_sha256 } : {};
-      writeSeal({ wallet: sealWallet, policy_sha256: policy, ledger: { lines: before.raw.length + 1, head: sha256(text) }, ...perps, ...mark });
+      const notify = integ && integ !== UNREADABLE && typeof integ.notify_sha256 === "string" ? { notify_sha256: integ.notify_sha256 } : {};
+      writeSeal({ wallet: sealWallet, policy_sha256: policy, ledger: { lines: before.raw.length + 1, head: sha256(text) }, ...perps, ...notify, ...mark });
     } else {
       // The ledger matches (or is a pre-chain one, sealed by this write): an ordinary line, then the seal's wallet and digest.
       appendRow(row);

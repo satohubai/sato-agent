@@ -18,6 +18,7 @@ One summary of the agent for a person:
 - refusals by rule;
 - pending or held spends, purchases and deliveries, perps orders;
 - sales and automation runs, when there are any;
+- an **Exchange** part, when this folder has exchange orders: limits, the last 24 hours and the orders, as the kit last recorded them. Exchange dollars are never added to onchain spending;
 - fees on swaps, bridges and perps;
 - anything that could not be read, and why.
 

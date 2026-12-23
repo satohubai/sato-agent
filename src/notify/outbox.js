@@ -2,8 +2,10 @@
 // It is written before anything is sent, so a crash loses nothing; delivery is at least once, and the event id is stable so that a
 // receiver can drop a repeat.
 //
-//   notify/outbox.jsonl   {"type":"event", ...event, "channels":[...]}
-//                         {"type":"sent"|"failed"|"gave_up", "event":id, "channel":name, "at":iso, ...}
+//   notify/outbox.jsonl   {"type":"event", ...event, "channels":[...], "bound":{name:{"to":digest,"source":"saved"|"env"}}}
+//                         {"type":"sent"|"failed"|"gave_up"|"dropped", "event":id, "channel":name, "at":iso, ...}
+//
+// `bound` is where each channel pointed when the event was queued. It is only ever sent there.
 
 import fs from "node:fs";
 import { join } from "node:path";
@@ -43,7 +45,7 @@ export function readOutbox() {
   const events = new Map();
   for (const row of readLines(outboxFile()).rows) {
     if (row?.type === "event" && typeof row.id === "string") {
-      if (!events.has(row.id)) events.set(row.id, { id: row.id, ts: row.ts, type: row.event, data: row.data ?? {}, channels: Object.fromEntries((row.channels ?? []).map((c) => [c, { state: "waiting", attempts: 0, next_at: null, error: null }])) });
+      if (!events.has(row.id)) events.set(row.id, { id: row.id, ts: row.ts, type: row.event, data: row.data ?? {}, channels: Object.fromEntries((row.channels ?? []).map((c) => [c, { state: "waiting", attempts: 0, next_at: null, error: null, to: row.bound?.[c]?.to ?? null, source: row.bound?.[c]?.source ?? "saved" }])) });
       continue;
     }
     const e = events.get(row?.event);
@@ -52,12 +54,13 @@ export function readOutbox() {
     if (row.type === "sent") Object.assign(c, { state: "sent", attempts: c.attempts + 1, next_at: null, error: null, at: row.at });
     else if (row.type === "failed") Object.assign(c, { attempts: c.attempts + 1, next_at: row.next_at ?? null, error: row.error ?? null });
     else if (row.type === "gave_up") Object.assign(c, { state: "gave_up", attempts: c.attempts + 1, next_at: null, error: row.error ?? null });
+    else if (row.type === "dropped") Object.assign(c, { state: "dropped", next_at: null, error: row.error ?? null });
   }
   return [...events.values()];
 }
 
-/** Add the events that are not in the outbox yet, each to be sent on `channels` (none: it is only kept in the log). */
-export async function addEvents(events, channels) {
+/** Add the events that are not in the outbox yet. `route(e)`: {channel: {to, source}} it is queued for (none: only kept in the log). */
+export async function addEvents(events, route, { waitMs = 5_000 } = {}) {
   if (!events.length) return [];
   ensureNotifyDir();
   return withLock(
@@ -67,40 +70,41 @@ export async function addEvents(events, channels) {
       for (const e of events) {
         if (have.has(e.id)) continue;
         have.add(e.id);
-        const wanted = typeof channels === "function" ? channels(e) : channels;
-        append({ type: "event", id: e.id, ts: e.ts, event: e.type, data: e.data, channels: wanted });
+        const bound = route(e);
+        append({ type: "event", id: e.id, ts: e.ts, event: e.type, data: e.data, channels: Object.keys(bound), bound });
         added.push(e);
       }
       return added;
     },
-    { name: "notify", waitMs: 5_000 },
+    { name: "notify", waitMs },
   );
 }
 
-/** Deliveries that are due now, oldest event first. */
+/** Deliveries that are due now, oldest event first. `now` = Infinity: every one still waiting. */
 export function due(now = Date.now()) {
   const out = [];
   for (const e of readOutbox()) {
     for (const [channel, c] of Object.entries(e.channels)) {
       if (c.state !== "waiting") continue;
       if (c.next_at && Date.parse(c.next_at) > now) continue;
-      out.push({ event: { id: e.id, ts: e.ts, type: e.type, data: e.data }, channel, attempts: c.attempts });
+      out.push({ event: { id: e.id, ts: e.ts, type: e.type, data: e.data }, channel, attempts: c.attempts, to: c.to, source: c.source });
     }
   }
   return out;
 }
 
-export async function mark(eventId, channel, result, now = Date.now()) {
+export async function mark(eventId, channel, result, now = Date.now(), { waitMs = 5_000 } = {}) {
   await withLock(
     async () => {
       const at = new Date(now).toISOString();
       if (result.ok) return append({ type: "sent", event: eventId, channel, at });
+      if (result.dropped) return append({ type: "dropped", event: eventId, channel, at, error: result.dropped });
       const attempts = (result.attempts ?? 0) + 1;
       const error = String(result.error ?? "failed").slice(0, 120);
       if (attempts >= MAX_ATTEMPTS) return append({ type: "gave_up", event: eventId, channel, at, error });
       const wait = Math.max(backoffMs(attempts), result.retryAfterMs ?? 0);
       append({ type: "failed", event: eventId, channel, at, error, next_at: new Date(now + Math.min(wait, MAX_BACKOFF_MS)).toISOString() });
     },
-    { name: "notify", waitMs: 5_000 },
+    { name: "notify", waitMs },
   );
 }

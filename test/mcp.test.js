@@ -280,7 +280,8 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   // kit_status looks in the two places a stop is kept (src/stop.js).
   // `overview` reads the limits, so it also asks whether policy.json is there, and keystore.json (no secret) to say where the key is kept.
   // The exchange reads look at the exchange's own record, which this folder does not have.
-  assert.deepEqual(s.touched(), ["existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync exchange-ledger.jsonl", "readFileSync exchange-seal.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json"]);
+  // Every command run for a tool looks whether the alert settings (notify/config.json) still match their seal.
+  assert.deepEqual(s.touched(), ["existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync config.json", "readFileSync exchange-ledger.jsonl", "readFileSync exchange-seal.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json"]);
   assert.deepEqual(snapshot(home), before, "the folder is as it was");
   assert.deepEqual(s.lines("net").filter((l) => !/^fetch https:\/\/(satohub\.ai|registry\.npmjs\.org|api\.mainnet-beta\.solana\.com|[\w.-]*base[\w.-]*)\//.test(`${l}/`)), []);
 });

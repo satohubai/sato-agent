@@ -6,6 +6,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { roundUsd } from "../amount.js";
 import { getChain, isKnownChain } from "../chains.js";
+import { str } from "../exchange/amounts.js";
+import { CLOSED, dayUse, exchangePaths, ordersFrom, readExchangeLedger, settingsFrom } from "../exchange/ledger.js";
 import { peekSeal } from "../integrity.js";
 import { PERP_KIND, perpOrders, read } from "../ledger.js";
 import { SPEND_KINDS, originOnly, txLink } from "../notify/events.js";
@@ -152,6 +154,41 @@ function salesSince(since, now) {
   return all.filter((s) => Date.parse(s.ts) >= since).map((s) => ({ ...shown(s), chain: short(s.chain, 30), asset: short(s.asset, 40), payer: short(s.payer, 60), tx: short(s.tx, 100), reason: short(s.reason, 100), needs_look: unresolved(s, now) }));
 }
 
+/**
+ * The exchange's own record, kept apart: its dollars are never added to onchain spending. Statuses are as the kit last recorded them.
+ * Null when this folder has no such record; with a damaged record the 24-hour figures are unknown.
+ */
+function exchangeSince(since, now) {
+  if (!existsSync(exchangePaths.ledger()) && !existsSync(exchangePaths.seal())) return null;
+  const L = readExchangeLedger();
+  const { active, pending } = settingsFrom(L.rows, now);
+  const orders = ordersFrom(L.rows);
+  const listed = [...orders.values()].filter((o) => !CLOSED.includes(o.status) || Date.parse(o.updated_at) >= since);
+  const use = L.damaged ? null : dayUse(orders, now);
+  const limits = (l) => (l ? { per_order_usd: short(l.per_order_usd, 30), per_day_usd: short(l.per_day_usd, 30), products: l.products ? l.products.map((p) => short(p, 30)) : null } : null);
+  return {
+    venue: "Coinbase Advanced Trade",
+    damaged: L.damaged ? clean(L.damaged, 200) : null,
+    limits: limits(active),
+    pending_limits: pending ? { ...limits(pending.limits), effective_at: pending.effective_at } : null,
+    filled_24h_usd: use ? str(use.filled) : null,
+    set_aside_usd: use ? str(use.held) : null,
+    total: listed.length,
+    orders: listed.slice(-50).map((o) => ({
+      time: o.created_at,
+      job: short(o.job_id, 80),
+      market: short(o.terms?.product, 30),
+      side: short(o.terms?.side, 10),
+      size: short(o.base_size, 30),
+      limit_price: short(o.terms?.limit_price, 30),
+      status: o.status === "reserved" ? "unknown" : short(o.status, 30),
+      filled_size: short(o.filled_size, 30),
+      filled_value_usd: short(o.filled_value, 30),
+      exchange_fees_usd: short(o.total_fees, 30),
+    })),
+  };
+}
+
 /** Approvals asked for and neither used nor expired. The code on the line is never read into the report. */
 function waitingApprovals(rows, now) {
   const used = new Set(rows.filter((r) => r?.kind === "approval" && r.status === "used").map((r) => r.code));
@@ -160,8 +197,10 @@ function waitingApprovals(rows, now) {
     .map((r) => ({ asked_at: r.ts, for: short(r.intent?.cmd, 40), expires_at: new Date(Date.parse(r.ts) + APPROVAL_MS).toISOString() }));
 }
 
-function openItems({ spending, approvals, held, bought, allowances, soldList }) {
+function openItems({ spending, approvals, held, bought, allowances, soldList, exchange }) {
   const items = [];
+  if (exchange?.damaged) items.push(`The exchange record is damaged (${exchange.damaged}). No exchange order is placed until it is looked at.`);
+  for (const o of exchange?.orders ?? []) if (o.status === "unknown") items.push(`Exchange order ${o.job} (${o.side} ${o.size} ${o.market}): the outcome is not known. \`sato-agent exchange reconcile\` looks it up.`);
   if (spending?.stopped) items.push("The kit is stopped. Nothing is spent until you run `sato-agent resume` and approve it.");
   for (const f of spending?.frozen ?? []) items.push(`Spending is frozen (${clean(f.rule, 40)}): ${clean(f.message, 300)}`);
   if (spending?.paused_until && Date.parse(spending.paused_until) > Date.now()) items.push(`Spending is paused until ${spending.paused_until}.`);
@@ -205,6 +244,7 @@ export async function readReport({ since = 0, now = Date.now(), balances = true,
   const bought = ledger ? purchases(all, rows).shown.map((p) => ({ job: short(p.job, 60), type: short(p.type, 40), title: short(p.title ?? p.reference, 120), usd: num(p.usd), state: p.state })) : [];
   const soldList = await part("sales", () => salesSince(since, now));
   const approvals = waitingApprovals(rows, now);
+  const exchange = await part("the exchange record", () => exchangeSince(since, now));
   const spending = view?.spending ?? null;
   const allowances = (view?.commitments?.allowances ?? []).map((a) => ({ chain: short(a.chain, 30), symbol: short(a.symbol, 44), spender: short(a.spender, 60) }));
 
@@ -238,7 +278,8 @@ export async function readReport({ since = 0, now = Date.now(), balances = true,
     sales: soldList,
     automation: await part("automation runs", () => automationSince(since)),
     fees: fees(spendRows, perpList),
-    open_items: openItems({ spending, approvals, held, bought, allowances, soldList }),
+    exchange_account: exchange,
+    open_items: openItems({ spending, approvals, held, bought, allowances, soldList, exchange }),
     notes,
   };
 }

@@ -68,9 +68,9 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('fund', 'read', (0, 1, 2, 3,), 'where to send money to this agent: address, network, asset, link and QR code; buys nothing'),
     ('notify status', 'read', (0, 1, 2, 3,), 'where alerts go and which ones'),
     ('notify log', 'read', (0, 1, 2, 3,), 'the last alerts and whether they were delivered'),
-    ('notify set', 'owner', (0, 1, 2, 3, 5,), "add or change an alert channel, with the owner's approval; or set low balance floors"),
-    ('notify remove', 'local', (0, 1, 2, 3,), 'stop using an alert channel'),
-    ('notify events', 'local', (0, 1, 2, 3,), 'show or choose which events raise an alert'),
+    ('notify set', 'owner', (0, 1, 2, 3, 5,), 'add or change an alert channel, or set low balance floors; lowering one needs approval'),
+    ('notify remove', 'owner', (0, 1, 2, 3, 5,), "stop using an alert channel, with the owner's approval"),
+    ('notify events', 'owner', (0, 1, 2, 3, 5,), "show or choose which events raise an alert; switching one off needs the owner's approval"),
     ('notify test', 'local', (0, 1, 2, 3,), 'send one test alert'),
     ('notify flush', 'local', (0, 1, 2, 3,), 'send the alerts that are waiting and check balance floors; spends nothing'),
     ('reconcile', 'local', (0, 1, 2, 3,), 'look up what became of unfinished spends and record it; signs and sends nothing'),
@@ -98,6 +98,18 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('perps close-all', 'spend', (0, 1, 2, 3, 4, 5,), 'close every position (reduce-only)'),
     ('perps orders', 'read', (0, 1, 2, 3,), 'open orders, and orders whose outcome was unknown'),
     ('perps positions', 'read', (0, 1, 2, 3,), 'open positions'),
+    ('exchange status', 'read', (0, 1, 2,), 'the exchange account: what the key may do, the limits, and why an order would be refused'),
+    ('exchange balances', 'read', (0, 1, 2,), 'balances on the exchange account'),
+    ('exchange products', 'read', (0, 1, 2,), "the exchange's spot markets priced in dollars"),
+    ('exchange quote', 'read', (0, 1, 2, 3,), "the exchange's preview of an order, with its fee; places nothing"),
+    ('exchange order', 'spend', (0, 1, 2, 3, 4, 5,), "place a spot limit order on the exchange, inside the owner's exchange limits"),
+    ('exchange orders', 'read', (0, 1, 2,), 'the exchange orders this kit placed'),
+    ('exchange order-status', 'read', (0, 1, 2,), 'one exchange order'),
+    ('exchange cancel', 'spend', (0, 1, 2, 3, 4, 5,), 'cancel an exchange order, or with --all every open one; also while stopped'),
+    ('exchange reconcile', 'local', (0, 1, 2, 3,), 'look up exchange orders that are not over and record what became of them; places nothing'),
+    ('exchange enable', 'owner', (0, 1, 2, 3, 5,), "let this agent place exchange orders inside limits, with the owner's approval"),
+    ('exchange limits', 'owner', (0, 1, 2, 3, 5,), 'show or change the exchange limits; a raise needs approval and waits 24 hours'),
+    ('exchange disable', 'local', (0, 1, 2,), 'end new exchange orders at once'),
     ('doctor', 'read', (0, 1, 2, 3,), 'health check, no network call'),
     ('help', 'read', (0, 2,), 'this list'),
 )
@@ -346,15 +358,15 @@ class CommandMethods:
         return self.run('notify log', *args, timeout=timeout)
 
     def notify_set(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`notify set` (owner): add or change an alert channel, with the owner's approval; or set low balance floors"""
+        """`notify set` (owner): add or change an alert channel, or set low balance floors; lowering one needs approval"""
         return self.run('notify set', *args, timeout=timeout)
 
     def notify_remove(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`notify remove` (local): stop using an alert channel"""
+        """`notify remove` (owner): stop using an alert channel, with the owner's approval"""
         return self.run('notify remove', *args, timeout=timeout)
 
     def notify_events(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`notify events` (local): show or choose which events raise an alert"""
+        """`notify events` (owner): show or choose which events raise an alert; switching one off needs the owner's approval"""
         return self.run('notify events', *args, timeout=timeout)
 
     def notify_test(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
@@ -464,6 +476,54 @@ class CommandMethods:
     def perps_positions(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`perps positions` (read): open positions"""
         return self.run('perps positions', *args, timeout=timeout)
+
+    def exchange_status(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`exchange status` (read): the exchange account: what the key may do, the limits, and why an order would be refused"""
+        return self.run('exchange status', *args, timeout=timeout)
+
+    def exchange_balances(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`exchange balances` (read): balances on the exchange account"""
+        return self.run('exchange balances', *args, timeout=timeout)
+
+    def exchange_products(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`exchange products` (read): the exchange's spot markets priced in dollars"""
+        return self.run('exchange products', *args, timeout=timeout)
+
+    def exchange_quote(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`exchange quote` (read): the exchange's preview of an order, with its fee; places nothing"""
+        return self.run('exchange quote', *args, timeout=timeout)
+
+    def exchange_order(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`exchange order` (spend): place a spot limit order on the exchange, inside the owner's exchange limits"""
+        return self.run('exchange order', *args, timeout=timeout)
+
+    def exchange_orders(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`exchange orders` (read): the exchange orders this kit placed"""
+        return self.run('exchange orders', *args, timeout=timeout)
+
+    def exchange_order_status(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`exchange order-status` (read): one exchange order"""
+        return self.run('exchange order-status', *args, timeout=timeout)
+
+    def exchange_cancel(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`exchange cancel` (spend): cancel an exchange order, or with --all every open one; also while stopped"""
+        return self.run('exchange cancel', *args, timeout=timeout)
+
+    def exchange_reconcile(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`exchange reconcile` (local): look up exchange orders that are not over and record what became of them; places nothing"""
+        return self.run('exchange reconcile', *args, timeout=timeout)
+
+    def exchange_enable(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`exchange enable` (owner): let this agent place exchange orders inside limits, with the owner's approval"""
+        return self.run('exchange enable', *args, timeout=timeout)
+
+    def exchange_limits(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`exchange limits` (owner): show or change the exchange limits; a raise needs approval and waits 24 hours"""
+        return self.run('exchange limits', *args, timeout=timeout)
+
+    def exchange_disable(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`exchange disable` (local): end new exchange orders at once"""
+        return self.run('exchange disable', *args, timeout=timeout)
 
     def doctor(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`doctor` (read): health check, no network call"""

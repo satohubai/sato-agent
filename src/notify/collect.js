@@ -5,6 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { readExchangeLedger } from "../exchange/ledger.js";
 import { ledgerLines } from "../integrity.js";
 import { PERP_KIND } from "../ledger.js";
 import { sales, salesFile, shown } from "../sell/ledger.js";
@@ -116,6 +117,54 @@ function automationRuns(since) {
     .map((r) => event({ id: `${r.id}:${r.state}`, type: RUN_EVENTS[r.state], ts: r.at, data: { rule_id: r.rule, status: r.state, usd: r.usd, rules: Array.isArray(r.rules) ? r.rules.map((rule) => ({ rule })) : undefined } }));
 }
 
+// The exchange has its own record (src/exchange/ledger.js). An order is "placed" once the exchange gave it an id, and is filled or
+// cancelled when the kit records that, which it does when it looks: `exchange reconcile`, the next order, or a cancel.
+const OVER = { filled: "exchange_order_filled", cancelled: "exchange_order_cancelled", expired: "exchange_order_cancelled" };
+
+function exchangeEvents(since, now) {
+  const { rows } = readExchangeLedger();
+  const out = [];
+  const orders = new Map();
+  rows.forEach((row, i) => {
+    if (row.kind === "raise") {
+      const data = { venue: "Coinbase Advanced Trade", part: "exchange limits", effective_at: row.effective_at };
+      if (Date.parse(row.t) >= since) out.push(event({ id: `raise:exchange:${row.effective_at}:scheduled`, type: "raise_scheduled", ts: row.t, data }));
+      const at = Date.parse(row.effective_at);
+      const removed = rows.slice(i + 1).some((s) => ["raise", "lower", "disable"].includes(s.kind) && Date.parse(s.t) < at);
+      if (!removed && at <= now && at >= since) out.push(event({ id: `raise:exchange:${row.effective_at}:effective`, type: "raise_effective", ts: row.effective_at, data }));
+      return;
+    }
+    if (row.kind !== "order" && row.kind !== "update") return;
+    const known = orders.get(row.client_order_id);
+    if (row.kind === "update" && !known) return;
+    const o = row.kind === "order" ? { row: { ...row }, at: {} } : known;
+    if (row.kind === "update") Object.assign(o.row, row);
+    orders.set(row.client_order_id, o);
+    if (o.row.order_id) o.at.placed ??= row.t;
+    if (OVER[o.row.status]) o.at.over ??= row.t;
+    if (o.row.status === "unknown") o.at.unknown ??= row.t;
+  });
+  for (const [cid, { row: o, at }] of orders) {
+    const data = {
+      kind: "exchange order",
+      venue: "Coinbase Advanced Trade",
+      market: o.terms?.product,
+      side: o.terms?.side,
+      size: o.base_size,
+      limit_price: o.terms?.limit_price,
+      order_id: o.order_id,
+      status: o.status,
+    };
+    const tell = (id, type, ts, more = {}) => {
+      if (Date.parse(ts) >= since) out.push(event({ id: `exchange:${cid}:${id}`, type, ts, data: { ...data, ...more } }));
+    };
+    if (at.placed && !["rejected", "not_sent"].includes(o.status)) tell("placed", "exchange_order_placed", at.placed, { status: "placed" });
+    if (at.over && OVER[o.status]) tell(o.status, OVER[o.status], at.over, { filled_size: o.filled_size, avg_price: o.average_filled_price, usd: o.filled_value, fee: o.total_fees });
+    if (at.unknown && o.status === "unknown") tell("unknown", "spend_unknown", at.unknown, { what: "The exchange order's outcome is not known. Do not send it again; `sato-agent exchange reconcile` looks it up." });
+  }
+  return out;
+}
+
 const tried = (fn) => {
   try {
     return fn();
@@ -159,6 +208,7 @@ export function collect({ now = Date.now(), from = null } = {}) {
   }));
   events.push(...tried(() => settledSales(since)));
   events.push(...tried(() => automationRuns(since)));
+  events.push(...tried(() => exchangeEvents(since, now)));
 
   const save = () => {
     ensureNotifyDir();

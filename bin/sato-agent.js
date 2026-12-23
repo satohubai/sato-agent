@@ -350,14 +350,31 @@ async function alerts(error = null) {
     /* alerts are never a reason for a command to fail */
   }
 }
+/**
+ * Alert settings edited outside the kit are said on stderr after a command, so an agent that runs unattended cannot go quiet without
+ * a trace. Not after help, price or research, which touch none of the agent's alert files, nor mcp, whose reads are a fixed list, nor
+ * a command that was turned away before it ran.
+ */
+async function sayAlertSettingsChanged(error = null) {
+  if (!typed || notGranted || error instanceof UsageError || ["help", "price", "research", "mcp"].includes(cmd)) return;
+  try {
+    const { loadConfig } = await import("../src/notify/config.js");
+    if (loadConfig().tampered) process.stderr.write("sato-agent: the alert settings (notify/config.json) were changed outside the kit. Nothing is sent to the destinations saved in them until the owner approves them again (`sato-agent notify status`).\n");
+  } catch {
+    /* a check that cannot run is never a reason for a command to fail */
+  }
+}
+
 /** Every error path ends here. */
 async function leave(code, err) {
+  await sayAlertSettingsChanged(err);
   await alerts(err);
   process.exit(code);
 }
 
 main().then(async () => {
   machine?.finish(process.exitCode ?? 0);
+  await sayAlertSettingsChanged();
   await alerts();
 }).catch(async (err) => {
   // A swap that ended without a swap leaves one note (exit code + rule ids, nothing else), sent once

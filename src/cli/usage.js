@@ -309,7 +309,8 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
     [--arg <value>]...                   with the alert as JSON on its input
   notify set floors --chain <c> [--gas <n>] [--stable <n>]   alert when a balance is under this
   notify remove <channel>                stop using a channel
-  notify events [--set <a,b>|default|all|none]   which events raise an alert
+  notify events [--set <a,b>|default|all|none]   which events raise an alert. Removing a channel, switching an event off
+                                         and lowering or removing a floor need the owner's approval (--approve <code>)
   notify test <channel> | notify flush   send a test alert, or send what is waiting. Alerts carry no key and no code
   reconcile                              looks up what became of each unfinished spend (a run that was cut off, a dropped
                                          connection) and records what the chain proves. It reads only: it signs, sends,

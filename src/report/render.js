@@ -42,6 +42,18 @@ export function blocks(r) {
   if (r.sales) table("Sales", ["Time", "Chain", "Amount", "Status", "Transaction"], r.sales.map((x) => [x.ts, na(x.chain), `${x.amount} ${x.asset}`, x.status, none(x.tx)]), "None.");
   if (r.automation) table(`Automation runs (${r.automation.total} in this window, last 50 shown)`, ["Time", "Rule", "Ended", "USD"], r.automation.runs.map((x) => [x.time, na(x.rule), x.state, none(x.usd)]), "None.");
 
+  const x = r.exchange_account;
+  if (x) {
+    list(`Exchange (${x.venue}), apart from the onchain figures and never added to them`, [
+      ...(x.damaged ? [`The record is damaged: ${x.damaged}`] : []),
+      x.limits ? `Limits: ${usd(x.limits.per_order_usd)} per order, ${usd(x.limits.per_day_usd)} per 24 hours` : "Limits: none in force",
+      ...(x.pending_limits ? [`Waiting raise: ${usd(x.pending_limits.per_order_usd)} per order, ${usd(x.pending_limits.per_day_usd)} per 24 hours, takes effect ${x.pending_limits.effective_at}`] : []),
+      `Filled in 24 hours (exchange fees included): ${usd(x.filled_24h_usd)}; set aside for open orders: ${usd(x.set_aside_usd)}`,
+      "Statuses are as the kit last recorded them.",
+    ]);
+    table(`Exchange orders (${x.total}: open ones and those of this window, last 50 shown)`, ["Time", "Market", "Side", "Size", "Limit price", "Status", "Filled", "Filled USD", "Exchange fee"], x.orders.map((o) => [o.time, na(o.market), na(o.side), na(o.size), na(o.limit_price), na(o.status), na(o.filled_size), usd(o.filled_value_usd), usd(o.exchange_fees_usd)]), "None.");
+  }
+
   table("Fees on swaps, bridges and perps that went through (estimate: recorded rate times recorded size)", ["Time", "Chain", "Kind", "Sato Hub rate (bps)", "Estimate", "Other fee recorded"], r.fees.rows.map((f) => [f.time, na(f.chain), f.kind, na(f.sato_fee_bps), usd(f.sato_fee_estimate_usd), none(f.other_fee)]), "None.");
   const feeLines = r.fees.by_chain.map((c) => `${c.chain}: about ${usd(c.estimate_usd)} in Sato Hub fees over ${c.estimated} spends${c.not_estimated ? `; ${c.not_estimated} more could not be estimated` : ""}`);
   if (r.fees.rows_with_no_fee_recorded) feeLines.push(`${r.fees.rows_with_no_fee_recorded} of them have no Sato Hub fee rate on their ledger line, so this report cannot say what was charged on them.`);

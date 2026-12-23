@@ -10,7 +10,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { PlainError } from "./errors.js";
 import { commitSigners, sealedWallet, signersFile } from "./integrity.js";
-import { providerIds } from "./signers/providers/index.js";
 
 const ENV = { evm: "SATO_AGENT_SIGNER_EVM", svm: "SATO_AGENT_SIGNER_SVM" };
 const LOCAL = { id: "local", address: null };
@@ -65,13 +64,13 @@ export const bindChoice = (key, digest, { signer, signer_address }) => bound.set
 
 /**
  * Why the request `requestId` may not be signed by the wallet `signer`, or null. Only a request of a reservation made by this
- * process is held to it (its id is the job's, or the job's and a step).
+ * process is held to it (its id is the job's, or the job's and a step). `providers`: the ids of the outside signers.
  */
-export function choiceChanged(requestId, signer) {
+export function choiceChanged(requestId, signer, providers) {
   for (const [key, held] of bound) {
     if (requestId !== key && !requestId.startsWith(`${key}:`)) continue;
     // The signer may have been opened before the reservation: it must be the one the ledger row names.
-    const other = held.signer === "local" ? signer.id !== "local" && providerIds().includes(signer.id) : signer.id !== held.signer;
+    const other = held.signer === "local" ? signer.id !== "local" && providers.includes(signer.id) : signer.id !== held.signer;
     if (other || choiceDigest() !== held.digest) return "the wallet choice changed while this command ran, so nothing was signed. Run it again.";
   }
   return null;

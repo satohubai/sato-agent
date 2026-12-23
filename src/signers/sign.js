@@ -252,7 +252,7 @@ export async function sign(adapter, kind, payload, { requestId, counted = true, 
   const about = payload?.account ? { chainId: payload.chainId, to: payload.to, data: payload.data, value: payload.value, nonce: payload.nonce } : payload;
   const full = { ...ctx, requestId: requestId ?? `sign-${intentDigest(ctx.purpose, about).slice(7, 23)}`, intentDigest: intentDigest(ctx.purpose, about) };
   // A reservation made under another wallet choice is not signed: the caller gives it back.
-  const changed = choiceChanged(full.requestId, adapter);
+  const changed = choiceChanged(full.requestId, adapter, providerIds());
   if (changed) throw new Refused([{ rule: "wallet_choice_changed", limit: null, observed: null, message: changed }]);
   const out = await adapter[METHODS[kind]](payload, full);
   if (out.status === "signed") return out.payload;

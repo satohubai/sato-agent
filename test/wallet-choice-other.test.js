@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { encodeAbiParameters, encodeEventTopics, recoverTransactionAddress, recoverTypedDataAddress } from "viem";
-import { CODE } from "./bitrefill-world.js";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { bitrefillWorld, CODE } from "./bitrefill-world.js";
 import { compiledOf, EVM, folder, seen, signedBy, SVM, TO, TO_SOL, USDC, USDC_SOL } from "./outside-world.js";
 import { fakeChain, transferLog } from "./swap-evm-helpers.js";
 
@@ -54,6 +55,41 @@ test("giftcard buy signs the store's sign-in and the payment with the chosen wal
   assert.deepEqual(w.signed(), ["evm signMessage", "evm signTypedData"]);
   const [row] = w.spends();
   assert.deepEqual(signedAs(row).slice(1), ["external-command", EVM]);
+});
+
+const BUY_LIMITS = ["--per-tx", "50", "--per-day", "100", "--purchases", "auto"];
+/** The wallet address in a Bitrefill sign-in header the fake received. */
+const signedInAs = (log) => JSON.parse(Buffer.from(log.find((r) => r.siwx).siwx, "base64").toString("utf8")).address;
+
+test("giftcard: a wallet choice changed after the sign-in pays nothing: the wallet that signed in is the one that pays", async () => {
+  const w = await folder({ choose: ["evm"], ops: ["signTx", "signTypedData", "signMessage"], limits: BUY_LIMITS });
+  enter(w);
+  const { buyGiftcard } = await import("../src/bitrefill.js");
+  const { storeSigner } = await import("../src/wallet-choice.js");
+  const world = bitrefillWorld();
+  const fetchImpl = async (input, init) => {
+    const res = await world.fetch(input, init);
+    if (world.log.at(-1).path === "/x402/invoice/create") storeSigner("evm", "local"); // the owner changes the wallet here
+    return res;
+  };
+  await assert.rejects(() => buyGiftcard({ product: "amazon-us", value: "25" }, { fetchImpl }), /the wallet that signed in to Bitrefill .* is not the one that would pay/);
+  assert.equal(signedInAs(world.log), EVM);
+  assert.deepEqual(w.signed(), ["evm signMessage"], "no payment was signed");
+  assert.ok(!world.log.some((r) => r.paid), "no payment was sent");
+  assert.deepEqual(w.spends(), []);
+});
+
+test("giftcard: a program's own signer both signs in and pays", async () => {
+  const w = await folder({ choose: [], limits: BUY_LIMITS });
+  enter(w);
+  const { buyGiftcard } = await import("../src/bitrefill.js");
+  const { createLocalEvmAdapter } = await import("../src/signers/local.js");
+  const own = privateKeyToAccount(generatePrivateKey());
+  const signer = createLocalEvmAdapter({ deps: { account: () => own, address: () => own.address } });
+  const world = bitrefillWorld();
+  const r = await buyGiftcard({ product: "amazon-us", value: "25" }, { signer, fetchImpl: world.fetch });
+  assert.equal(signedInAs(world.log), own.address);
+  assert.equal(world.log.find((x) => x.paid).payment.payload.authorization.from, own.address, JSON.stringify(r));
 });
 
 test("the read commands show the chosen wallet: fund, report and the default pay-to of sell offer", async () => {

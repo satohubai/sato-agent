@@ -24,7 +24,8 @@ Your addresses are shown. Private keys, API secrets and credentials are never pr
 - When another wallet signs, the kit still reads its own wallet file, to see that a wallet exists and to check its addresses
   against the folder's seal. The keys in that file are not used and no signer is built from them.
 - These stay on the kit's own key, because they prove this kit's identity: passport and referral-name messages, and the on-chain
-  agent registration. A Bitrefill login is signed by the chosen wallet.
+  agent registration. A Bitrefill login is signed by the chosen wallet, and the same wallet pays: if the choice changes in
+  between, nothing is paid.
 - Hyperliquid perps: the trading key stays the kit's own. The two approvals on your account are signed by your chosen EVM wallet,
   which needs `signTypedData`. While those approvals stand, `wallet use` refuses another EVM wallet: run `sato-agent perps revoke`
   first, then `wallet use`, then `perps enable`.

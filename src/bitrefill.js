@@ -33,7 +33,7 @@ import { record } from "./ledger.js";
 import { Refused } from "./errors.js";
 import { walletNotSealed } from "./integrity.js";
 import { activeSealedWallet as sealedWallet } from "./wallet-choice.js";
-import { accountMessageSigner } from "./signers/sign.js";
+import { accountMessageSigner, evmAccountAdapter } from "./signers/sign.js";
 import { home, ensureHome, readJson, writePrivate } from "./store.js";
 import { usdcUnits, unitsToText, unitsToUsd } from "./amount.js";
 import { chainKeys, chainsWith, evmChain, isKnownChain, labelList, labelOf, orList } from "./chains.js";
@@ -240,6 +240,7 @@ export async function signIn(deps = {}, { fresh = false } = {}) {
   const d = defaults(deps);
   const login = await accountMessageSigner({ signer: d.signer, account: d.account }); // the kit's own wallet unless one is handed in
   const address = getAddress(login.address);
+  d.session.address = address; // who is signed in: the payment must be this wallet's (buyGiftcard)
   const g = giftChain(d.chain);
   if (!fresh) {
     const t = loadSession(address, d.now(), g.key);
@@ -606,7 +607,7 @@ async function previewGiftcard({ product, value, chain }, d) {
  * Buy one package of one product. Returns the outcome; the caller prints it (and the codes, on one line, last).
  * `refill`: the phone number or account a top-up goes to (only where Bitrefill says the product needs one).
  * `chain`: which of Bitrefill's chains to sign in on and pay on (see giftcardChain).
- * deps: fetchImpl, base, account, now, sleep, pollMs, maxPolls, payImpl (tests).
+ * deps: fetchImpl, base, signer or account (signs in AND pays), now, sleep, pollMs, maxPolls, payImpl (tests).
  */
 export async function buyGiftcard({ product, value, refill, approve, dryRun = false, priceOnly = false, chain: requested }, deps = {}) {
   const policy = loadPolicy();
@@ -645,6 +646,12 @@ export async function buyGiftcard({ product, value, refill, approve, dryRun = fa
   if (dryRun) return { dry_run: true, card, invoice_id: inv.invoice_id, price_usdc: inv.price_usdc, usd: inv.usd, expires_at: inv.expires_at, product: detail.id, value: pkg.value };
   await purchaseGate(intent, { approve, card }, policy);
 
+  // The wallet that pays is the wallet that signed in: a program's own signer (d.signer) does both, and a wallet choice
+  // changed since the sign-in is refused before anything is reserved or signed. The adapter checked here is the one that pays.
+  const payer = await evmAccountAdapter({ given: d.signer, account: d.account });
+  if (getAddress(payer.address) !== d.session.address) {
+    throw refuse("wallet_changed", `the wallet that signed in to Bitrefill (${d.session.address}) is not the one that would pay (${getAddress(payer.address)}), so nothing was paid. Run the command again.`, d.session.address, getAddress(payer.address));
+  }
   // Paid through the kit's own x402 payer: the price is bound to the invoice and the payee pinned. The access token goes
   // in its own header (Bitrefill's), never in the ledger.
   const r = await (d.payImpl ?? pay)(`${d.base}/x402/invoice/pay`, {
@@ -657,7 +664,7 @@ export async function buyGiftcard({ product, value, refill, approve, dryRun = fa
     // Bitrefill asks for a 1800 s authorization; allowed here only because the price and the payee above are both bound.
     authWindowS: GIFTCARD_AUTH_WINDOW_S,
     tag: { purchase: "giftcard", invoice_id: inv.invoice_id, product: detail.id },
-    ...(d.account ? { account: d.account } : {}),
+    adapter: payer.adapter,
     ...(d.fetchImpl ? { fetchImpl: d.fetchImpl } : {}),
   });
   if (!r.signed) throw new Error(`Bitrefill did not ask for payment of invoice ${inv.invoice_id} (HTTP ${r.status}); nothing was paid`);

@@ -106,6 +106,8 @@ expect differences.
   `security`, Linux `secret-tool`). A new wallet stays in `wallet.json` unless you choose this.
 - Provider wallets: Coinbase Developer Platform, Privy, Turnkey, WalletConnect and your own external command
   (`docs/wallets.md`). The kit's own wallet is the default.
+  With another EVM wallet chosen, a gift card is signed in to and paid by that one wallet; if the choice changes in between,
+  nothing is paid.
 - The Coinbase Advanced Trade connector, `exchange` (`docs/exchange.md`). No request has been sent to Coinbase from this code.
   Its limits apply only to the portfolio you approved them for.
 - The x402 facilitators `sell` talks to.

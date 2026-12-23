@@ -57,10 +57,11 @@ export const isKeyOf = (privateKey, address) => typeof privateKey === "string" &
 
 /**
  * The entry that holds this key. `item` is the name on record: the folder may have been moved since it was written, and this
- * folder's own name is then another one. It is used only when it can be this very key's entry (network and address), so an
- * edited file removes nothing else.
+ * folder's own name is then another one. It is used only when it has this network and address. That alone does not stop an
+ * edited file: the name and the address come from the same file, so the caller passes `item` only for a key this folder's own
+ * spend record says it made (setup.js, eraseEntries).
  */
-function entryOf(network, address, item) {
+export function entryName(network, address, item) {
   const start = `perps-${network}:${address}:`;
   return typeof item === "string" && item.startsWith(start) && /^[0-9a-f]{12}$/.test(item.slice(start.length)) ? item : agentAccount(network, address);
 }
@@ -68,7 +69,7 @@ function entryOf(network, address, item) {
 /** Remove the keychain entry of one trading key: true removed, false it could not be, null it was not there. */
 export function eraseAgentKey(network, address, item) {
   if (!keychain.keychainTool()) return null;
-  const account = entryOf(network, address, item);
+  const account = entryName(network, address, item);
   try {
     if (keychain.get(account) === null) return null;
     keychain.remove(account);

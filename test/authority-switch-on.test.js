@@ -164,3 +164,28 @@ test("`holds clear` writes nothing from a ledger that does not match its seal", 
   assert.equal(journal().includes('"adopted"'), false);
   assert.equal(journal().includes('"hold_cleared"'), true, "the hold already in the authority's record is still cleared");
 });
+
+// A line added by hand says a held send failed (the hold would be gone) or went through (it would stop counting after 24 hours).
+for (const forged of ["failed", "confirmed"]) {
+  test(`a forged "${forged}" line in the ledger changes no job in the authority's record, on a send or on holds clear`, async () => {
+    await newFolder();
+    mode("on");
+    await sent(1, { final: null, job_id: "held-x" });
+    const y = await sent(2, { final: null, job_id: "held-y" });
+    for (const id of ["held-x", "held-y"]) createAuthority().unknown(id, { reason: "test" });
+    const jobY = () => createAuthority().jobs().find((j) => j.job_id === "held-y");
+    const before = jobY();
+    fs.appendFileSync(paths.ledger(), `${JSON.stringify({ id: y.id, status: forged, ts: new Date().toISOString() })}\n`);
+
+    await assert.rejects(reserve(loadPolicy(), spend(1)), (e) => e instanceof Refused && e.refusals.some((r) => r.rule === "ledger_tampered"));
+    assert.deepEqual(jobY(), before, "a refused send writes nothing from it");
+
+    const clear = (...more) => spawnSync(process.execPath, ["--import", PRELOAD, BIN, "holds", "clear", "held-x", ...more], { env: { ...process.env, SATO_AGENT_AUTHORITY: "on", SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x" }, encoding: "utf8" });
+    const asked = clear();
+    assert.equal(asked.status, 5, asked.stderr);
+    const done = clear("--approve", /--approve (\S+)/.exec(asked.stdout + asked.stderr)[1].replace(/[`.]+$/, ""));
+    assert.equal(done.status, 0, done.stderr);
+    assert.deepEqual(jobY(), before, "`holds clear` writes nothing from it");
+    mode(undefined);
+  });
+}

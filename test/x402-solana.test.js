@@ -38,7 +38,7 @@ const { initWallet, solanaSecret } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
 const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
 const { Pending, Refused } = await import("../src/errors.js");
-const { pay, MAX_AUTH_WINDOW_S, BASE_NETWORK } = await import("../src/x402.js");
+const { pay, quoteX402, MAX_AUTH_WINDOW_S, BASE_NETWORK } = await import("../src/x402.js");
 const { inspectSignedTransaction, SOLANA_NETWORK, USDC_MINT, MAX_BLOCKHASH_LIFETIME_BLOCKS } = await import("../src/x402-solana.js");
 const { spentLast24h, entries } = await import("../src/ledger.js");
 const { USDC_BASE } = await import("../src/base.js");
@@ -464,6 +464,19 @@ test("a server that accepts only transaction version 1: nothing is signed, sent 
   assert.equal(payments.length, n, "not sent");
   assert.equal(micro(spent()), micro(before), "the reservation was released");
   assert.ok(rows().slice(rowsBefore).every((e) => !e.payer_signature), "nothing was signed");
+  reset();
+});
+
+test("the price quote says an offer that accepts only transaction version 1 cannot be paid", async () => {
+  setPolicy({ chains: "solana", perTx: "1", perDay: "1000" });
+  for (const transactionVersions of [[1], [], [0, 2], "0"]) {
+    nextOffer = [requirement({ extra: { feePayer, transactionVersions } })];
+    const q = await quoteX402(`${origin}/version-quote`, { chain: "solana" });
+    assert.deepEqual(q.offers, [], JSON.stringify(transactionVersions));
+    assert.deepEqual(q.refusals.map((r) => r.rule), ["unsupported_transaction_version"], JSON.stringify(transactionVersions));
+  }
+  nextOffer = [requirement({ extra: { feePayer, transactionVersions: [0, 1] } })];
+  assert.equal((await quoteX402(`${origin}/version-quote`, { chain: "solana" })).offers.length, 1);
   reset();
 });
 

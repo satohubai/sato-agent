@@ -436,6 +436,28 @@ test("the job id of a rule that runs once is one per arming; a try given back ge
   assert.deepEqual(more.spent().map(jobIdOf), [`auto:${r.id}:once:${armed_at}`]);
 });
 
+test("a spend reserved under this arming while the condition is read is asked for again by its own id, never a next one", async () => {
+  rmSync(runLogFile, { force: true });
+  const r = only("when", WHEN_SEND);
+  const base = `auto:${r.id}:once:${r.created_at}`;
+  // Another process's command reserves after `spent` looked and before the job id is chosen.
+  const io = fake({
+    price: () => {
+      record({ kind: "send", status: "submitted", usd: 10, job_id: base, ts: new Date(T0).toISOString() });
+      return 2500;
+    },
+    real: (command) => ({ exit: 0, doc: { job_id: jobIdOf(command), existing: true }, timedOut: false }),
+  });
+  const done = await tick(io, T0);
+  assert.deepEqual(io.calls.map((c) => [jobIdOf(c), c.dryRun]), [[base, false]], "only the ask that answers `existing`: no `:2`, no dry run");
+  assert.deepEqual(done.runs.map((x) => [x.state, x.existing]), [["ok", true]]);
+  assert.equal(usdInDay(runs(runLines()), r.id, T0), 10, "one spend");
+  assert.equal(rule().enabled, false);
+  const next = fake();
+  await tick(next, T0 + 2 * HOUR);
+  assert.equal(next.calls.length, 0);
+});
+
 test("a repeating rule cut off after `started` fires again after its cooldown", async () => {
   rmSync(runLogFile, { force: true });
   only("when", { ...WHEN_SEND, repeat: true, cooldown: "1h" });

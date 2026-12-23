@@ -6,7 +6,10 @@
 //
 // A rule that runs once (a condition or an order without --repeat) has a new occurrence id each minute, so its crash guard is
 // another one: before it fires, a run since it was added or last resumed that spent, or may have, switches it off instead. Its
-// job id is one per arming, so two processes that both reach the command meet the kit's job-id guard.
+// job id is one per arming: processes that reach the command under it meet the kit's job-id guard, and a try that finds a live
+// spend of this arming on the ledger (reserved since that check) asks under that spend's id, which sends nothing: the command
+// answers `existing`, or job_conflict where that try ran other words (`all` given as the amount its dry run showed). A next
+// number is given only when every earlier spend of the arming on the ledger was given back or never placed.
 
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -176,12 +179,16 @@ export function earlierRun(rule, past, rows = ledgerLines().rows) {
 }
 
 /**
- * The job id a rule that runs once spends under: the same for every try since it was armed. A try the ledger shows as given
- * back (nothing was sent) used its id up, so the next one has the next number.
+ * The job id a rule that runs once spends under: the same for every try since it was armed. A spend of this arming that is
+ * live on the ledger (another process may have reserved it since `spent` looked) keeps its id, so the command finds it and
+ * sends nothing. A try given back or never placed used its id up, so the next one has the next number.
  */
 function onceJobId(rule, rows = ledgerLines().rows) {
   const base = armingOf(rule);
-  const used = new Set(rows.map((r) => r?.job_id).filter((id) => id === base || id?.startsWith(`${base}:`)));
+  const ofArming = (id) => id === base || id?.startsWith(`${base}:`);
+  const live = ledgerUse(rows, rule.id).find((u) => u.live && !u.unplaced && ofArming(u.id));
+  if (live) return live.id;
+  const used = new Set(rows.map((r) => r?.job_id).filter(ofArming));
   return used.size ? `${base}:${used.size + 1}` : base;
 }
 

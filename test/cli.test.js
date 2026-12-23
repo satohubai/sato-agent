@@ -35,6 +35,17 @@ test("init creates a private wallet once, and never replaces it", () => {
   assert.equal(statSync(join(home, "wallet.json")).mode & 0o777, 0o600);
 });
 
+test("`--version`, `-v` and `version` print the version; beside another command --version is refused", () => {
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  for (const args of [["--version"], ["-v"], ["version"]]) {
+    const r = run(...args);
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, `${version}\n`, ""], args.join(" "));
+    const doc = JSON.parse(run(...args, "--json").stdout);
+    assert.deepEqual([doc.version, doc.sato_agent.version, doc.sato_agent.command, doc.sato_agent.ok], [version, version, "version", true], args.join(" "));
+  }
+  for (const args of [["address", "--version"], ["help", "-v"], ["version", "extra"]]) assert.equal(run(...args).status, 2, args.join(" "));
+});
+
 test("spending is refused (exit 3) until limits are set", () => {
   const r = run("send", "--chain", "base", "--to", "0x000000000000000000000000000000000000dEaD", "--amount", "1", "--skip-check");
   assert.equal(r.status, 3);

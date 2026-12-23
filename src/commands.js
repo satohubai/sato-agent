@@ -178,6 +178,7 @@ export const COMMANDS = Object.freeze([
   { name: "exchange limits", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["exchange", "status"], summary: "show or change the exchange limits; a raise needs approval and waits 24 hours" },
   { name: "exchange disable", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2], verify: ["exchange", "status"], summary: "end new exchange orders at once" },
   { name: "doctor", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "health check, no network call" },
+  { name: "version", kind: "read", dry: "same", words: 0, exits: [0, 2], summary: "the kit's version; also --version and -v" },
   { name: "help", kind: "read", dry: "same", words: null, exits: [0, 2], summary: "this list" },
 ]);
 

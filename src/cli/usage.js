@@ -378,6 +378,7 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
   doctor                                 health check: kit version, pause, chains, last swap note, perps. No network call;
                                          reads the wallet file only for its two addresses, as status does; never prints a
                                          key; holds the ledger lock briefly; changes no record
+  version | --version | -v               the kit's version. Reads no wallet, makes no folder
   history [--since 24h|7d|30d|all]       every action, one row each, with its explorer link
   proof                                  a shareable card: this agent's wallet, onchain id and every action with its tx link
   job <job-id>                           one job: its state, references and what is still open. Every spending command has a job

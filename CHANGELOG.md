@@ -90,6 +90,9 @@ section "Upgrading to v0.7.0" is the short version.
 - Earlier versions also ignored the flag on `register`, `join`, `passport keep`, `cancel-claim`, `issue-claim` and `prove`,
   `referral create`, `set-payout`, `offer` and `decline`, `policy set` and `cancel`, `settings set`, `init`, `restore`, `repair`,
   `unpause` and `backup --reveal`. These now refuse it. A mistyped one (`dry run`, a long dash) stops the command too.
+- `sato-agent --version`, `-v` and `version` print the version. Before, `--version` was a usage error.
+- `sato-agent mcp` no longer drops requests that are still being answered when its input closes (only `initialize` was answered
+  when several were piped in at once). It waits for them for at most 10 seconds.
 - **The access key in your own RPC address is no longer printed or saved.** v0.6.7 could repeat the whole address in an error and,
   for a failed Solana payment, save it in the ledger. If that happened, replace the key at your provider.
 - `pay` no longer writes the request's data and headers into the ledger when the Sato Hub check was skipped or could not run.

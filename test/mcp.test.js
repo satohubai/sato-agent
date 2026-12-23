@@ -711,6 +711,17 @@ test("no byte on standard output outside the protocol: with messages it cannot r
   assert.doesNotMatch(s.out.err, /not json/);
 });
 
+test("input that closes while requests are unanswered: each is answered before the server ends", async (t) => {
+  const s = raw(t, [BIN, "mcp"], place());
+  const initialize = { id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "raw", version: "1" } } };
+  const lines = [initialize, { method: "notifications/initialized" }, { id: 2, method: "tools/list" }];
+  s.child.stdin.end(lines.map((m) => `${JSON.stringify({ jsonrpc: "2.0", ...m })}\n`).join(""));
+  assert.equal(await s.closed, 0);
+  const messages = s.out.text.trimEnd().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(messages.map((m) => m.id), [1, 2]);
+  assert.ok(messages[1].result.tools.length > 0);
+});
+
 for (const [how, leave] of [["closes its end", (s) => s.child.stdin.end()], ["is gone from both ends", (s) => { s.child.stdin.destroy(); s.child.stdout.destroy(); }], ["stops the server", (s) => s.child.kill("SIGTERM")]]) {
   test(`the client ${how} in the middle of a call: the command is killed and the server ends`, async (t) => {
     const p = place();

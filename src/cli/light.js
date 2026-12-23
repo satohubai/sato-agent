@@ -1,4 +1,4 @@
-// The commands that need no wallet: `price`, `research` and `help`. Of this agent's files, only `help` reads any: the owner's choice of
+// The commands that need no wallet: `price`, `research`, `chains`, `version` and `help`. Of this agent's files, only `help` reads any: the owner's choice of
 // modules (src/grants.js), to show what is there.
 
 import { CAPABILITIES, chainLines, chainMatrix } from "../coverage/chains.js";
@@ -7,6 +7,7 @@ import { helpDocument } from "../machine.js";
 import { documentFor, helpFor } from "../modules.js";
 import { previewPrice } from "../price-preview.js";
 import { research } from "../research/index.js";
+import { VERSION } from "../version.js";
 import { flags, machine, out } from "./io.js";
 import { HELP } from "./usage.js";
 
@@ -35,6 +36,8 @@ export async function main(command, args) {
       const matrix = chainMatrix();
       return out(chainLines(matrix).join("\n"), { command: "chains", capabilities: CAPABILITIES, chains: matrix });
     }
+    case "version":
+      return out(VERSION, { version: VERSION });
     case "help": {
       // Only what this agent may run (src/modules.js). With no choice of modules it is the whole text, unchanged.
       const state = await moduleState({ look: true });

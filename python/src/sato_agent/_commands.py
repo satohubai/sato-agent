@@ -149,6 +149,7 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('exchange limits', 'owner', (0, 1, 2, 3, 5,), 'show or change the exchange limits; a raise needs approval and waits 24 hours'),
     ('exchange disable', 'local', (0, 1, 2,), 'end new exchange orders at once'),
     ('doctor', 'read', (0, 1, 2, 3,), 'health check, no network call'),
+    ('version', 'read', (0, 2,), "the kit's version; also --version and -v"),
     ('help', 'read', (0, 2,), 'this list'),
 )
 
@@ -714,6 +715,10 @@ class CommandMethods:
     def doctor(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`doctor` (read): health check, no network call"""
         return self.run('doctor', *args, timeout=timeout)
+
+    def version(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`version` (read): the kit's version; also --version and -v"""
+        return self.run('version', *args, timeout=timeout)
 
     def help(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`help` (read): this list"""

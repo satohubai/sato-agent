@@ -64,7 +64,8 @@ const FAILS_ON = Object.freeze({ no: ["no"], caution: ["caution", "no"] });
 /** Only forms that can be one thing. Anything else (a 0x address, a name, a link) needs --kind. */
 function inferKind(target) {
   if (/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/?$/i.test(target)) return "repo";
-  if (/^(clawhub|skillssh)\/\S+$/.test(target)) return "skill";
+  // `skills` prints `clawhub:<owner>/<name>` and `skillssh:<owner>/<repo>/<name>`; the same with "/" for ":" is taken too.
+  if (/^(clawhub|skillssh)[:/][^/\s]\S*$/.test(target)) return "skill";
   if (/^[a-z][a-z0-9-]*:\d+$/.test(target)) return "erc8004";
   return null;
 }
@@ -204,7 +205,7 @@ const COMMANDS = {
       const target = await typed(oneWord(words, "target"), "the target", 600);
       const kind = f.kind ?? inferKind(target);
       if (!kind) throw usage(`say what the target is with --kind ${KINDS.join("|")}.`);
-      if (!Object.hasOwn(KIND_ARG, kind)) throw usage(`--kind is one of ${KINDS.join(", ")}.`);
+      if (!Object.hasOwn(KIND_ARG, kind)) throw usage(`--kind is one of ${KINDS.join(", ")}.${kind === "contract" ? " For a contract, use --kind address with --chain." : ""}`);
       const chain = await optional(f.chain, "--chain", 40);
       if (chain !== undefined && !TAKES_CHAIN.includes(kind)) throw usage(`--chain is not part of a ${kind} check (it is for ${TAKES_CHAIN.join(", ")}).`);
       if (chain === undefined && NEEDS_CHAIN.includes(kind)) throw usage(`a ${kind} check needs --chain.`);

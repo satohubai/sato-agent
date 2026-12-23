@@ -163,7 +163,11 @@ test("preflight: the target is sent as typed, a kind is only guessed when there 
     assert.deepEqual(asked[0].args, chain ? { [arg]: target, chain } : { [arg]: target }, kind);
     assert.equal(r.json.data.requested.target, target);
   }
-  for (const [target, kind] of [["base:7", "erc8004"], ["clawhub/demo", "skill"], ["https://github.com/a/b", "repo"]]) assert.equal((await run("preflight", { words: [target], flags: {} })).json.data.requested.kind, kind);
+  for (const [target, kind] of [["base:7", "erc8004"], ["clawhub/demo", "skill"], ["https://github.com/a/b", "repo"], ["clawhub:owner/demo", "skill"], ["skillssh:solana-foundation/solana-dev-skill/solana-dev", "skill"], ["skillssh/owner/repo/name", "skill"]]) assert.equal((await run("preflight", { words: [target], flags: {} })).json.data.requested.kind, kind, target);
+  const sentBefore = asked.length;
+  const contract = await run("preflight", { words: ["0xAbCdEf0000000000000000000000000000000001"], flags: { kind: "contract", chain: "base" } });
+  assert.deepEqual([contract.exit, asked.length], [2, sentBefore]);
+  assert.match(contract.json.error.message, /--kind is one of .*address.*For a contract, use --kind address with --chain\./);
   asked.length = 0;
   for (const [words, flags] of [[["0xAbCdEf0000000000000000000000000000000001"], {}], [["left-pad"], {}], [["0xAbCdEf0000000000000000000000000000000001"], { kind: "token" }], [["a/b"], { kind: "repo", chain: "base" }], [["a"], { kind: "wallet" }], [["a", "b"], { kind: "repo" }]]) {
     const r = await run("preflight", { words, flags });

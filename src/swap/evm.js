@@ -183,7 +183,7 @@ export function swapGasLimit(plan) {
  * The most the swap transaction's network fee can come to: the gas limit it would be signed with times the network's current maximum
  * fee, in the chain's coin and in USD (src/gas.js). Read from the client this plan already used; with none, unknown.
  */
-async function swapFeeEstimate({ chain, sim, c, deps }) {
+async function swapFeeEstimate({ chain, sim, c, deps, tx }) {
   let fee = null;
   try {
     const f = await c.pub.estimateFeesPerGas();
@@ -191,7 +191,7 @@ async function swapFeeEstimate({ chain, sim, c, deps }) {
   } catch {
     // unknown
   }
-  return gasEstimate({ chain, gas: swapGasLimit({ chain, simulation: sim }), maxFeePerGas: fee, c: c ?? {} }, deps);
+  return gasEstimate({ chain, gas: swapGasLimit({ chain, simulation: sim }), maxFeePerGas: fee, c: c ?? {}, tx }, deps);
 }
 
 /**
@@ -303,7 +303,11 @@ function majorOf(input, chain = DEFAULT_EVM_CHAIN) {
   const raw = String(input ?? "").trim();
   const tokens = tokensOf(chain);
   if (Object.hasOwn(tokens, raw.toUpperCase())) return tokens[raw.toUpperCase()];
-  return isAddress(raw, { strict: false }) ? majorByAddress(chain, raw) : null;
+  if (!isAddress(raw, { strict: false })) return null;
+  // Polygon: POL's token-style address is the native coin itself (src/chains.js `nativeTokenAlias`).
+  const spec = evmChain(chain);
+  if (spec.nativeTokenAlias && same(spec.nativeTokenAlias, raw)) return tokens[spec.native.symbol];
+  return majorByAddress(chain, raw);
 }
 /** "USDC, ETH or WETH": the major assets of a chain, for a sentence. */
 const majorSymbols = (chain) => [...Object.keys(evmChain(chain).stables), evmChain(chain).native.symbol, evmChain(chain).wrappedNative.symbol];
@@ -1373,7 +1377,7 @@ export async function verifyBaseSwapPlan(response, intent, deps = {}) {
   const majorLeg = intent.longTail === null ? null : intent.longTail === "out" ? { asset: intent.from, units: intent.amountIn } : { asset: intent.to, units: sim.out_delta + (feeOut ? sim.fee_seen : 0n) };
 
   // Shown with the quote; an owner's network fee cap refuses here, before anything is reserved or any approval is signed.
-  const gas_estimate = await swapFeeEstimate({ chain, sim, c: deps.c ?? client, deps });
+  const gas_estimate = await swapFeeEstimate({ chain, sim, c: deps.c ?? client, deps, tx: { to: getAddress(tx.to), data: tx.data, value: facts.value } });
   assertEstimateUnderCap(gas_estimate, chain, deps.policy ?? loadPolicy());
   const plan = deepFreeze({
     gas_estimate,

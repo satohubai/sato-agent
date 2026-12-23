@@ -165,6 +165,7 @@ test("a full practice session: send, swap, pay a local seller, perps refused; no
   assert.equal(priced.code, 0, priced.text);
   assert.match(priced.text, /\(ETH at \$2500\.00, practice price, /);
   assert.match(priced.text, /Network fee on Optimism: at most /);
+  assert.match(priced.text, /with the L1 data fee \(0\.000000001 ETH\)/);
   assert.doesNotMatch(priced.text, /Chainlink/);
 
   for (const args of [["perps", "status"], ["join"], ["register"], ["bridge", "--from", "base"], ["swap", "--chain", "solana", "--from", "USDC", "--to", "SOL", "--amount", "5"], ["backup"]]) {

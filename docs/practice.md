@@ -24,6 +24,8 @@ sato-agent report --practice
   stop. Your real folder is not read or changed.
 - Play money on every chain: 1000 of the chain's default stablecoin, and some of its coin for gas (0.05 ETH, 0.2 BNB, 100 POL,
   1 SOL).
+- On Base and Optimism each practice transaction also costs a fixed, made-up L1 data fee of 0.000000001 ETH, shown and capped as
+  the real one is (`docs/chains.md`).
 - Starting limits of $100 per transaction and $500 per 24 hours. Change them with `policy set --practice`, exactly as for real:
   a raise still waits 24 hours. The one exception is `mcp actions on --practice`, which takes effect at once.
 - Fixed practice prices, not market prices: ETH $2500, BNB $600, POL $0.25, SOL $150, BTC $90000.

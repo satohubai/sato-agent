@@ -28,8 +28,6 @@ Why a capability is off is part of the matrix, and a command that refuses says i
 - **Swaps.** Sato Hub's swap service for this kit covers Base, BNB Chain, Arbitrum, Polygon and Solana, so the kit does not swap on the
   other two.
 - **x402, bridging, payment links, gift cards, Amazon orders, ERC-8004.** Not supported in this version.
-- **Signing with a Coinbase (CDP) server wallet.** Its signer in this kit lists Base, Arbitrum and Polygon only, so it refuses a send on
-  Ethereum or Optimism.
 
 ## Tokens
 
@@ -80,6 +78,12 @@ One read-only probe from one Mac on 2026-12-23. It says what answered then, not 
 On Ethereum only one listed endpoint answered the simulation, so when it is down or rate limiting, sends there are refused. A keyed
 endpoint of your own is the dependable choice.
 
+## POL on Polygon
+
+POL also answers at a token-style address, `0x0000000000000000000000000000000000001010`. On Polygon only, `send`, `swap` and `token`
+read that address as the chain's own coin: priced, counted against the USD limits and sent as a native transfer. Sending POL **to**
+that address is refused. On every other chain it is an ordinary address.
+
 ## Network fees and your limits
 
 **Gas is not counted in the USD limits.** The per-transaction and rolling 24-hour limits count what is sent or swapped. On Ethereum the
@@ -87,7 +91,14 @@ network fee of a small send can be larger than the send itself.
 
 - A send's and an EVM swap's dry run and plan show the most its network fee can come to, in the coin and in USD (`gas_estimate` in `--json`; `usd` is null
   when there is no price).
-- On Base and Optimism a fee for posting data to Ethereum is charged on top and is not in that figure.
+- **Base and Optimism** charge a second fee, for posting data to Ethereum (the L1 data fee). The kit asks the chain's GasPriceOracle
+  (`getL1Fee` at `0x420000000000000000000000000000000000000F`) for it, for the unsigned transaction, and adds it. There `gas_estimate`
+  also has `execution_native`, `execution_usd` and `l1_data_fee`. The L1 part is what the oracle quotes at that moment, not a ceiling:
+  it can differ by the time the transaction is included. If it cannot be read, `native`, `usd` and `l1_data_fee` are null, the dry run
+  says it was not read, and with a cap set nothing is signed. The operator fee the OP stack allows a chain to set is not read.
+- **Arbitrum's** node estimate (`eth_estimateGas`) already includes its L1 part, so nothing extra is read: a send's figure, and the
+  cap check at signing, use that estimate. A swap's preview figure on Arbitrum comes from the kit's simulation, which does not see that
+  part, so it can be lower than what is signed.
 - **Optional cap:** `sato-agent policy set --max-gas-usd-per-tx <usd|none>`. It applies to every EVM transaction the kit signs, on every
   EVM chain. Over the cap, or when the USD figure cannot be worked out, nothing is signed. Setting or lowering it applies at once; raising
   or removing it waits like any other raise. Unset (the default), nothing changes. Setting a token allowance back to 0 is not held by it.

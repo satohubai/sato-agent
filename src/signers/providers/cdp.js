@@ -15,7 +15,8 @@ const SECRETS = ["CDP_API_KEY_SECRET", "CDP_WALLET_SECRET"];
 const REQUIRED = ["CDP_API_KEY_ID", ...SECRETS];
 export const ADDRESS_ENV = { evm: "SATO_AGENT_CDP_EVM_ADDRESS", svm: "SATO_AGENT_CDP_SOLANA_ADDRESS" };
 // The networks CDP's own send takes, by chain id. Signing is not limited to them; the kit then broadcasts.
-const NETWORKS = Object.fromEntries(["base", "arbitrum", "polygon"].map((key) => [getChain(key).chainId, key]));
+// Each is the name CDP's send API uses too. Its list has no BNB Smart Chain, so bnb is signed here and broadcast by the kit only.
+const NETWORKS = Object.fromEntries(["base", "arbitrum", "polygon", "ethereum", "optimism"].map((key) => [getChain(key).chainId, key]));
 const KIND_OF = { evmAddress: "recipient", solAddress: "recipient", evmNetwork: "chain", solNetwork: "chain", evmData: "contract", programId: "contract" };
 
 const FACTS = {

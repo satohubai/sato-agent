@@ -557,3 +557,21 @@ test("a send is one plain transfer to the recipient: no transaction, call or log
 });
 
 void topicAddr;
+
+test("Polygon: POL named by its 0x...1010 address is a native transfer, priced and counted in the USD limits", async () => {
+  const POL_ADDRESS = "0x0000000000000000000000000000000000001010";
+  const w = world({ chainKey: "polygon", native: wei(10) });
+  const sim = simulation({ native: true, units: wei(2) });
+  const { plan, deps } = await run({ chain: "polygon", amount: "2", asset: POL_ADDRESS }, w, { simulate: sim });
+  assert.equal(send.sendIntent(plan).asset?.symbol ?? plan.asset.symbol, "POL");
+  assert.equal(plan.asset.kind, "native");
+  const before = spentLast24h().usd;
+  await send.executeSend(plan, deps);
+  assert.equal(w.state.sent.length, 1);
+  assert.equal(w.state.sent[0].to.toLowerCase(), TO);
+  assert.equal(w.state.sent[0].value, wei(2));
+  assert.ok(!w.state.sent[0].data || w.state.sent[0].data === "0x", "a native transfer, no contract call");
+  assert.equal(Math.round(spentLast24h().usd - before), 6000, "2 POL at the test price of $3000");
+  // The token-style contract is still not a recipient for POL.
+  assert.equal(await rule(send.planSend({ chain: "polygon", to: POL_ADDRESS, amount: "1", asset: "POL" }, deps)), "recipient_is_token_contract");
+});

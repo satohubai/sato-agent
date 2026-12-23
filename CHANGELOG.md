@@ -40,6 +40,10 @@ section "Upgrading to v0.7.0" is the short version.
   approves the program or address and then each tool. A local program runs as your user and is not sandboxed.
 - **Modules.** `policy set --modules research,trading,payments,identity,automation` limits which parts of the kit an agent has.
   Nothing changes for an owner who chooses nothing. Removing a module takes effect at once; adding one waits 24 hours.
+- **Network fees shown, and an optional cap.** A send's and an EVM swap's dry run show the most the network fee can come to, and
+  `policy set --max-gas-usd-per-tx` caps it for every EVM transaction. On Base and Optimism the figure includes the fee for posting
+  data to Ethereum (the L1 data fee), as quoted by the chain at that moment; if it cannot be read, a set cap refuses
+  (`docs/chains.md`).
 - **Job ids.** Every spending command has one, and `--job-id` lets you give your own: the same id with the same request does not
   act again. `job` and `jobs` show them. A further spending authority (`docs/authority.md`) is in the code and **off by default**.
 - **Python and container files** (`python/`, `deploy/`).
@@ -68,6 +72,8 @@ section "Upgrading to v0.7.0" is the short version.
   (`passport_undecided`), and `--again` now counts with `--resume`. A second `register` transaction that is not confirmed ends
   with exit 4.
 - `recommend` ends with exit 1 when Sato Hub's tool says it failed.
+- On Polygon, the address `0x0000000000000000000000000000000000001010` now means the chain's own coin, POL, in `send`, `swap` and
+  `token`: priced, counted against the USD limits and sent as a native transfer. It was read as a token with no price.
 - `referral create`, `referral set-payout` and the Bitrefill sign-in sign only with the wallet this folder was made with.
 - A folder from before v0.6.0 that has a wallet and no limits needs the owner's `repair` once before commands of a module run.
 - `wallet.json` with looser permissions is set back to mode 600 when it is read.
@@ -108,6 +114,8 @@ expect differences.
   (`docs/wallets.md`). The kit's own wallet is the default.
   With another EVM wallet chosen, a gift card is signed in to and paid by that one wallet; if the choice changes in between,
   nothing is paid.
+  Coinbase's own send covers Base, Arbitrum, Polygon, Ethereum and Optimism, not BNB Chain. The kit's commands ask a provider
+  wallet to sign, and broadcast themselves.
 - A `pay` automation rule's approval card gives the size and digest of the body and link query it does not show, and
   `auto show <id>` prints them in full (not over MCP).
 - An outside wallet that does not answer a request to sign a transaction in time, or a signer command that fails or answers

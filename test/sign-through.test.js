@@ -14,6 +14,8 @@ const { USDC_MINT, buildUsdcTransfer, unsignedUsdcTransferWire } = await import(
 const { buildSolanaSend } = await import("../src/send/solana.js");
 const { signWithAgent } = await import("../src/purchase-solana.js");
 const { solanaSigner } = await import("../src/x402-solana.js");
+const { DLN, ROUTER, USDC, approveData, goldenClient } = await import("./sign-golden-client.js");
+const { signAndSend } = await import("../src/base.js");
 
 const GOLDEN = JSON.parse(readFileSync(new URL("./sign-goldens.json", import.meta.url), "utf8"));
 const SECRET = Uint8Array.from(GOLDEN.address.secret);
@@ -55,4 +57,30 @@ test("EVM: a prepared transaction signed through the adapter is the bytes signed
   assert.equal(signed, GOLDEN.evmSigned);
   // The same bytes are refused when the caller declares another recipient than the one they call.
   await assert.rejects(signEvmTx({ account, wallet }, prepared, { chainId: 8453, purpose: "evm_swap", expect: { chain: "base", asset: "0x3333333333333333333333333333333333333333", amountUnits: 1n, recipient: "0x4444444444444444444444444444444444444444" } }), /did not sign/);
+});
+
+// ---------------------------------------------------------------- the steps src/base.js signs and broadcasts
+
+/** What `signAndSend` broadcasts for `call`, told what it is for. */
+async function broadcast(call, what) {
+  const { client, sent } = goldenClient();
+  await signAndSend(client, call, undefined, { chain: "base", requestId: "golden", ...what });
+  return sent[0];
+}
+/** A declaration that does not fit the call is refused, and nothing is broadcast. */
+async function notSigned(call, what, words) {
+  const { client, sent } = goldenClient();
+  await assert.rejects(signAndSend(client, call, undefined, { chain: "base", requestId: "golden", ...what }), words);
+  assert.deepEqual(sent, []);
+}
+
+test("EVM: an exact approval and its reset are the bytes signed before; another amount or spender is not signed", async () => {
+  const what = (spender, amountUnits) => ({ purpose: "evm_approve_exact", expect: { asset: USDC, spender, amountUnits } });
+  const call = (spender, units) => ({ to: USDC, data: approveData(spender, units) });
+  assert.equal(await broadcast(call(ROUTER, 2_000_000n), what(ROUTER, 2_000_000n)), GOLDEN.approve);
+  assert.equal(await broadcast(call(ROUTER, 0n), what(ROUTER, 0n)), GOLDEN.approveReset);
+  assert.equal(await broadcast(call(DLN, 2_000_000n), what(DLN, 2_000_000n)), GOLDEN.approveDln);
+  await notSigned(call(ROUTER, 2n ** 256n - 1n), what(ROUTER, 2n ** 256n - 1n), /unlimited approval is never signed/);
+  await notSigned(call(DLN, 2_000_000n), what(ROUTER, 2_000_000n), /another spender/);
+  await notSigned(call(ROUTER, 2_000_001n), what(ROUTER, 2_000_000n), /exact amount/);
 });

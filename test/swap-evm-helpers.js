@@ -8,6 +8,8 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { keccak256, parseTransaction } from "viem";
+import { purposeRefusal } from "../src/signers/purposes.js";
+import { assertNotStopped } from "../src/stop.js";
 import { filled, realSign } from "./evm-fake-sign.js";
 
 export const FIXTURES = fileURLToPath(new URL("./fixtures/swap-evm/", import.meta.url));
@@ -203,8 +205,33 @@ export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n
     },
   };
   // `chainKey`: the chain this client is for, as a real client (src/base.js `clients`) carries it. None means Base's, like a v0.3 client.
-  return { c: { account, wallet, pub, sleep: async () => {}, ...(chainKey ? { chainKey } : {}) }, state };
+  const c = { account, wallet, pub, sleep: async () => {}, ...(chainKey ? { chainKey } : {}) };
+  if (!real) STAND_INS.set(c, standInSigner(c));
+  return { c, state };
 }
+const STAND_INS = new WeakMap();
+
+/**
+ * A signer for a fake client whose address is a recorded public one, with no key: the request is held to its declared purpose
+ * (src/signers/purposes.js) and the owner's stop as the kit's own adapter holds it, then the fake wallet's stand-in bytes are returned.
+ */
+export function standInSigner(c) {
+  return {
+    id: "stand-in",
+    signTx: async (request, ctx) => {
+      const wrong = await purposeRefusal({ family: "evm", kind: "tx", request, address: c.account.address, ctx });
+      if (wrong) return { status: "refused", by: "adapter", reason: wrong };
+      try {
+        assertNotStopped();
+      } catch (cause) {
+        return { status: "refused", by: "policy", reason: "stopped", cause };
+      }
+      return { status: "signed", payload: await c.wallet.signTransaction(request) };
+    },
+  };
+}
+/** The deps of an execute call, with the stand-in signer of its fake client (none for a `real: true` one, which signs with the folder's key). */
+export const withSigner = (deps) => (STAND_INS.has(deps.c) ? { signer: STAND_INS.get(deps.c), ...deps } : deps);
 let chains = 0;
 const blockHash = (n) => `0x${n.toString(16).padStart(64, "0")}`;
 

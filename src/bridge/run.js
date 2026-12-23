@@ -811,6 +811,9 @@ async function executeLocked(plan, deps) {
     }
   };
 
+  /** What the signer is told an approval of this bridge is: the token, DlnSource and exactly `units` (0 to take it back). */
+  const approvalSigning = (requestId, units) => ({ signer: deps.signer, requestId, purpose: "evm_approve_exact", expect: { asset: plan.tokenIn.address, spender: DLN_SOURCE, amountUnits: units } });
+
   /** Put an allowance WE granted back to 0. Never throws: the answer says what happened, and so does the ledger row when it can be written. */
   const resetAllowance = async ({ force = false } = {}) => {
     let left = null;
@@ -826,7 +829,7 @@ async function executeLocked(plan, deps) {
         c,
         { ...resetTx, ...(nextNonce !== undefined ? { nonce: nextNonce, gas: RESET_GAS } : {}), ...(resetGas !== undefined ? { gas: resetGas } : {}) },
         (hash) => record({ id: entry.id, allowance: "reset_signed", allowance_tx: hash, allowance_spender: DLN_SOURCE }),
-        { counted: false, chain },
+        { counted: false, chain, ...approvalSigning(`${entry.id}:reset`, 0n) },
       );
       if (r.status !== "success") throw new Error(`the reset reverted: ${explorerOf(r.transactionHash)}`);
       noted({ allowance: "reset", allowance_tx: r.transactionHash, allowance_spender: DLN_SOURCE }); // it landed: 0, whatever the ledger does
@@ -876,7 +879,7 @@ async function executeLocked(plan, deps) {
       r = await signAndSend(c, { ...approveTx0, ...approveGas }, (hash, at) => {
         approveTx = hash;
         record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_tx: hash, ...at });
-      }, { chain });
+      }, { chain, ...approvalSigning(`${entry.id}:approve`, plan.giveAmount) });
     } catch (thrown) {
       r = await sendFailed(entry, thrown, c).catch((err) => {
         if (err instanceof Pending) pendingRow("approve", err);

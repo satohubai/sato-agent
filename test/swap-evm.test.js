@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync } from "node:fs";
 import test from "node:test";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce } from "./helpers.js";
-import { FIXTURES, SENDER, fakeChain, passes, recordedSimulation, replay, satoResponse, sealAs, topicAddr, transferLog } from "./swap-evm-helpers.js";
+import { FIXTURES, SENDER, fakeChain, passes, recordedSimulation, replay, satoResponse, sealAs, topicAddr, transferLog, withSigner } from "./swap-evm-helpers.js";
 
 freshHome();
 const evm = await import("../src/swap/evm.js");
@@ -24,7 +24,7 @@ const {
 } = evm;
 const USDC = TOKENS.USDC.address;
 // executeBaseSwap requires the caller's independent USD figure; the tests give it the plan's own unless they say otherwise.
-const executeBaseSwap = (plan, deps = {}) => executeBaseSwapRaw(plan, { usdNotional: plan?.usd, ...deps });
+const executeBaseSwap = (plan, deps = {}) => executeBaseSwapRaw(plan, withSigner({ usdNotional: plan?.usd, ...deps }));
 
 const rules = async (p) => {
   try {
@@ -1071,7 +1071,7 @@ test("a swap is held to the swap caps, not the payee allowlist (it pays a pinned
 test("what counts against the limits is the larger of the plan's measured value and the caller's figure", async () => {
   const plan = await planFor("eth-to-usdc"); // measured ~ $25
   const { c } = fakeChain({ address: SENDER, receipts: [{ status: "success", logs: [transferLog(USDC, KYBER_ROUTER_BASE, SENDER, 24_840_000n)] }] });
-  await executeBaseSwapRaw(plan, { c, usdNotional: 60 });
+  await executeBaseSwapRaw(plan, withSigner({ c, usdNotional: 60 }));
   assert.equal(lastSwap().usd, 60);
 });
 

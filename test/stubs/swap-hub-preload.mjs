@@ -1,6 +1,7 @@
 // Test only, for a spawned CLI (test/outside-world.js): the throwaway Sato Hub key is added to the pinned set, its JWKS is
 // served from SATO_TEST_HUB, Jupiter is answered by the test's own local server, x402.test is a seller that asks for a payment
 // and takes it, and nothing else outside 127.0.0.1 is reached.
+import { appendFileSync, existsSync } from "node:fs";
 import { register } from "node:module";
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { bitrefillWorld } from "../bitrefill-world.js";
@@ -17,11 +18,15 @@ const OFFERS = {
   "/sol": { network: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp", asset: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", payTo: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", extra: { feePayer: "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4" } },
 };
 
-function seller(url, headers) {
+/** SATO_TEST_SELLER_LOG: one line per request to the seller. SATO_TEST_SELLER_HOLD: a paid answer waits while that file is there. */
+async function seller(url, headers, method) {
   const path = new URL(url).pathname;
   const offer = OFFERS[path];
   if (!offer) return new Response("no", { status: 404 });
-  if (!headers.has("payment-signature") && !headers.has("x-payment")) {
+  const unpaid = !headers.has("payment-signature") && !headers.has("x-payment");
+  if (process.env.SATO_TEST_SELLER_LOG) appendFileSync(process.env.SATO_TEST_SELLER_LOG, `${unpaid ? "unpaid" : "paid"} ${method} ${path}\n`);
+  if (!unpaid && process.env.SATO_TEST_SELLER_HOLD) while (existsSync(process.env.SATO_TEST_SELLER_HOLD)) await new Promise((r) => setTimeout(r, 50));
+  if (unpaid) {
     const required = { x402Version: 2, resource: { url }, accepts: [{ scheme: "exact", amount: "500000", maxTimeoutSeconds: 60, ...offer }] };
     return new Response("{}", { status: 402, headers: { "payment-required": encodePaymentRequiredHeader(required) } });
   }
@@ -39,7 +44,7 @@ globalThis.fetch = async (input, init) => {
     const kinds = [{ x402Version: 2, scheme: "exact", network: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp", extra: { feePayer: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin" } }];
     return new Response(JSON.stringify({ kinds }), { status: 200, headers: { "content-type": "application/json" } });
   }
-  if (url.startsWith("https://x402.test/")) return seller(url, input instanceof Request ? input.headers : new Headers(init?.headers));
+  if (url.startsWith("https://x402.test/")) return seller(url, input instanceof Request ? input.headers : new Headers(init?.headers), input instanceof Request ? input.method : (init?.method ?? "GET"));
   if (url.startsWith("https://api.bitrefill.com/")) return bitrefill.fetch(input, init);
   throw new TypeError(`no network in this test: ${new URL(url).host}`);
 };

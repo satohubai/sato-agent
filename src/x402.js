@@ -327,6 +327,16 @@ function boundTerms({ maxUsd, payTo } = {}) {
 }
 const samePayee = (a, b) => (String(b).startsWith("0x") ? String(a).toLowerCase() === String(b).toLowerCase() : a === b);
 
+// A price cap for this run alone, in dollars (`max_price` of an MCP tool call, SATO_AGENT_MAX_PRICE_USD). It can only refuse: the
+// owner's limits are checked all the same. A cap that cannot be read refuses every offer.
+function overRunCap(req, usd, decimals, given = process.env.SATO_AGENT_MAX_PRICE_USD) {
+  if (given === undefined) return [];
+  const cap = Number(given);
+  const readable = Number.isFinite(cap) && cap > 0;
+  if (readable && unitsOf(req) <= usdToUnits(cap, decimals)) return [];
+  return [{ rule: "price_over_max", limit: readable ? cap : null, observed: usd, message: readable ? `the server asks $${usd}, more than the max price of $${cap} given for this run; nothing was signed` : "the max price given for this run cannot be read; nothing was signed" }];
+}
+
 // The one guard. `pay` runs it on every offer and again right before reserving;
 // `quoteX402` runs it on every offer before anything is asked of the owner, so
 // what is quoted can never drift from what would be paid.
@@ -362,6 +372,8 @@ function check(policy, raw, chain, version, bound = null) {
       return [{ rule: "payee_changed", limit: bound.payTo, observed: req.payTo, message: "the server now names a different payee than the one the owner approved; nothing was signed" }];
     }
   }
+  const over = overRunCap(req, usd, chain.decimals);
+  if (over.length) return over;
   return evaluate(policy, { usd, to: req.payTo, chain: chain.name }, spentLast24h());
 }
 

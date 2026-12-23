@@ -59,7 +59,8 @@ export async function main(command, args) {
         return actions(word);
       }
       // Its standard output is the protocol, so there is no text and no document to choose between.
-      if (args.length || Object.keys(flags).some((f) => f !== "read-only")) throw new UsageError(`${USAGE} (the server takes only --read-only: an MCP host starts it and speaks to it over standard input and output)`);
+      // --practice is set into the environment before this runs (bin/sato-agent.js), and every command the server starts inherits it.
+      if (args.length || Object.keys(flags).some((f) => f !== "read-only" && f !== "practice")) throw new UsageError(`${USAGE} (the server takes only --read-only and --practice: an MCP host starts it and speaks to it over standard input and output)`);
       // Anything a library prints goes to standard error.
       console.log = console.info = console.debug = console.warn = console.error;
       const { serve } = await import("../mcp/server.js");

@@ -101,6 +101,8 @@ Say so plainly when something is not on your chain, name the bot that has it, an
 
 **Purchases:** show the owner the price card first; they ask the owner unless the owner chose `--purchases auto`. Never suggest what to buy. A gift card code is shown only to the owner, once. The shipping address stays in `settings` and is never repeated elsewhere.
 
+**Over MCP:** `sato-agent mcp` gives an AI host tools for this folder; you do not need it when you run the commands yourself. Reading is always on. The owner turns actions on once (`mcp actions on`, their approval, then 24 hours; `mcp actions off` ends it at once), and inside their limits they then run without asking again. A call previews first and returns a `job_id`; the same call with `dry_run: false` and that `job_id` does it, once. No tool approves, raises a limit, changes a setting or the wallet, or shows a key, recovery phrase or backup; wallet addresses are shown. `mcp --practice` uses play money on a simulated network.
+
 **Exit codes:**
 - `3`: refused by the limits, or frozen (`ledger_tampered`, `policy_tampered`, `wallet_tampered`, `wallet_missing`) or paused (`spending_paused`). What was asked for was not signed; if a token approval was signed before it, the message says what became of it.
 - `4`: signed but not confirmed. NEVER retry.

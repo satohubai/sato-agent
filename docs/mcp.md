@@ -38,12 +38,24 @@ The same `job_id` never acts twice. A repeat returns the stored outcome with `ex
 
 What a preview does outside this computer:
 
-- `send`, `swap`, `checkout`, `bridge`: reads the chain and asks for quotes.
-- `pay`: sends the request once, unpaid, to read the price. A server that asks for no payment answers it and may act on it.
-- `giftcard_buy`: does not sign in and makes no invoice. It reads the product only when a saved Bitrefill session allows it. The USDC price is unknown until the purchase.
+- `send`, `checkout`: reads the chain.
+- `swap`, `bridge`: reads the chain and asks Sato Hub for a quote. **A quote request is made, and it carries the wallet address** (for a bridge, the addresses on both chains). In practice mode no quote request leaves and no address is sent.
+- `pay` with `GET` (the default): sends the request once, unpaid, to read the price the seller asks. That is how an x402 price is learned. A server that asks for no payment answers it and may act on it.
+- `pay` with `method: "POST"`: sends nothing, because even an empty POST is a request the server may act on. The answer says `request_made: false` and `price_usd: null` (unknown, not zero). Executing it needs `max_price`.
+- `giftcard_buy`: a product and a face value are enough. It does not sign in and makes no invoice. It reads the product only when a saved Bitrefill session allows it. The store's invoice sets the USDC price when you execute.
 - `perps_open`, `perps_close`: reads Hyperliquid and shows the order. It does not ask Sato Hub for the plan.
 
+## `max_price`
+
+`pay` and `giftcard_buy` take `max_price`, in dollars: the most this one call may pay. A higher price is refused with the rule `price_over_max` and nothing is signed. It can only narrow what the owner allowed; the owner's limits are checked as well. It is required to execute a `POST` (`max_price_required`), since no preview showed its price. It is not part of the job: you may add or lower it between the preview and the execution. For a gift card the price is checked after the store has made its invoice and before anything is paid; an invoice that is not paid expires.
+
 `exchange_cancel` and `auto_pause` have no preview: they act at once and take no `job_id`.
+
+## Practice mode
+
+`sato-agent mcp --practice` serves the practice folder: a simulated network and play money. The owner turns actions on there as a separate step (`sato-agent mcp actions on --practice`). Every result carries `practice: true`, and the practice banner goes to standard error, never into the protocol.
+
+Reads work, and `send`, swaps on EVM chains and `pay` to a server on this computer act on the simulation. `bridge`, `checkout`, `giftcard_buy`, the perps tools and the exchange tools answer `practice_not_available`. No transaction or order is sent to a real network.
 
 ## What is never offered
 

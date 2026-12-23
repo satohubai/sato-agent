@@ -124,10 +124,24 @@ function withoutCommandLineFields(document) {
   return document;
 }
 
+/** `sato-agent mcp --practice`, or a practice folder: what this server writes itself says so, as the commands it runs do. */
+const practising = () => process.env.SATO_AGENT_PRACTICE === "1";
+/** The kit's document, for an answer this server makes itself. */
+const ownDocument = (words, write) => machineMode({ words, version: VERSION, write, practice: practising() });
+
+/** The dry run that runs nothing: no price was read, so it is null, never 0. */
+function noRequest(tool) {
+  let text = "";
+  const m = ownDocument(tool.command, (t) => (text += t));
+  m.set({ dry_run: true, request_made: false, price_usd: null });
+  m.finish(0);
+  return JSON.parse(text);
+}
+
 /** A failure of this server's own, in the kit's own document. `next` takes the place of the step the command line would name. */
 function failure(words, err, { code, fields = {}, next } = {}) {
   let text = "";
-  const m = machineMode({ words, version: VERSION, write: (t) => (text += t) });
+  const m = ownDocument(words, (t) => (text += t));
   m.fail(err, { text: err.message, code, extra: fields });
   const document = JSON.parse(text);
   if (next) document.sato_agent.next = next;
@@ -157,7 +171,19 @@ const actionsRefusal = (readOnly) =>
     ? new Refused([{ rule: "mcp_actions_read_only", limit: null, observed: null, message: "this server was started with --read-only, so it has no action tools. Nothing ran." }])
     : new Refused([{ rule: "mcp_actions_off", limit: null, observed: null, message: "the MCP action tools are off in this folder, so nothing ran. Only the owner turns them on, on the command line (`sato-agent mcp actions on`)." }]);
 
-const UNFINISHED = "Whether anything was signed or sent is not known. Do NOT do it again under another job_id: look it up with the `job` tool (or `jobs`) first.";
+/** A pay whose method can act on the server: its dry run sends no request, so no price is read. */
+const unpriced = (tool, terms) => tool.name === "pay" && (terms.method ?? "GET") !== "GET";
+
+/** What a dry run asked of another computer, said with its result. In practice no quote leaves and no address is sent. */
+function dryNote(tool) {
+  const quoted = !practising() && (tool.name === "swap" || tool.name === "bridge");
+  if (quoted) return "Nothing was signed or sent. To price it, a quote request was made to Sato Hub, and it carries this wallet's address.";
+  if (tool.name === "pay") return "Nothing was signed or paid. One unpaid request was sent to the address to read its price.";
+  if (tool.name === "giftcard_buy") return "Nothing was signed or paid and no invoice was made. The store's invoice sets the USDC price when you execute; it is checked against the owner's limits, and against max_price when you give one, before anything is paid.";
+  return "Nothing was signed or sent.";
+}
+
+const UNFINISHED ="Whether anything was signed or sent is not known. Do NOT do it again under another job_id: look it up with the `job` tool (or `jobs`) first.";
 
 /** `tools` and the limits are for tests: they cannot be set from outside this process. */
 export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = false, entry = ENTRY, timeoutMs = null, maxBytes = MAX_ANSWER_BYTES, maxRuns = MAX_RUNS } = {}) {
@@ -182,7 +208,7 @@ export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = 
    * sign. It is then never killed (not by the client leaving, a cancel or the time limit: a half-done spend is worse than a slow one),
    * and an answer that does not arrive says that the outcome is not known, never that nothing was sent.
    */
-  const run = (tool, input, signal, { spends = false } = {}) =>
+  const run = (tool, input, signal, { spends = false, env = {} } = {}) =>
     new Promise((resolve) => {
       const fail = (code, message, next) => resolve(failure(tool.command, Object.assign(new Error(`${message} ${NOTHING}`), { code }), { next }));
       const lost = (code, message) => resolve(failure(tool.command, unknownOutcome(Object.assign(new Error(`${message} ${UNFINISHED}`), { code })), { next: agent("check_outcome", UNFINISHED) }));
@@ -191,7 +217,7 @@ export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = 
       const limit = timeoutMs ?? tool.timeoutMs;
       let cancelled = false;
       let timer = null;
-      const child = execFile(process.execPath, [entry, ...commandLine(tool, input)], { timeout: spends ? 0 : limit, killSignal: "SIGKILL", maxBuffer: spends ? MAX_ANSWER_BYTES * 4 : maxBytes, windowsHide: true, env: { ...process.env, SATO_AGENT_MCP: "1" } }, (err, stdout) => {
+      const child = execFile(process.execPath, [entry, ...commandLine(tool, input)], { timeout: spends ? 0 : limit, killSignal: "SIGKILL", maxBuffer: spends ? MAX_ANSWER_BYTES * 4 : maxBytes, windowsHide: true, env: { ...process.env, SATO_AGENT_MCP: "1", ...env } }, (err, stdout) => {
         running.delete(run_);
         clearTimeout(timer);
         signal?.removeEventListener("abort", run_.kill);
@@ -221,32 +247,33 @@ export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = 
 
   /** An action tool: the dry run that shows the plan and names the job, or the run that acts. */
   async function act(tool, input, signal) {
-    const { dry_run: dry = true, job_id: given, ...terms } = input;
+    // max_price is no part of the job's terms: it can only refuse, and may be tightened between the dry run and the execution.
+    const { dry_run: dry = true, job_id: given, max_price: maxPrice, ...terms } = input;
     const { plan, jobId } = tool.action;
     if (plan === null) return needsOwner(await run(tool, terms, signal, { spends: true }));
+    const env = maxPrice === undefined ? {} : { SATO_AGENT_MAX_PRICE_USD: maxPrice };
     const same = JSON.stringify([tool.name, Object.keys(terms).sort().map((k) => [k, terms[k]])]);
     const withFlags = (...flags) => ({ ...tool, fixed: [...tool.fixed, ...flags] });
     if (!dry) {
       if (given === undefined) return wrongInput(tool, "`job_id` is needed when `dry_run` is false. Call with `dry_run` true first, or give your own job_id. Nothing ran");
       if (planned.has(given) && planned.get(given) !== same) return refused(tool, new Refused([{ rule: "job_conflict", limit: null, observed: given, message: "this job_id was shown for other terms. Nothing ran. Make a new dry run for the new terms." }]));
-      const done = await run(jobId ? withFlags(`--job-id=${given}`) : tool, terms, signal, { spends: true });
-      return { ...needsOwner(done), mcp: { dry_run: false, job_id: given } };
+      if (unpriced(tool, terms) && maxPrice === undefined) return refused(tool, new Refused([{ rule: "max_price_required", limit: null, observed: null, message: "the price of a POST is not known before it is sent, so `max_price` is needed with `dry_run` false: the most this call may pay, in dollars. Nothing ran." }]));
+      const done = await run(jobId ? withFlags(`--job-id=${given}`) : tool, terms, signal, { spends: true, env });
+      // `exchange order` keeps its own record and says a repeat in its own words: say it the way every other tool does.
+      const repeat = done.result === "replayed" ? { existing: true } : {};
+      return { ...needsOwner(done), ...repeat, mcp: { dry_run: false, job_id: given } };
     }
     const id = given ?? newJobId();
-    const document = await run(withFlags("--dry-run", ...(tool.command.join(" ") === "exchange order" ? [`--job-id=${id}`] : [])), terms, signal);
-    if (!document.sato_agent.ok) return needsOwner(document);
-    if (planned.size >= 1000) planned.delete(planned.keys().next().value);
-    planned.set(id, same);
-    return {
-      ...document,
-      mcp: {
-        dry_run: true,
-        job_id: id,
-        request: terms,
-        note: "Nothing was signed or sent.",
-        to_do_it: `Call \`${tool.name}\` with the same arguments, dry_run: false and this job_id.`,
-      },
+    const planFor = (note) => {
+      if (planned.size >= 1000) planned.delete(planned.keys().next().value);
+      planned.set(id, same);
+      return { dry_run: true, job_id: id, request: terms, note, to_do_it: `Call \`${tool.name}\` with the same arguments, dry_run: false and this job_id${unpriced(tool, terms) ? ", and max_price" : ""}.` };
     };
+    // Nothing is run for it: even an empty POST is a request the server may act on.
+    if (unpriced(tool, terms)) return { ...noRequest(tool), mcp: planFor("Nothing was signed or sent, and no request was made: the price is unknown until you execute. The owner's limits are checked against it then, before anything is paid.") };
+    const document = await run(withFlags("--dry-run", ...(tool.command.join(" ") === "exchange order" ? [`--job-id=${id}`] : [])), terms, signal, { env });
+    if (!document.sato_agent.ok) return needsOwner(document);
+    return { ...document, mcp: planFor(dryNote(tool)) };
   }
 
   return {
@@ -333,7 +360,7 @@ async function status(tools, now) {
   const missing = COMMANDS.filter((c) => !bound.has(c.name) && c.name !== "mcp");
   const group = (test) => missing.filter((c) => test(COMMAND_MODULES[c.name])).map((c) => c.name);
   let text = "";
-  const m = machineMode({ words: SELF, version: VERSION, write: (t) => (text += t) });
+  const m = ownDocument(SELF, (t) => (text += t));
   m.set({
     kit: { name: "sato-agent", version: VERSION },
     stopped: stop && { ...stop, message: stop.reason === "owner" ? "The kit is stopped in this folder: the command line signs and sends nothing new. This server cannot end that; only the owner does, on the command line." : "The kit cannot tell whether this folder was stopped, so it counts as stopped. Tell the owner." },
@@ -398,7 +425,7 @@ async function actionStatus(now, readOnly) {
   const used = policy ? await read(() => spentLast24h().usd) : null;
   const left = typeof used === "number" && typeof policy?.max_usd_per_day === "number" ? Math.max(0, Math.round((policy.max_usd_per_day - used) * 1e6) / 1e6) : null;
   let text = "";
-  const m = machineMode({ words: SELF, version: VERSION, write: (t) => (text += t) });
+  const m = ownDocument(SELF, (t) => (text += t));
   m.set({
     actions: {
       on: await actionsOn(),

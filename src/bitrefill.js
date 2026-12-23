@@ -597,7 +597,7 @@ async function previewGiftcard({ product, value, chain }, d) {
     sato_fee: "none on gift cards",
     note: [
       detail ? `The package is ${value}${currency ? ` ${currency}` : ""} at Bitrefill.` : "The product was not read: Bitrefill answers only a signed-in wallet, this dry run does not sign in, and there is no saved session that works.",
-      "Bitrefill sets the USDC price in an invoice, so it is unknown until you execute; the owner's limits are checked against that price before anything is paid.",
+      "Bitrefill sets the USDC price in an invoice, so it is unknown until you execute; the owner's limits, and a max_price given over MCP, are checked against that price before anything is paid.",
     ].join(" "),
   };
 }

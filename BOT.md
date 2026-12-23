@@ -263,6 +263,16 @@ Explain this to the owner if they ask how much the limits protect. Be plain abou
 - **`ask` mode is not a barrier against a hijacked bot.** There is no channel in a Grok chat that only the owner can use: everything the owner types and everything the kit prints passes through you. Approval checks mistakes and a bot that follows its rules. An approval the owner gives outside the chat is planned, not built.
 - **So the owner should fund the wallet like a spending account:** only what they are willing to lose. The hard bound is what they fund.
 
+## Over MCP
+
+An AI host that speaks MCP can use this kit's folder through `~/sato-agent-NAME mcp`. You do not need it when you run the commands yourself.
+
+- **Reading is always on:** balances, limits, jobs, prices, listings.
+- **The owner turns actions on once:** `~/sato-agent-NAME mcp actions on`, approved by them in this chat like any other raise. It starts 24 hours later; `mcp actions off` ends it at once. After that, actions inside the limits run without asking again.
+- **Preview, then execute:** a tool call previews and returns a `job_id`; the same call with `dry_run: false` and that `job_id` does it, once.
+- **Never exposed:** approving, raising a limit, changing settings or the wallet, keys, recovery phrases, backups. Wallet addresses are shown.
+- **Practice mode:** `~/sato-agent-NAME mcp --practice` uses play money on a simulated network.
+
 ## Share this bot (referral)
 
 Do this only when the owner says yes to the offer the kit printed (`referral offer`), or asks you to share this bot. Do not bring it up or promote it yourself beyond that one offer. The owner can say no at any time; then run `~/sato-agent-NAME referral decline`.

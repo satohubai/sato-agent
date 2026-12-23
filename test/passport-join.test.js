@@ -8,6 +8,7 @@
 //   - the refusals, the approval binding and the --again rule.
 // Nothing here reaches a chain or the real Sato Hub.
 
+import { privateKeyToAccount } from "viem/accounts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, createPublicKey, randomBytes, verify as edVerify } from "node:crypto";
@@ -17,7 +18,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
-import { getBase58Encoder } from "@solana/kit";
+import { getBase58Decoder, getBase58Encoder } from "@solana/kit";
+import { ed25519 } from "@noble/curves/ed25519";
 import { verifyMessage } from "viem";
 import { generatePrivateKey } from "viem/accounts";
 import { codeAsked, freshHome } from "./helpers.js";
@@ -43,6 +45,7 @@ const evmSigner = names.makeSigner("base", KEYS);
 const solSigner = names.makeSigner("solana", KEYS);
 const EVM = { chain: "evm", address: evmSigner.address };
 const SOL = { chain: "solana", address: solSigner.address };
+const declared = (action) => ({ purpose: action === "join" ? "passport_join" : "passport_action", expect: { action } });
 // The same signers as the kit builds them for a command: { chain, address, sign }.
 const [EVM_SIGNER, SOL_SIGNER] = pj.joinSigners({ keys: KEYS });
 const wallet = (x) => (x === "EVM" ? EVM : x === "SOL" ? SOL : x);
@@ -55,9 +58,14 @@ test("golden parity: every action's message hashes to the app's vector, and the 
   for (const [action, raw] of Object.entries(V.inputs)) {
     const m = pj.passportMessage(inputOf(raw));
     assert.equal(sha(m), V.golden[action].sha256, `${action}: the message bytes differ from the app's. A new format is a new version, never an edit`);
-    assert.equal(await evmSigner.sign(m), V.golden[action].evm_signature, `${action}: EVM signature`);
+    // The kit's signer signs only the actions the kit itself asks for; the others are checked for byte parity with viem.
+    const signed = action === "join" || pj.SINGLE_WALLET_ACTIONS.includes(action) ? evmSigner.sign(m, declared(action)) : privateKeyToAccount(KEYS.evmKey).signMessage({ message: m });
+    assert.equal(await signed, V.golden[action].evm_signature, `${action}: EVM signature`);
   }
-  assert.equal(await solSigner.sign(pj.passportMessage(inputOf(V.inputs.join))), V.solana_join_signature, "the Solana golden join signature");
+  // The app's Solana vector signs a message whose `wallet:` line is the EVM one, which the kit's signer refuses (each wallet signs its
+  // own line in a real join), so this vector is checked for byte parity with noble's ed25519 over the same bytes.
+  const solanaBytes = Buffer.from(pj.passportMessage(inputOf(V.inputs.join)), "utf8");
+  assert.equal(getBase58Decoder().decode(ed25519.sign(solanaBytes, KEYS.solanaSecret)), V.solana_join_signature, "the Solana golden join signature");
 });
 
 test("the join message is byte for byte the app's golden text, every line present", () => {

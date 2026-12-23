@@ -132,3 +132,22 @@ test("EVM: an x402 authorization is the signature made before; another payee, am
   await assert.rejects(signed({ amountUnits: 9_999n }), /another amount/);
   await assert.rejects(signed({ maxValidBefore: 1_799_999_999 }), /valid longer/);
 });
+
+test("Passport join and action, and a referral name request: the signatures made before, through the signer", async () => {
+  const pj = await import("../src/passport-join.js");
+  const names = await import("../src/referral-names.js");
+  const keys = { evmKey: KEY, solanaSecret: SECRET };
+  const issuedAt = "2026-12-01T00:00:00.000Z";
+  const signers = pj.joinSigners({ keys });
+  assert.deepEqual(plain((await pj.buildJoinRequest({ signers, claimCode: "claim-code-fixed", issuedAt })).body), GOLDEN.join);
+  assert.deepEqual(plain(await pj.buildActionRequest({ action: "cancel_claim", passportId: "abcdef123456", signer: signers[0], issuedAt })), GOLDEN.action);
+  for (const [chain, golden] of [["base", GOLDEN.referralNameBase], ["solana", GOLDEN.referralNameSolana]]) {
+    const s = names.makeSigner(chain, keys);
+    const message = names.referralMessage({ action: "create", signer: s.address, payout: s.address, issuedAt });
+    const ctx = { purpose: "referral_name", expect: { action: "create", name: "-", payout: s.address } };
+    assert.equal(await s.sign(message, ctx), golden);
+    await assert.rejects(s.sign(message, { ...ctx, expect: { ...ctx.expect, payout: PAYEE } }), /another address/);
+    await assert.rejects(s.sign("hello referral", ctx), /not a referral name message/);
+    await assert.rejects(s.sign(message), /names no purpose/);
+  }
+});

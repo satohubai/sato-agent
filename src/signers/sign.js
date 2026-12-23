@@ -9,8 +9,9 @@
 //
 // Nothing here counts a limit: the caller reserves first (src/ledger.js).
 
-import { createHash } from "node:crypto";
-import { createKeyPairSignerFromBytes, getTransactionDecoder, getTransactionEncoder } from "@solana/kit";
+import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
+import { createKeyPairSignerFromBytes, createKeyPairSignerFromPrivateKeyBytes, getBase58Decoder, getTransactionDecoder, getTransactionEncoder } from "@solana/kit";
+import { privateKeyToAccount } from "viem/accounts";
 import { NeedsApproval, Pending, Refused } from "../errors.js";
 import { record } from "../ledger.js";
 import { evmAccount, solanaSecret } from "../wallet.js";
@@ -97,6 +98,35 @@ export async function evmAccountAdapter({ given, account } = {}) {
   return { adapter: createLocalEvmAdapter({ deps: { account: () => own, address: () => own.address } }), address: own.address };
 }
 
+const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+const b58 = getBase58Decoder(); // bytes -> base58 string
+
+/** The Solana address (base58) of a keypair given as a 32-byte seed or the wallet's 64-byte seed || public key. */
+export const solanaSignerAddress = (secret) => {
+  const key = createPrivateKey({ key: Buffer.concat([ED25519_PKCS8_PREFIX, Buffer.from(secret).subarray(0, 32)]), format: "der", type: "pkcs8" });
+  return b58.decode(Buffer.from(createPublicKey(key).export({ format: "jwk" }).x, "base64url"));
+};
+
+/** The Base signer address (lower case) for a private key. */
+export const baseSignerAddress = (privateKey) => privateKeyToAccount(privateKey).address.toLowerCase();
+
+/**
+ * The signer for the kit's text messages (Sato Passport, referral names) on "base" or "solana": { address, sign(message, ctx) }.
+ * `address` is lower case on Base. `keys` ({ evmKey, solanaSecret }) swaps in another key (the tests); without it, the kit's own
+ * wallet. `ctx`: { purpose, expect, exempt? }, declared by the caller. The signature: 0x hex on Base, base58 on Solana.
+ */
+export function messageSigner(chain, keys = {}) {
+  if (chain === "solana") {
+    const secret = keys.solanaSecret ?? solanaSecret();
+    const address = solanaSignerAddress(secret);
+    const adapter = createLocalSvmAdapter({ deps: { signer: () => createKeyPairSignerFromPrivateKeyBytes(new Uint8Array(secret.subarray(0, 32))), address: () => address } });
+    return { address, sign: async (message, ctx) => b58.decode(await sign(adapter, "message", new Uint8Array(Buffer.from(message, "utf8")), { ...ctx, counted: false })) };
+  }
+  const account = keys.evmKey ? privateKeyToAccount(keys.evmKey) : evmAccount();
+  const adapter = createLocalEvmAdapter({ deps: { account: () => account, address: () => account.address } });
+  return { address: account.address.toLowerCase(), sign: (message, ctx) => sign(adapter, "message", message, { ...ctx, counted: false }) };
+}
+
 /** An adapter in the shape x402's EVM schemes take as a signer. `ctx` is read at each signature. */
 export function typedDataSigner({ adapter, address }, ctx) {
   return { address, looksForStop: true, signTypedData: (data) => sign(adapter, "typed", data, ctx()) };
@@ -105,7 +135,7 @@ export function typedDataSigner({ adapter, address }, ctx) {
 /** A digest of what is asked, so a signer that keeps requests can tell one from another. */
 export const intentDigest = (purpose, payload) =>
   `sha256:${createHash("sha256")
-    .update(purpose)
+    .update(String(purpose)) // a request with no purpose is refused by the adapter, in words
     .update(JSON.stringify(payload, (_k, v) => (typeof v === "bigint" ? v.toString() : v instanceof Uint8Array ? Buffer.from(v).toString("base64") : typeof v === "function" ? undefined : v)) ?? "")
     .digest("hex")}`;
 

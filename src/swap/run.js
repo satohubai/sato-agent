@@ -954,7 +954,7 @@ export function swapLines(d) {
     usdc_amount: `the ${d.sell.asset} amount`,
     oracle: `the ${priceName()} of what you sell`,
     usdc_received: `the ${d.buy.asset} the quote returns for the token`,
-    oracle_on_received: `the ${priceName()} of the${legacy ? "ETH or SOL" : getChain(d.chain).native.symbol} the quote returns`,
+    oracle_on_received: `the ${priceName()} of the ${legacy ? "ETH or SOL" : getChain(d.chain).native.symbol} the quote returns`,
   }[d.usd_basis];
   lines.push(`Held to your limits as $${d.usd_held_to_limits}${basis ? ` (from ${basis})` : ""}.`);
   if (d.gas_estimate) lines.push(gasLine(d.gas_estimate, d.chain));

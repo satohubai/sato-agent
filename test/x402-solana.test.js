@@ -442,6 +442,31 @@ test("a server that supplies the blockhash and a plausible last-valid height is 
   reset();
 });
 
+// The kit signs and sends version 0 transactions only. A library that builds version 1 whenever a server lists it builds a payment
+// the kit then refuses (tried with @x402/svm 2.35.0: `signer_refused`): these two tests fail on such a library.
+test("a server that lists transaction versions 0 and 1 is paid with a version 0 transaction", async () => {
+  setPolicy({ chains: "solana", perTx: "1", perDay: "1000" });
+  nextOffer = [requirement({ extra: { feePayer, transactionVersions: [0, 1] } })];
+  const r = await pay(`${origin}/versions-0-1`, { chain: "solana" });
+  assert.equal(r.status, 200);
+  const tx = getTransactionDecoder().decode(getBase64Encoder().encode(payments.at(-1).payload.payload.transaction));
+  assert.equal(getCompiledTransactionMessageDecoder().decode(tx.messageBytes).version, 0);
+  reset();
+});
+
+test("a server that accepts only transaction version 1: nothing is signed, sent or counted", async () => {
+  setPolicy({ chains: "solana", perTx: "1", perDay: "1000" });
+  nextOffer = [requirement({ extra: { feePayer, transactionVersions: [1] } })];
+  const n = payments.length;
+  const before = spent();
+  const rowsBefore = rows().length;
+  await assert.rejects(pay(`${origin}/version-1`, { chain: "solana" }), /unsupported_transaction_version/);
+  assert.equal(payments.length, n, "not sent");
+  assert.equal(micro(spent()), micro(before), "the reservation was released");
+  assert.ok(rows().slice(rowsBefore).every((e) => !e.payer_signature), "nothing was signed");
+  reset();
+});
+
 test("a blockhash the node says is not valid: the payment is not sent and stays counted", async () => {
   blockhashValid = false;
   const n = payments.length;

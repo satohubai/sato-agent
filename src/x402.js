@@ -25,7 +25,7 @@
 // a run, and refuses a request whose earlier payment is open, or settled and not
 // delivered (src/x402-unfinished.js). To get an answer that was lost, `collect`
 // sends the SAME signed payment again. That cannot move money twice, and what
-// follows was read in the installed @x402 packages (2.28.0):
+// follows was read in the installed @x402 packages (2.29.0):
 //   exact on an EVM chain, protocol v1 and v2: the payload is an EIP-3009
 //     authorization with a random 32-byte nonce (@x402/evm createNonce), and the
 //     token contract takes a nonce once per payer. A facilitator that gets it

@@ -57,8 +57,6 @@ Each Bot keeps its own wallet, limits and ledger, even on the same Grok Bot comp
 ```sh
 npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.0
 alias sato-agent=~/.sato-agent-cli/node_modules/.bin/sato-agent
-# npm may print "ERESOLVE overriding peer dependency" three times (the Solana x402
-# library's helpers ask for an older @solana/kit). That is expected; the tests run on these versions.
 # On Node older than 22.12, npm may also print "EBADENGINE" for commander@15: it is the command-line
 # helper of a Solana library, and the kit never loads it (test/setup-docs.test.js checks that).
 

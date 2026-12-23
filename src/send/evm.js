@@ -157,7 +157,9 @@ export async function planEvmSend({ chain, to, amount, asset: rawAsset }, deps =
   const me = c.account.address;
 
   const asset = await resolveEvmAsset(chain, rawAsset, { ...deps, c });
-  if (asset.address && lc(asset.address) === lc(to)) {
+  // POL has no token address of its own, but Polygon's token-style contract for it is still not a recipient.
+  const contract = asset.address ?? (asset.kind === "native" ? spec.nativeTokenAlias : undefined);
+  if (contract && lc(contract) === lc(to)) {
     throw refuse("recipient_is_token_contract", `${to} is the contract of ${asset.label} itself; tokens sent to it cannot be taken back. Ask the owner for the recipient's own address.`, null, to);
   }
   const native = asset.kind === "native";

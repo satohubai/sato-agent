@@ -100,3 +100,21 @@ test("chains without an L1 data fee are unchanged: no oracle read, the same thre
     assert.equal(asked.length, 0, chain);
   }
 });
+
+// ------------------------------------------------------------------ Polygon's token-style address for POL
+
+const POL_ADDRESS = "0x0000000000000000000000000000000000001010";
+
+test("on Polygon, and only there, POL's token-style address is the native coin", async () => {
+  const { resolveEvmAsset } = await import("../src/send/evm.js");
+  const { resolveBaseToken } = await import("../src/swap/evm.js");
+  // A client that fails on any read: a major needs none.
+  const blind = { pub: { getCode: async () => assert.fail("read"), readContract: async () => assert.fail("read") } };
+  const named = await resolveEvmAsset("polygon", "POL", { c: blind });
+  for (const raw of [POL_ADDRESS, ` ${POL_ADDRESS} `]) assert.deepEqual(await resolveEvmAsset("polygon", raw, { c: blind }), named);
+  assert.deepEqual({ kind: named.kind, symbol: named.symbol, address: named.address, id: named.id, decimals: named.decimals }, { kind: "native", symbol: "POL", address: null, id: "POL", decimals: 18 });
+  for (const chain of ["base", "bnb", "arbitrum", "ethereum", "optimism"]) {
+    const empty = { pub: { getCode: async () => "0x" } };
+    await assert.rejects(resolveBaseToken(POL_ADDRESS, { chain, c: empty }), /./, `${chain}: it is just an address there`);
+  }
+});

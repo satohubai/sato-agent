@@ -53,6 +53,9 @@ export function allJobs() {
  * The orders in the exchange's own record, each an entry of its own marked `kind: "exchange"`. They are listed here and nowhere
  * added to anything onchain: an exchange order is not a ledger row, takes nothing from the onchain limits and is no hold.
  */
+const DAMAGED = "The exchange record is damaged and only part of it could be read, so exchange orders may be missing here.";
+const exchangeDamaged = () => Boolean(readExchangeLedger().damaged);
+
 function exchangeJobs() {
   return [...ordersFrom(readExchangeLedger().rows).values()].map((o) => {
     const filled = (dec(o.filled_size) ?? 0n) > 0n || o.status === "filled";
@@ -158,16 +161,20 @@ export async function main(command, args) {
       const [job, order] = allJobs()
         .filter((j) => j.job_id === args[0])
         .sort((a, b) => Number(a.kind === "exchange") - Number(b.kind === "exchange"));
-      if (!job) throw new PlainError(`no job ${clean(args[0], 110)} is on record here. A command that reserved nothing (a refusal, a dry run) leaves none.`);
+      // Never "no such job" from a record read only in part.
+      if (!job) throw new PlainError(exchangeDamaged() ? `no job ${clean(args[0], 110)} was found. ${DAMAGED}` : `no job ${clean(args[0], 110)} is on record here. A command that reserved nothing (a refusal, a dry run) leaves none.`);
       const show = (j) => [line(j), ...(j.references.length ? [`  references: ${j.references.join(", ")}`] : []), ...j.actions.map((a) => clean(`  ${j.kind === "exchange" ? "exchange record" : "ledger"}: ${a.kind} ${a.status}${a.explorer ? `  ${a.explorer}` : ""}`, 300)), ...j.open.map((o) => `  open: ${o}`)];
-      return out([...show(job), ...(order ? show(order) : [])].join("\n"), { job, ...(order ? { exchange_order: order } : {}) });
+      const damaged = exchangeDamaged();
+      return out([...show(job), ...(order ? show(order) : []), ...(damaged ? [DAMAGED] : [])].join("\n"), { job, ...(order ? { exchange_order: order } : {}), ...(damaged ? { exchange_record_damaged: true } : {}) });
     }
     case "jobs": {
       const limit = flags.limit === undefined ? 20 : Number(flags.limit);
       if (!Number.isInteger(limit) || limit < 1) throw new UsageError("--limit must be a whole number of 1 or more");
       const all = allJobs().filter((j) => !flags.open || !ENDED.includes(j.state));
       const list = all.slice(-limit).reverse();
-      return out(list.length ? list.map(line).join("\n") : "No jobs on record.", { jobs: list, total: all.length });
+      const damaged = exchangeDamaged();
+      const text = [...(list.length ? list.map(line) : [damaged ? "No jobs were found." : "No jobs on record."]), ...(damaged ? [DAMAGED] : [])].join("\n");
+      return out(text, { jobs: list, total: all.length, ...(damaged ? { exchange_record_damaged: true } : {}) });
     }
     case "holds": {
       const [sub, id] = args;

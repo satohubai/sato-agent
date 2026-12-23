@@ -376,6 +376,10 @@ test("a damaged record refuses orders; one order can still be cancelled by its i
   fs.writeFileSync(path, fs.readFileSync(path, "utf8").replace('"per_day_usd":"100"', '"per_day_usd":"999999"'));
   const r = await run(ORDER({ job: "job-2" }));
   assert.match(r.stderr, /exchange_ledger_damaged/);
+  // `jobs` read only part of the record, and says so rather than showing a short list as the whole.
+  const listed = await run(["jobs", "--json"]);
+  assert.equal(JSON.parse(listed.stdout).exchange_record_damaged, true, listed.all);
+  assert.match((await run(["jobs"])).stdout, /exchange record is damaged and only part of it could be read/);
   assert.equal((await run(ex("cancel", "ord-1"))).status, 0);
   assert.equal(world.orders[0].status, "CANCELLED");
   assert.equal(posted(), 1);

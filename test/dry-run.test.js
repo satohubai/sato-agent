@@ -368,6 +368,7 @@ test("a dashed flag at the end of a quoted text stops the command: it was meant 
 // `exchange order` is held by test/exchange.test.js.
 const HONOURS = ["send", "pay", "swap", "bridge", "buy", "checkout", "order", "giftcard buy", "passport set-wallet", "exchange order", "auto add", "auto run-due"];
 const READS = {
+  "practice status": [],
   "exchange status": [],
   "exchange balances": [],
   "exchange products": [],
@@ -441,6 +442,9 @@ const READS = {
   backup: [],
 };
 const REFUSES = {
+  "practice start": [],
+  "practice reset": [],
+  "practice stop": [],
   "exchange cancel": ["--all"],
   "exchange reconcile": [],
   "exchange enable": ["--per-order", "5", "--per-day", "10"],

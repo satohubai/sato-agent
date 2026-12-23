@@ -312,6 +312,9 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          research, token, check, recommend and the Sato Hub data commands as tools, and
                                          kit_status. It only looks things up: no tool signs, pays, approves or changes a module or a limit. It needs no wallet
                                          and creates no file. It takes no options and runs until the host leaves
+  practice start|status|reset|stop       try the kit before funding it (docs/practice.md): a separate folder with a
+                                         throwaway wallet, play money and a simulated network. Add --practice to any command
+                                         to use it (or set SATO_AGENT_PRACTICE=1). Nothing is sent to a real network
   status                                 choices, spend in the last 24 h, unfinished spends, changes, recent spends
   overview [--chain <chain>]             one view: balances on your chains, limits used and left, unfinished spends,
                                          open approvals, bridges, purchases and uncollected paid requests from the ledger, and

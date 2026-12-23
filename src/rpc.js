@@ -24,6 +24,9 @@
 import { createTransport, http } from "viem";
 import { evmChain, rpcUrls } from "./chains.js";
 import { userAgent } from "./version.js";
+import { isPractice } from "./store.js";
+import { practiceTransport } from "./practice/chain.js";
+import { armPracticeGuard, practiceRefusal } from "./practice/guard.js";
 
 export const RPC_TIMEOUT_MS = 20_000;
 
@@ -174,6 +177,8 @@ export function rotatingTransport(urls, { timeout = RPC_TIMEOUT_MS, headers = { 
         type: "rotating",
         async request(req) {
           const isSend = SEND_METHODS.has(req.method);
+          // The last line for a caller that built its own transport: from a practice folder no transaction reaches a real node.
+          if (isSend && isPractice()) throw practiceRefusal("a transaction is never sent to a real node");
           let last;
           let wrong = 0;
           let touched = 0;
@@ -212,5 +217,10 @@ export function rotatingTransport(urls, { timeout = RPC_TIMEOUT_MS, headers = { 
 /** The transport for an EVM chain: its owner-set endpoint(s), else the registry's list. */
 export function chainTransport(chainKey, opts = {}) {
   evmChain(chainKey);
+  // A practice folder is answered by the simulated network: no real node is read or written, whatever RPC is set.
+  if (isPractice()) {
+    armPracticeGuard();
+    return practiceTransport(chainKey);
+  }
   return rotatingTransport(rpcUrls(chainKey), opts);
 }

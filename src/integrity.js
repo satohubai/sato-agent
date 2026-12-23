@@ -591,7 +591,7 @@ export function commitPolicy(text, row) {
 /** Record `row` for the wallet init or restore just wrote, and make it this folder's sealed wallet. */
 export function commitWallet(addresses, row) {
   return withLedgerLock(() => {
-    const wallet = { evm: addresses.evm, solana: addresses.solana };
+    const wallet = { evm: addresses.evm, solana: addresses.solana, ...(addresses.practice ? { practice: true } : {}) };
     appendRow(row, { freshWallet: wallet });
     const integ = readJsonOr(paths.integrity());
     if (integ && integ !== UNREADABLE) writeSeal({ ...strip(integ), wallet });

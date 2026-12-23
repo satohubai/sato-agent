@@ -9,6 +9,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { PlainError } from "./errors.js";
+import { isPractice } from "./store.js";
 import { commitSigners, sealedWallet, signersFile } from "./integrity.js";
 
 const ENV = { evm: "SATO_AGENT_SIGNER_EVM", svm: "SATO_AGENT_SIGNER_SVM" };
@@ -38,6 +39,8 @@ function saved() {
  * the kit wrote: `id` is null and nothing signs). `address` is the one the owner approved, null for the kit's own wallet.
  */
 export function chosenSigner(family, env = process.env) {
+  // A practice folder signs with its own throwaway wallet only: an outside signer could sign for a real network.
+  if (isPractice()) return { ...LOCAL, from: "default" };
   const s = saved();
   if (s.problem) {
     return { id: null, address: null, from: "changed", problem: `the saved wallet choice (signers.json) ${s.problem}. Nothing is signed. Tell the owner; \`wallet use\` chooses again, with their approval.` };

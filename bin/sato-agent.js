@@ -17,6 +17,8 @@ import { RESEARCH_FLAGS } from "../src/research/index.js";
 import { grantProblem } from "../src/grants.js";
 import { modulesFor } from "../src/modules.js";
 import { hideRpc } from "../src/rpc-redact.js";
+import { PRACTICE_BANNER, armPracticeGuard, practiceUnavailable } from "../src/practice/guard.js";
+import { isPractice } from "../src/store.js";
 import { HUB_FLAGS } from "../src/hub/flags.js";
 import { JOB_COMMANDS, jobRefusals, notedSpend, reachedReserve, requestDigest, startJob, validJobId, wroteRow } from "../src/jobs.js";
 import { AUTO_FLAGS, AUTO_OPTIONS } from "../src/automation/flags.js";
@@ -53,6 +55,7 @@ const LOADERS = [
   [["report"], () => import("../src/report/cli.js")],
   [["fund"], () => import("../src/fund/cli.js")],
   [["wallet"], () => import("../src/cli/wallet.js")],
+  [["practice"], () => import("../src/cli/practice.js")],
 ];
 /** These read none of this agent's files, not even to word an error (`stop` reads the stop itself, and must work when the rest is damaged). */
 const READS_NOTHING = [...LOADERS[0][0], ...HUB_WORDS, "mcp", "stop", "add", "ext", "create"];
@@ -73,6 +76,8 @@ try {
     tokens: true,
     options: {
       json: { type: "boolean" },
+      // The practice folder (docs/practice.md): a throwaway wallet, play money and a simulated network.
+      practice: { type: "boolean" },
       chain: { type: "string" },
       chains: { type: "string" },
       modules: { type: "string" },
@@ -235,6 +240,8 @@ function outliveReader() {
 // Refused here, before a file is read or a request made (src/dry-run.js): --dry-run on a command with no dry run, a word nobody reads,
 // and --market on `perps close-all`.
 const [cmd = "help"] = positionals;
+// Set before any file is read, so that every path this run opens is the practice folder's, and a child it starts inherits it.
+if (flags.practice || cmd === "practice") process.env.SATO_AGENT_PRACTICE = "1";
 const load = LOADERS.find(([commands]) => commands.includes(cmd))?.[1];
 const problem = commandLineProblem(positionals, flags, tokens);
 if (problem) usageExit(clean(problem.message, 500), `usage: ${clean(problem.message, 500)}`, load ? problem.code : "unknown_command");
@@ -263,6 +270,12 @@ for (const flag of ["command", "allow-local", "tools", "all-listed", "test"]) if
 // A webhook's address and an alert program's arguments are `notify`'s, a server's address and a program's arguments `ext`'s.
 for (const flag of ["url", "arg"]) if (!["notify", "ext"].includes(cmd) && !(flag === "url" && cmd === "auto") && flags[flag] !== undefined) usageExit(`--${flag} is for \`notify\` and \`ext\` only`, undefined, "unsupported_flag");
 for (const flag of ["dir", "template"]) if (cmd !== "create" && flags[flag] !== undefined) usageExit(`--${flag} is for \`create\` only`, undefined, "unsupported_flag");
+// In practice (asked for, or the folder pointed at says it is one) the request guard is up before anything can ask a server.
+const practiceRun = process.env.SATO_AGENT_PRACTICE === "1" || (!READS_NOTHING.includes(cmd) && isPractice());
+if (practiceRun) {
+  process.env.SATO_AGENT_PRACTICE = "1"; // a folder that says it is practice counts like the flag
+  armPracticeGuard();
+}
 // JSON mode (src/machine.js): the commands hand their fields to `machine`, which writes ONE document when the run ends. Whatever else
 // would have been printed on standard output goes to stderr, so standard output holds that document and nothing more.
 const startedAt = Date.now();
@@ -299,7 +312,7 @@ if (refusesWhileStopped(typed, flags) && !notGranted) {
   else if (refusals.length) stoppedAtStart = new Refused(refusals);
 }
 const machine = flags.json
-  ? machineMode({ words: positionals, version: VERSION, write: (text) => process.stdout.write(text), dryRun: Boolean(flags["dry-run"]), restore: Boolean(flags.import), secrets: [flags.approve], typed: process.argv.slice(2) })
+  ? machineMode({ words: positionals, version: VERSION, write: (text) => process.stdout.write(text), dryRun: Boolean(flags["dry-run"]), restore: Boolean(flags.import), secrets: [flags.approve], typed: process.argv.slice(2), practice: practiceRun })
   : null;
 if (machine) {
   outliveReader();
@@ -312,6 +325,13 @@ if (machine) {
 begin({ flags, machine });
 
 async function main() {
+  if (practiceRun && !["help", "price", "research", "practice"].includes(cmd)) {
+    // Said on every run. On stderr for a command whose output ends in something that is copied or piped.
+    // On stderr for `mcp` too: its stdout carries the protocol.
+    if (!machine) (endsInData || cmd === "mcp" ? errLine : console.log)(PRACTICE_BANNER);
+    const unavailable = practiceUnavailable(cmd);
+    if (unavailable) throw unavailable;
+  }
   if (notGranted) throw notGranted;
   if (stoppedAtStart) throw stoppedAtStart;
   if (stoppedDryRun) errLine("The kit is stopped in this folder. This dry run signs no payment; without --dry-run the same command is refused until the owner runs `sato-agent resume`.");
@@ -415,7 +435,8 @@ function failJson(err, { kitUpdate = null, text, code } = {}) {
  * the exit code, and a command that only looks, a dry run, `notify` itself and the long-running servers do not run it.
  */
 async function alerts(error = null) {
-  if (!typed || typed.kind === "read" || ["notify", "mcp", "sell"].includes(cmd) || notGranted || isDryRun(typed, flags["dry-run"])) return;
+  // Practice activity is never announced to the owner's real destinations.
+  if (practiceRun || !typed || typed.kind === "read" || ["notify", "mcp", "sell"].includes(cmd) || notGranted || isDryRun(typed, flags["dry-run"])) return;
   try {
     const { afterCommand } = await import("../src/notify/hook.js");
     await afterCommand({ cmd: typed.name, kind: typed.kind, error, startedAt, flags });

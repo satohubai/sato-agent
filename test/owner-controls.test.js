@@ -8,7 +8,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -247,6 +248,77 @@ test("CLI: pay sends --header values and a JSON content-type for JSON bodies", a
   assert.equal(lastHeaders["x-api-tag"], "sato");
   assert.equal(lastHeaders["content-type"], "application/json");
   assert.equal((await run(["pay", webUrl, "--header", "no-colon", "--skip-check"])).code, 2);
+});
+
+test("CLI: pay reads headers and a body from a file or standard input, and sends them as --header and --data would", async (t) => {
+  const got = [];
+  const seller = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      got.push({ tag: req.headers["x-api-tag"], type: req.headers["content-type"], body });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"free":true}');
+    });
+  });
+  await new Promise((r) => seller.listen(0, "127.0.0.1", r));
+  t.after(() => seller.close());
+  const url = `http://127.0.0.1:${seller.address().port}/thing`;
+  const dir = mkdtempSync(join(tmpdir(), "sato-request-files-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const headers = join(dir, "headers");
+  const data = join(dir, "body");
+  writeFileSync(headers, "x-api-tag: sk-FILE-SECRET\r\n\n");
+  writeFileSync(data, '{"q":2}\n');
+  const piped = (args, input) =>
+    new Promise((resolve) => {
+      const p = spawn(process.execPath, [BIN, ...args], { env: { ...process.env, SATO_AGENT_HOME: home, SATO_AGENT_MCP_URL: mcpUrl, SATO_AGENT_BASE_RPC: "http://127.0.0.1:9", SATO_AGENT_SOLANA_RPC: "http://127.0.0.1:9" } });
+      let stdout = "";
+      let stderr = "";
+      p.stdout.on("data", (d) => (stdout += d));
+      p.stderr.on("data", (d) => (stderr += d));
+      p.on("exit", (code) => resolve({ code, stdout, stderr }));
+      p.stdin.end(input);
+    });
+  const pay = (...args) => piped(["pay", url, "--method", "POST", "--skip-check", ...args], "");
+
+  const files = await pay("--header-file", headers, "--data-file", data);
+  assert.equal(files.code, 0, files.stderr);
+  assert.deepEqual(got.at(-1), { tag: "sk-FILE-SECRET", type: "application/json", body: '{"q":2}\n' });
+  assert.doesNotMatch(files.stdout + files.stderr, /sk-FILE-SECRET/);
+  const stdinBody = await piped(["pay", url, "--method", "POST", "--skip-check", "--data-file", "-"], "plain words");
+  assert.equal(stdinBody.code, 0, stdinBody.stderr);
+  assert.equal(got.at(-1).body, "plain words");
+  const stdinHeaders = await piped(["pay", url, "--method", "POST", "--skip-check", "--header-file", "-"], "x-api-tag: from-stdin\n");
+  assert.equal(stdinHeaders.code, 0, stdinHeaders.stderr);
+  assert.equal(got.at(-1).tag, "from-stdin");
+
+  const sent = got.length;
+  const bad = join(dir, "bad");
+  writeFileSync(bad, "x-api-tag: ok\nsk-FILE-SECRET-with-no-colon\n");
+  const inside = join(home, "kit-note");
+  writeFileSync(inside, "x-api-tag: sk-FILE-SECRET\n");
+  const link = join(dir, "link");
+  symlinkSync(inside, link);
+  for (const [args, said] of [
+    [["--header", "a: b", "--header-file", headers], /--header or with --header-file, not both/],
+    [["--data", "x", "--data-file", data], /--data or with --data-file, not both/],
+    [["--header-file", "-", "--data-file", "-"], /standard input can be read once/],
+    [["--header-file", inside], /no file inside the kit's folder/],
+    [["--data-file", link], /no file inside the kit's folder/],
+    [["--data-file", join(home, "wallet.json")], /no file inside the kit's folder/],
+    [["--header-file", bad], /line 2 of --header-file is not a header/],
+    [["--data-file", join(dir, "absent")], /could not be read \(ENOENT\)/],
+  ]) {
+    const r = await pay(...args);
+    assert.equal(r.code, 2, `${args.join(" ")}: ${r.stderr}`);
+    assert.match(r.stderr, said);
+    assert.doesNotMatch(r.stdout + r.stderr, /sk-FILE-SECRET/);
+  }
+  const other = await piped(["send", "--chain", "base", "--to", DEAD, "--amount", "1", "--data-file", data], "");
+  assert.equal(other.code, 2);
+  assert.match(other.stderr, /--data-file is for `pay` only/);
+  assert.equal(got.length, sent, "nothing was requested for any of them");
 });
 
 test("CLI: a Base-only agent refuses `pay --chain solana` before anything is reserved", async () => {

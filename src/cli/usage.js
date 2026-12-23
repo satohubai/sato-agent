@@ -185,6 +185,8 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          would receive, and a transfer that would revert is refused. On Solana the recipient's
                                          token account is created only if missing (its rent is shown)
   pay <url> [--chain ${CHAIN_PAY}] [--method POST --data <body> --header 'k: v' ...] [--approve <code>] [--dry-run]
+                                         --data-file <path|-> and --header-file <path|-> (one 'name: value' a line) read
+                                         them from a file or standard input, so they are not process arguments
                                          pay for an x402 resource in USDC on this agent's chain (--chain is
                                          needed when the owner chose more than one chain; x402 runs on ${labelList(chainsWith("x402"))}). It asks the server's price
                                          first (one unpaid request); the owner approves that price and payee,

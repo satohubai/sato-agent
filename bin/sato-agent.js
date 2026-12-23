@@ -100,6 +100,8 @@ try {
       method: { type: "string" },
       data: { type: "string" },
       header: { type: "string", multiple: true },
+      "data-file": { type: "string" },
+      "header-file": { type: "string" },
       name: { type: "string" },
       description: { type: "string" },
       image: { type: "string" },
@@ -263,6 +265,7 @@ for (const [flag, takers] of Object.entries({ ...HUB_FLAGS, ...AUTO_FLAGS })) if
 // The flags of `notify`, `report` and `fund`: refused on every other command, never ignored.
 const NEW_FLAGS = { "chat-id": "notify", program: "notify", set: "notify", gas: "notify", stable: "notify", format: "report", out: "report", "no-qr": "fund" };
 for (const [flag, taker] of Object.entries(NEW_FLAGS)) if (cmd !== taker && flags[flag] !== undefined) usageExit(`--${flag} is for \`${taker}\` only`, undefined, "unsupported_flag");
+for (const flag of ["header-file", "data-file"]) if (cmd !== "pay" && flags[flag] !== undefined) usageExit(`--${flag} is for \`pay\` only`, undefined, "unsupported_flag");
 // `sell`'s own: ignored elsewhere, `pay --price 1` would look like a cap that it is not.
 const SELL_FLAGS = ["price", "host", "port", "exec", "proxy", "file", "env", "facilitator", "max-per-day", "max-unpaid-per-minute", "public-url", "discoverable"];
 for (const flag of SELL_FLAGS) if (cmd !== "sell" && !(flag === "env" && cmd === "ext") && !(flag === "price" && cmd === "auto") && flags[flag] !== undefined) usageExit(`--${flag} is for \`sell\` only`, undefined, "unsupported_flag");
@@ -338,6 +341,8 @@ async function main() {
   if (stoppedDryRun) errLine("The kit is stopped in this folder. This dry run signs no payment; without --dry-run the same command is refused until the owner runs `sato-agent resume`.");
   if (!READS_NOTHING.includes(cmd)) scrubWith((await import("../src/settings.js")).scrubAddress);
   if (!load) throw new UsageError(`unknown command ${shownWord(cmd)}. Run \`sato-agent help\`.`, "unknown_command");
+  // A request's headers and body from a file become the same flags before the job takes its digest of them.
+  if (flags["header-file"] !== undefined || flags["data-file"] !== undefined) await (await import("../src/request-files.js")).readRequestFiles(flags);
   if (takesJob && !flags["dry-run"]) {
     job = startJob({ supplied: flags["job-id"], digest: requestDigest(positionals, flags) });
     if (job.supplied && (await existingJob())) return;

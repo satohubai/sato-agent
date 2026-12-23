@@ -113,6 +113,7 @@ const CASES = {
   bridge: { run: ["bridge", "--chain", "base", "--to-chain", "arbitrum", "--asset", "USDC", "--amount", "1"], exit: 3, bad: ["bridge"] },
   "bridge status": { run: ["bridge", "status"], exit: 0, bad: ["bridge", "status", "--nope"] },
   mcp: { run: ["mcp"], exit: 2, bad: ["mcp", "extra"] }, // it speaks MCP on standard output, so --json is refused like every other option
+  "mcp actions": { run: ["mcp", "actions"], exit: 0, bad: ["mcp", "actions", "maybe"] },
   "sell resolve": { run: ["sell", "resolve", "no-such-sale"], exit: 1, bad: ["sell", "resolve"] },
   "sell serve": { run: ["sell", "serve", "--price", "0.01", "--chain", "base", "--file", "/nonexistent/sold.txt"], exit: 1, bad: ["sell", "serve"] },
   "sell offer": { run: ["sell", "offer", "--price", "0.01", "--chain", "base"], exit: 0, bad: ["sell", "offer"] },
@@ -856,4 +857,10 @@ test("perps close that did not close everything: positions first, then the close
     assert.deepEqual(next.args, ["perps", "positions", "--json"]);
     assert.match(next.message, /positions first.*may be run again.*reduce-only.*closes whatever is open by then: not if the position was opened again on purpose/);
   }
+});
+
+test("help says what exit 3 covers: an earlier step of a swap or bridge may have been signed", () => {
+  const { stdout } = cli(home, ["help"]);
+  assert.match(stdout, /3 refused \(what was asked for was not signed; a swap or a bridge may have signed its token approval first/);
+  assert.doesNotMatch(stdout, /3 refused \(nothing signed\)/);
 });

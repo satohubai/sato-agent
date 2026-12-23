@@ -16,7 +16,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonicalJson } from "../src/hub-signature.js";
 import { KYBER_ROUTER_ABI } from "../src/swap/kyber-abi.js";
 import { freshHome } from "./helpers.js";
-import { load, satoResponseFrom, SENDER } from "./swap-evm-helpers.js";
+import { load, satoResponseFrom, SENDER, transferLog } from "./swap-evm-helpers.js";
 
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const SIGNER = fileURLToPath(new URL("./stubs/outside-signer.mjs", import.meta.url));
@@ -50,6 +50,18 @@ function signed(body) {
   return { ...body, meta: { signature: { alg: "EdDSA", kid: hubKid, signed_at, sig: ed25519(null, message, hubKeys.privateKey).toString("base64url") } } };
 }
 
+// deBridge, for a bridge that leaves Base: the contract, its fixed fee, and the real order of test/fixtures/bridge re-addressed to
+// whoever asks. The same stand-in node answers for both.
+export const DLN = "0xeF4fB24aD0916217251F553c0596F8Edc630EB66";
+const DLN_FIX_FEE = 10n ** 12n;
+const DLN_TAKE = 4_970_000n; // of the 5 USDC the recorded order gives: a cost under the share that needs the owner's yes
+const FIXTURE_OWNER = "d8da6bf26964af9d7eed9e03e53415d37aa96045";
+const bridgeFixture = (name) => JSON.parse(fs.readFileSync(new URL(`./fixtures/bridge/${name}.json`, import.meta.url), "utf8"));
+const isDln = (to) => String(to).toLowerCase() === DLN.toLowerCase();
+
+/** A test sets `receipts` to a function of a transaction hash that returns a promise, to hold that receipt back. */
+export const held = { receipts: null };
+
 /** What the stand-in nodes and Sato Hub were asked and given. `allowanceOwners`: whose allowance was read. */
 export const seen = { sent: [], solSent: [], asked: [], recipients: [], allowanceOwners: [] };
 let allowance = 0n;
@@ -74,11 +86,12 @@ function evmRpc(method, params) {
     case "eth_chainId":
       return hex(8453);
     case "eth_getCode":
-      return [USDC.toLowerCase(), ROUTER.toLowerCase()].includes(params[0].toLowerCase()) ? "0x6080" : "0x";
+      return [USDC.toLowerCase(), ROUTER.toLowerCase(), DLN.toLowerCase()].includes(params[0].toLowerCase()) ? "0x6080" : "0x";
     case "eth_call": {
       const [p] = params;
       const sel = String(p.data).slice(0, 10);
       const to = String(p.to).toLowerCase();
+      if (isDln(to)) return word(DLN_FIX_FEE);
       if (to === ETH_FEED || to === SOL_FEED) {
         if (sel === "0x313ce567") return word(8);
         if (sel === "0xfeaf968c") return price(to === ETH_FEED ? 2500n * 10n ** 8n : 11040n * 10n ** 6n);
@@ -105,6 +118,16 @@ function evmRpc(method, params) {
     case "eth_simulateV1": {
       const batch = params[0].blockStateCalls[0].calls;
       const data = (c) => String(c.data ?? c.input);
+      if (batch.some((c) => isDln(c.to))) {
+        // The bridge's own calls: the order takes what its calldata gives, in USDC, and the fixed fee in ETH.
+        const one = (c) => {
+          const logs = isDln(c.to)
+            ? [transferLog("0xeEeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE", c.from ?? batch[0].from, DLN, DLN_FIX_FEE), transferLog(USDC, c.from ?? batch[0].from, DLN, 5_000_000n)]
+            : [];
+          return { status: "0x1", returnData: "0x", gasUsed: "0x30000", logs };
+        };
+        return params[0].blockStateCalls.map((b) => ({ number: hex(100), calls: b.calls.map(one) }));
+      }
       if (batch.some((c) => String(c.to).toLowerCase() === ROUTER.toLowerCase())) {
         const calls = swapCalls(batch[0].from);
         return [{ number: hex(100), calls: batch.length === 1 ? [calls[1]] : calls }];
@@ -123,7 +146,7 @@ function evmRpc(method, params) {
         hooks.afterApproval = null;
         hook?.();
       }
-      else if (String(tx.to).toLowerCase() === ROUTER.toLowerCase()) allowance = 0n;
+      else if (String(tx.to).toLowerCase() === ROUTER.toLowerCase() || isDln(tx.to)) allowance = 0n;
       return keccak256(params[0]);
     }
     case "eth_getTransactionReceipt": {
@@ -229,7 +252,34 @@ export async function useSolanaSwap(name = "usdc-to-sol") {
 
 // ------------------------------------------------------------------ Sato Hub
 
+function bridgeAnswer(args) {
+  const fx = bridgeFixture("base-usdc-to-arbitrum-usdc");
+  const abi = bridgeFixture("dln-create-salted-order-abi");
+  const own = String(args.taker).slice(2).toLowerCase();
+  const call = decodeFunctionData({ abi, data: fx.tx.data.replaceAll(FIXTURE_OWNER, own) });
+  const [order, ...rest] = call.args;
+  const data = encodeFunctionData({ abi, functionName: call.functionName, args: [{ ...order, takeAmount: DLN_TAKE }, ...rest] });
+  return signed({
+    mode: "build-tx",
+    venue: "debridge",
+    chain: args.chain_in,
+    chain_out: args.chain_out,
+    recipient: args.recipient,
+    token_in: args.token_in,
+    token_out: args.token_out,
+    amount_in: args.amount_in,
+    amount_out: DLN_TAKE.toString(),
+    sato_fee_bps: 25,
+    sato_fee_recipient: "0xcEE53Eb001d4d1743EF9df333Dcf45bC38622bE9",
+    sato_fee_tier: "cross_chain",
+    tx: { to: fx.tx.to, data, value: DLN_FIX_FEE.toString(), approval_target: fx.tx.to, chain_id: 8453 },
+    bridge: { protocol: "debridge-dln", order_id: fx.orderId, fix_fee_wei: DLN_FIX_FEE.toString(), take_amount: DLN_TAKE.toString(), allowed_taker_dst: order.allowedTakerDst },
+  });
+}
+
 function swapAnswer(args) {
+  seen.asked.push(args);
+  if (args.venue === "debridge") return bridgeAnswer(args);
   seen.recipients.push(args.taker);
   if (args.chain_in === "Solana") {
     return signed({ mode: "recommend", venue: "jupiter-aggregator", chain: "Solana", token_in: args.token_in, token_out: args.token_out, amount_in: args.amount_in, sato_fee_bps: 15, sato_fee_tier: "major", gate: { verdict: "caution", refusals: [], policy_id: null, policy_version: null } });
@@ -241,6 +291,35 @@ function swapAnswer(args) {
   execution.desc.dstReceiver = args.taker;
   build.data.data = encodeFunctionData({ abi: KYBER_ROUTER_ABI, functionName: call.functionName, args: [execution] });
   return signed(satoResponseFrom(route, build));
+}
+
+/** Sato Hub's signed plan for a perp order that opens (test/stubs/perps-hub-preload.mjs): BTC as test/stubs/only-local.mjs lists it. */
+function perpPlan(q) {
+  const builder = "0xcEE53Eb001d4d1743EF9df333Dcf45bC38622bE9";
+  const leverage = Number(q.leverage);
+  const b = { address: builder, address_in_action: builder.toLowerCase(), fee_bps: 5, fee_tenths_bps: 50, max_fee_rate: "0.05%", venue_cap_bps: 10, sentence: "fee" };
+  return signed({
+    schema: "sato.perp.plan.v1",
+    kind: "perp-plan",
+    mode: "build",
+    venue: "hyperliquid",
+    network: "testnet",
+    dex: "main",
+    source: "venue-observed",
+    route_id: "rt_perp_test_1",
+    market: { coin: "BTC", asset_index: 0, sz_decimals: 5, max_leverage: 40, margin_mode: null },
+    mid: 48200.5,
+    order: { side: q.side, reduce_only: false, size: q.size, est_notional_usd: 1, limit_px: "48683", tif: "Ioc", slippage_bps: Number(q.slippage_bps), slippage_bps_source: "requested" },
+    leverage: { requested: leverage, applied: true, max: 40, margin_mode: "isolated", margin_mode_source: "requested" },
+    builder: b,
+    approval: { approved: true },
+    unsigned_actions: [
+      { purpose: "set_leverage", action: { type: "updateLeverage", asset: 0, isCross: false, leverage } },
+      { purpose: "order", action: { type: "order", orders: [{ a: 0, b: q.side === "buy", p: "48683", s: q.size, r: false, t: { limit: { tif: "Ioc" } } }], grouping: "na", builder: { b: builder.toLowerCase(), f: 50 } } },
+    ],
+    withheld: null,
+    risk: "A perpetual position can be liquidated.",
+  });
 }
 
 // ------------------------------------------------------------------ the server
@@ -255,6 +334,8 @@ before(async () => {
         const path = req.url.slice("/jup".length);
         return reply(solFixture.http.find((h) => (path.startsWith("/quote") ? h.url.startsWith("/quote") : h.url === path)).text);
       }
+      if (req.url.startsWith("/api/route/perp")) return reply(perpPlan(Object.fromEntries(new URL(req.url, "http://x").searchParams)));
+      if (req.url === "/api/route/receipt") return void res.writeHead(204).end();
       const body = JSON.parse(raw);
       if (req.url === "/api/mcp") {
         if (body.method !== "tools/call") return reply({ jsonrpc: "2.0", id: body.id ?? null, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "stand-in", version: "0" } } });
@@ -266,7 +347,11 @@ before(async () => {
         const result = rpc(j.method, j.params);
         return result === undefined ? { jsonrpc: "2.0", id: j.id, error: { code: -32601, message: `method ${j.method} not found` } } : { jsonrpc: "2.0", id: j.id, result };
       };
-      reply(Array.isArray(body) ? body.map(one) : one(body));
+      const answer = () => reply(Array.isArray(body) ? body.map(one) : one(body));
+      const wait = held.receipts && [body].flat().find((j) => j.method === "eth_getTransactionReceipt");
+      const hold = wait ? held.receipts(wait.params[0]) : null;
+      if (hold) return void hold.then(answer);
+      answer();
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));

@@ -351,7 +351,10 @@ export async function main(command, args) {
           if (!/^\d+$/.test(flags.wait) || Number(flags.wait) > 240) throw new UsageError("--wait must be a whole number of seconds from 0 to 240");
           waitS = Number(flags.wait);
         }
-        const r = await buyGiftcard({ product, value: flags.value, refill: flags.refill, approve: flags.approve, dryRun: Boolean(flags["dry-run"]), chain: flags.chain }, waitS === undefined ? {} : { waitMs: waitS * 1000 });
+        // Over MCP a dry run has no outside effect: no sign-in, no invoice (src/bitrefill.js previewGiftcard).
+        const priceOnly = process.env.SATO_AGENT_MCP === "1";
+        const r = await buyGiftcard({ product, value: flags.value, refill: flags.refill, approve: flags.approve, dryRun: Boolean(flags["dry-run"]), priceOnly, chain: flags.chain }, waitS === undefined ? {} : { waitMs: waitS * 1000 });
+        if (r.dry_run && priceOnly) return out(`Gift card ${r.name ?? r.product}, value ${r.value}${r.value_currency ? ` ${r.value_currency}` : ""}, paid in USDC on ${labelOf(r.chain)} to Bitrefill (${r.pay_to}).\nDRY RUN (${r.label}): nothing was signed, sent or saved. ${r.note}`, r);
         if (r.dry_run) return out(`${r.card.join("\n")}\nDRY RUN: nothing was paid and no payment was signed (the kit did sign in to Bitrefill: a sign-in message, not a payment). Bitrefill holds an unpaid invoice for the price above; it expires on its own.`, r);
         // A payment is signed from here on: whatever happens below ends as exit 4 ("do not buy again"), never exit 1.
         const notYet = `Paid, not delivered yet — do not buy again; check with \`giftcard status ${r.invoice_id}\`.`;

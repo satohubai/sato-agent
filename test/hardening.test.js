@@ -122,7 +122,7 @@ test("every kind of loosening waits; each is its own part", () => {
     assert.ok(setPolicy({ maxGasUsdPerTx }).queued.some((q) => q.part === "gas"), maxGasUsdPerTx);
     cancelPending();
   }
-  assert.equal(PARTS.length, 20);
+  assert.equal(PARTS.length, 21); // the gas cap and the MCP action tools (test/mcp-actions.test.js has the latter's wait)
 });
 
 test("tightening is instant, and drops a raise queued for the same part; a mixed change splits", () => {

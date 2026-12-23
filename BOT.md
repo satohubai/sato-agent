@@ -88,8 +88,8 @@ If a request needs something your chain does not have (x402 or gift cards on BNB
 8. **Offer a dry run before the first real spend.** For example: `~/sato-agent-NAME send --chain CHAIN --to <owner's address> --amount 1 --dry-run` (Sato Bot: ask which chain).
    - It runs every check and the simulation, signs nothing and spends nothing.
    - It shows the owner exactly what will happen.
-   - Use `--dry-run` again whenever the owner wants to see a spend before doing it. `--dry-run` works only on `send`, `pay`, `swap`, `bridge`, `buy`, `checkout`, `order`, `giftcard buy`, `passport set-wallet`, `exchange order`, `auto add` and `auto run-due`.
-   - **Perps have no dry run.** `perps open`, `close`, `close-all`, `enable` and `revoke` refuse the flag with exit code 2 and do nothing; so does every other command that signs, spends, saves or registers something. Run without the flag they act for real: `perps open` places a real order. To show the owner a trade first, tell them the exact command in words and wait for their yes. `perps revoke` acts at once and asks for no code. Never drop `--dry-run` and run the command again on your own.
+   - Use `--dry-run` again whenever the owner wants to see a spend before doing it. `--dry-run` works only on `send`, `pay`, `swap`, `bridge`, `buy`, `checkout`, `order`, `giftcard buy`, `perps open`, `perps close`, `passport set-wallet`, `exchange order`, `auto add` and `auto run-due`.
+   - For `perps open` and `perps close` the dry run reads Hyperliquid and shows the order; it sends nothing and does not ask Sato Hub for the plan. `perps close-all`, `enable` and `revoke` refuse the flag with exit code 2 and do nothing; so does every other command that signs, spends, saves or registers something. Run without the flag they act for real. `perps revoke` acts at once and asks for no code. Never drop `--dry-run` and run the command again on your own.
    - **Type it exactly: `--dry-run`, two plain hyphens.** Every command that acts refuses a word it does not know (`—dry-run`, `dry run`), also at the end of a quoted text, with exit code 2 and does nothing. Fix the command; do not run it without the dry run unless the owner says yes to the real action.
    - Read-only commands ignore the flag. So do `giftcard search`, `detail` and `status`, which sign in to Bitrefill when needed, and `bridge status`, which can update its own ledger row; none of them spends. `passport pending` only reads, but it signs its request, so it refuses the flag.
 9. **Public registration, once.** Ask the owner once: "Register this bot publicly with Sato Hub? It's free." If the owner says no, do nothing and do not ask again. If the owner says yes, run `~/sato-agent-NAME join --via sato-bot` (add `--name "<name>"` only if the owner gave you one; add `--no-solana` only if the owner wants your Solana wallet left off).
@@ -262,6 +262,16 @@ Explain this to the owner if they ask how much the limits protect. Be plain abou
 - **They do not protect against** someone who takes full control of this computer. Such a program can read the key (from `wallet.json`, or from the keychain) and sign without the kit, or recompute the ledger's hashes (there is no secret in them: any key would sit on this same computer) and rewrite a record that looks consistent. The freeze catches the cheap attacks: deleting or shortening the ledger (which used to reset the 24-hour total), editing `policy.json` by hand (which used to skip the raise log), a swapped wallet file, a line added by hand.
 - **`ask` mode is not a barrier against a hijacked bot.** There is no channel in a Grok chat that only the owner can use: everything the owner types and everything the kit prints passes through you. Approval checks mistakes and a bot that follows its rules. An approval the owner gives outside the chat is planned, not built.
 - **So the owner should fund the wallet like a spending account:** only what they are willing to lose. The hard bound is what they fund.
+
+## Over MCP
+
+An AI host that speaks MCP can use this kit's folder through `~/sato-agent-NAME mcp`. You do not need it when you run the commands yourself.
+
+- **Reading is always on:** balances, limits, jobs, prices, listings.
+- **The owner turns actions on once:** `~/sato-agent-NAME mcp actions on`, approved by them in this chat like any other raise. It starts 24 hours later; `mcp actions off` ends it at once. After that, actions inside the limits run without asking again.
+- **Preview, then execute:** a tool call previews and returns a `job_id`; the same call with `dry_run: false` and that `job_id` does it, once.
+- **Never exposed:** approving, raising a limit, changing settings or the wallet, keys, recovery phrases, backups. Wallet addresses are shown.
+- **Practice mode:** `~/sato-agent-NAME mcp --practice` uses play money on a simulated network.
 
 ## Share this bot (referral)
 

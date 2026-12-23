@@ -316,9 +316,12 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          later step would use. No service is called and nothing is paid
   ${RESEARCH_HELP}
   mcp                                    a local MCP server over standard input and output, for an MCP host to start: price,
-                                         research, token, check, recommend and the Sato Hub data commands as tools, and
-                                         kit_status. It only looks things up: no tool signs, pays, approves or changes a module or a limit. It needs no wallet
-                                         and creates no file. It takes no options and runs until the host leaves
+                                         research, token, check, recommend, the Sato Hub data commands, kit_status and mcp_status.
+                                         It looks things up. Action tools (send, swap, bridge, pay, checkout, gift cards, perps,
+                                         exchange orders, pausing a rule) are offered only after the owner turned them on, and never
+                                         with \`mcp --read-only\`. No tool approves anything or changes a module or a limit
+  mcp actions [on|off] [--approve <code>] the action tools of \`mcp\`: on needs the owner's approval and starts 24 hours later; off is
+                                         at once. Without a word, it says which it is
   practice start|status|reset|stop       try the kit before funding it (docs/practice.md): a separate folder with a
                                          throwaway wallet, play money and a simulated network. Add --practice to any command
                                          to use it (or set SATO_AGENT_PRACTICE=1). Nothing is sent to a real network
@@ -392,9 +395,10 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
   auto daemon                            looks once a minute until it is ended; one per folder
 ${PERPS_HELP}
 
---dry-run works only on send, pay, swap, bridge, buy, checkout, order, giftcard buy, passport set-wallet, exchange order, auto add and auto run-due: it runs every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. Perps have no dry run: perps open, close, close-all, enable and revoke refuse the flag (exit 2), as does every other command that signs, spends, saves or registers something. Read-only commands ignore it, and so do two that can write a little with or without it: giftcard search, detail and status (sign in to Bitrefill when needed) and bridge status (updates its own ledger row). A command that acts also refuses a word it does not know (exit 2): it may be a mistyped --dry-run. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.
+--dry-run works only on send, pay, swap, bridge, buy, checkout, order, giftcard buy, perps open, perps close, passport set-wallet, exchange order, auto add and auto run-due: it runs every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. For perps open and close it reads Hyperliquid and shows the order it would send; it does not ask Sato Hub for the plan. perps close-all, enable and revoke refuse the flag (exit 2), as does every other command that signs, spends, saves or registers something. Read-only commands ignore it, and so do two that can write a little with or without it: giftcard search, detail and status (sign in to Bitrefill when needed) and bridge status (updates its own ledger row). A command that acts also refuses a word it does not know (exit 2): it may be a mistyped --dry-run. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.
 
 Add --json for machine-readable output. Files: ${home()} (SATO_AGENT_HOME to move).
-Exit codes: 3 refused (nothing signed) · 4 signed but not confirmed (do NOT retry) · 5 needs the owner's approval (nothing spent).
+Exit codes: 3 refused (what was asked for was not signed; a swap or a bridge may have signed its token approval first: the message
+says what became of it) · 4 signed but not confirmed (do NOT retry) · 5 needs the owner's approval (nothing spent).
 The kit does not send the key anywhere; only \`backup --reveal\` prints it and \`backup --to\` writes it to a file. The limits stop mistakes, bad quotes and oversized
 trades; they do not stop someone who takes full control of this computer. Fund the wallet like a spending account.`;

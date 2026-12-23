@@ -35,7 +35,7 @@ const toTool = (t) => ({
   title: t.title,
   description: t.description,
   inputSchema: t.inputSchema,
-  annotations: { title: t.title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: t.command !== null },
+  annotations: { title: t.title, readOnlyHint: !t.action, destructiveHint: Boolean(t.action && !t.action.lowers), idempotentHint: !t.action || t.action.jobId || t.action.lowers, openWorldHint: t.command !== null },
 });
 
 const toResult = (document) => ({
@@ -44,8 +44,8 @@ const toResult = (document) => ({
   ...(document.sato_agent.ok ? {} : { isError: true }),
 });
 
-/** Serves until the client leaves or the process is told to stop. Then every command still running is killed. */
-export async function serve({ stdin = process.stdin, stdout = process.stdout, ...options } = {}) {
+/** The server with its tools, on no transport yet. With `readOnly`, it has no action tool whatever the owner chose. */
+export function buildServer(options = {}) {
   const invoker = createInvoker(options);
   const added = extensions(); // tools of the extensions the owner added (src/extend/mcp.js)
   const server = new Server({ name: SERVER_NAME, title: "Sato Agent", version: VERSION }, { capabilities: { tools: { listChanged: false } }, instructions: `${INSTRUCTIONS}\n${EXTENSION_INSTRUCTIONS}` });
@@ -53,6 +53,12 @@ export async function serve({ stdin = process.stdin, stdout = process.stdout, ..
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => toResult(added.handles(params.name) ? await added.call(params.name, params.arguments) : await invoker.call(params.name, params.arguments, { signal })));
   // What could not be read is not repeated.
   server.onerror = () => console.error("sato-agent mcp: a message from the client could not be handled");
+  return { server, invoker };
+}
+
+/** Serves until the client leaves or the process is told to stop. Then every command still running is killed, except one that may sign. */
+export async function serve({ stdin = process.stdin, stdout = process.stdout, ...options } = {}) {
+  const { server, invoker } = buildServer(options);
 
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
   const leave = () => void server.close().catch(() => {});

@@ -195,6 +195,7 @@ try {
       format: { type: "string" },
       out: { type: "string" },
       "no-qr": { type: "boolean" },
+      "read-only": { type: "boolean" },
       market: { type: "string" },
       side: { type: "string" },
       size: { type: "string" },
@@ -264,7 +265,7 @@ if (flags.open && cmd !== "jobs" && !(cmd === "exchange" && positionals[1] === "
 for (const flag of RESEARCH_FLAGS) if (cmd !== "research" && flags[flag] !== undefined) usageExit(`--${flag} is for \`research\` only`, undefined, "unsupported_flag");
 for (const [flag, takers] of Object.entries({ ...HUB_FLAGS, ...AUTO_FLAGS })) if (!takers.includes(cmd) && flags[flag] !== undefined) usageExit(`--${flag} is for \`${takers.join("`, `")}\` only`, undefined, "unsupported_flag");
 // The flags of `notify`, `report` and `fund`: refused on every other command, never ignored.
-const NEW_FLAGS = { "chat-id": "notify", program: "notify", set: "notify", gas: "notify", stable: "notify", format: "report", out: "report", "no-qr": "fund" };
+const NEW_FLAGS = { "chat-id": "notify", program: "notify", set: "notify", gas: "notify", stable: "notify", format: "report", out: "report", "no-qr": "fund", "read-only": "mcp" };
 for (const [flag, taker] of Object.entries(NEW_FLAGS)) if (cmd !== taker && flags[flag] !== undefined) usageExit(`--${flag} is for \`${taker}\` only`, undefined, "unsupported_flag");
 for (const flag of ["header-file", "data-file"]) if (cmd !== "pay" && flags[flag] !== undefined) usageExit(`--${flag} is for \`pay\` only`, undefined, "unsupported_flag");
 // `sell`'s own: ignored elsewhere, `pay --price 1` would look like a cap that it is not.

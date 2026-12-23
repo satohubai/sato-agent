@@ -119,7 +119,8 @@ test("Solana Pay transfer request: a dry run simulates an UNSIGNED copy and neve
   const unsigned = (wire) => Object.values(getTransactionDecoder().decode(getBase64Encoder().encode(wire)).signatures).every((x) => x === null || Buffer.from(x).every((b) => b === 0));
   for (const link of [`solana:${merchant}?amount=3&spl-token=${USDC_MINT}&reference=${ref1}`, `solana:${merchant}?amount=0.01`]) {
     const rpc = fakeRpc({ sim: () => ({ err: null }) });
-    const p = await prepareSolanaPayTransfer(parseSolanaPay(link), { rpc, broadcast: { sleep: async () => {}, pollMs: 0 } });
+    const oraclePrice = async () => ({ usd: 150 }); // the SOL link: the kit's price feed is on a real node
+    const p = await prepareSolanaPayTransfer(parseSolanaPay(link), { rpc, oraclePrice, broadcast: { sleep: async () => {}, pollMs: 0 } });
     const d = await p.dryRun();
     assert.deepEqual([d.dry_run, d.simulated], [true, true]);
     const sims = rpc.calls.filter((c) => c.m === "simulate");
@@ -129,7 +130,7 @@ test("Solana Pay transfer request: a dry run simulates an UNSIGNED copy and neve
     assert.equal(rpc.calls.filter((c) => c.m === "send").length, 0);
     // a dry run that would fail says so, still unsigned
     const bad = fakeRpc({ sim: () => ({ err: { InstructionError: [0, "x"] } }) });
-    const q = await prepareSolanaPayTransfer(parseSolanaPay(link), { rpc: bad });
+    const q = await prepareSolanaPayTransfer(parseSolanaPay(link), { rpc: bad, oraclePrice });
     await assert.rejects(q.dryRun(), /simulation failed/);
     assert.ok(bad.calls.filter((c) => c.m === "simulate").every((c) => unsigned(c.wire)));
     // execute() is where the key is used

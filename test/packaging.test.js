@@ -150,6 +150,7 @@ const kit = (home, args, preload, env = {}) =>
     env: { PATH: process.env.PATH, HOME: dir, TMPDIR: process.env.TMPDIR, SATO_AGENT_HOME: home, SATO_AGENT_HL_TESTNET: "1", SATO_TEST_HL_STATE: HL_STATE, SATO_TEST_FETCH_LOG: FETCH_LOG, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/unreachable", ...env },
   });
 
+let localFetch;
 /** A throwaway folder that can trade on Hyperliquid testnet with no approval per order, so a real command would act. */
 async function tradingHome() {
   const home = mkdtempSync(join(dir, "trading-"));
@@ -158,6 +159,9 @@ async function tradingHome() {
   Object.assign(process.env, { SATO_AGENT_HOME: home, SATO_AGENT_HL_TESTNET: "1", SATO_TEST_HL_STATE: HL_STATE, SATO_TEST_FETCH_LOG: FETCH_LOG });
   try {
     await import("./stubs/only-local.mjs"); // the setup never leaves this computer
+    // The module runs once, and the finally below puts the real fetch back: a second setup must put the stand-in in place again.
+    localFetch ??= globalThis.fetch;
+    globalThis.fetch = localFetch;
     const { initWallet } = await import("../src/wallet.js");
     const { setPolicy } = await import("../src/policy.js");
     const { NeedsApproval } = await import("../src/errors.js");
@@ -190,15 +194,17 @@ const snapshot = (home) =>
     .sort()
     .map((p) => `${p} ${createHash("sha256").update(readFileSync(p)).digest("hex")}`);
 
-const PERPS = [
+const PERPS_PLANNED = [
   ["perps", "open", "--market", "BTC", "--side", "buy", "--size", "0.001", "--leverage", "2"],
   ["perps", "close", "--market", "BTC"],
+];
+const PERPS = [
   ["perps", "close-all"],
   ["perps", "enable", "--key-days", "30"],
   ["perps", "revoke"],
 ];
 
-test("the packed kit: --dry-run on every perps command sends nothing, loads no signer and changes no file", async () => {
+test("the packed kit: --dry-run on a perps command with no dry run sends nothing, loads no signer and changes no file", async () => {
   const home = await tradingHome();
   // The folder can trade and the packed kit reaches the stand-in exchange, so "no request" below means something.
   writeFileSync(FETCH_LOG, "");
@@ -223,6 +229,29 @@ test("the packed kit: --dry-run on every perps command sends nothing, loads no s
       assert.deepEqual(lines.filter((l) => l.startsWith("file ")), [], `${line}: it touched the folder`);
       // viem's chain list and its helpers do load (src/chains.js): the kit's own wallet, ledger and perps code, and what makes a signer, do not.
       assert.deepEqual(lines.filter((l) => /^load .*\/(src\/(wallet|ledger|approvals|policy|integrity|base|solana)\.js|src\/(cli\/perps\.js|perps\/)|viem\/_esm\/accounts\/privateKeyToAccount\.js|node_modules\/(@solana|@solana-program|@x402)\/)/.test(l)), [], `${line}: it loaded a signer or the trading code`);
+    }
+  }
+  assert.deepEqual(snapshot(home), filesBefore);
+  assert.equal(readFileSync(HL_STATE, "utf8"), exchange, "the stand-in exchange changed: something was submitted");
+});
+
+test("the packed kit: --dry-run on perps open and close shows the order, sends no order and changes no file", async () => {
+  const home = await tradingHome();
+  const filesBefore = snapshot(home);
+  const exchange = readFileSync(HL_STATE, "utf8");
+  for (const args of PERPS_PLANNED) {
+    for (const json of [[], ["--json"]]) {
+      writeFileSync(FETCH_LOG, "");
+      const line = [...args, "--dry-run", ...json].join(" ");
+      const r = kit(home, [...args, "--dry-run", ...json], ONLY_LOCAL);
+      assert.equal(r.status, 0, `${line}\n${r.stderr}`);
+      if (json.length) {
+        const d = JSON.parse(r.stdout);
+        assert.deepEqual([d.dry_run, d.signed, d.sent], [true, false, false], line);
+      } else assert.match(r.stdout, /DRY RUN[\s\S]*Nothing was signed, sent or saved\./, line);
+      const asked = readFileSync(FETCH_LOG, "utf8");
+      assert.ok(asked.includes("hyperliquid-testnet"), `${line}: the stand-in exchange was not read`);
+      assert.doesNotMatch(asked, /\/exchange|\/api\/route/, line);
     }
   }
   assert.deepEqual(snapshot(home), filesBefore);

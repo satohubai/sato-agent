@@ -393,13 +393,24 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
 }
 
 // ---------- the trading key, for the trade loop ----------
-/** The approved, unexpired trading key sealed for `network`, as a signing account. Refused otherwise; a retired key is gone. */
-export function tradingAccount({ network = perpsNetwork(), now = Date.now() } = {}) {
+/** The sealed record of the approved, unexpired trading key for `network`. It holds the key: callers below never return it. */
+function tradingKeyRecord({ network, now }) {
   checkNow(now);
   const { state } = readState();
   const a = state.networks?.[network]?.agent;
   if (!a?.private_key || a.tombstone || !a.approved_at) throw refuse("hl_agent_key_missing", "there is no approved trading key for perps; the owner runs `sato-agent perps enable`");
   if (!(a.valid_until > now)) throw refuse("hl_agent_key_expired", "the trading key has expired; the owner runs `sato-agent perps enable` for a new one (the old one is never used again)", iso(a.valid_until), iso(now));
+  return a;
+}
+
+/** The same refusals as `tradingAccount` for a missing or expired key, without building a signer: a dry run signs nothing. */
+export function assertTradingKey({ network = perpsNetwork(), now = Date.now() } = {}) {
+  tradingKeyRecord({ network, now });
+}
+
+/** The approved, unexpired trading key sealed for `network`, as a signing account. Refused otherwise; a retired key is gone. */
+export function tradingAccount({ network = perpsNetwork(), now = Date.now() } = {}) {
+  const a = tradingKeyRecord({ network, now });
   const acct = hyperliquidAgentSigner(a.private_key);
   if (!acct) throw refuse("perps_tampered", "the sealed trading key cannot be read (it is not a valid private key). Nothing was signed. Tell the owner; only the owner can ask for `sato-agent perps revoke`.");
   if (!same(acct.address, a.address)) throw refuse("perps_tampered", "the sealed trading key does not match its own address. Tell the owner; only the owner can ask for `sato-agent perps revoke`.");

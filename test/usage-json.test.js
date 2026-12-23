@@ -29,7 +29,7 @@ const CASES = [
   ["a mistyped flag", ["balance", "--chian", "base"], "unknown_option", /Unknown option '--chian'/],
   ["a flag without its value", ["send", "--to"], "invalid_option_value", /--to/],
   ["a mangled --dry-run", ["perps", "close-all", "—dry-run"], "mistyped_flag", /looks like --dry-run/],
-  ["--dry-run where there is none", ["perps", "open", "--market", "BTC", "--dry-run"], "unsupported_flag", /has no dry run/],
+  ["--dry-run where there is none", ["perps", "close-all", "--dry-run"], "unsupported_flag", /has no dry run/],
   ["--market on close-all", ["perps", "close-all", "--market", "BTC"], "unsupported_flag", /does not read --market/],
   ["a flag of another command", ["balance", "--collect"], "unsupported_flag", /is for `pay` only/],
   ["a Sato Hub data flag on another command", ["balance", "--limit", "5"], "unsupported_flag", /--limit is for/],

@@ -1,7 +1,7 @@
 // Trading: `perps` (Hyperliquid).
 
 import { UsageError } from "../errors.js";
-import { perpsClose, perpsCloseExitCode, perpsCloseLines, perpsOpen, perpsOpenLines, perpsOrders, perpsOrdersLines, perpsPositions, perpsPositionsLines } from "../perps/run.js";
+import { perpsClose, perpsCloseExitCode, perpsCloseLines, perpsClosePreviewLines, perpsOpen, perpsOpenLines, perpsOpenPreviewLines, perpsOrders, perpsOrdersLines, perpsPositions, perpsPositionsLines } from "../perps/run.js";
 import { perpsEnable, perpsEnableLines, perpsRevoke, perpsRevokeLines, perpsStatus, perpsStatusLines } from "../perps/setup.js";
 import { flags, out } from "./io.js";
 
@@ -25,11 +25,17 @@ export async function main(command, args) {
         const open = r.problems.length > 0 || [r.builder_fee, r.venue_key].some((s) => /^not confirmed/i.test(s ?? ""));
         return out(perpsRevokeLines(r).join("\n"), r, open ? { unconfirmed: true, code: "not_all_confirmed", message: "Not every step of the revoke is confirmed. `builder_fee`, `venue_key` and `problems` say which.", next: { by: "agent", action: "check_outcome", args: ["perps", "status", "--json"], message: "This command only looks. Tell the owner which steps are not confirmed." } } : undefined);
       }
+      // --dry-run reaches here only for open and close (src/commands.js); close-all, enable and revoke refuse it first.
+      const dryRun = Boolean(flags["dry-run"]);
       if (rest[0] === "open") {
-        const r = await perpsOpen({ market: flags.market, side: flags.side, size: flags.size, leverage: flags.leverage, slippageBps: flags["slippage-bps"] }, { approve: flags.approve ?? null });
-        return out(perpsOpenLines(r).join("\n"), r);
+        const r = await perpsOpen({ market: flags.market, side: flags.side, size: flags.size, leverage: flags.leverage, slippageBps: flags["slippage-bps"] }, { approve: flags.approve ?? null, dryRun });
+        return out((dryRun ? perpsOpenPreviewLines(r) : perpsOpenLines(r)).join("\n"), r);
       }
       if (rest[0] === "close" || rest[0] === "close-all") {
+        if (dryRun) {
+          const r = await perpsClose({ market: flags.market ?? null, all: rest[0] === "close-all", slippageBps: flags["slippage-bps"] }, { dryRun });
+          return out(perpsClosePreviewLines(r).join("\n"), r);
+        }
         const r = await perpsClose({ market: flags.market ?? null, all: rest[0] === "close-all", slippageBps: flags["slippage-bps"] });
         // A target that did not fill (not sent, refused, rejected, partly filled) is never exit 0, in --json mode too.
         process.exitCode = perpsCloseExitCode(r) || process.exitCode;
@@ -43,7 +49,7 @@ export async function main(command, args) {
         const r = await perpsPositions();
         return out(perpsPositionsLines(r).join("\n"), r);
       }
-      throw new UsageError("perps enable --key-days <1-180> [--approve <code>] | perps status | perps revoke | perps open --market <BTC> --side <buy|sell> --size <n> --leverage <n> [--slippage-bps <n>] | perps close --market <BTC> | perps close-all | perps orders | perps positions");
+      throw new UsageError("perps enable --key-days <1-180> [--approve <code>] | perps status | perps revoke | perps open --market <BTC> --side <buy|sell> --size <n> --leverage <n> [--slippage-bps <n>] [--dry-run] | perps close --market <BTC> [--dry-run] | perps close-all | perps orders | perps positions");
     }
   }
 }

@@ -309,6 +309,10 @@ export const TOOLS = Object.freeze([
     title: "Held spends",
     description: "Spends the spending authority holds because their outcome is not known, with their age and amount. It only looks: a hold is cleared by the owner alone, on the command line.",
   }),
+  tool("sign_pending", "sign pending", {
+    title: "Waiting at a signer",
+    description: `Spends waiting on a signer outside the kit, with the signer and its reference. It only looks: it asks the signer nothing and signs nothing. ${THIRD_PARTY}`,
+  }),
   tool("auto_list", "auto list", {
     title: "Automation rules",
     description: `The automation rules the owner approved: what each runs, how it stands, what it has used and when it next runs. It only looks: it creates, changes and runs nothing.`,
@@ -332,7 +336,7 @@ export const TOOLS = Object.freeze([
 
 /** What a host is told when it connects. */
 export const INSTRUCTIONS = [
-  "Sato Agent, read-only. These tools look things up: public figures, a price estimate, a token, an install command, a stack to build with, Sato Hub's listings, skills, checks and changes, and this agent's own account (`overview`) and spends (`jobs`, `job`, `holds`).",
+  "Sato Agent, read-only. These tools look things up: public figures, a price estimate, a token, an install command, a stack to build with, Sato Hub's listings, skills, checks and changes, and this agent's own account (`overview`) and spends (`jobs`, `job`, `holds`, `sign_pending`).",
   "None of them signs, spends, approves or changes anything, and none can be made to: the commands that spend or that change the wallet or the limits are not offered here. Do not look for another way to do that through this server.",
   `${STATUS_TOOL} says which modules the owner chose and what is left out. Only the owner changes that.`,
   "`sato_agent` in every answer has the result, the error code and the next step. An unknown value is null and is never 0: say that it is unknown.",

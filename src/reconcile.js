@@ -29,7 +29,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { address, signature } from "@solana/kit";
 import { createPublicClient, getAddress, isAddress } from "viem";
 import { DEFAULT_EVM_CHAIN, evmChain, getChain, isEvm, isKnownChain, labelOf, stableByAddress } from "./chains.js";
-import { COLLECT_HINT, Refused } from "./errors.js";
+import { COLLECT_HINT, PlainError, Refused } from "./errors.js";
 import { collectable, dropKept, tidyKept, x402Facts, x402FactsText } from "./x402-unfinished.js";
 import { snapshot, withLedgerLock } from "./integrity.js";
 import { PERP_KIND, PERP_OUTCOMES, PERP_UNRESOLVED, VALUE_KINDS, perpOrders, read, record, recordPerp, release } from "./ledger.js";
@@ -569,6 +569,26 @@ export const signerPending = (ledger = read()) =>
   unfinishedSpends(ledger)
     .filter(atSigner)
     .map(({ id, kind, chain, usd, first_ts, row }) => ({ id, kind, chain: chain ?? DEFAULT_EVM_CHAIN, usd, first_ts, signer: row.signer, state: row.signer_state, ref: row.signer_ref ?? null }));
+
+/** The one waiting request `given` names (its id, or at least 8 characters of its start), or null. */
+export function findAtSigner(given, ledger = read()) {
+  const list = signerPending(ledger);
+  const some = list.filter((p) => p.id === given || (given.length >= 8 && p.id.startsWith(given)));
+  return some.length === 1 ? some[0] : null;
+}
+
+/**
+ * `sign release`, after the owner's approval: stop counting one request still open at an outside signer. It is NOT proof that
+ * nothing was signed, and the line says so. Written under the ledger lock, only for a request that is still waiting.
+ */
+export function releaseAtSigner(id) {
+  return withLedgerLock(() => {
+    const o = unfinishedSpends(trusted().ledger).find((x) => x.id === id && atSigner(x));
+    if (!o) throw new PlainError("that request is no longer waiting on an outside signer; nothing was changed");
+    release({ id }, "released by the owner with `sign release`; it is not proof that the signer did not sign or send it", { released_by: "owner" });
+    return { id, job_id: o.row.job_id ?? null };
+  });
+}
 
 /** The adapter a waiting request was made with, or null. `deps.signer(family, chain)`: one handed in by code. */
 async function signerOf(o, deps) {

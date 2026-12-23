@@ -14,7 +14,9 @@ import { createKeyPairSignerFromBytes, createKeyPairSignerFromPrivateKeyBytes, g
 import { privateKeyToAccount } from "viem/accounts";
 import { NeedsApproval, Pending, Refused } from "../errors.js";
 import { record } from "../ledger.js";
+import { clean } from "../text.js";
 import { evmAccount, solanaSecret } from "../wallet.js";
+import { describeSigner } from "./describe.js";
 import { createLocalEvmAdapter, createLocalEvmClientAdapter, createLocalSvmAdapter, signingAccount } from "./local.js";
 import { isRefusal, resolveSigner } from "./select.js";
 
@@ -53,6 +55,24 @@ export class SignerUnknown extends Pending {
 
 /** A request the signer did not take, or did not carry out. */
 export const signerRefused = (message) => new Refused([{ rule: "signer_refused", limit: null, observed: null, message }]);
+
+/**
+ * The two signers as `status`, `doctor` and `overview` print them: { evm, svm }. `evm`, `svm` and `keyStore` are what the caller
+ * has already read, so this opens no wallet file, loads no key and makes no network call. `status`: what the caller found, or
+ * null where it did not look.
+ */
+export async function describeSigners({ evm = null, svm = null, keyStore = null, status = null } = {}) {
+  const name = process.env.SATO_AGENT_SIGNER?.trim() || "local";
+  const one = async (family, make, address) => {
+    // A name this version does not know: every signing command refuses, so nothing is said of the kit's own wallet.
+    if (name !== "local") return { id: clean(name, 40), family, address: null, status: "unavailable", custody: null, key_store: null, approval: null, can: null, chains: null, limits: null };
+    const adapter = make({ deps: { address: () => address } });
+    const shown = await describeSigner({ ...adapter, keyStore: async () => keyStore });
+    // Without each limit's readAt: these limits are read as the command runs, and two readings of the same folder say the same.
+    return { ...shown, status: address ? status : "unavailable", limits: shown.limits?.map(({ readAt, ...l }) => l) ?? null };
+  };
+  return { evm: await one("evm", createLocalEvmAdapter, evm), svm: await one("svm", createLocalSvmAdapter, svm) };
+}
 
 /**
  * The adapter for one job. `given`: an adapter handed in by code (tests, or a program using the kit); there is no flag for it.

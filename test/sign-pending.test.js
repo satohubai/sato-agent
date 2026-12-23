@@ -16,7 +16,7 @@ const { actions, spentLast24h } = await import("../src/ledger.js");
 const send = await import("../src/send/index.js");
 const { createExternalSvmAdapter } = await import("../src/signers/external-svm.js");
 const { SignerAwaiting, SignerUnknown } = await import("../src/signers/sign.js");
-const { reconcile, reconcileNext, signerPending } = await import("../src/reconcile.js");
+const { findAtSigner, reconcile, reconcileNext, releaseAtSigner, signerPending } = await import("../src/reconcile.js");
 
 initWallet();
 const ME = addresses().solana;
@@ -174,6 +174,28 @@ test("with the spending authority on, a send waiting at an outside signer is hel
     if (before === undefined) delete process.env.SATO_AGENT_AUTHORITY;
     else process.env.SATO_AGENT_AUTHORITY = before;
   }
+});
+
+test("sign release: exit 5 with a code, then the owner's approval stops counting it and records that it proves nothing", async () => {
+  const before = spent();
+  const { row } = await sendWith(outsider({ sign: { status: "awaiting_approval", ref: "req-r" } }));
+  assert.ok(spent() > before);
+  assert.equal(findAtSigner(row.id.slice(0, 8))?.id, row.id);
+  assert.equal(findAtSigner(row.id.slice(0, 5)), null);
+  const bin = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
+  const release = (...more) => spawnSync(process.execPath, [bin, "sign", "release", row.id.slice(0, 8), ...more], { env: { ...process.env, SATO_AGENT_HOME: home }, encoding: "utf8" });
+  const asked = release();
+  assert.equal(asked.status, 5, asked.stderr);
+  assert.match(asked.stdout + asked.stderr, /does not prove the request was not signed/);
+  assert.equal(rowOf(row.id).status, "submitted");
+  const done = release("--approve", /--approve ([0-9a-f]{8})/.exec(asked.stderr)[1]);
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /does not prove/);
+  assert.equal(rowOf(row.id).status, "failed");
+  assert.match(rowOf(row.id).reason, /not proof/);
+  assert.equal(spent(), before);
+  assert.equal(findAtSigner(row.id), null);
+  assert.throws(() => releaseAtSigner(row.id), /no longer waiting/);
 });
 
 test("the same three answers behind a real EVM send: given back when refused, held and listed otherwise; nothing is broadcast", async () => {

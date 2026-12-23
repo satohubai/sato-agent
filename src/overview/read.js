@@ -14,6 +14,7 @@ import { hlClient } from "../perps/hl.js";
 import { perpsOrders, perpsPositions } from "../perps/run.js";
 import { perpsNetwork } from "../perps/setup.js";
 import { allowedChains, loadPolicy, pendingRaises, perpsEnabled } from "../policy.js";
+import { describeSigners } from "../signers/sign.js";
 import { stopShown } from "../stop.js";
 import { clean } from "../text.js";
 import { feedFor, figure, priceBook, readBalances, reasonOf } from "./chain.js";
@@ -57,6 +58,8 @@ export async function readOverview({ chain = null, now = Date.now() } = {}) {
   return {
     read_at,
     wallet: wallet ? { evm: wallet.evm, solana: wallet.solana, key_store: notedStore(), source: "integrity.json (the seal of this folder); key_store from keystore.json, or `file` when there is none", read_at } : null,
+    // The seal's addresses again: no wallet file is opened and no key is loaded, so whether it can sign is not checked here.
+    signers: await describeSigners({ evm: wallet?.evm, svm: wallet?.solana, keyStore: wallet ? notedStore() : null }),
     chains: views,
     stablecoins_total: total(views, chains, read_at),
     spending: spending({ policy, policyRead, seal, ledger, spends, now, read_at }),

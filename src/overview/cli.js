@@ -3,6 +3,7 @@
 import { chainKeys, isKnownChain, orList } from "../chains.js";
 import { flags, limitText, out, untilText } from "../cli/io.js";
 import { UsageError } from "../errors.js";
+import { signerLines } from "../signer-lines.js";
 import { stopLine } from "../stop.js";
 import { clean } from "../text.js";
 import { readOverview } from "./read.js";
@@ -28,6 +29,8 @@ export function overviewLines(v) {
   if (s.paused_until && Date.parse(s.paused_until) > Date.parse(v.read_at)) lines.push(`Spending paused until ${s.paused_until} (${untilText(s.paused_until)}).`);
 
   if (v.wallet?.key_store) lines.push(`Private keys, key_store: ${v.wallet.key_store}${v.wallet.key_store === "keychain" ? " (preview; the keychain must be unlocked for the agent to sign)" : ""}`);
+
+  lines.push(...signerLines(v.signers));
 
   for (const c of v.chains) {
     lines.push(`${c.label}  ${c.address ?? "(no wallet)"}`);

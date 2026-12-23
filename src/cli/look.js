@@ -4,12 +4,13 @@ import { roundUsd } from "../amount.js";
 import * as baseChain from "../base.js";
 import { bridgeRowText } from "../bridge/run.js";
 import { DEFAULT_EVM_CHAIN, evmChain, explorerAddress, getChain, isEvm, labelOf, stablesOf } from "../chains.js";
-import { UsageError } from "../errors.js";
+import { PlainError, UsageError } from "../errors.js";
 import { REFERRAL_SHARE_PERCENT } from "../facts.js";
 import { inspect, PAUSE_ENDED, pauseCauseText, UNPAUSE_HINT } from "../integrity.js";
 import { actions, read, spentLast24h, VALUE_KINDS, withoutDigests, withoutRequestData } from "../ledger.js";
 import { allowedChains, loadPolicy, pendingRaises, purchasesAsk } from "../policy.js";
-import { reconcile, RECONCILE_NEXT, reconcileLines, reconcileNext, signerPending, unfinishedLine, unfinishedSummary } from "../reconcile.js";
+import { findAtSigner, reconcile, RECONCILE_NEXT, reconcileLines, reconcileNext, releaseAtSigner, signerPending, unfinishedLine, unfinishedSummary } from "../reconcile.js";
+import { createAuthority } from "../authority/index.js";
 import { x402Facts, x402FactsText } from "../x402-unfinished.js";
 import { ownReferral } from "../referral-names.js";
 import { isReferralName, referrer as savedReferrer, shipToStatus } from "../settings.js";
@@ -22,6 +23,25 @@ import { VERSION } from "../version.js";
 import { addresses, addressFor, walletExists } from "../wallet.js";
 import { flags, kindLabel, out, untilText, usdText } from "./io.js";
 import { pendingLines, policyText, trustedPauseEnds } from "./policy-text.js";
+import { describeSigners } from "../signers/sign.js";
+import { signerLines } from "../signer-lines.js";
+
+const RELEASE_NOTE = "Releasing does not prove the request was not signed. Nothing is cancelled at the signer: if it still approves the request and can send it, the money can move. Decline it there first.";
+
+/** `sign release`: the owner stops counting one request stuck at an outside signer, in every approval mode. */
+async function releaseSigner(given) {
+  const p = findAtSigner(given);
+  if (!p) throw new PlainError(`no single request waiting on an outside signer has the id ${clean(given, 110)} (give at least 8 characters). See \`sato-agent sign pending\`.`);
+  const c = (v) => clean(String(v ?? ""), 200);
+  const { authorizeOwner } = await import("./sign.js");
+  await authorizeOwner({ cmd: "sign release", id: p.id, chain: p.chain, usd: p.usd, signer: p.signer, state: p.state, ref: p.ref }, [`Stop counting ${c(p.kind)} ${c(p.id)} of ${usdText(p)} on ${c(p.chain)}, asked of the ${c(p.signer)} signer${p.ref ? ` (reference ${c(p.ref)})` : ""}.`, RELEASE_NOTE]);
+  const done = releaseAtSigner(p.id);
+  // Where the spending authority holds the same spend, the owner's release clears that hold too.
+  const authority = createAuthority();
+  let cleared = false;
+  if (authority.state().imported) for (const job_id of [done.job_id, `ledger:${done.id}`]) if (job_id && !cleared) cleared = authority.clearHold(job_id, { by: "owner", note: "released by the owner with `sato-agent sign release`; not proof it was not signed" }).ok === true;
+  return out(`Released ${done.id}: it no longer counts against the limits.\n${RELEASE_NOTE}`, { released: done.id, job_id: done.job_id, signer: p.signer, ref: p.ref, authority_hold_cleared: cleared, note: RELEASE_NOTE });
+}
 
 export async function main(command, args) {
   const rest = args;
@@ -137,6 +157,7 @@ export async function main(command, args) {
       }
       const recent = [...spends.values()].slice(-10).map((e) => (e.kind === "x402" ? { ...withoutDigests(e), ...x402Facts(e) } : e));
       const changes = ledger.rows.filter((e) => e.kind === "policy").slice(-5);
+      const signers = await describeSigners({ evm: wallet?.base, svm: wallet?.solana, keyStore, status: "ready" });
       const checks = ledger.rows.filter((e) => e.kind === "check").slice(-5).map(withoutRequestData);
       // Ledger fields can hold server text (a payee, a receipt id, a reason): printed cleaned, one line each.
       const c = (v, max = 120) => (v === null || v === undefined ? "" : clean(v, max));
@@ -145,6 +166,7 @@ export async function main(command, args) {
         [
           wallet ? `wallet:          ${wallet.base} (Base, BNB Chain, Arbitrum, Polygon) · Solana ${wallet.solana}${restoredRow ? ` (restored from a backup ${c(restoredRow.ts, 40)})` : ""}` : "wallet:          none here",
           keyStore ? `private keys:    ${keyStore === "keychain" ? "in the operating system's keychain (preview)" : "in wallet.json in the agent folder"} (key_store: ${keyStore})` : null,
+          ...signerLines(signers),
           stopped ? `⛔ STOPPED: ${stopLine(stopped)}` : null,
           ...seal.problems.map((x) => `⛔ FROZEN (${x.rule}): ${x.message}`),
           seal.paused ? `⏸ spending paused until ${seal.paused_until} (${untilText(seal.paused_until)}), after ${pauseCauseText(seal.pause_cause)}. ${UNPAUSE_HINT}` : null,
@@ -177,6 +199,7 @@ export async function main(command, args) {
           evm_address: wallet?.base ?? null,
           solana_address: wallet?.solana ?? null,
           key_store: keyStore,
+          signers,
           stopped,
           frozen: seal.problems,
           paused_until: seal.paused ? seal.paused_until : null,
@@ -198,12 +221,13 @@ export async function main(command, args) {
       return out(reconcileLines(res).join("\n"), res, { next: reconcileNext(res) });
     }
     case "sign": {
-      if (!(rest[0] === "pending" && rest.length === 1)) throw new UsageError("sign pending [--json]");
+      if (rest[0] === "release" && rest.length === 2) return releaseSigner(rest[1]);
+      if (!(rest[0] === "pending" && rest.length === 1)) throw new UsageError("sign pending [--json] | sign release <id> [--approve <code>]");
       const pending = signerPending(read());
       const c = (v) => clean(String(v ?? ""), 200);
       const lines = pending.map((p) => `${c(p.id).slice(0, 8)}  ${c(p.kind)}  ${usdText(p)}  ${c(p.chain)}  ${c(p.signer)}: ${p.state === "awaiting_approval" ? "waiting for approval" : "outcome not known"}${p.ref ? ` (reference ${c(p.ref)})` : ""}`);
       if (!pending.length) return out("Nothing is waiting on an outside signer.", { pending });
-      const message = "The owner approves or declines each one in its signer. Each stays counted until the signer's answer is recorded. Do not send any of them again.";
+      const message = "The owner approves or declines each one in its signer. Each stays counted until the signer's answer is recorded. Do not send any of them again. If one is stuck, `sign release <id>` stops counting it, with the owner's approval.";
       return out([...lines, message].join("\n"), { pending }, { next: { by: "owner", action: "resolve_at_signer", args: null, message } });
     }
   }

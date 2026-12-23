@@ -249,7 +249,7 @@ test("only the Bitrefill sign-in, the referral name request (v0.3.2) and the one
   const outside = [...files.map((f) => join(src, f)).filter((f) => !f.startsWith(join(src, "signers"))), ...["bin"].flatMap((d) => readdirSync(join(src, "..", d), { recursive: true }).filter((f) => f.endsWith(".js")).map((f) => join(src, "..", d, f)))];
   const LOADS = /["'](?:\.{1,2}\/)+(?:src\/)?signers\/|["']\.\/signers\//;
   const loading = outside.filter((f) => LOADS.test(readFileSync(f, "utf8")));
-  assert.deepEqual(loading.map((f) => f.slice(src.length)).sort(), ["base.js", "bitrefill.js", "checkout.js", join("cli", "sign.js"), "commerce.js", join("perps", "setup.js"), join("perps", "signer.js"), "reconcile.js", "purchase-solana.js", join("send", "solana.js"), "solana.js", join("swap", "solana.js"), "x402-solana.js", "x402.js", "referral-names.js"].sort());
+  assert.deepEqual(loading.map((f) => f.slice(src.length)).sort(), ["base.js", "bitrefill.js", "checkout.js", join("cli", "doctor.js"), join("cli", "look.js"), join("cli", "sign.js"), join("overview", "read.js"), "commerce.js", join("perps", "setup.js"), join("perps", "signer.js"), "reconcile.js", "purchase-solana.js", join("send", "solana.js"), "solana.js", join("swap", "solana.js"), "x402-solana.js", "x402.js", "referral-names.js"].sort());
   for (const f of loading) {
     for (const line of readFileSync(f, "utf8").split("\n").filter((l) => LOADS.test(l))) {
       assert.match(line, /^import \{ [\w, ]+ \} from "[./]+signers\/sign\.js";$/, f);

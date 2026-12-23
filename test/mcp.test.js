@@ -129,6 +129,7 @@ const GOOD = {
   job: [{ job_id: "job_one" }, ["job", "--json", "--", "job_one"], []],
   jobs: [{ open: true, count: 5 }, ["jobs", "--json", "--open", "--limit=5"], []],
   holds: [{}, ["holds", "--json"], []],
+  sign_pending: [{}, ["sign", "pending", "--json"], []],
   auto_list: [{}, ["auto", "list", "--json"], []],
   auto_show: [{ id: "r00000001" }, ["auto", "show", "--json", "--", "r00000001"], []],
   auto_history: [{}, ["auto", "runs", "--json"], []],
@@ -137,7 +138,7 @@ const GOOD = {
 /** The one rule `auto_show` is asked about. Paused, so nothing in the answers moves with the clock. */
 const RULE = { id: "r00000001", type: "recurring", name: null, action: { do: "balance", args: {} }, schedule: "every 1h", missed: "skip", max_failures: 3, caps: { max_usd_per_run: null, max_usd_per_day: null, max_runs: null, expires: null }, created_at: "2026-01-01T00:00:00.000Z", expires_at: null, enabled: true, paused: true, disabled_reason: null, pending: null };
 /** The tools that read only this kit's own records: no network, so they answer with every server down. */
-const LOCAL = ["job", "jobs", "holds"];
+const LOCAL = ["job", "jobs", "holds", "sign_pending"];
 /** The fields the inputs above leave out. */
 const MORE = {
   price: [{ from: TOKEN, to: "0x00000000000000000000000000000000000000bb", amount: "1", chain: "base", from_decimals: 18, to_decimals: 0 }],
@@ -195,6 +196,7 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     ["job", "job", LOOKS],
     ["jobs", "jobs", LOOKS],
     ["holds", "holds", LOOKS],
+    ["sign_pending", "sign pending", LOOKS],
     ["auto_list", "auto list", LOOKS],
     ["auto_show", "auto show", LOOKS],
     ["auto_history", "auto runs", LOOKS],

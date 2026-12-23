@@ -108,6 +108,7 @@ export const COMMAND_MODULES = Object.freeze({
   jobs: LOOKS,
   holds: LOOKS,
   "holds clear": UPKEEP, // it gives budget back, so it takes the owner's approval
+  "sign release": UPKEEP, // the same
   "authority shadow-report": LOOKS,
   "auto add": "automation",
   "auto list": LOOKS,

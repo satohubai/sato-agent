@@ -336,6 +336,8 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          for each spend and 2 minutes in all; it keeps what it found and says how many spends
                                          it did not look at, and whether running it again helps
   sign pending                           spends waiting on an outside signer; signs and sends nothing
+  sign release <id> [--approve <code>]   stop counting one of them (the owner's approval, in every mode). It does not prove
+                                         the request was not signed and cancels nothing at the signer
   exchange status                       a Coinbase Advanced Trade account, preview (docs/exchange.md): what the key may do, the
                                          limits, and why an order would be refused. The key comes from the environment only
   exchange balances                      balances on the exchange account

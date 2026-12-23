@@ -88,6 +88,8 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('holds', 'read', (0, 1, 2, 3,), 'spends the spending authority holds because their outcome is not known'),
     ('holds clear', 'owner', (0, 1, 2, 3, 5,), "stop counting one held spend, with the owner's approval; it proves nothing about the spend"),
     ('authority shadow-report', 'read', (0, 1, 2, 3,), "how often the spending authority and today's limits agreed"),
+    ('sign pending', 'read', (0, 1, 2, 3,), 'spends waiting on an outside signer; signs and sends nothing'),
+    ('sign release', 'owner', (0, 1, 2, 3, 5,), "stop counting one spend stuck at an outside signer, with the owner's approval; it does not prove it was not signed"),
     ('reconcile', 'local', (0, 1, 2, 3,), 'look up what became of unfinished spends and record it; signs and sends nothing'),
     ('auto add', 'owner', (0, 1, 2, 3, 5,), "create a rule that runs a command on a schedule or a condition, with the owner's approval"),
     ('auto list', 'read', (0, 1, 2, 3,), 'the automation rules and how each stands'),
@@ -462,6 +464,14 @@ class CommandMethods:
     def authority_shadow_report(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`authority shadow-report` (read): how often the spending authority and today's limits agreed"""
         return self.run('authority shadow-report', *args, timeout=timeout)
+
+    def sign_pending(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`sign pending` (read): spends waiting on an outside signer; signs and sends nothing"""
+        return self.run('sign pending', *args, timeout=timeout)
+
+    def sign_release(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`sign release` (owner): stop counting one spend stuck at an outside signer, with the owner's approval; it does not prove it was not signed"""
+        return self.run('sign release', *args, timeout=timeout)
 
     def reconcile(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`reconcile` (local): look up what became of unfinished spends and record it; signs and sends nothing"""

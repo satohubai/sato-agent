@@ -6,7 +6,9 @@ import { test } from "node:test";
 import { AccountRole, address, appendTransactionMessageInstructions, compileTransaction, createNoopSigner, createTransactionMessage, getTransactionEncoder, pipe, setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash } from "@solana/kit";
 import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda, getCloseAccountInstruction, getCreateAssociatedTokenIdempotentInstruction, getApproveInstruction, getSetAuthorityInstruction, getTransferCheckedInstruction, getTransferInstruction } from "@solana-program/token";
 import { encodeFunctionData, parseAbi } from "viem";
+import { NATIVE_PLACEHOLDER } from "../src/chains.js";
 import { PURPOSES, purposeRefusal } from "../src/signers/purposes.js";
+import { KYBER_ROUTER_ABI } from "../src/swap/kyber-abi.js";
 
 const ME = "4zvwRjXUKGfvwnParsHAS3HuSVzV5cA4McphgmoCtajS";
 const PAYEE = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
@@ -190,8 +192,28 @@ test("evm_approve_exact: that token, that spender, that amount", async () => {
   await refused(evm("evm_approve_exact", good, { chain: "base", asset: TOKEN }), /expected token, spender and amount/, "nothing declared");
 });
 
+test("evm_swap: the router's call is read, and what it buys may only go to the signing wallet", async () => {
+  const expect = { chain: "base", asset: TOKEN, amountUnits: 5n, recipient: WHO, outputAsset: EVIL };
+  const desc = { srcToken: TOKEN, dstToken: EVIL, srcReceivers: [], srcAmounts: [], feeReceivers: [], feeAmounts: [], dstReceiver: EVM_ME, amount: 5n, minReturnAmount: 1n, flags: 0n, permit: "0x" };
+  const swap = (more = {}) => encodeFunctionData({ abi: KYBER_ROUTER_ABI, functionName: "swap", args: [{ callTarget: WHO, approveTarget: WHO, targetData: "0x", desc: { ...desc, ...more }, clientData: "0x" }] });
+  const good = base({ to: WHO, data: swap() });
+  await taken(evm("evm_swap", good, expect), "a token in");
+  await taken(evm("evm_swap", base({ to: WHO, data: swap({ srcToken: NATIVE_PLACEHOLDER }), value: 5n }), { ...expect, asset: "native" }), "native in");
+  await refused(evm("evm_swap", { ...good, data: swap({ dstReceiver: WHO }) }, expect), /another address than the signing wallet/, "receiver");
+  await refused(evm("evm_swap", { ...good, data: swap({ srcToken: WHO }) }, expect), /sells another token/, "sold");
+  await refused(evm("evm_swap", { ...good, data: swap({ dstToken: WHO }) }, expect), /buys another token/, "bought");
+  await refused(evm("evm_swap", { ...good, data: swap({ amount: 6n }) }, expect), /another amount/, "more");
+  await refused(evm("evm_swap", { ...good, data: call("swap", 1n) }, expect), /cannot be read/, "another call");
+  await refused(evm("evm_swap", good, { ...expect, outputAsset: undefined }), /does not say what comes back/, "no output declared");
+});
+
 for (const purpose of ["evm_swap", "evm_bridge"]) {
   test(`${purpose}: the declared contract, the declared native value, never a grant`, async () => {
+    if (purpose === "evm_swap") {
+      const expect = { chain: "base", asset: TOKEN, amountUnits: 5n, recipient: WHO, outputAsset: EVIL };
+      for (const [label, request] of Object.entries({ contract: base({ to: EVIL, data: "0x12345678" }), "native taken": base({ to: WHO, data: "0x12345678", value: 1n }), approve: base({ to: WHO, data: call("approve", EVIL, 1n) }), "no data": base({ to: WHO, data: "0x" }) })) await refused(evm(purpose, request, expect), null, label);
+      return;
+    }
     const expect = { chain: "base", asset: TOKEN, amountUnits: 5n, recipient: WHO };
     const good = base({ to: WHO, data: call("swap", 1n) });
     await taken(evm(purpose, good, expect), "a token in");

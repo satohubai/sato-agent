@@ -69,6 +69,7 @@ import { approvalLeftOpen, approvalLeftUnsent, approvalMayLand, approvalUnsent, 
 import { verifiedKitUpdate } from "../kit-update.js";
 import { userAgent } from "../version.js";
 import { FEE_CEILING_BPS, feePercent, feeTierRefusals, pairTier } from "./fee-tier.js";
+import { KYBER_ROUTER_ABI, KYBER_SWAP_SELECTOR } from "./kyber-abi.js";
 import { readReferral, referralView, referrerRefusalMessage } from "./referral.js";
 
 // ---------------------------------------------------------------- pinned values
@@ -125,12 +126,8 @@ const FEE_OUT_ROUNDING_UNITS = 3n;
 /** A buy that delivers this much less than the swap's own reported output took a fee on transfer. */
 export const TRANSFER_FEE_TOLERANCE_BPS = 10;
 
-// The router entry point the kit decodes. Source: MetaAggregationRouterV2 at KYBER_ROUTER_BASE, verified on Sourcify
-// (Base, full match, 2024-08-08): swap(SwapExecutionParams) = selector 0xe21fd0e9, with
-// SwapExecutionParams { callTarget, approveTarget, targetData, SwapDescriptionV2 desc, clientData } and
-// SwapDescriptionV2 { srcToken, dstToken, srcReceivers[], srcAmounts[], feeReceivers[], feeAmounts[], dstReceiver,
-// amount, minReturnAmount, flags, permit }. A selector this kit does not decode is refused.
-export const KYBER_SWAP_SELECTOR = "0xe21fd0e9";
+// The router entry point the kit decodes (src/swap/kyber-abi.js; the signer reads it too).
+export { KYBER_ROUTER_ABI, KYBER_SWAP_SELECTOR };
 /** The router's own event for a completed swap (MetaAggregationRouterV2; read on a live Base swap, 2026-10-09). */
 const KYBER_SWAPPED_EVENT = [
   {
@@ -148,46 +145,6 @@ const KYBER_SWAPPED_EVENT = [
 ];
 /** KyberSwap's executor on Base: the only `callTarget` accepted (seen on every live build). */
 export const KYBER_EXECUTOR_BASE = BASE.kyber.executor;
-export const KYBER_ROUTER_ABI = Object.freeze([
-  {
-    type: "function",
-    name: "swap",
-    stateMutability: "payable",
-    inputs: [
-      {
-        name: "execution",
-        type: "tuple",
-        components: [
-          { name: "callTarget", type: "address" },
-          { name: "approveTarget", type: "address" },
-          { name: "targetData", type: "bytes" },
-          {
-            name: "desc",
-            type: "tuple",
-            components: [
-              { name: "srcToken", type: "address" },
-              { name: "dstToken", type: "address" },
-              { name: "srcReceivers", type: "address[]" },
-              { name: "srcAmounts", type: "uint256[]" },
-              { name: "feeReceivers", type: "address[]" },
-              { name: "feeAmounts", type: "uint256[]" },
-              { name: "dstReceiver", type: "address" },
-              { name: "amount", type: "uint256" },
-              { name: "minReturnAmount", type: "uint256" },
-              { name: "flags", type: "uint256" },
-              { name: "permit", type: "bytes" },
-            ],
-          },
-          { name: "clientData", type: "bytes" },
-        ],
-      },
-    ],
-    outputs: [
-      { name: "returnAmount", type: "uint256" },
-      { name: "gasUsed", type: "uint256" },
-    ],
-  },
-]);
 /**
  * desc.flags bits, from the router source (a flag is "set" when `flags & bit != 0`).
  * Kyber's live builds for these pairs carry 0x280 = IN_BPS (0x80) + 0x200; the router itself reads no 0x200 bit.
@@ -1749,7 +1706,9 @@ async function executeLocked(plan, deps) {
   try {
     const swapTx = { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value };
     const swapGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, swapTx, swapGasLimit(plan), { deps, what: "swap", ...(approvedHere ? { unsigned: "the approval was signed, the swap was not" } : {}) }) } : {};
-    receipt = await signAndSend(c, { ...swapTx, ...afterApproval, ...swapGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "swap", tx: hash, ...at }), { chain });
+    // What the signer is told: what is sold and how much, the pinned router, and what comes back. It reads the call for the receiver.
+    const expect = { asset: plan.token_in.native ? "native" : plan.token_in.address, amountUnits: plan.amount_in, recipient: router, outputAsset: plan.token_out.address };
+    receipt = await signAndSend(c, { ...swapTx, ...afterApproval, ...swapGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "swap", tx: hash, ...at }), { chain, signer: deps.signer, requestId: `${entry.id}:swap`, purpose: "evm_swap", expect });
   } catch (thrown) {
     let err = null;
     try {

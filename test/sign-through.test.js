@@ -14,7 +14,8 @@ const { USDC_MINT, buildUsdcTransfer, unsignedUsdcTransferWire } = await import(
 const { buildSolanaSend } = await import("../src/send/solana.js");
 const { signWithAgent } = await import("../src/purchase-solana.js");
 const { solanaSigner } = await import("../src/x402-solana.js");
-const { DLN, ROUTER, USDC, approveData, goldenClient } = await import("./sign-golden-client.js");
+const { DLN, PAYEE, ROUTER, USDC, approveData, goldenClient, kyberData } = await import("./sign-golden-client.js");
+const { NATIVE_PLACEHOLDER } = await import("../src/chains.js");
 const { signAndSend } = await import("../src/base.js");
 
 const GOLDEN = JSON.parse(readFileSync(new URL("./sign-goldens.json", import.meta.url), "utf8"));
@@ -53,10 +54,10 @@ test("EVM: a prepared transaction signed through the adapter is the bytes signed
   assert.equal(account.address, GOLDEN.address.evm);
   const wallet = createWalletClient({ account, chain: base, transport: custom({ request: async () => "0x2105" }) });
   const { r: _r, s: _s, v: _v, yParity: _y, ...prepared } = parseTransaction(GOLDEN.evmSigned);
-  const signed = await signEvmTx({ account, wallet }, { ...prepared, value: prepared.value ?? 0n }, { chainId: 8453, purpose: "evm_swap", expect: { chain: "base", asset: "0x3333333333333333333333333333333333333333", amountUnits: 1n, recipient: prepared.to } });
+  const signed = await signEvmTx({ account, wallet }, { ...prepared, value: prepared.value ?? 0n }, { chainId: 8453, purpose: "evm_bridge",expect: { chain: "base", asset: "0x3333333333333333333333333333333333333333", amountUnits: 1n, recipient: prepared.to } });
   assert.equal(signed, GOLDEN.evmSigned);
   // The same bytes are refused when the caller declares another recipient than the one they call.
-  await assert.rejects(signEvmTx({ account, wallet }, prepared, { chainId: 8453, purpose: "evm_swap", expect: { chain: "base", asset: "0x3333333333333333333333333333333333333333", amountUnits: 1n, recipient: "0x4444444444444444444444444444444444444444" } }), /did not sign/);
+  await assert.rejects(signEvmTx({ account, wallet }, prepared, { chainId: 8453, purpose: "evm_bridge",expect: { chain: "base", asset: "0x3333333333333333333333333333333333333333", amountUnits: 1n, recipient: "0x4444444444444444444444444444444444444444" } }), /did not sign/);
 });
 
 // ---------------------------------------------------------------- the steps src/base.js signs and broadcasts
@@ -83,4 +84,13 @@ test("EVM: an exact approval and its reset are the bytes signed before; another 
   await notSigned(call(ROUTER, 2n ** 256n - 1n), what(ROUTER, 2n ** 256n - 1n), /unlimited approval is never signed/);
   await notSigned(call(DLN, 2_000_000n), what(ROUTER, 2_000_000n), /another spender/);
   await notSigned(call(ROUTER, 2_000_001n), what(ROUTER, 2_000_000n), /exact amount/);
+});
+
+test("EVM: a swap is the bytes signed before; one that pays another address is not signed", async () => {
+  const call = (srcToken, amount, desc) => ({ to: ROUTER, data: kyberData(srcToken, amount, desc), ...(srcToken === NATIVE_PLACEHOLDER ? { value: amount } : {}) });
+  const what = (asset, amountUnits) => ({ purpose: "evm_swap", expect: { asset, amountUnits, recipient: ROUTER, outputAsset: PAYEE } });
+  assert.equal(await broadcast(call(USDC, 2_000_000n), what(USDC, 2_000_000n)), GOLDEN.swap);
+  assert.equal(await broadcast(call(NATIVE_PLACEHOLDER, 10n ** 15n), what("native", 10n ** 15n)), GOLDEN.swapNative);
+  await notSigned(call(USDC, 2_000_000n, { dstReceiver: PAYEE }), what(USDC, 2_000_000n), /another address than the signing wallet/);
+  await notSigned(call(USDC, 2_000_001n), what(USDC, 2_000_000n), /another amount/);
 });

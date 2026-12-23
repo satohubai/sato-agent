@@ -5,6 +5,7 @@
 import { createWalletClient, custom, encodeFunctionData, erc20Abi, keccak256 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { base } from "viem/chains";
+import { KYBER_ROUTER_ABI } from "../src/swap/kyber-abi.js";
 
 export const KEY = `0x${"11".repeat(32)}`;
 export const USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
@@ -14,6 +15,14 @@ export const PAYEE = "0x2222222222222222222222222222222222222222";
 
 export const approveData = (spender, units) => encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender, units] });
 export const transferData = (to, units) => encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, units] });
+
+/** The router's `swap` call as far as the signer reads it: what is sold, what comes back (PAYEE stands for a token) and who gets it. */
+export const kyberData = (srcToken, amount, desc = {}) =>
+  encodeFunctionData({
+    abi: KYBER_ROUTER_ABI,
+    functionName: "swap",
+    args: [{ callTarget: PAYEE, approveTarget: PAYEE, targetData: "0x", desc: { srcToken, dstToken: PAYEE, srcReceivers: [], srcAmounts: [], feeReceivers: [], feeAmounts: [], dstReceiver: privateKeyToAccount(KEY).address, amount, minReturnAmount: 1n, flags: 0n, permit: "0x", ...desc }, clientData: "0x" }],
+  });
 
 /** { client, sent }: what was broadcast is kept in `sent`. */
 export function goldenClient() {

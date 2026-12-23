@@ -14,7 +14,7 @@
 //   spender        for an approval: who may pull
 //   nativeUnits    the native coin a contract call may carry, when it is not the asset itself
 //   maxNativeUnits SOL a merchant's transaction may also move
-//   outputAsset    for a Solana swap: what comes back
+//   outputAsset    for a swap: what comes back
 //   loaded         for a Solana transaction with lookup tables: the addresses the caller read from them
 //
 // What a check cannot do is look inside a router's or a contract's own logic: for a swap or bridge it holds the call to the contract,
@@ -22,7 +22,9 @@
 
 import { address as svmAddress, getCompiledTransactionMessageDecoder, getTransactionDecoder } from "@solana/kit";
 import { findAssociatedTokenPda } from "@solana-program/token";
-import { getChain } from "../chains.js";
+import { decodeFunctionData } from "viem";
+import { NATIVE_PLACEHOLDER, getChain } from "../chains.js";
+import { KYBER_ROUTER_ABI, KYBER_SWAP_SELECTOR } from "../swap/kyber-abi.js";
 
 const APPROVE = "0x095ea7b3";
 const TRANSFER = "0xa9059cbb";
@@ -152,6 +154,31 @@ function evmContractCall({ request, ctx: { expect } }) {
   if (selector(request.data) === TRANSFER || selector(request.data) === TRANSFER_FROM) return "this transaction is a token transfer, not a call to the venue";
   if (valueOf(request) !== native) return "the transaction carries another amount of the native coin than the one declared";
   return null;
+}
+
+/**
+ * A KyberSwap swap on an EVM chain: the pinned router, and the call read for what leaves and where the output goes. The
+ * receiver must be the signing wallet itself, whatever the caller declares. A call that is not the router's `swap` cannot be
+ * read, so it is not signed. What the router and its executor then do inside is not bounded here (docs/signers.md).
+ */
+function evmSwap(input) {
+  const { request, address, ctx: { expect } } = input;
+  const wrong = evmContractCall(input);
+  if (wrong) return wrong;
+  const asset = expect.asset === "native" ? lower(NATIVE_PLACEHOLDER) : evmAddress(expect.asset);
+  const out = evmAddress(expect.outputAsset);
+  if (!out) return "the request does not say what comes back from the swap";
+  let desc;
+  try {
+    if (selector(request.data) !== KYBER_SWAP_SELECTOR) return "the call is not the router's swap, so what it moves cannot be read";
+    desc = decodeFunctionData({ abi: KYBER_ROUTER_ABI, data: request.data }).args[0].desc;
+  } catch {
+    return "the swap call cannot be read";
+  }
+  if (lower(desc.dstReceiver) !== lower(address)) return "the swap sends what it buys to another address than the signing wallet";
+  if (lower(desc.srcToken) !== asset) return "the swap sells another token than the one declared";
+  if (lower(desc.dstToken) !== out) return "the swap buys another token than the one declared";
+  return desc.amount === amount(expect.amountUnits) ? null : "the swap sells another amount than the one declared";
 }
 
 function erc8004Call({ request, ctx: { expect } }) {
@@ -453,7 +480,7 @@ const solana = (check) => ({ family: "svm", kinds: ["tx", "send"], check });
 export const PURPOSES = Object.freeze({
   evm_transfer: [tx(evmTransfer)],
   evm_approve_exact: [tx(evmApprove)],
-  evm_swap: [tx(evmContractCall)],
+  evm_swap: [tx(evmSwap)],
   evm_bridge: [tx(evmContractCall)],
   erc8004_register: [tx(erc8004Call)],
   purchase_payment: [tx(evmPurchase), solana(solanaPurchase)],

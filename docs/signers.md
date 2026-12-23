@@ -3,11 +3,17 @@
 `src/signers/` is one interface over "who signs": the kit's own wallet, or an account you already have.
 
 State of this version: every Solana signature the kit makes goes through an adapter, and so do an EVM send (`send` of the
-native coin or a token, and a stablecoin checkout) and the exact approvals a swap or bridge makes (and their reset to
-zero). The other EVM signatures (swap, bridge, purchases, registration, x402, Passport, referral names, Bitrefill login)
-and Hyperliquid still sign with the kit's own wallet as before. There is no
+native coin or a token, and a stablecoin checkout), the exact approvals a swap or bridge makes (and their reset to
+zero) and an EVM swap. The other EVM signatures (bridge, purchases, registration, x402, Passport, referral names,
+Bitrefill login) and Hyperliquid still sign with the kit's own wallet as before. There is no
 CLI flag to choose a signer, and the package exports no module, so an outside adapter can only be built by code inside the
 package.
+
+For an EVM swap the signer is given the token sold and its amount, the pinned router and the token bought, and reads the
+router's `swap` call before anything is signed: another receiver than the signing wallet, another token or another amount
+is refused, and so is a call that is not that function. This does not bound what the router and the contract it hands the
+tokens to do inside the call. The amount of a token that can leave is capped by the exact approval, and the minimum
+received is checked by the kit's own reading of the call and its simulation (`src/swap/`), not by the signer.
 
 ## The interface
 

@@ -39,6 +39,7 @@ export const COMMAND_MODULES = Object.freeze({
   overview: LOOKS,
   report: LOOKS,
   fund: LOOKS,
+  chains: LOOKS,
   "notify status": LOOKS,
   "notify log": LOOKS,
   "notify set": UPKEEP,

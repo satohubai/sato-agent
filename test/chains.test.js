@@ -41,9 +41,9 @@ const V03 = {
   solanaUsdcMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
 };
 
-test("the registry today: base, bnb, arbitrum, polygon and solana, in that order, base the default EVM chain", () => {
-  assert.deepEqual(chainKeys(), ["base", "bnb", "arbitrum", "polygon", "solana"]);
-  assert.deepEqual(evmChainKeys(), ["base", "bnb", "arbitrum", "polygon"]);
+test("the registry today: base, bnb, arbitrum, polygon, ethereum, optimism and solana, in that order, base the default EVM chain", () => {
+  assert.deepEqual(chainKeys(), ["base", "bnb", "arbitrum", "polygon", "ethereum", "optimism", "solana"]);
+  assert.deepEqual(evmChainKeys(), ["base", "bnb", "arbitrum", "polygon", "ethereum", "optimism"]);
   assert.equal(DEFAULT_EVM_CHAIN, "base");
   assert.equal(isEvm("base"), true);
   assert.equal(isEvm("solana"), false);
@@ -79,6 +79,11 @@ test("every EVM entry has the full shape", () => {
     assert.ok(c.stables[c.defaultStable], "defaultStable names one of its stables");
     for (const k of ["address", "maxAgeS", "tolerancePct"]) assert.ok(c.chainlink.native[k] !== undefined, `chainlink.native.${k}`);
     assert.match(c.chainlink.native.address, address);
+    // A capability a chain lacks is declared absent with a reason, never left out silently (kyber, deBridge, ERC-8004).
+    if (c.absent) {
+      for (const k of Object.keys(c.absent)) assert.ok(c[k] === undefined && c.absent[k].length > 0, `${key}: ${k} is absent with a reason`);
+      continue;
+    }
     for (const k of ["slug", "router", "executor"]) assert.ok(c.kyber[k], `kyber.${k}`);
     assert.match(c.kyber.router, address);
     assert.match(c.kyber.executor, address);
@@ -189,7 +194,7 @@ test("the names every module still exports for Base are the registry's values", 
   assert.deepEqual(price.ORACLE_TOLERANCE_PCT, { ETH: 3, SOL: 5 });
   assert.equal(x402.BASE_NETWORK, V03.caip2);
   assert.deepEqual(x402.PAY_CHAINS, ["base", "arbitrum", "polygon", "solana"], "no x402 on BNB Chain");
-  assert.deepEqual(policy.CHAINS, ["base", "bnb", "arbitrum", "polygon", "solana"]);
+  assert.deepEqual(policy.CHAINS, ["base", "bnb", "arbitrum", "polygon", "ethereum", "optimism", "solana"]);
   assert.equal(bitrefill.SIWX_CHAIN, V03.caip2);
   assert.equal(bitrefill.SIWX_CHAIN_ID, V03.chainId);
 });
@@ -319,13 +324,15 @@ test("lookups: unknown and wrong-kind keys throw, known ones answer", () => {
 test("evmChainById: a number or a digit string, and only a chain the registry has", () => {
   assert.equal(evmChainById(8453).key, "base");
   assert.equal(evmChainById("8453").key, "base");
-  assert.equal(evmChainById(1), null);
+  assert.equal(evmChainById(1).key, "ethereum");
+  assert.equal(evmChainById(10).key, "optimism");
+  assert.equal(evmChainById(43114), null);
   assert.equal(evmChainById("0x2105"), null);
 });
 
 test("features: which chains offer what", () => {
   assert.deepEqual(chainsWith("swap"), ["base", "bnb", "arbitrum", "polygon", "solana"]);
-  assert.deepEqual(chainsWith("send"), ["base", "bnb", "arbitrum", "polygon", "solana"]);
+  assert.deepEqual(chainsWith("send"), ["base", "bnb", "arbitrum", "polygon", "ethereum", "optimism", "solana"]);
   assert.deepEqual(chainsWith("checkout"), ["base", "bnb", "arbitrum", "polygon", "solana"], "EIP-681 payment links on all three new chains");
   assert.deepEqual(chainsWith("x402"), ["base", "arbitrum", "polygon", "solana"], "not BNB Chain: Binance-Peg USDC has no EIP-3009");
   assert.deepEqual(chainsWith("giftcards"), ["base", "arbitrum", "polygon"], "Bitrefill takes no BNB");
@@ -350,7 +357,9 @@ test("explorer links and sentences", () => {
   assert.equal(orList(["USDC", "ETH", "WETH"]), "USDC, ETH or WETH");
   assert.equal(orList(["base", "solana"]), "base or solana");
   assert.equal(orList(["base"]), "base");
-  assert.equal(pipeList(chainKeys()), "base|bnb|arbitrum|polygon|solana");
+  assert.equal(pipeList(chainKeys()), "base|bnb|arbitrum|polygon|ethereum|optimism|solana");
+  assert.equal(explorerTx("ethereum", h), `https://etherscan.io/tx/${h}`);
+  assert.equal(explorerTx("optimism", h), `https://optimistic.etherscan.io/tx/${h}`);
   assert.equal(explorerTx("bnb", h), `https://bscscan.com/tx/${h}`);
   assert.equal(explorerTx("arbitrum", h), `https://arbiscan.io/tx/${h}`);
   assert.equal(explorerTx("polygon", h), `https://polygonscan.com/tx/${h}`);
@@ -547,8 +556,8 @@ test("BOT.md, README.md and SKILL.md: the bots, each chain's gas token and stabl
 
 test("every EVM chain carries its own swap gas cap and says whether its gas needs the node's exact estimate; only Arbitrum does, only Polygon is above 2M", () => {
   const caps = Object.fromEntries(chains.evmChainKeys().map((k) => [k, chains.getChain(k).simulation.swapGas]));
-  assert.deepEqual(caps, { base: 2_000_000n, bnb: 2_000_000n, arbitrum: 2_000_000n, polygon: 5_000_000n });
-  assert.deepEqual(Object.fromEntries(chains.evmChainKeys().map((k) => [k, chains.getChain(k).simulation.exactGasEstimate])), { base: false, bnb: false, arbitrum: true, polygon: false });
+  assert.deepEqual(caps, { base: 2_000_000n, bnb: 2_000_000n, arbitrum: 2_000_000n, polygon: 5_000_000n, ethereum: 2_000_000n, optimism: 2_000_000n });
+  assert.deepEqual(Object.fromEntries(chains.evmChainKeys().map((k) => [k, chains.getChain(k).simulation.exactGasEstimate])), { base: false, bnb: false, arbitrum: true, polygon: false, ethereum: false, optimism: false });
   // the keyless endpoints that answered every method (eth_simulateV1 included) come first on Polygon; the rate-limited ones after them
   const polygon = chains.rpcUrls("polygon", {});
   assert.deepEqual(polygon.slice(0, 3), ["https://rpc.sentio.xyz/matic", "https://polygon-bor.publicnode.com", "https://137.rpc.thirdweb.com"]);

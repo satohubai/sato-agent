@@ -23,6 +23,7 @@ const RULE_TEXT = {
   max_usd_per_tx: "the swap was above the owner's per-trade limit",
   max_usd_per_day: "the swap would have gone over the owner's 24-hour limit",
   max_trades_per_day: "the owner's trades-per-day limit was reached",
+  max_gas_usd_per_tx: "the network fee was over the owner's cap, or could not be worked out",
   max_slippage_bps: "the slippage asked for was above the owner's cap",
   chain_not_allowed: "the owner has not chosen this chain",
   chains_not_set: "the owner has not chosen any chain yet",

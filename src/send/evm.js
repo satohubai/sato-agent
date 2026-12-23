@@ -16,6 +16,7 @@ import { encodeFunctionData, erc20Abi, isAddress, zeroAddress } from "viem";
 import { assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
 import { NATIVE_PLACEHOLDER, evmChain, explorerTx, isStableSymbol, otherStableByAddress, otherStablesOf, sendL1ReserveWei } from "../chains.js";
 import { loadPolicy } from "../policy.js";
+import { assertEstimateUnderCap, gasEstimate } from "../gas.js";
 import { record, reserve } from "../ledger.js";
 import { requestIdFor } from "../jobs.js";
 import { PriceUnavailable, oraclePrice } from "../price.js";
@@ -289,6 +290,12 @@ export async function planEvmSend({ chain, to, amount, asset: rawAsset }, deps =
     notes.push("The simulation did not report the transfer, so what the recipient receives was not compared with what is sent.");
   }
 
+  // What the network fee can come to (src/gas.js): shown with the plan, and held to the owner's cap if one is set. A token send has not
+  // read a fee per gas yet; one that cannot be read leaves the estimate unknown.
+  const fee = feeCap ?? (await feePerGas(c, deps).catch(() => null));
+  const gas_estimate = await gasEstimate({ chain, gas, maxFeePerGas: fee, c, price: oracle && oracleAsset === spec.native.oracle ? oracle : undefined }, deps);
+  assertEstimateUnderCap(gas_estimate, chain, deps.policy ?? loadPolicy());
+
   return {
     chain,
     to,
@@ -299,6 +306,7 @@ export async function planEvmSend({ chain, to, amount, asset: rawAsset }, deps =
     usd,
     unpriced,
     valuation,
+    gas_estimate,
     received: less === null ? null : { units: less, text: unitsToText(less, asset.decimals) },
     notes,
     powers: [],

@@ -93,6 +93,8 @@ test("pins: cbBTC on Base, Arbitrum and Solana, BTCB on BNB Chain; none on Polyg
     bnb: [["BTCB", BTCB, 18, "BTC"]],
     arbitrum: [["cbBTC", CBBTC, 8, "BTC"]],
     polygon: [],
+    ethereum: [],
+    optimism: [],
     solana: [["cbBTC", CBBTC_MINT, 8, "BTC"]],
   });
   for (const k of chains.evmChainKeys()) {

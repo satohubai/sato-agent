@@ -1,6 +1,7 @@
 // The owner's limits, a waiting raise and a pause, in words.
 
 import { roundUsd } from "../amount.js";
+import { evmChainKeys, labelOf } from "../chains.js";
 import { lastLedgerRepair, PAUSE_ENDED } from "../integrity.js";
 import { spentLast24h } from "../ledger.js";
 import { bridgesEnabled, isLegacyBridgesOff, isLegacySwapsOff, pendingRaises, perpsOn, purchasesAsk, swapsEnabled, UNPAUSE_MAX_USD_PER_DAY, UNPAUSE_MAX_USD_PER_TX, unitCapsText } from "../policy.js";
@@ -32,6 +33,7 @@ export function policyText(p) {
     `purchases:       ${purchasesAsk(p) ? `ask the owner first${p.purchase_approval === "auto" ? " (because approval is ask: purchases buy on their own only when both are auto)" : p.purchase_approval ? "" : " (the default)"}` : "buy within the limits"} (gift cards, checkouts, and links paid through buy)`,
     `bridges:         ${bridgesEnabled(p) ? "on (the agent's own funds, between its own chains; shares the spending limits)" : `off${isLegacyBridgesOff(p) ? " (this policy is from before v0.5; bridging was never turned on)" : ""} (\`policy set --bridges on\` turns them on)`}`,
     ...(PERP_KEYS.some((k) => Object.hasOwn(p, k)) ? [perpsLine(p)] : []),
+    ...(typeof p.max_gas_usd_per_tx === "number" ? [`network fee cap: $${p.max_gas_usd_per_tx} per EVM transaction (\`policy set --max-gas-usd-per-tx\`); network fees are not in the USD limits`] : []),
     `swaps:           ${!swapsEnabled(p) ? `off${isLegacySwapsOff(p) ? " (this policy is from before v0.3 and never had swaps on; \`policy set --swaps on\` turns them on)" : ""}` : `on · ${Number.isInteger(p.max_slippage_bps) ? `slippage up to ${p.max_slippage_bps} bps` : "slippage chosen per trade"} · ${Number.isInteger(p.max_trades_per_day) ? `${p.max_trades_per_day} per 24 hours` : "no trade cap"}`}`,
   ].join("\n");
 }
@@ -56,7 +58,7 @@ export function unpauseCard(plan) {
     "UNPAUSE: end the 24-hour pause now. Nothing changes until the owner approves.",
     `paused until:    ${plan.paused_until} (${untilText(plan.paused_until)})`,
     `why it exists:   ${pauseWhy(plan.cause, plan.paused_at)}`,
-    w ? `wallet:          ${w.evm} (Base, BNB Chain, Arbitrum, Polygon) · Solana ${w.solana} (the same wallet; unpause never changes it)` : null,
+    w ? `wallet:          ${w.evm} (${evmChainKeys().map(labelOf).join(", ")}) · Solana ${w.solana} (the same wallet; unpause never changes it)` : null,
     "what it does:    the pause ends now and spending can start again, under the limits below. The pause and this decision both stay in the ledger.",
     plan.after
       ? `limits in force at once (${plan.applied.length ? `from this folder's older record, never looser; at most $${UNPAUSE_MAX_USD_PER_TX} per transaction and $${UNPAUSE_MAX_USD_PER_DAY} per 24 hours before their time` : "the ones in force now, unchanged"}):`

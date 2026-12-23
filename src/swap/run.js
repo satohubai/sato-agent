@@ -38,7 +38,9 @@ import { spentLast24h } from "../ledger.js";
 import { NeedsApproval, Refused } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { oraclePrice, oracleTolerancePct, quoteWithinOracle, PriceUnavailable } from "../price.js";
-import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChain, evmChainKeys, getChain, isEvm, isKnownChain, isStableSymbol, labelOf, oracleChainOf, orList, wrappedBtcByName, wrappedBtcsOf } from "../chains.js";
+import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChain, evmChainKeys, getChain, isEvm, isKnownChain, isStableSymbol, labelOf, oracleChainOf, orList, priceName, wrappedBtcByName, wrappedBtcsOf } from "../chains.js";
+import { reasonFor } from "../coverage/chains.js";
+import { gasLine } from "../gas.js";
 import { callTool, gateTargetsText, gateView, looksLikeLink, resolveTokenViaHub, runCheck, swapGateRefusals } from "../satohub.js";
 import { verifyHubSignature } from "../hub-signature.js";
 import { addressFor, addresses } from "../wallet.js";
@@ -317,7 +319,7 @@ const merge = (...lists) => {
 /** Validate the request against the owner's choices and size it in USD from an independent price (where one exists). */
 export async function sizeSwap({ chain, from, to, amount, slippageBps }, deps = {}) {
   const table = chainsWith("swap").includes(chain) ? MAJORS[chain] : undefined;
-  if (!table) throw new Error(`--chain must be ${orList(chainsWith("swap"))}`);
+  if (!table) throw new Error(`${isKnownChain(chain) ? `${reasonFor(chain, "swap")}. ` : ""}--chain must be ${orList(chainsWith("swap"))}`);
   const policy = deps.policy ?? loadPolicy();
 
   // Cheap refusals first (chain, swaps on, trade count, a slippage the owner's cap forbids): nothing is read from a chain for a swap the owner hasn't allowed.
@@ -449,7 +451,7 @@ function checkAgainstOracle(sized, implied) {
   if (!q.ok) {
     throw refuse(
       "quote_off_market",
-      `the quote prices ${sized.volatile} at $${roundUsd(implied)}, ${q.deviation_pct ?? "?"}% from the independent Chainlink price of $${roundUsd(sized.oracle.usd)} (tolerance ${tol}%); nothing was signed`,
+      `the quote prices ${sized.volatile} at $${roundUsd(implied)}, ${q.deviation_pct ?? "?"}% from the independent ${priceName()} of $${roundUsd(sized.oracle.usd)} (tolerance ${tol}%); nothing was signed`,
       tol,
       q.deviation_pct,
     );
@@ -950,11 +952,12 @@ export function swapLines(d) {
   const legacy = d.chain === DEFAULT_EVM_CHAIN || d.chain === "solana" || !isKnownChain(d.chain);
   const basis = {
     usdc_amount: `the ${d.sell.asset} amount`,
-    oracle: "the Chainlink price of what you sell",
+    oracle: `the ${priceName()} of what you sell`,
     usdc_received: `the ${d.buy.asset} the quote returns for the token`,
-    oracle_on_received: `the Chainlink price of the ${legacy ? "ETH or SOL" : getChain(d.chain).native.symbol} the quote returns`,
+    oracle_on_received: `the ${priceName()} of the${legacy ? "ETH or SOL" : getChain(d.chain).native.symbol} the quote returns`,
   }[d.usd_basis];
   lines.push(`Held to your limits as $${d.usd_held_to_limits}${basis ? ` (from ${basis})` : ""}.`);
+  if (d.gas_estimate) lines.push(gasLine(d.gas_estimate, d.chain));
   lines.push(`Sato Hub fee: ${feeText(d.sato_fee.bps, d.sato_fee.tier, d.chain)}${d.sato_fee.asset ? `, taken in ${d.sato_fee.asset}` : ""}, never in the token. ${d.sato_fee.disclosure ?? ""}${referralFeeSentence(d.referral)}`.trim());
   // A referrer was sent but Sato Hub's signed answer does not name it: a warning for the owner, never a block.
   if (d.referral && !d.referral.recorded) lines.push(`Note: ${d.referral.warning}`);

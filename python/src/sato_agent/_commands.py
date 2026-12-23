@@ -83,6 +83,7 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('status', 'read', (0, 1, 2, 3,), 'choices, spend in the last 24 hours, unfinished spends, pauses, recent spends'),
     ('overview', 'read', (0, 1, 2, 3,), 'one view of balances, limits, unfinished spends, open commitments and perps'),
     ('report', 'read', (0, 1, 2, 3,), 'what the agent did, what is left of the limits, fees and what needs you'),
+    ('chains', 'read', (0, 1, 2, 3,), 'what the kit does on each chain and why the rest is off; reads no wallet'),
     ('fund', 'read', (0, 1, 2, 3,), 'where to send money to this agent: address, network, asset, link and QR code; buys nothing'),
     ('notify status', 'read', (0, 1, 2, 3,), 'where alerts go and which ones'),
     ('notify log', 'read', (0, 1, 2, 3,), 'the last alerts and whether they were delivered'),
@@ -452,6 +453,10 @@ class CommandMethods:
     def report(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`report` (read): what the agent did, what is left of the limits, fees and what needs you"""
         return self.run('report', *args, timeout=timeout)
+
+    def chains(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`chains` (read): what the kit does on each chain and why the rest is off; reads no wallet"""
+        return self.run('chains', *args, timeout=timeout)
 
     def fund(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`fund` (read): where to send money to this agent: address, network, asset, link and QR code; buys nothing"""

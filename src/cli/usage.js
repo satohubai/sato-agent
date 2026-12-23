@@ -1,6 +1,7 @@
 // The words of `sato-agent help`, and the chains each command takes. Nothing here reads a file or can sign.
 
 import { chainKeys, chainsWith, getChain, labelList, labelOf, majorSymbols, orList, pipeList } from "../chains.js";
+import { reasonFor } from "../coverage/chains.js";
 import { BRIDGE_SOURCES, RAISE_DELAY_MS, REFERRAL_SHARE_PERCENT } from "../facts.js";
 import { PERPS_HELP } from "../perps/terms.js";
 import { PRICE_USAGE } from "../price-preview.js";
@@ -14,6 +15,7 @@ export const CHAIN_SEND = pipeList(chainsWith("send"));
 export const CHAIN_SWAP = pipeList(chainsWith("swap"));
 export const CHAIN_PAY = pipeList(chainsWith("x402"));
 export const CHAIN_BRIDGE_FROM = pipeList(BRIDGE_SOURCES);
+export const CHAIN_BRIDGE_TO = pipeList(chainKeys().filter((k) => reasonFor(k, "bridge_to") === null));
 export const CHAIN_BUY = pipeList(chainsWith("checkout"));
 export const CHAIN_ORDER = pipeList(chainsWith("amazon"));
 export const CHAIN_SET = `${CHAIN_ALL}|${chainKeys().join(",")}`;
@@ -77,6 +79,7 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
              [--allow <addr,addr> | --allow any] [--check-gate off|no|caution]
              [--on-check-unavailable allow|refuse] [--approval auto|ask]
              [--swaps on|off] [--swap-slippage-bps <1-500>|none] [--max-trades-per-day <n|none>]
+             [--max-gas-usd-per-tx <usd|none>]  optional cap on one EVM transaction's network fee; gas is not in the USD limits
              [--unit-cap <chain>:<token>:<per send|none>:<per 24h>|none]  repeatable: a standing cap, in the token's smallest units,
                                          for sends of a token with no price (read when SATO_AGENT_AUTHORITY=on)
              [--bridges on|off]
@@ -138,7 +141,7 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          Amazon US, shipped to the owner's address, through Sato Hub (when Sato Hub has switched
                                          it on). Shows item, tax, shipping and total; the payment is decoded and simulated first
   checkout <solana:...|ethereum:...> [--approve <code>] [--dry-run]
-  checkout --to <address> --amount <usdc> --chain ${CHAIN_SEND} [--approve <code>] [--dry-run]
+  checkout --to <address> --amount <usdc> --chain ${CHAIN_BUY} [--approve <code>] [--dry-run]
                                          pay a Solana Pay request (USDC or SOL), a stablecoin payment link on an EVM chain (EIP-681), or an
                                          exact amount to a deposit address (a Stripe crypto deposit address)
   swap --chain ${CHAIN_SWAP} --from <asset> --to <asset> --amount <n|all> [--slippage-bps <n>] [--min-out <n>] [--no-referrer] [--approve <code>] [--dry-run]
@@ -160,7 +163,7 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          real swap gets a new quote. A token the kit does not know needs --from-decimals or
                                          --to-decimals (the token's page on a block explorer shows the number). No price: exit 1;
                                          an answer that is not signed by Sato Hub, is too old, or is about something else: exit 3
-  bridge --chain ${CHAIN_BRIDGE_FROM} --to-chain ${CHAIN_ALL} --asset <USDC|USDT|ETH|address> --amount <n|all> [--receive <asset>] [--approve <code>] [--dry-run]
+  bridge --chain ${CHAIN_BRIDGE_FROM} --to-chain ${CHAIN_BRIDGE_TO} --asset <USDC|USDT|ETH|address> --amount <n|all> [--receive <asset>] [--approve <code>] [--dry-run]
   bridge status [--id <ledger id|order id>]
                                          move this bot's OWN funds from one of its chains to another through deBridge (always to its
                                          own address on the other chain). From ${labelList(BRIDGE_SOURCES)}; to any chain in the policy. The
@@ -323,6 +326,7 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
   report [--since 24h|7d|<date>|all] [--format text|md|html|json] [--out <file>]
                                          what the agent did, balances, limits left, fees, refusals and what needs you.
                                          The html form is one file with no scripts. --out writes a new file, never over one
+  chains                                 what the kit does on each chain, and why the rest is off. Reads no wallet
   fund [--chain <chain>] [--asset usdc|native] [--amount <n>] [--no-qr]
                                          where to send money to this agent: address, network, asset, payment link and a QR
                                          code of it. It buys nothing, signs nothing and calls no on-ramp

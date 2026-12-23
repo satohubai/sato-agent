@@ -66,7 +66,8 @@ it writes a `failed` line marked as released by the owner in the ledger, and cle
 spend failed. A ledger that does not match its seal gets no line, so the spend goes on counting there.
 A signed x402 payment that can still be used is refused (`payment_still_redeemable`, exit 3) before the owner is asked, and
 `holds` gives the time it can be cleared from. `reconcile` goes on looking up what was released; one it finds went through
-counts again in the ledger's totals (the authority's record stays cleared, and the stricter of the two still decides).
+counts again in the ledger's totals, and in the authority's, unit caps included: the cleared record is read as settled from
+the next check, from the time the spend was made.
 
 ## In plain words
 

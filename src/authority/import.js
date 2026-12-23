@@ -6,6 +6,7 @@ import { validJobId } from "../jobs.js";
 import { kindRefusal } from "../modules.js";
 import { bridgesEnabled, fold, policyShapeProblems, swapsEnabled } from "../policy.js";
 import { lastLedgerRepair, ledgerLines, peekIntegrity } from "../integrity.js";
+import { withLandings } from "../landings.js";
 import { paths } from "../store.js";
 import { DAY_MS, GRANT_SCHEMA, normalizeGrant, SPEND_OPERATIONS } from "./grants.js";
 import { chargedMicro, normalizeTerms, termsDigest } from "./jobs.js";
@@ -150,15 +151,27 @@ export function missingJobs(held, rows, now = Date.now()) {
   for (const id of jobIdOfRow.values()) uses.set(id, (uses.get(id) ?? 0) + 1);
   const out = [];
   for (const { job, row } of ledger) {
-    if (job.state === "failed" || own.has(job.job_id)) continue;
+    if (job.state === "failed") continue;
+    // A settled one older than 24 hours counts in no total. A held one counts whatever its age, so it is written down.
+    const counts = job.state === "held" || now - Date.parse(job.created_at) < DAY_MS;
+    // A record that ended as released covers nothing that the ledger now says went through (`holds clear`, then `reconcile` found
+    // it did): the same record is written again as settled, at the time of the spend. One record per spend, counted once.
+    const cover = (record) => {
+      if (record.state !== "failed" || job.state !== "settled" || !counts) return;
+      out.push({ ...record, state: "settled", reservation: { usd_micro: chargedMicro(record.terms), at: job.counted_at }, counted_at: job.counted_at, provider_ref: job.provider_ref ?? record.provider_ref, steps: [...record.steps, ...job.steps] });
+    };
+    if (own.has(job.job_id)) {
+      cover(own.get(job.job_id));
+      continue;
+    }
     const id = jobIdOfRow.get(row);
     const mine = own.get(id);
     if (mine && mine.state !== "refused" && !used.has(id) && atLeast(mine.terms, job.terms)) {
       used.add(id);
+      cover(mine);
       continue;
     }
-    // A settled one older than 24 hours counts in no total. A held one counts whatever its age, so it is written down.
-    if (job.state !== "held" && !(now - Date.parse(job.created_at) < DAY_MS)) continue;
+    if (!counts) continue;
     out.push({ ...job, job_id: validJobId(id) && uses.get(id) === 1 && !own.has(id) ? id : job.job_id });
   }
   return out;
@@ -187,8 +200,10 @@ export function readKitFolder({ now = Date.now() } = {}) {
   } catch (err) {
     if (err.code !== "ENOENT") frozen.push({ rule: "policy_unreadable", limit: null, observed: null, message: "the limits file (policy.json) cannot be read" });
   }
-  const found = jobsFromRows(rows);
-  return { grant: grantFromPolicy(policy, now), ...found, jobs: keepIds(found.jobs, rows), paused_until: integrity.paused ? integrity.paused_until : null, frozen };
+  // A spend released and then found to have gone through is imported as what it is, not as failed.
+  const landed = withLandings(rows);
+  const found = jobsFromRows(landed);
+  return { grant: grantFromPolicy(policy, now), ...found, jobs: keepIds(found.jobs, landed), paused_until: integrity.paused ? integrity.paused_until : null, frozen };
 }
 
 /**

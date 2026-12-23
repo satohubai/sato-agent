@@ -25,6 +25,9 @@ import { stopRefusals } from "./stop.js";
 import { DEFAULT_EVM_CHAIN, explorerTx, getChain, isKnownChain } from "./chains.js";
 import { bindChoice, choiceDigest, chosenSigner } from "./wallet-choice.js";
 import { appendRow, lastLedgerRepair, ledgerLines, snapshot, withLedgerLock } from "./integrity.js";
+import { withLandings } from "./landings.js";
+
+export { withLandings };
 import { currentJob, jobFields, jobRefusals, noteReserve, noteRow } from "./jobs.js";
 import { appendShadow } from "./authority/shadow-log.js";
 import { authorityMode, authorizeSend, mirrorRow, trackSend } from "./authority/send.js";
@@ -82,29 +85,6 @@ function rowsOf(s) {
     else if (i > pinned) bad.push(i + 1);
   });
   return { rows: withLandings(rows), bad };
-}
-
-/** The statuses that say the money went. */
-const LANDED = ["confirmed", "sent", "filled"];
-
-/**
- * A spend the owner released with `holds clear` and that went through after all (a later line says so: `reconcile`'s proof, or the
- * command that was still at work) no longer reads as failed: the release line loses its status, so every reader counts the spend
- * once, from the time it was reserved.
- */
-export function withLandings(rows) {
-  const released = new Set();
-  const landed = new Set();
-  for (const r of rows) {
-    if (r?.released_with === "holds clear") released.add(r.id);
-    else if (r && released.has(r.id) && (r.landed_after_release === true || LANDED.includes(r.status))) landed.add(r.id);
-  }
-  if (!landed.size) return rows;
-  return rows.map((r) => {
-    if (r?.released_with !== "holds clear" || !landed.has(r.id)) return r;
-    const { status: _released, ...rest } = r;
-    return rest;
-  });
 }
 
 /**

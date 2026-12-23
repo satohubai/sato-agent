@@ -3,8 +3,11 @@
 // and takes it, and nothing else outside 127.0.0.1 is reached.
 import { register } from "node:module";
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
+import { bitrefillWorld } from "../bitrefill-world.js";
 
 register("./pin-test-key-hooks.mjs", import.meta.url);
+
+const bitrefill = bitrefillWorld();
 
 const real = globalThis.fetch;
 const world = JSON.parse(process.env.SATO_TEST_HUB || "{}");
@@ -31,6 +34,12 @@ globalThis.fetch = async (input, init) => {
   if (url.startsWith("http://127.0.0.1:")) return real(input, init);
   if (url === "https://satohub.ai/.well-known/jwks.json") return Response.json(world.jwks ?? { keys: [] });
   if (url.startsWith("https://api.jup.ag/swap/v1/")) return real(`${world.base}/jup/${url.slice("https://api.jup.ag/swap/v1/".length)}`, init);
+  // The seller's facilitator: what it supports, for `sell offer` on Solana.
+  if (url === "https://x402.test/facilitator/supported") {
+    const kinds = [{ x402Version: 2, scheme: "exact", network: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp", extra: { feePayer: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin" } }];
+    return new Response(JSON.stringify({ kinds }), { status: 200, headers: { "content-type": "application/json" } });
+  }
   if (url.startsWith("https://x402.test/")) return seller(url, input instanceof Request ? input.headers : new Headers(init?.headers));
+  if (url.startsWith("https://api.bitrefill.com/")) return bitrefill.fetch(input, init);
   throw new TypeError(`no network in this test: ${new URL(url).host}`);
 };

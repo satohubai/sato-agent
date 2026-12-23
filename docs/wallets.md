@@ -19,6 +19,10 @@ Your addresses are shown. Private keys, API secrets and credentials are never pr
 - A spend that wallet cannot sign is refused before anything is counted against your limits. The kit's own key is never used in
   its place. A wallet that can only send by itself (`sendTx`) is refused for `send` and `swap` in this version: the kit needs a
   signed transaction (`signTx`) to check before it is broadcast.
+- If the choice changes while a command is running, that command signs nothing more and releases what it had reserved and not
+  signed. Run it again.
+- When another wallet signs, the kit still reads its own wallet file, to see that a wallet exists and to check its addresses
+  against the folder's seal. The keys in that file are not used and no signer is built from them.
 - These stay on the kit's own key, because they prove this kit's identity: passport and referral-name messages, and the on-chain
   agent registration. A Bitrefill login is signed by the chosen wallet.
 - Hyperliquid perps: the trading key stays the kit's own. The two approvals on your account are signed by your chosen EVM wallet,

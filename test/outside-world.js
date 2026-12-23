@@ -271,7 +271,7 @@ after(() => server?.closeAllConnections?.() ?? server?.close());
 const PASSED = ["TEST_OUTSIDE_EVM_KEY", "TEST_OUTSIDE_SVM_KEY", "TEST_SIGNER_LOG", "TEST_SIGNER_IDS", "TEST_SIGNER_MODE", "TEST_SIGNER_LOOKUP", "TEST_SIGNER_KILL_AT"];
 
 /** One folder with its own wallet and limits, the outside wallet configured and chosen, and helpers to run commands in it. */
-export async function folder({ choose = ["evm", "solana"], ops = ["signTx"], limits = ["--per-tx", "200", "--per-day", "1000"], always = {} } = {}) {
+export async function folder({ choose = ["evm", "solana"], ops = ["signTx"], chains = "base,solana", limits = ["--per-tx", "200", "--per-day", "1000"], always = {} } = {}) {
   allowance = 0n;
   const home = freshHome();
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -317,7 +317,7 @@ export async function folder({ choose = ["evm", "solana"], ops = ["signTx"], lim
   assert.ok(mine.solana, JSON.stringify(mine));
   await fundSolana(mine.solana);
   await fundSolana(SVM);
-  await owner("policy", "set", "--chains", "base,solana", "--approval", "auto", ...limits);
+  await owner("policy", "set", "--chains", chains, "--approval", "auto", ...limits);
   for (const family of choose) await owner("wallet", "use", "external-command", family);
   const lines = (file) => fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
   const ledger = () => lines(join(home, "ledger.jsonl")).map(JSON.parse);
@@ -336,5 +336,5 @@ export async function folder({ choose = ["evm", "solana"], ops = ["signTx"], lim
     w.solana.secret_key_b64 = "bm90IGEga2V5";
     fs.writeFileSync(file, JSON.stringify(w, null, 2) + "\n");
   };
-  return { home, mine, run, json, owner, ledger, spends, breakOwnKeys, signed: () => lines(signerLog), ids: () => lines(idLog) };
+  return { home, env, mine, run, json, owner, ledger, spends, breakOwnKeys, signed: () => lines(signerLog), ids: () => lines(idLog) };
 }

@@ -24,6 +24,7 @@ async function evm() {
   const account = privateKeyToAccount(mode === "wrong" ? generatePrivateKey() : process.env.TEST_OUTSIDE_EVM_KEY);
   const p = req.payload;
   if (req.op === "signTypedData") return account.signTypedData(p);
+  if (req.op === "signMessage") return account.signMessage({ message: p });
   const big = ["value", "gas", "maxFeePerGas", "maxPriorityFeePerGas", "gasPrice"];
   const tx = Object.fromEntries(Object.entries(p).filter(([k]) => k !== "from").map(([k, v]) => [k, big.includes(k) && v !== undefined ? BigInt(v) : v]));
   return account.signTransaction(tx);

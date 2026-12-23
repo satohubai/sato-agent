@@ -16,7 +16,7 @@ import { NeedsApproval, Pending, Refused } from "../errors.js";
 import { record } from "../ledger.js";
 import { clean } from "../text.js";
 import { evmAccount, solanaSecret } from "../wallet.js";
-import { chosenSigner, notApproved, otherWalletChosen, outsideAddress } from "../wallet-choice.js";
+import { choiceChanged, chosenSigner, notApproved, otherWalletChosen, outsideAddress } from "../wallet-choice.js";
 import { getChain } from "../chains.js";
 import { describeSigner } from "./describe.js";
 import { createLocalEvmAdapter, createLocalEvmClientAdapter, createLocalSvmAdapter, isOutsideAccount, signingAccount } from "./local.js";
@@ -251,6 +251,9 @@ export async function sign(adapter, kind, payload, { requestId, counted = true, 
   // The client adapter is handed viem's own objects, which hold functions: only what names the transaction is digested.
   const about = payload?.account ? { chainId: payload.chainId, to: payload.to, data: payload.data, value: payload.value, nonce: payload.nonce } : payload;
   const full = { ...ctx, requestId: requestId ?? `sign-${intentDigest(ctx.purpose, about).slice(7, 23)}`, intentDigest: intentDigest(ctx.purpose, about) };
+  // A reservation made under another wallet choice is not signed: the caller gives it back.
+  const changed = choiceChanged(full.requestId, adapter);
+  if (changed) throw new Refused([{ rule: "wallet_choice_changed", limit: null, observed: null, message: changed }]);
   const out = await adapter[METHODS[kind]](payload, full);
   if (out.status === "signed") return out.payload;
   if (out.status === "awaiting_approval") throw new SignerAwaiting(adapter.id, out.ref, ctx.purpose);

@@ -65,11 +65,14 @@ function readText(path) {
   }
 }
 
-function readJsonOr(path) {
+/** A JSON.parse reviver that drops the two key fields of wallet.json: for what needs only its addresses. */
+export const withoutKeys = (k, v) => (k === "private_key" || k === "secret_key_b64" ? undefined : v);
+
+function readJsonOr(path, reviver) {
   const t = readText(path);
   if (t === null) return null;
   try {
-    const v = JSON.parse(t);
+    const v = JSON.parse(t, reviver);
     return v && typeof v === "object" ? v : UNREADABLE;
   } catch {
     return UNREADABLE;
@@ -98,7 +101,7 @@ export function ledgerLines() {
  * is none, UNREADABLE when it is there but not a wallet.
  */
 function walletAddresses() {
-  const w = readJsonOr(paths.wallet());
+  const w = readJsonOr(paths.wallet(), withoutKeys);
   if (w === null || w === UNREADABLE) return w;
   if (typeof w.evm?.address !== "string" || typeof w.solana?.address !== "string") return UNREADABLE;
   return { evm: w.evm.address, solana: w.solana.address, sealed: Number(w.version) >= SEALED_WALLET_VERSION };

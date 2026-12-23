@@ -10,11 +10,20 @@ const req = JSON.parse(readFileSync(0, "utf8"));
 const mode = process.env.TEST_SIGNER_MODE || "";
 appendFileSync(process.env.TEST_SIGNER_LOG, `${req.family} ${req.op}${req.payload?.ref ? ` ${req.payload.ref}` : ""}\n`);
 
+// TEST_SIGNER_IDS: one line per request with its request id. TEST_SIGNER_KILL_AT=N: at the Nth request the kit that asked is
+// killed before it hears anything (an interrupted run).
+if (process.env.TEST_SIGNER_IDS) appendFileSync(process.env.TEST_SIGNER_IDS, `${req.family} ${req.op} ${req.requestId}\n`);
+if (process.env.TEST_SIGNER_KILL_AT && readFileSync(process.env.TEST_SIGNER_LOG, "utf8").trim().split("\n").length === Number(process.env.TEST_SIGNER_KILL_AT)) {
+  process.kill(process.ppid, "SIGKILL");
+  process.exit(1);
+}
+
 const say = (answer) => process.stdout.write(JSON.stringify(answer));
 
 async function evm() {
   const account = privateKeyToAccount(mode === "wrong" ? generatePrivateKey() : process.env.TEST_OUTSIDE_EVM_KEY);
   const p = req.payload;
+  if (req.op === "signTypedData") return account.signTypedData(p);
   const big = ["value", "gas", "maxFeePerGas", "maxPriorityFeePerGas", "gasPrice"];
   const tx = Object.fromEntries(Object.entries(p).filter(([k]) => k !== "from").map(([k, v]) => [k, big.includes(k) && v !== undefined ? BigInt(v) : v]));
   return account.signTransaction(tx);

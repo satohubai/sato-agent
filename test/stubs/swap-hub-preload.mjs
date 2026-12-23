@@ -1,0 +1,36 @@
+// Test only, for a spawned CLI (test/outside-world.js): the throwaway Sato Hub key is added to the pinned set, its JWKS is
+// served from SATO_TEST_HUB, Jupiter is answered by the test's own local server, x402.test is a seller that asks for a payment
+// and takes it, and nothing else outside 127.0.0.1 is reached.
+import { register } from "node:module";
+import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
+
+register("./pin-test-key-hooks.mjs", import.meta.url);
+
+const real = globalThis.fetch;
+const world = JSON.parse(process.env.SATO_TEST_HUB || "{}");
+
+const OFFERS = {
+  "/evm": { network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: "0x4444444444444444444444444444444444444444", extra: { name: "USD Coin", version: "2" } },
+  "/sol": { network: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp", asset: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", payTo: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin", extra: { feePayer: "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4" } },
+};
+
+function seller(url, headers) {
+  const path = new URL(url).pathname;
+  const offer = OFFERS[path];
+  if (!offer) return new Response("no", { status: 404 });
+  if (!headers.has("payment-signature") && !headers.has("x-payment")) {
+    const required = { x402Version: 2, resource: { url }, accepts: [{ scheme: "exact", amount: "500000", maxTimeoutSeconds: 60, ...offer }] };
+    return new Response("{}", { status: 402, headers: { "payment-required": encodePaymentRequiredHeader(required) } });
+  }
+  const paid = { success: true, transaction: path === "/evm" ? `0x${"ab".repeat(32)}` : "5".repeat(88), network: offer.network };
+  return new Response("goods", { status: 200, headers: { "content-type": "text/plain", "payment-response": encodePaymentResponseHeader(paid) } });
+}
+
+globalThis.fetch = async (input, init) => {
+  const url = String(input instanceof Request ? input.url : input);
+  if (url.startsWith("http://127.0.0.1:")) return real(input, init);
+  if (url === "https://satohub.ai/.well-known/jwks.json") return Response.json(world.jwks ?? { keys: [] });
+  if (url.startsWith("https://api.jup.ag/swap/v1/")) return real(`${world.base}/jup/${url.slice("https://api.jup.ag/swap/v1/".length)}`, init);
+  if (url.startsWith("https://x402.test/")) return seller(url, input instanceof Request ? input.headers : new Headers(init?.headers));
+  throw new TypeError(`no network in this test: ${new URL(url).host}`);
+};

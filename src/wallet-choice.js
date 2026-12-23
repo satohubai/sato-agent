@@ -7,9 +7,10 @@
 // described, and it signs nothing and receives nothing until `wallet use` has approved and pinned its address. A choice never
 // moves, exports or deletes the kit's own key. This file holds no key and no credential.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { PlainError } from "./errors.js";
 import { commitSigners, sealedWallet, signersFile } from "./integrity.js";
+import { providerIds } from "./signers/providers/index.js";
 
 const ENV = { evm: "SATO_AGENT_SIGNER_EVM", svm: "SATO_AGENT_SIGNER_SVM" };
 const LOCAL = { id: "local", address: null };
@@ -48,6 +49,32 @@ export function chosenSigner(family, env = process.env) {
   }
   const named = env[ENV[family]]?.trim() || env.SATO_AGENT_SIGNER?.trim();
   return named && named !== "local" ? { id: named, address: null, from: "environment" } : { ...LOCAL, from: "default" };
+}
+
+// The choice each reservation of this process was made under, so a choice changed while a command runs signs nothing.
+const bound = new Map();
+
+/** A digest of the saved choice file as it is now. */
+export const choiceDigest = () => {
+  const f = signersFile();
+  return createHash("sha256").update(`${f.problem ?? ""}\n${f.text ?? ""}`).digest("hex");
+};
+
+/** For src/ledger.js: the job `key` reserved while the choice file was `digest`, to be paid by `signer` at `address`. */
+export const bindChoice = (key, digest, { signer, signer_address }) => bound.set(String(key), { digest, signer, address: signer_address ?? null });
+
+/**
+ * Why the request `requestId` may not be signed by the wallet `signer`, or null. Only a request of a reservation made by this
+ * process is held to it (its id is the job's, or the job's and a step).
+ */
+export function choiceChanged(requestId, signer) {
+  for (const [key, held] of bound) {
+    if (requestId !== key && !requestId.startsWith(`${key}:`)) continue;
+    // The signer may have been opened before the reservation: it must be the one the ledger row names.
+    const other = held.signer === "local" ? signer.id !== "local" && providerIds().includes(signer.id) : signer.id !== held.signer;
+    if (other || choiceDigest() !== held.digest) return "the wallet choice changed while this command ran, so nothing was signed. Run it again.";
+  }
+  return null;
 }
 
 /** True unless the kit's own wallet signs for this family: then its key is not to be loaded to sign. */

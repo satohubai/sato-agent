@@ -21,7 +21,7 @@ import { Refused } from "./errors.js";
 import { kindRefusal } from "./modules.js";
 import { stopRefusals } from "./stop.js";
 import { DEFAULT_EVM_CHAIN, explorerTx, getChain, isKnownChain } from "./chains.js";
-import { chosenSigner } from "./wallet-choice.js";
+import { bindChoice, choiceDigest, chosenSigner } from "./wallet-choice.js";
 import { appendRow, lastLedgerRepair, ledgerLines, snapshot, withLedgerLock } from "./integrity.js";
 import { currentJob, jobFields, jobRefusals, noteReserve, noteRow } from "./jobs.js";
 import { appendShadow } from "./authority/shadow-log.js";
@@ -128,6 +128,7 @@ export async function reserve(policy, spend, also = null) {
   // Which wallet pays. A wallet other than the kit's own is asked what it can do BEFORE anything is reserved; a changed choice
   // file refuses every spend. The limits and this ledger stay the folder's own, whichever wallet signs.
   const family = isKnownChain(spend.chain) && getChain(spend.chain).kind !== "evm" ? "svm" : "evm";
+  const chosenAs = choiceDigest();
   const choice = chosenSigner(family);
   if (choice.problem) throw new Refused([{ rule: "wallet_choice_changed", limit: null, observed: null, message: choice.problem }]);
   const signsOutside = choice.id === "local" ? null : await (await import("./signers/sign.js")).walletGate(spend);
@@ -167,6 +168,7 @@ export async function reserve(policy, spend, also = null) {
       const by = signsOutside ?? { signer: "local", ...(ownAddress ? { signer_address: ownAddress } : {}) };
       const row = record({ status: "submitted", ...spend, ...by, ...(theirs ? { job_id: theirs.job_id } : {}), ...jobFields() });
       noteRow(row.id);
+      bindChoice(row.job_id ?? row.id, chosenAs, by);
       if (theirs) trackSend(row.id, theirs.job_id);
       return row;
     }),

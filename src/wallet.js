@@ -14,7 +14,7 @@ import { getBase58Decoder, getBase58Encoder } from "@solana/kit";
 import { home, paths, readJson, writePrivate } from "./store.js";
 import { isEvm } from "./chains.js";
 import { PlainError } from "./errors.js";
-import { PAUSE_MS, SEALED_WALLET_VERSION, commitWallet, expectedWallet, inspect, sameWallet, sealedWallet, withLedgerLock } from "./integrity.js";
+import { PAUSE_MS, SEALED_WALLET_VERSION, commitWallet, expectedWallet, inspect, sameWallet, sealedWallet, withLedgerLock, withoutKeys } from "./integrity.js";
 import { accountFor, keychainKeys, keysIn, KeystoreError, markStore, packKeys, storeForNewWallet, storeOf, STORES } from "./keystore/index.js";
 import * as keychain from "./keystore/keychain.js";
 import { outsideAddress } from "./wallet-choice.js";
@@ -119,8 +119,21 @@ function ownerOnly(file) {
 }
 
 /** This folder's own wallet, whichever wallet is chosen: init, backup, restore, and the local adapter. */
-export function ownAddresses(w = loadWallet()) {
+export function ownAddresses(w = addressFile()) {
   return { base: w.evm.address, solana: w.solana.address };
+}
+
+/** wallet.json with its key fields dropped as it is parsed: what loadWallet() does for a command that needs only addresses. */
+function addressFile() {
+  let w = null;
+  try {
+    w = JSON.parse(fs.readFileSync(paths.wallet(), "utf8"), withoutKeys);
+  } catch {
+    return loadWallet(); // no wallet, or a file that cannot be read: said as it always is
+  }
+  if (!w) return loadWallet();
+  if (storeOf(w) === "file") ownerOnly(paths.wallet());
+  return w;
 }
 
 /**

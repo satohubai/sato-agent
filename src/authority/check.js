@@ -51,7 +51,7 @@ export function checkAgainstGrant(grant, terms, ctx) {
   if (g.payees !== null && op !== "swap" && op !== "bridge" && (terms.payee === null || !g.payees.includes(terms.payee))) out.push(no("allow_recipients", g.payees, terms.payee, "recipient is not on the allowlist"));
 
   const e = exposure(jobs, now);
-  if (terms.usd === null) unpriced(g, terms, jobs, now, out);
+  if (terms.usd === null) unpriced(g, terms, jobs, now, out, ctx.exception);
   else if (!(terms.usd > 0)) out.push(no("amount", ">0", terms.usd, "amount must be positive"));
   else {
     const charged = chargedMicro(terms);
@@ -80,7 +80,9 @@ export function checkAgainstGrant(grant, terms, ctx) {
 }
 
 /** No price: only an explicit cap in the token's own units, for this chain and asset (and recipient, where the cap names one). */
-function unpriced(g, terms, jobs, now, out) {
+function unpriced(g, terms, jobs, now, out, exception) {
+  // The owner approved this very send: a cap of exactly these units, for this one job (kept on the job; it covers no other).
+  if (exception && exception.by === "owner_approval" && exception.chain === terms.chain && exception.asset === terms.asset && exception.payee === terms.payee && terms.amount_units !== null && exception.units === terms.amount_units) return;
   const caps = g.unit_caps.filter((c) => c.chain === terms.chain && c.asset === terms.asset && (c.payee === null || c.payee === terms.payee));
   if (!caps.length) return void out.push(no("no_price", null, terms.asset, "this asset has no price and the grant has no limit in its own units for it, so it is not sent"));
   if (terms.amount_units === null || BigInt(terms.amount_units) === 0n) return void out.push(no("amount", ">0", terms.amount_units, "the exact amount in the token's units is needed for an asset with no price"));
@@ -88,6 +90,6 @@ function unpriced(g, terms, jobs, now, out) {
   for (const c of caps) {
     if (c.per_tx_units !== null && amount > BigInt(c.per_tx_units)) out.push(no("unit_cap_per_tx", c.per_tx_units, terms.amount_units, `over the per-transaction cap of ${c.per_tx_units} units`));
     const used = unitsUsed(jobs, c, now);
-    if (used + amount > BigInt(c.total_units)) out.push(no("unit_cap_total", c.total_units, (used + amount).toString(), `would bring this asset to ${used + amount} units, over the cumulative cap of ${c.total_units}`));
+    if (used + amount > BigInt(c.per_24h_units)) out.push(no("unit_cap_per_day", c.per_24h_units, (used + amount).toString(), `would bring the last 24 hours of this asset to ${used + amount} units, over the cap of ${c.per_24h_units}`));
   }
 }

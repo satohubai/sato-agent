@@ -23,7 +23,9 @@ const { commandLine, createInvoker, inputProblem } = await import("../src/mcp/in
 const { TEXT_MAX_CHARS, textOf } = await import("../src/mcp/server.js");
 const { VERSION } = await import("../src/version.js");
 const { initWallet } = await import("../src/wallet.js");
-const { setPolicy } = await import("../src/policy.js");
+const { loadPolicy, setPolicy } = await import("../src/policy.js");
+const { reserve } = await import("../src/ledger.js");
+const { createAuthority } = await import("../src/authority/index.js");
 
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const BIN = at("../bin/sato-agent.js");
@@ -123,7 +125,12 @@ const GOOD = {
   exchange_quote: [{ product: "BTC-USD", side: "buy", quote_size: "10" }, ["exchange", "quote", "--json", "--side=buy", "--quote-size=10", "--", "BTC-USD"], []],
   exchange_orders: [{}, ["exchange", "orders", "--json"], []],
   exchange_order_status: [{ id: "no-such-order" }, ["exchange", "order-status", "--json", "--", "no-such-order"], []],
+  job: [{ job_id: "job_one" }, ["job", "--json", "--", "job_one"], []],
+  jobs: [{ open: true, count: 5 }, ["jobs", "--json", "--open", "--limit=5"], []],
+  holds: [{}, ["holds", "--json"], []],
 };
+/** The tools that read only this kit's own records: no network, so they answer with every server down. */
+const LOCAL = ["job", "jobs", "holds"];
 /** The fields the inputs above leave out. */
 const MORE = {
   price: [{ from: TOKEN, to: "0x00000000000000000000000000000000000000bb", amount: "1", chain: "base", from_decimals: 18, to_decimals: 0 }],
@@ -177,6 +184,9 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     ["exchange_quote", "exchange quote", LOOKS],
     ["exchange_orders", "exchange orders", LOOKS],
     ["exchange_order_status", "exchange order-status", LOOKS],
+    ["job", "job", LOOKS],
+    ["jobs", "jobs", LOOKS],
+    ["holds", "holds", LOOKS],
   ]);
   for (const t of BOUND) {
     const row = COMMANDS.find((c) => c.name === t.command.join(" "));
@@ -206,7 +216,7 @@ test("every field has a type and a bound, is one option its command has or its o
     for (const [field, schema] of Object.entries(properties)) {
       assert.ok(schema.description, `${t.name}.${field}`);
       if (schema.type === "integer") assert.ok(Number.isInteger(schema.minimum) && Number.isInteger(schema.maximum), `${t.name}.${field}`);
-      else assert.ok(schema.type === "string" && (schema.enum?.length > 0 || (schema.minLength === 1 && schema.maxLength <= 2000)), `${t.name}.${field}`);
+      else if (schema.type !== "boolean") assert.ok(schema.type === "string" && (schema.enum?.length > 0 || (schema.minLength === 1 && schema.maxLength <= 2000)), `${t.name}.${field}`);
       assert.ok(t.name in GOOD && [GOOD, MORE].some((set) => Object.hasOwn(set[t.name]?.[0] ?? {}, field)), `${t.name}.${field} is used in a run below`);
     }
     assert.doesNotMatch(`${t.name} ${Object.keys(properties)}`, /exec|run|url|argv|args|flag|approv|policy|module|limit/i, t.name);
@@ -239,7 +249,12 @@ test("the input check agrees with the SDK's own JSON Schema validator", async ()
 test("initialize, list and every tool, in a folder with a wallet: exact commands, exact questions, nothing written, no wallet file opened", async (t) => {
   const home = freshHome();
   initWallet();
-  setPolicy({ chains: "base", perTx: "5", perDay: "20", modules: "research" });
+  setPolicy({ chains: "base", perTx: "5", perDay: "20" });
+  // One spend on record, in the ledger and in the spending authority, so the job tools have something to read.
+  await reserve(loadPolicy(), { kind: "send", chain: "base", asset: "USDC", usd: 1, to: "0x00000000000000000000000000000000000000bb", job_id: "job_one" });
+  createAuthority().importFromLedger(); // not ok when the suite runs with the authority on: the reservation then wrote it
+  assert.ok(createAuthority().jobs().some((j) => j.job_id === "job_one"));
+  setPolicy({ modules: "research" });
   const before = snapshot(home);
   const s = await connect(t, { home });
 
@@ -281,7 +296,9 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   // `overview` reads the limits, so it also asks whether policy.json is there, and keystore.json (no secret) to say where the key is kept.
   // The exchange reads look at the exchange's own record, which this folder does not have.
   // Every command run for a tool looks whether the alert settings (notify/config.json) still match their seal.
-  assert.deepEqual(s.touched(), ["existsSync extensions.json", "existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync config.json", "readFileSync exchange-ledger.jsonl", "readFileSync exchange-seal.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json"]);
+  // `job`, `jobs` and `holds` also read the spending authority's record (the openSync is inside each read): no lock, no write.
+  const record = ["existsSync journal.jsonl", "openSync base.json", "openSync journal.jsonl", "openSync snapshot.json", "readFileSync base.json", "readFileSync journal.jsonl", "readFileSync snapshot.json"];
+  assert.deepEqual(s.touched(), [...record, "existsSync extensions.json", "existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync config.json", "readFileSync exchange-ledger.jsonl", "readFileSync exchange-seal.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json"].sort());
   assert.deepEqual(snapshot(home), before, "the folder is as it was");
   assert.deepEqual(s.lines("net").filter((l) => !/^fetch https:\/\/(satohub\.ai|registry\.npmjs\.org|api\.mainnet-beta\.solana\.com|[\w.-]*base[\w.-]*)\//.test(`${l}/`)), []);
 });
@@ -526,6 +543,10 @@ test("a failure keeps the kit's code and next step, and shows no private RPC add
       // It asks no server, so there is nothing to fail: the answer is the agent's own address, which the owner is meant to see.
       assert.deepEqual([d.sato_agent.ok, d.chain], [true, "base"], name);
       assert.ok(!JSON.stringify(d).includes(part), name);
+      continue;
+    }
+    if (LOCAL.includes(name) && name !== "job") {
+      assert.equal(d.sato_agent.ok, true, name);
       continue;
     }
     assert.equal(d.sato_agent.ok, false, name);

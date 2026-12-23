@@ -81,7 +81,7 @@ export function createAuthority({ now = () => Date.now(), kitStopped = () => rea
      *   "refuse"   outside the grant; `refusals` says why
      * `owner_approval` repeats the owner's own "ask me" choice for this kind of spend; the authority adds no question of its own.
      */
-    reserve({ job_id, owner_scope = "local", client, terms }) {
+    reserve({ job_id, owner_scope = "local", client, terms, exception }) {
       if (!CLIENTS.includes(client)) throw new TypeError(`client must be one of ${CLIENTS.join(", ")}`);
       const plain = (v) => typeof v === "string" && v.length > 0 && v.length <= 200 && !v.includes("\u0000");
       if (job_id !== undefined && !plain(job_id)) throw new TypeError("job_id must be text of at most 200 characters");
@@ -97,9 +97,9 @@ export function createAuthority({ now = () => Date.now(), kitStopped = () => rea
           // A refused job never had an effect, so it is judged again (the owner may have widened the grant). Nothing else is.
           if (old.state !== "refused") return { decision: "existing", job: old, refusals: [], owner_approval };
         }
-        const refusals = checkAgainstGrant(l.state.grant, wanted, context(l.state, t, key));
+        const refusals = checkAgainstGrant(l.state.grant, wanted, { ...context(l.state, t, key), exception });
         const exit = riskReducing.includes(wanted.operation) && !SPEND_OPERATIONS.includes(wanted.operation);
-        const job = newJob({ job_id, owner_scope, client, terms: wanted, revision: l.state.revision, now: t, state: refusals.length ? "refused" : "reserved", usd_micro: exit ? 0 : chargedMicro(wanted), rules: refusals.length ? refusals.map((r) => r.rule) : null });
+        const job = newJob({ job_id, owner_scope, client, terms: wanted, revision: l.state.revision, now: t, state: refusals.length ? "refused" : "reserved", usd_micro: exit ? 0 : chargedMicro(wanted), rules: refusals.length ? refusals.map((r) => r.rule) : null, exception });
         const k = jobKey(owner_scope, job.job_id);
         const next = append(l, { type: refusals.length ? "refused" : "reserved", at: at(t), key: k, job });
         return { decision: refusals.length ? "refuse" : "allow", job: next.state.jobs[k], refusals, owner_approval };
@@ -118,7 +118,7 @@ export function createAuthority({ now = () => Date.now(), kitStopped = () => rea
         if (!job) return { ok: false, reason: "no_such_job", job: null };
         if (job.state !== "reserved") return { ok: false, reason: `the job is ${job.state}`, job };
         if (terms !== undefined && termsDigest(normalizeTerms(terms)) !== job.terms_digest) return { ok: false, reason: "job_conflict", job };
-        const refusals = checkAgainstGrant(l.state.grant, job.terms, context(l.state, t, key));
+        const refusals = checkAgainstGrant(l.state.grant, job.terms, { ...context(l.state, t, key), exception: job.exception });
         if (refusals.length) {
           const next = append(l, { type: "released_at_dispatch", at: at(t), key, rules: refusals.map((r) => r.rule) });
           return { ok: false, reason: "refused", refusals, job: next.state.jobs[key] };

@@ -104,6 +104,11 @@ export const COMMAND_MODULES = Object.freeze({
   proof: LOOKS,
   status: LOOKS,
   reconcile: LOWERS,
+  job: LOOKS,
+  jobs: LOOKS,
+  holds: LOOKS,
+  "holds clear": UPKEEP, // it gives budget back, so it takes the owner's approval
+  "authority shadow-report": LOOKS,
   "settings show": LOOKS,
   "settings set": LOWERS, // --ship-clear and --referrer none; what adds something is a form below
   "referral create": "identity",

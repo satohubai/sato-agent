@@ -12,8 +12,7 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
  * @property {string} asset
  * @property {string|null} [payee]         null: any recipient.
  * @property {string|null} [per_tx_units]
- * @property {string} total_units          Cumulative: it never refills by itself.
- * @property {string|null} [since]         Count from this ISO time on (null: everything on record).
+ * @property {string} per_24h_units        Over the same rolling 24 hours as the dollar limits.
  *
  * @typedef {object} Grant
  * @property {"sato-agent.grant/v1"} schema
@@ -71,9 +70,9 @@ export function normalizeGrant(g) {
     max_slippage_bps: limit(g.max_slippage_bps, "max_slippage_bps"),
     unit_caps: (g.unit_caps ?? []).map((c) => {
       if (!c.chain || !c.asset) throw new TypeError("a unit cap names one chain and one asset");
-      const total = units(c.total_units, "unit_caps.total_units");
-      if (total === null) throw new TypeError("a unit cap needs total_units");
-      return { chain: c.chain, asset: norm(c.asset), payee: c.payee == null ? null : norm(c.payee), per_tx_units: units(c.per_tx_units, "unit_caps.per_tx_units"), total_units: total, since: c.since ?? null };
+      const day = units(c.per_24h_units, "unit_caps.per_24h_units");
+      if (day === null) throw new TypeError("a unit cap needs per_24h_units");
+      return { chain: c.chain, asset: norm(c.asset), payee: c.payee == null ? null : norm(c.payee), per_tx_units: units(c.per_tx_units, "unit_caps.per_tx_units"), per_24h_units: day };
     }),
     approval: g.approval === "ask" ? "ask" : "auto",
     purchase_approval: g.purchase_approval === "auto" ? "auto" : "ask",
@@ -125,15 +124,14 @@ export function exposure(jobs, now) {
   return out;
 }
 
-/** The units a unit cap has already given away: every job it covers that may have moved, or has, however long ago. */
+/** What is taken of a unit cap's rolling 24 hours at `now`: the jobs it covers that count, by the same rule as the dollar total. */
 export function unitsUsed(jobs, cap, now) {
-  const since = cap.since === null ? -Infinity : Date.parse(cap.since);
   let used = 0n;
   for (const job of jobs) {
-    const { state, terms, created_at } = job;
-    if ((!OPEN.includes(state) || abandoned(job, now)) && state !== "settled") continue;
+    const { terms } = job;
+    if (!counts(job, now) || terms.amount_units === null) continue;
     if (terms.chain !== cap.chain || terms.asset !== cap.asset || (cap.payee !== null && terms.payee !== cap.payee)) continue;
-    if (terms.amount_units !== null && Date.parse(created_at) >= since) used += BigInt(terms.amount_units);
+    used += BigInt(terms.amount_units);
   }
   return used;
 }

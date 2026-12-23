@@ -89,26 +89,28 @@ test("count, turnover, fee and slippage caps", () => {
   assert.deepEqual(rules(grant({ max_fee_usd: 1 }), terms()), ["cost_unknown"]);
 });
 
-test("an asset with no price needs a cap in its own units, per chain, asset and recipient, cumulative", () => {
+test("an asset with no price needs a cap in its own units, per chain, asset and recipient, over a rolling 24 hours", () => {
   const t = (more = {}) => terms({ usd: null, asset: "0xMEME", amount_units: "600", ...more });
   assert.deepEqual(rules(grant(), t()), ["no_price"]);
-  const cap = { chain: "base", asset: "0xmeme", total_units: "1000" };
+  const cap = { chain: "base", asset: "0xmeme", per_24h_units: "1000" };
   const g = grant({ unit_caps: [cap] });
   assert.deepEqual(rules(g, t()), []);
   assert.deepEqual(rules(g, t({ chain: "solana" })), ["no_price"]);
   assert.deepEqual(rules(g, t({ asset: "0xother" })), ["no_price"]);
   assert.deepEqual(rules(g, t({ amount_units: null })), ["amount"]);
   assert.deepEqual(rules(g, t({ amount_units: "0" })), ["amount"]);
-  const spent = job({ usd: null, asset: "0xmeme", amount_units: "600" }, "settled", 9000);
-  assert.deepEqual(rules(g, t(), { jobs: [spent] }), ["unit_cap_total"], "cumulative: it does not refill after a day");
-  assert.deepEqual(rules(g, t({ amount_units: "400" }), { jobs: [spent] }), []);
-  assert.deepEqual(rules(g, t(), { jobs: [job({ usd: null, asset: "0xmeme", amount_units: "600" }, "held", 9000)] }), ["unit_cap_total"]);
+  const spent = (hours) => job({ usd: null, asset: "0xmeme", amount_units: "600" }, "settled", hours);
+  assert.deepEqual(rules(g, t(), { jobs: [spent(23)] }), ["unit_cap_per_day"]);
+  assert.deepEqual(rules(g, t({ amount_units: "400" }), { jobs: [spent(23)] }), []);
+  assert.deepEqual(rules(g, t(), { jobs: [spent(25)] }), [], "a used-up cap frees as the spend ages out");
+  assert.deepEqual(rules(g, t(), { jobs: [job({ usd: null, asset: "0xmeme", amount_units: "600" }, "held", 9000)] }), ["unit_cap_per_day"], "a held spend keeps counting");
+  assert.deepEqual(rules(g, t(), { jobs: [job({ usd: null, asset: "0xmeme", amount_units: "600" }, "dispatched", 25)] }), ["unit_cap_per_day"]);
   assert.deepEqual(rules(g, t(), { jobs: [job({ usd: null, asset: "0xmeme", amount_units: "600" }, "reserved", 25)] }), []);
   assert.deepEqual(rules(grant({ unit_caps: [{ ...cap, per_tx_units: "599" }] }), t()), ["unit_cap_per_tx"]);
   assert.deepEqual(rules(grant({ unit_caps: [{ ...cap, payee: "0xabc" }] }), t()), []);
   assert.deepEqual(rules(grant({ unit_caps: [{ ...cap, payee: "0xfriend" }] }), t()), ["no_price"]);
   const big = "123456789012345678901234567890";
-  assert.deepEqual(rules(grant({ unit_caps: [{ ...cap, total_units: big }] }), t({ amount_units: big })), [], "units are exact");
+  assert.deepEqual(rules(grant({ unit_caps: [{ ...cap, per_24h_units: big }] }), t({ amount_units: big })), [], "units are exact");
 });
 
 test("stop, the delegated exits, the pause and a frozen folder", () => {

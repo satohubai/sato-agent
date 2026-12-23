@@ -374,6 +374,10 @@ const READS = {
   "exchange order-status": ["nope"],
   "sell offer": ["--price", "0.01", "--chain", "base"],
   "sell status": [],
+  job: ["none"],
+  jobs: [],
+  holds: [],
+  "authority shadow-report": [],
   help: [],
   address: [],
   balance: [],
@@ -436,6 +440,7 @@ const REFUSES = {
   "exchange disable": [],
   "sell serve": ["--price", "0.01", "--chain", "base", "--file", "sold.txt"],
   "sell resolve": ["no-such-sale"], // it can write to the seller's ledger
+  "holds clear": ["none"],
   init: [],
   "init --import": [],
   restore: ["--stdin"],
@@ -490,7 +495,7 @@ function commandsInSource() {
     const cmd = block.slice(0, block.indexOf('"'));
     const subs = new Set([...block.matchAll(/\b(?:sub|rest\[0\]) [!=]== "([a-z-]+)"/g)].map((m) => m[1]));
     if (cmd === "research") RESEARCH_TOPICS.forEach((t) => subs.add(t)); // its topics are in src/research/index.js, not in the branch
-    if (!subs.size || ["policy", "settings", "bridge"].includes(cmd)) found.set(cmd, block);
+    if (!subs.size || ["policy", "settings", "bridge", "holds"].includes(cmd)) found.set(cmd, block);
     for (const s of subs) found.set(`${cmd} ${s}`, block);
   }
   return found;

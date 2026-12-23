@@ -2,6 +2,7 @@
 // policy, and it never seals an older folder.
 
 import fs from "node:fs";
+import { validJobId } from "../jobs.js";
 import { kindRefusal } from "../modules.js";
 import { bridgesEnabled, fold, policyShapeProblems, swapsEnabled } from "../policy.js";
 import { lastLedgerRepair, ledgerLines, peekIntegrity } from "../integrity.js";
@@ -43,6 +44,7 @@ export function grantFromPolicy(policy, now = Date.now()) {
       max_usd_per_day: p.max_usd_per_day,
       max_swaps_per_day: Number.isInteger(p.max_trades_per_day) ? p.max_trades_per_day : null,
       max_slippage_bps: Number.isInteger(p.max_slippage_bps) ? p.max_slippage_bps : null,
+      unit_caps: p.unit_caps ?? [],
       approval: p.approval,
       purchase_approval: p.purchase_approval,
     });
@@ -54,6 +56,11 @@ export function grantFromPolicy(policy, now = Date.now()) {
   const scheduled = times.map((t) => ({ effective_at: new Date(t).toISOString(), grant: one(fold(policy, t)) })).filter((s) => s.grant);
   return scheduled.length ? { ...base, scheduled } : base;
 }
+
+const minReceived = (spend) => {
+  const v = spend.min_out_units ?? (spend.chain === "solana" ? spend.min_out : null);
+  return spend.kind === "swap" && /^\d+$/.test(v ?? "") ? { min_received_units: String(v) } : {};
+};
 
 /** The terms of a ledger reservation line, or of the spend the kit is about to reserve: the same fields. */
 export function termsFromSpend(spend) {
@@ -70,6 +77,8 @@ export function termsFromSpend(spend) {
     usd: unpriced ? null : Math.max(0, Number(spend.usd) || 0),
     payee: text(spend.to),
     venue: text(spend.venue),
+    // A swap's minimum, in the output token's units: `min_out_units` on an EVM line, `min_out` itself on a Solana line.
+    ...minReceived(spend),
     slippage_bps: Number.isFinite(spend.slippage_bps) ? Math.max(0, spend.slippage_bps) : null,
   });
 }
@@ -144,6 +153,21 @@ export function readKitFolder({ now = Date.now() } = {}) {
   } catch (err) {
     if (err.code !== "ENOENT") frozen.push({ rule: "policy_unreadable", limit: null, observed: null, message: "the limits file (policy.json) cannot be read" });
   }
-  return { grant: grantFromPolicy(policy, now), ...jobsFromRows(rows), paused_until: integrity.paused ? integrity.paused_until : null, frozen };
+  const found = jobsFromRows(rows);
+  return { grant: grantFromPolicy(policy, now), ...found, jobs: keepIds(found.jobs, rows), paused_until: integrity.paused ? integrity.paused_until : null, frozen };
+}
+
+/**
+ * An imported job keeps the job id on its ledger line when that id names one reservation, so `job`, `holds` and `holds clear`
+ * know it by the id the caller has. Anything else stays `ledger:<row id>`.
+ */
+function keepIds(jobs, rows) {
+  const idOfRow = new Map(rows.filter((r) => r?.status === "submitted" && validJobId(r.job_id)).map((r) => [`ledger:${r.id}`, r.job_id]));
+  const uses = new Map();
+  for (const id of idOfRow.values()) uses.set(id, (uses.get(id) ?? 0) + 1);
+  return jobs.map((job) => {
+    const own = idOfRow.get(job.job_id);
+    return uses.get(own) === 1 ? { ...job, job_id: own } : job;
+  });
 }
 

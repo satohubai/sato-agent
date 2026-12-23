@@ -22,11 +22,25 @@ import { kindRefusal } from "./modules.js";
 import { stopRefusals } from "./stop.js";
 import { DEFAULT_EVM_CHAIN, explorerTx, isKnownChain } from "./chains.js";
 import { appendRow, lastLedgerRepair, ledgerLines, snapshot, withLedgerLock } from "./integrity.js";
+import { currentJob, jobFields, jobRefusals, noteReserve, noteRow } from "./jobs.js";
+import { appendShadow } from "./authority/shadow-log.js";
+import { authorityMode, authorizeSend, mirrorRow, trackSend } from "./authority/send.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function record(entry) {
   const line = { id: entry.id ?? randomUUID(), ts: new Date().toISOString(), ...entry };
+  // SATO_AGENT_AUTHORITY=on: a send's job follows its row, and "signed" is refused here if the authority will not dispatch it.
+  if (entry.id !== undefined) {
+    try {
+      mirrorRow(line);
+    } catch (err) {
+      // It throws only for a "signed" line, before anything is broadcast: that signature never leaves, so the spend is given back.
+      // Written here because a path that records "signed" outside its own try (Solana) would otherwise leave it counted.
+      record({ id: entry.id, status: "failed", reason: "the spending authority did not let it be sent" });
+      throw err;
+    }
+  }
   appendRow(line);
   return line;
 }
@@ -130,11 +144,21 @@ export async function reserve(policy, spend, also = null) {
       // The module this kind of spend belongs to, in both policies again: a choice narrowed since the command started counts.
       const outside = kindRefusal(onDisk, spend.kind) ?? kindRefusal(policy, spend.kind);
       if (outside) refusals.push(outside);
-      const repeated = also ? also(ledger) : [];
-      if (process.env.SATO_AGENT_AUTHORITY === "shadow") seen = { spend, policy, policyText: s.policyText, rows: ledger.rows, bad: ledger.bad, problems: s.problems, paused_until: s.paused_until, refusals: [...refusals], repeated, now };
+      const repeated = [...jobRefusals(ledger.rows), ...(also ? also(ledger) : [])];
+      noteReserve();
+      const mode = authorityMode();
+      const decides = mode === "on" && spend.kind === "send";
+      if (mode !== "off" && !decides) seen = { spend, policy, policyText: s.policyText, rows: ledger.rows, bad: ledger.bad, problems: s.problems, paused_until: s.paused_until, refusals: [...refusals], repeated, now };
       refusals.push(...repeated);
+      // The stricter answer wins: a refusal of either one refuses, and the job is reserved only when both allow.
+      const theirs = decides ? authorizeSend({ spend, policyText: s.policyText, ledgerRefusals: refusals, rows: ledger.rows, now }) : null;
+      for (const r of theirs?.refusals ?? []) if (!refusals.some((x) => x.rule === r.rule)) refusals.push(r);
       if (refusals.length) throw new Refused(refusals);
-      return record({ status: "submitted", ...spend });
+      // A library caller has no job of its own: its row carries the authority's job id, so the two stay one job.
+      const row = record({ status: "submitted", ...spend, ...(theirs ? { job_id: theirs.job_id } : {}), ...jobFields() });
+      noteRow(row.id);
+      if (theirs) trackSend(row.id, theirs.job_id);
+      return row;
     }),
   );
   try {
@@ -158,7 +182,7 @@ const SPEND_KINDS = [...VALUE_KINDS, "register", "register_sent", "register_uri"
 
 /** Digests with this agent's own secret, by which the kit knows a paid request again (src/x402-unfinished.js), and the id of that secret: never part of an output. */
 const DIGEST_FIELDS = ["request_hmac", "headers_hmac", "payment_hmac", "key_hmac"];
-export const withoutDigests = (row) => Object.fromEntries(Object.entries(row).filter(([k]) => !DIGEST_FIELDS.includes(k)));
+export const withoutDigests = (row) => Object.fromEntries(Object.entries(row).filter(([k]) => !DIGEST_FIELDS.includes(k) && k !== "job_digest"));
 
 /**
  * One row per action (its ledger lines share an id; later lines update it),
@@ -173,7 +197,7 @@ export function actions(ledger = read()) {
     byId.set(e.id, { ...prev, ...Object.fromEntries(Object.entries(e).filter(([, v]) => v !== null && v !== undefined)), first_ts: prev.first_ts ?? e.ts });
   }
   // A row for a token with no price keeps its `usd: null` (the merge above drops nulls): "unknown", not "left out".
-  return [...byId.values()].map((a) => ({ ...(a.kind === "x402" ? withoutDigests(a) : a), ...(a.unpriced === true ? { usd: null } : {}), explorer: explorerFor(a) }));
+  return [...byId.values()].map(({ job_digest: _j, ...a }) => ({ ...(a.kind === "x402" ? withoutDigests(a) : a),...(a.unpriced === true ? { usd: null } : {}), explorer: explorerFor(a) }));
 }
 
 export function explorerFor(a) {
@@ -212,7 +236,15 @@ export const PERP_OUTCOMES = Object.freeze(["filled", "partially_filled", "resti
 
 /** One perps line (kind "perp"). */
 export function recordPerp(entry) {
-  return record({ ...entry, kind: PERP_KIND });
+  // A new order (not a later line of one): the job id is checked and recorded here, as reserve() does for spends.
+  if (entry.status !== "reserved") return record({ ...entry, kind: PERP_KIND });
+  const prior = currentJob() ? jobRefusals(read().rows) : [];
+  if (prior.length) throw new Refused(prior);
+  const row = record({ ...entry, ...jobFields(), kind: PERP_KIND });
+  noteRow(row.id);
+  // The authority has no rule for perps yet: the shadow log says the order was not compared.
+  if (authorityMode() !== "off" && entry.reduce_only !== true) appendShadow({ ts: row.ts, point: "perp", chain: null, usd: entry.notional_usd ?? null, old_decision: "allow", old_rules: [], new_decision: null, new_rules: [], agree: null });
+  return row;
 }
 
 /** Every perp order in the ledger, one merged object per id (later lines override), oldest first, with the first line's time. */

@@ -77,6 +77,8 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
              [--allow <addr,addr> | --allow any] [--check-gate off|no|caution]
              [--on-check-unavailable allow|refuse] [--approval auto|ask]
              [--swaps on|off] [--swap-slippage-bps <1-500>|none] [--max-trades-per-day <n|none>]
+             [--unit-cap <chain>:<token>:<per send|none>:<per 24h>|none]  repeatable: a standing cap, in the token's smallest units,
+                                         for sends of a token with no price (read when SATO_AGENT_AUTHORITY=on)
              [--bridges on|off]
              [--purchases ask|auto]
              [--perps on|off --perp-markets <BTC,ETH> --perp-max-order <usd|none> --perp-max-day <usd|none>
@@ -353,6 +355,13 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          key; holds the ledger lock briefly; changes no record
   history [--since 24h|7d|30d|all]       every action, one row each, with its explorer link
   proof                                  a shareable card: this agent's wallet, onchain id and every action with its tx link
+  job <job-id>                           one job: its state, references and what is still open. Every spending command has a job
+                                         id: give your own with --job-id <id>, and the same request under it is never sent twice
+                                         (another request under it is refused). It is made for you when you give none
+  jobs [--open] [--limit n]              the jobs on record, newest first
+  holds | holds clear <job-id>           spends the spending authority holds because their outcome is not known; clearing one
+                                         takes the owner's approval and does not prove the spend failed
+  authority shadow-report                how often the spending authority (SATO_AGENT_AUTHORITY=shadow) and today's limits agreed
 ${PERPS_HELP}
 
 --dry-run works only on send, pay, swap, bridge, buy, checkout, order, giftcard buy, passport set-wallet and exchange order: it runs every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. Perps have no dry run: perps open, close, close-all, enable and revoke refuse the flag (exit 2), as does every other command that signs, spends, saves or registers something. Read-only commands ignore it, and so do two that can write a little with or without it: giftcard search, detail and status (sign in to Bitrefill when needed) and bridge status (updates its own ledger row). A command that acts also refuses a word it does not know (exit 2): it may be a mistyped --dry-run. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.

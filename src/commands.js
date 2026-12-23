@@ -102,7 +102,7 @@ export const COMMANDS = Object.freeze([
   { name: "proof", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "a shareable card of confirmed actions" },
   { name: "status", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "choices, spend in the last 24 hours, unfinished spends, pauses, recent spends" },
   { name: "overview", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one view of balances, limits, unfinished spends, open commitments and perps" },
-  { name: "report", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], writes: "with --out it writes the report to the new file you name", summary: "what the agent did, what is left of the limits, fees and what needs you" },
+  { name: "report",kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], writes: "with --out it writes the report to the new file you name", summary: "what the agent did, what is left of the limits, fees and what needs you" },
   { name: "fund", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "where to send money to this agent: address, network, asset, link and QR code; buys nothing" },
   { name: "notify status", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "where alerts go and which ones" },
   { name: "notify log", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "the last alerts and whether they were delivered" },
@@ -111,7 +111,12 @@ export const COMMANDS = Object.freeze([
   { name: "notify events", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["notify", "status"], summary: "show or choose which events raise an alert; switching one off needs the owner's approval" },
   { name: "notify test", kind: "local", dry: "refused", words: 1, exits: [0, 1, 2, 3], verify: ["notify", "status"], summary: "send one test alert" },
   { name: "notify flush", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], verify: ["notify", "log"], summary: "send the alerts that are waiting and check balance floors; spends nothing" },
-  { name: "reconcile", kind: "local",dry: "refused", words: 0, exits: [0, 1, 2, 3], verify: ["status"], summary: "look up what became of unfinished spends and record it; signs and sends nothing" },
+  { name: "job", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "one job: its state, terms, references and what is still open" },
+  { name: "jobs", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "the jobs on record, newest first (--open, --limit)" },
+  { name: "holds", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "spends the spending authority holds because their outcome is not known" },
+  { name: "holds clear", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["holds"], summary: "stop counting one held spend, with the owner's approval; it proves nothing about the spend" },
+  { name: "authority shadow-report", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], writes: "it can cut the shadow log down to its size cap", summary: "how often the spending authority and today's limits agreed" },
+  { name: "reconcile", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], verify: ["status"], summary: "look up what became of unfinished spends and record it; signs and sends nothing" },
   { name: "settings show", kind: "read", dry: "same", words: null, bare: true, exits: [0, 1, 2, 3], summary: "the shipping address, referral address and passport id saved here" },
   { name: "settings set", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["settings", "show"], summary: "save a shipping address or a referral address" },
   { name: "referral create", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, saved: ["referral", "show"], summary: "make this agent's own referral name (a signed message)" },
@@ -203,7 +208,7 @@ export function refusesWhileStopped(command, flags = {}) {
 }
 
 /** The commands named as a look that need this agent's ledger, and so show nothing when it cannot be read (test/dry-run.test.js runs each). */
-export const READS_LEDGER = Object.freeze(["history", "status", "bridge status", "orders", "perps orders", "passport pending"]);
+export const READS_LEDGER = Object.freeze(["history", "status", "bridge status", "orders", "perps orders", "passport pending", "holds"]);
 /** Said in place of a look when none works without the ledger. */
 export const LEDGER_GONE = "This agent's ledger cannot be read, so no command here can show what happened. Stop and tell the owner.";
 

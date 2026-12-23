@@ -289,11 +289,31 @@ export const TOOLS = Object.freeze([
     required: ["id"],
     timeoutMs: 90_000,
   }),
+  tool("job", "job", {
+    title: "One spend by its job id",
+    description: `What became of one spending command, by its job id: its state, terms, references and what is still open, from this agent's own records. It only looks: nothing is sent again, cleared or written. ${THIRD_PARTY}`,
+    fields: {
+      job_id: [WORD, text(105, "The job id a spending command printed as job_id. A spend from before job ids is `ledger:` and a row id.", { pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$" })],
+    },
+    required: ["job_id"],
+  }),
+  tool("jobs", "jobs", {
+    title: "Spends on record",
+    description: `The spending commands on record here, newest first, each with its job id and state. It only looks. ${THIRD_PARTY}`,
+    fields: {
+      open: ["open", { type: "boolean", description: "Only the jobs that have not ended." }],
+      count: ["limit", { type: "integer", minimum: 1, maximum: 50, description: "How many to return. Without it, 20." }],
+    },
+  }),
+  tool("holds", "holds", {
+    title: "Held spends",
+    description: "Spends the spending authority holds because their outcome is not known, with their age and amount. It only looks: a hold is cleared by the owner alone, on the command line.",
+  }),
 ]);
 
 /** What a host is told when it connects. */
 export const INSTRUCTIONS = [
-  "Sato Agent, read-only. These tools look things up: public figures, a price estimate, a token, an install command, a stack to build with, Sato Hub's listings, skills, checks and changes, and this agent's own account (`overview`).",
+  "Sato Agent, read-only. These tools look things up: public figures, a price estimate, a token, an install command, a stack to build with, Sato Hub's listings, skills, checks and changes, and this agent's own account (`overview`) and spends (`jobs`, `job`, `holds`).",
   "None of them signs, spends, approves or changes anything, and none can be made to: the commands that spend or that change the wallet or the limits are not offered here. Do not look for another way to do that through this server.",
   `${STATUS_TOOL} says which modules the owner chose and what is left out. Only the owner changes that.`,
   "`sato_agent` in every answer has the result, the error code and the next step. An unknown value is null and is never 0: say that it is unknown.",

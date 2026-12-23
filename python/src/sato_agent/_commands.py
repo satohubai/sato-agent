@@ -83,6 +83,11 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('notify events', 'owner', (0, 1, 2, 3, 5,), "show or choose which events raise an alert; switching one off needs the owner's approval"),
     ('notify test', 'local', (0, 1, 2, 3,), 'send one test alert'),
     ('notify flush', 'local', (0, 1, 2, 3,), 'send the alerts that are waiting and check balance floors; spends nothing'),
+    ('job', 'read', (0, 1, 2, 3,), 'one job: its state, terms, references and what is still open'),
+    ('jobs', 'read', (0, 1, 2, 3,), 'the jobs on record, newest first (--open, --limit)'),
+    ('holds', 'read', (0, 1, 2, 3,), 'spends the spending authority holds because their outcome is not known'),
+    ('holds clear', 'owner', (0, 1, 2, 3, 5,), "stop counting one held spend, with the owner's approval; it proves nothing about the spend"),
+    ('authority shadow-report', 'read', (0, 1, 2, 3,), "how often the spending authority and today's limits agreed"),
     ('reconcile', 'local', (0, 1, 2, 3,), 'look up what became of unfinished spends and record it; signs and sends nothing'),
     ('settings show', 'read', (0, 1, 2, 3,), 'the shipping address, referral address and passport id saved here'),
     ('settings set', 'local', (0, 1, 2, 3, 5,), 'save a shipping address or a referral address'),
@@ -426,6 +431,26 @@ class CommandMethods:
     def notify_flush(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`notify flush` (local): send the alerts that are waiting and check balance floors; spends nothing"""
         return self.run('notify flush', *args, timeout=timeout)
+
+    def job(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`job` (read): one job: its state, terms, references and what is still open"""
+        return self.run('job', *args, timeout=timeout)
+
+    def jobs(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`jobs` (read): the jobs on record, newest first (--open, --limit)"""
+        return self.run('jobs', *args, timeout=timeout)
+
+    def holds(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`holds` (read): spends the spending authority holds because their outcome is not known"""
+        return self.run('holds', *args, timeout=timeout)
+
+    def holds_clear(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`holds clear` (owner): stop counting one held spend, with the owner's approval; it proves nothing about the spend"""
+        return self.run('holds clear', *args, timeout=timeout)
+
+    def authority_shadow_report(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`authority shadow-report` (read): how often the spending authority and today's limits agreed"""
+        return self.run('authority shadow-report', *args, timeout=timeout)
 
     def reconcile(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`reconcile` (local): look up what became of unfinished spends and record it; signs and sends nothing"""

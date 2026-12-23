@@ -80,9 +80,10 @@ export const termsDigest = (terms) => createHash("sha256").update(JSON.stringify
 export const chargedMicro = (terms) => (terms.usd === null ? 0 : Math.max(Math.round(terms.usd * 1e6), terms.max_cost_usd === null ? 0 : Math.round(terms.max_cost_usd * 1e6)));
 
 /** A new record for `terms` (already normalized). @returns {Job} */
-export function newJob({ job_id, owner_scope, client, terms, revision, now, state, usd_micro, rules }) {
+export function newJob({ job_id, owner_scope, client, terms, revision, now, state, usd_micro, rules, exception }) {
   const at = new Date(now).toISOString();
   return {
+    ...(exception ? { exception } : {}),
     job_id: job_id ?? randomUUID(),
     owner_scope,
     client,

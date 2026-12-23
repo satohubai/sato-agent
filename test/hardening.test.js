@@ -92,6 +92,7 @@ test("every kind of loosening waits; each is its own part", () => {
     [{ purchases: "auto", approval: "auto" }, "purchases"], // with approval at ask, purchases ask anyway: not a raise on its own
     [{ swaps: "on" }, "swaps"],
     [{ bridges: "on" }, "bridges"],
+    [{ unitCaps: [`base:${DEAD}:none:5`] }, "unit_caps"],
   ];
   for (const [opts, part] of cases) {
     const r = setPolicy(opts);
@@ -115,7 +116,7 @@ test("every kind of loosening waits; each is its own part", () => {
     assert.ok(setPolicy(opts).queued.some((q) => q.part === part), part);
     cancelPending();
   }
-  assert.equal(PARTS.length, 18);
+  assert.equal(PARTS.length, 19);
 });
 
 test("tightening is instant, and drops a raise queued for the same part; a mixed change splits", () => {

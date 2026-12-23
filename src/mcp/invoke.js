@@ -45,6 +45,7 @@ function mismatch(value, schema) {
     if (value < schema.minimum || value > schema.maximum) return `must be from ${schema.minimum} to ${schema.maximum}`;
     return null;
   }
+  if (schema.type === "boolean") return typeof value === "boolean" ? null : "must be true or false, without quotes";
   if (typeof value !== "string") return "must be text";
   if (schema.enum && !schema.enum.includes(value)) return `must be one of: ${schema.enum.join(", ")}`;
   const length = [...value].length;
@@ -99,7 +100,10 @@ export function commandLine(tool, input) {
   for (const [name, option] of Object.entries(tool.options)) {
     if (!Object.hasOwn(input, name)) continue;
     if (option === WORD) words.push(String(input[name]));
-    else options.push(`--${option}=${input[name]}`);
+    // A yes-or-no option takes no value: it is given, or left out.
+    else if (typeof input[name] === "boolean") {
+      if (input[name]) options.push(`--${option}`);
+    } else options.push(`--${option}=${input[name]}`);
   }
   return [...tool.command, "--json", ...(tool.fixed ?? []), ...options, ...(words.length ? ["--", ...words] : [])];
 }

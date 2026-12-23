@@ -22,7 +22,7 @@ import { collect, giveUp, pay, quoteX402, resolvePayChain } from "../x402.js";
 import { duplicateRefusals, giveUpPlan, paymentsKnown, paymentText, x402Facts, x402FactsText } from "../x402-unfinished.js";
 import { errLine, flags, machine, out, say } from "./io.js";
 import { authorizeOwner, beforeSpend, parseHeaders, redactHeaders, untrustedBody } from "./sign.js";
-import { CHAIN_PAY, CHAIN_SEND } from "./usage.js";
+import { CHAIN_BUY, CHAIN_PAY, CHAIN_SEND } from "./usage.js";
 
 let viaBuy = false; // set by `buy` before it hands a link to `pay`
 
@@ -290,7 +290,7 @@ export async function main(command, args) {
       const input = rest[0];
       if (!input && rest.length === 0 && (flags.to !== undefined || flags.amount !== undefined)) {
         // An exact amount to a deposit address (a Stripe crypto deposit address): a purchase, with its card and the owner's yes.
-        if (!flags.to || !flags.amount || !flags.chain) throw new UsageError(`checkout --to <address> --amount <usdc> --chain ${CHAIN_SEND}`);
+        if (!flags.to || !flags.amount || !flags.chain) throw new UsageError(`checkout --to <address> --amount <usdc> --chain ${CHAIN_BUY}`);
         const chain = purchaseChain(flags.chain);
         const stable = defaultStable(chain);
         const usd = unitsToUsd(usdcUnits(flags.amount, stable.decimals, stable.symbol), stable.decimals); // refuses a malformed amount
@@ -318,7 +318,7 @@ export async function main(command, args) {
         const r = await mod.send({ to: flags.to, amount: flags.amount, checkout: "deposit" });
         return out(`Paid ${r.usd} ${stable.symbol} on ${labelOf(chain)} to ${r.to}\n  ${r.explorer}`, { ...r, chain, kind: "deposit", sato_hub_check: check });
       }
-      if (!input || rest.length > 1) throw new UsageError(`checkout <solana:...|ethereum:...> | checkout --to <address> --amount <usdc> --chain ${CHAIN_SEND}  [--approve <code>] [--dry-run]`);
+      if (!input || rest.length > 1) throw new UsageError(`checkout <solana:...|ethereum:...> | checkout --to <address> --amount <usdc> --chain ${CHAIN_BUY}  [--approve <code>] [--dry-run]`);
       const { kind } = classifyBuy(input);
       if (kind === "eip681") {
         const req = parseEip681(input);

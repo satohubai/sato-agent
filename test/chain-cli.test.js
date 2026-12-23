@@ -136,7 +136,7 @@ test("checkout: a payment link on a chain the owner did not choose is refused; t
   const dep = run("checkout", "--to", ADDR, "--amount", "1", "--chain", "bnb", "--skip-check");
   assert.equal(dep.status, 3);
   assert.match(dep.stderr, /chain_not_allowed/);
-  assert.match(run("checkout", "--to", ADDR, "--amount", "1").stderr, /checkout --to <address> --amount <usdc> --chain base\|bnb\|arbitrum\|polygon\|ethereum\|optimism\|solana/);
+  assert.match(run("checkout", "--to", ADDR, "--amount", "1").stderr, /checkout --to <address> --amount <usdc> --chain base\|bnb\|arbitrum\|polygon\|solana/);
 });
 
 test("checkout: the owner's approval of a payment link names the token and the chain, so a code for 1 USDT never pays 1 USDC", () => {

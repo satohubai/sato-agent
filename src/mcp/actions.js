@@ -24,9 +24,8 @@ const NEVER = "It acts only inside the owner's limits and is refused with the ru
 const TWO_STEP = "Call first with dry_run true (the default), then with dry_run false and the job_id to do it.";
 
 /**
- * `plan`: how the dry run is made. "dry-run": the command's own --dry-run. A list of words: the command has no dry run, so a command
- * that only reads is run instead and nothing about the order itself is checked. null: no two steps (it only lowers or closes).
- * `jobId`: whether the command takes --job-id.
+ * `plan`: how the dry run is made. "dry-run": the command's own --dry-run. null: no two steps, it acts at once (it only takes back
+ * or pauses). `jobId`: whether the command takes --job-id. `lowers`: it can only reduce what is at risk.
  */
 function action(name, command, { title, description, fields, required = [], check = null, plan = "dry-run", jobId = true, lowers = false }) {
   const all = plan === null ? fields : { ...fields, dry_run: [null, DRY], job_id: [null, JOB] };
@@ -40,7 +39,7 @@ function action(name, command, { title, description, fields, required = [], chec
     check,
     fixed: Object.freeze([]),
     timeoutMs: 300_000,
-    action: Object.freeze({ plan: Array.isArray(plan) ? Object.freeze([...plan]) : plan, jobId, lowers }),
+    action: Object.freeze({ plan, jobId, lowers }),
   });
 }
 
@@ -82,7 +81,7 @@ export const ACTION_TOOLS = Object.freeze([
   }),
   action("pay", "pay", {
     title: "Pay an x402 link",
-    description: "Pays a server that asks for payment (x402) in USDC and returns its answer. The dry run asks the price without paying.",
+    description: "Pays a server that asks for payment (x402) in USDC and returns its answer. The dry run sends the request once, unpaid, to read the price: a server that asks for no payment answers it and may act on it.",
     fields: {
       url: [WORD, text(2000, "The https address to pay.", { pattern: "^https?://" })],
       chain: ["chain", chain(chainsWith("x402"), "Chain to pay on. Left out: the owner's one chain.")],
@@ -108,7 +107,7 @@ export const ACTION_TOOLS = Object.freeze([
   }),
   action("giftcard_buy", "giftcard buy", {
     title: "Buy a gift card",
-    description: "Buys a gift card, eSIM or top-up from Bitrefill in USDC. The answer to the real purchase holds the code. The dry run signs in to Bitrefill (a sign-in message, not a payment) and leaves an unpaid invoice.",
+    description: "Buys a gift card, eSIM or top-up from Bitrefill in USDC. The answer to the real purchase holds the code. The dry run does not sign in and makes no invoice: it reads the product when a saved session allows it, and the USDC price stays unknown until the purchase.",
     fields: {
       product: [WORD, text(120, "Product id.", { pattern: "^[A-Za-z0-9._-]+$" })],
       value: ["value", text(40, "One of the product's values.")],
@@ -119,7 +118,7 @@ export const ACTION_TOOLS = Object.freeze([
   }),
   action("perps_open", "perps open", {
     title: "Open a perp position",
-    description: "Opens a perpetual futures position on Hyperliquid with isolated margin. Losses can be the whole margin. Its dry run shows perps readiness only: the order is checked when it is sent.",
+    description: "Opens a perpetual futures position on Hyperliquid with isolated margin. Losses can be the whole margin. The dry run shows the order (side, size, limit price, notional, builder fee) and what it would count against the owner's perps limits.",
     fields: {
       market: ["market", text(20, "Market, such as BTC.", { pattern: "^[A-Za-z0-9]+$" })],
       side: ["side", { type: "string", enum: ["buy", "sell"], description: "buy is long, sell is short." }],
@@ -128,17 +127,15 @@ export const ACTION_TOOLS = Object.freeze([
       slippage_bps: ["slippage-bps", slippage],
     },
     required: ["market", "side", "size", "leverage"],
-    plan: ["perps", "status"],
   }),
   action("perps_close", "perps close", {
     title: "Close a perp position",
-    description: "Closes one market's position (reduce-only). Its dry run shows the open positions.",
+    description: "Closes one market's position (reduce-only). The dry run shows the order that would close it.",
     fields: {
       market: ["market", text(20, "Market of the position, such as BTC.", { pattern: "^[A-Za-z0-9]+$" })],
       slippage_bps: ["slippage-bps", slippage],
     },
     required: ["market"],
-    plan: ["perps", "positions"],
     lowers: true,
   }),
   action("exchange_order", "exchange order", {
@@ -157,7 +154,7 @@ export const ACTION_TOOLS = Object.freeze([
   }),
   action("exchange_cancel", "exchange cancel", {
     title: "Cancel an exchange order",
-    description: "Cancels one order this kit placed. Works while the kit is stopped. It acts at once: there is no dry run.",
+    description: "Cancels one order this kit placed. Works while the kit is stopped. It acts at once: there is no dry run and no job_id is needed, because it only takes an order back.",
     fields: { order: [WORD, text(100, "Order id or job id.", { pattern: "^[A-Za-z0-9._:-]+$" })] },
     required: ["order"],
     plan: null,
@@ -166,7 +163,7 @@ export const ACTION_TOOLS = Object.freeze([
   }),
   action("auto_pause", "auto pause", {
     title: "Pause an automation rule",
-    description: "Stops one automation rule from running until the owner resumes it. It acts at once: there is no dry run.",
+    description: "Stops one automation rule from running until the owner resumes it. It acts at once: there is no dry run and no job_id is needed, because it only stops the rule.",
     fields: { rule: [WORD, text(9, "Rule id, such as r0a1b2c3d.", { pattern: "^r[0-9a-f]{8}$" })] },
     required: ["rule"],
     plan: null,

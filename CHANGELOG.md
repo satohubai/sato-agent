@@ -4,6 +4,8 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 ## Unreleased
 
+**`perps open` and `perps close` have a dry run.** `--dry-run` reads Hyperliquid and shows the order (side, size, limit price, notional, builder fee, and for an opening what it counts against the perps limits). It signs, sends and saves nothing. `perps close-all`, `enable` and `revoke` still refuse the flag.
+
 **`sell`: charge for a service your agent offers, over x402.** `sell serve` puts one command, one local server or one file behind a price in USDC on Base, Arbitrum, Polygon or Solana; `sell offer` shows the offer; `sell status` shows sales; `sell resolve` looks on the chain when a settlement's outcome is unknown (`docs/sell.md`).
 
 - **You choose the facilitator** (`--facilitator` or `SATO_AGENT_X402_FACILITATOR`); there is no default. `SATO_AGENT_X402_FACILITATOR_KEY` is sent as `Authorization: Bearer`, for facilitators that take a fixed key.

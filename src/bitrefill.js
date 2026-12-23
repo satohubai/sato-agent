@@ -32,6 +32,7 @@ import { loadPolicy } from "./policy.js";
 import { record } from "./ledger.js";
 import { Refused } from "./errors.js";
 import { walletNotSealed } from "./integrity.js";
+import { activeSealedWallet as sealedWallet } from "./wallet-choice.js";
 import { accountMessageSigner } from "./signers/sign.js";
 import { home, ensureHome, readJson, writePrivate } from "./store.js";
 import { usdcUnits, unitsToText, unitsToUsd } from "./amount.js";
@@ -318,7 +319,10 @@ export async function productDetail(slug, deps = {}) {
   if (!slugOk(slug)) throw new Error(`"${clean(slug, 60)}" is not a Bitrefill product id (use the id from \`giftcard search\`)`);
   const r = await authed(d, "GET", `/x402/products/detail?${new URLSearchParams({ slug })}`);
   if (r.status !== 200 || !r.json || !Array.isArray(r.json.packages)) throw new Error(`Bitrefill has no product "${clean(slug, 60)}" (HTTP ${r.status}${reasonOf(r)})`);
-  const j = r.json;
+  return detailOf(r.json, slug);
+}
+
+function detailOf(j, slug) {
   return {
     id: slugOk(j.id) ? j.id : slug,
     name: clean(j.name ?? slug, 80),
@@ -557,12 +561,54 @@ export function giftcardChain(requested, policy = loadPolicy()) {
 }
 
 /**
+ * The dry run that does nothing outside this computer (`giftcard buy --dry-run` over MCP): no sign-in, no invoice, no
+ * signature, no file written. Bitrefill answers a product read only to a signed-in wallet, so it reads one with a session
+ * that is already saved and still valid, and says so when there is none. Bitrefill sets the USDC price in an invoice, so
+ * that price is unknown here (null, never 0).
+ */
+async function previewGiftcard({ product, value, chain }, d) {
+  let detail = null;
+  const address = sealedWallet()?.evm;
+  const token = address ? loadSession(getAddress(address), d.now(), chain) : null;
+  if (token) {
+    try {
+      const r = await request(d, "GET", `/x402/products/detail?${new URLSearchParams({ slug: product })}`, { token });
+      if (r.status === 404) throw new Refused([{ rule: "no_such_product", limit: null, observed: clean(product, 60), message: `Bitrefill has no product "${clean(product, 60)}"` }]);
+      if (r.status === 200 && Array.isArray(r.json?.packages)) detail = detailOf(r.json, product);
+    } catch (e) {
+      if (e instanceof Refused) throw e;
+    }
+  }
+  const pkg = detail?.packages.find((p) => p.value === value) ?? null;
+  if (detail && !pkg) throw new Error(`${detail.name} has no package of ${value}; it offers ${detail.packages.map((p) => p.value).join(", ") || "none right now"}`);
+  if (detail && !detail.in_stock) throw refuse("out_of_stock", `${detail.name} is out of stock at Bitrefill right now; nothing was bought`);
+  const currency = pkg?.currency ?? detail?.currency ?? null;
+  return {
+    dry_run: true,
+    invoice_made: false,
+    label: detail ? "price read, no invoice made" : "no price read, no invoice made",
+    product: detail?.id ?? product,
+    name: detail?.name ?? null,
+    value,
+    value_currency: currency,
+    price_usdc: null,
+    pay_to: BITREFILL_PAY_TO,
+    chain,
+    sato_fee: "none on gift cards",
+    note: [
+      detail ? `The package is ${value}${currency ? ` ${currency}` : ""} at Bitrefill.` : "The product was not read: Bitrefill answers only a signed-in wallet, this dry run does not sign in, and there is no saved session that works.",
+      "Bitrefill sets the USDC price in an invoice, so it is unknown until you execute; the owner's limits are checked against that price before anything is paid.",
+    ].join(" "),
+  };
+}
+
+/**
  * Buy one package of one product. Returns the outcome; the caller prints it (and the codes, on one line, last).
  * `refill`: the phone number or account a top-up goes to (only where Bitrefill says the product needs one).
  * `chain`: which of Bitrefill's chains to sign in on and pay on (see giftcardChain).
  * deps: fetchImpl, base, account, now, sleep, pollMs, maxPolls, payImpl (tests).
  */
-export async function buyGiftcard({ product, value, refill, approve, dryRun = false, chain: requested }, deps = {}) {
+export async function buyGiftcard({ product, value, refill, approve, dryRun = false, priceOnly = false, chain: requested }, deps = {}) {
   const policy = loadPolicy();
   const chain = giftcardChain(requested ?? deps.chain, policy); // a Solana-only agent gets the plain reason, not a chain refusal
   const d = defaults({ ...deps, chain });
@@ -571,6 +617,7 @@ export async function buyGiftcard({ product, value, refill, approve, dryRun = fa
   if (!slugOk(product)) throw new Error(`"${clean(product, 60)}" is not a Bitrefill product id (use the id from \`giftcard search\`)`);
   if (typeof value !== "string" || !/^\d+(\.\d+)?$/.test(value)) throw new Error("--value must be one of the product's package values, like 25");
   if (refill !== undefined && (badText(refill) || refill.length > 100)) throw new Error("--refill must be one plain line");
+  if (dryRun && priceOnly) return previewGiftcard({ product, value, chain }, d);
 
   const detail = await productDetail(product, d);
   const pkg = detail.packages.find((p) => p.value === value);

@@ -173,6 +173,16 @@ test("buy: a payee other than Bitrefill's at pay time is refused, nothing signed
   assert.equal(world.log.filter((l) => l.paid).length, 0);
 });
 
+test("a price-only dry run (MCP) never signs in and never makes an invoice; with no saved session it reads nothing", async () => {
+  const world = bitrefillWorld();
+  const was = entries().length;
+  const r = await B.buyGiftcard({ product: "amazon-us", value: "25", dryRun: true, priceOnly: true }, { fetchImpl: world.fetch });
+  assert.deepEqual([r.dry_run, r.invoice_made, r.price_usdc], [true, false, null]);
+  assert.match(r.label, /no invoice made$/);
+  assert.deepEqual(world.log.filter((l) => l.path === "/x402/connect" || l.path.startsWith("/x402/invoice") || l.siwx || l.paid), []);
+  assert.equal(entries().length, was, "no ledger row");
+});
+
 test("buy: a failed delivery is reported (Bitrefill refunds to the paying wallet) and no code is saved", async () => {
   const world = bitrefillWorld({ failDelivery: true });
   const r = await B.buyGiftcard({ product: "amazon-us", value: "50" }, { fetchImpl: world.fetch, sleep: async () => {}, pollMs: 0 });

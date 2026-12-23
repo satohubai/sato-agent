@@ -344,6 +344,7 @@ export const INSTRUCTIONS = [
   "Sato Agent. These tools always look things up: public figures, a price estimate, a token, an install command, a stack to build with, Sato Hub's listings, skills, checks and changes, and this agent's own account (`overview`, `mcp_status`) and spends (`jobs`, `job`, `holds`, `sign_pending`).",
   "None of them signs, spends, approves or changes anything.",
   "Action tools (send, swap, bridge, pay, checkout, giftcard_buy, perps_open, perps_close, exchange_order, exchange_cancel, auto_pause) are listed only if the owner turned them on. If none is listed, nothing here signs or spends: do not look for another way to do it through this server.",
+  "A tool that spends is listed only when the owner chose its module. perps_close, exchange_cancel and auto_pause only lower what is at risk, so they are listed whenever action tools are on. exchange_cancel and auto_pause act at once and take no job_id.",
   "Where an action tool has `dry_run`, call it first as it is, read the plan, then call it with dry_run false and the job_id. It acts inside the owner's limits without asking again, and is refused with the rule outside them. If an answer says it needs the owner, tell the owner: never ask for a code. If the outcome is not known, look it up with `job` before doing anything again.",
   "No tool approves anything, raises a limit or changes the wallet or a setting.",
   `${STATUS_TOOL} says which modules the owner chose and what is left out. Only the owner changes that.`,

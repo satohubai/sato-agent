@@ -3,10 +3,13 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import http from "node:http";
+import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { keccak256 } from "viem";
 import { freshHome, raisesTakeEffect } from "./helpers.js";
@@ -18,6 +21,7 @@ const hex = (n) => `0x${BigInt(n).toString(16)}`;
 const word = (n) => `0x${BigInt(n).toString(16).padStart(64, "0")}`;
 
 const sent = [];
+let holdReceipts = null;
 let server;
 before(async () => {
   server = http.createServer((req, res) => {
@@ -53,8 +57,13 @@ before(async () => {
         eth_getTransactionReceipt: ([h]) => ({ transactionHash: h, status: "0x1", blockNumber: hex(100), blockHash: word(1), transactionIndex: "0x0", from: TO, to: TO, gasUsed: "0xc350", cumulativeGasUsed: "0xc350", effectiveGasPrice: hex(1_000_000), logs: [], logsBloom: `0x${"0".repeat(512)}`, type: "0x2", contractAddress: null }),
       };
       const result = results[j.method]?.(j.params);
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(result === undefined ? { jsonrpc: "2.0", id: j.id, error: { code: -32601, message: "method not found" } } : { jsonrpc: "2.0", id: j.id, result }));
+      const answer = () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(result === undefined ? { jsonrpc: "2.0", id: j.id, error: { code: -32601, message: "method not found" } } : { jsonrpc: "2.0", id: j.id, result }));
+      };
+      // A test can hold the receipt back, to stop something while a transaction is out and unanswered.
+      if (holdReceipts && j.method === "eth_getTransactionReceipt") return void holdReceipts.then(answer);
+      answer();
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -252,6 +261,80 @@ test("on: a call that outlives its time limit says the outcome is not known, and
   assert.match(d.sato_agent.next.message, /job/);
   for (let i = 0; i < 300 && sent.length === before; i += 1) await new Promise((r) => setTimeout(r, 100));
   assert.equal(sent.length, before + 1, "the command finished on its own");
+});
+
+/** NODE_OPTIONS for the commands the server runs, restored after the test. */
+function preload(t, ...stubs) {
+  const was = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = [was ?? "", ...stubs.map((s) => `--import=${new URL(`./stubs/${s}`, import.meta.url).href}`)].join(" ");
+  t.after(() => (process.env.NODE_OPTIONS = was ?? ""));
+}
+/** How many spends the ledger holds for a job: distinct row ids (a spend's later rows keep its id). */
+const reserved = (id) =>
+  new Set(
+    readFileSync(join(process.env.SATO_AGENT_HOME, "ledger.jsonl"), "utf8")
+      .split("\n")
+      .filter((l) => l.includes(`"job_id":"${id}"`))
+      .map((l) => JSON.parse(l).id),
+  ).size;
+
+test("on: pay, checkout and giftcard_buy each run dry, execute once by job_id, and a replay is `existing`", async (t) => {
+  await agent();
+  await turnOn();
+  await ran("policy", "set", "--purchases", "auto");
+  raisesTakeEffect();
+  preload(t, "swap-hub-preload.mjs");
+  const s = await connect(t);
+  const calls = {
+    pay: { url: "https://x402.test/evm", chain: "base" },
+    checkout: { to: TO, amount: "1", chain: "base" },
+    giftcard_buy: { product: "amazon-us", value: "25", chain: "base" },
+  };
+  for (const [name, args] of Object.entries(calls)) {
+    const node = sent.length;
+    const plan = await s.call(name, args);
+    assert.equal(plan.sato_agent.ok, true, `${name} dry run: ${JSON.stringify(plan).slice(0, 900)}`);
+    assert.equal(plan.mcp.dry_run, true);
+    assert.deepEqual([reserved(plan.mcp.job_id), sent.length - node], [0, 0], `${name} dry run spent`);
+    if (name === "giftcard_buy") assert.deepEqual([plan.invoice_made, plan.price_usdc], [false, null]);
+    const go = { ...args, dry_run: false, job_id: plan.mcp.job_id };
+    const done = await s.call(name, go);
+    assert.equal(done.sato_agent.ok, true, `${name}: ${JSON.stringify(done).slice(0, 900)}`);
+    assert.equal(reserved(plan.mcp.job_id), 1, `${name}: ${JSON.stringify(done).slice(0, 900)}`);
+    const again = await s.call(name, go);
+    assert.equal(again.existing, true, `${name} replay: ${JSON.stringify(again).slice(0, 900)}`);
+    assert.equal(reserved(plan.mcp.job_id), 1, `${name} replayed`);
+    assert.equal(sent.length - node, name === "checkout" ? 1 : 0, `${name}: transactions at the node`);
+  }
+});
+
+test("on: the host kills the server mid-spend; a new server returns the stored outcome for the job_id and sends nothing more", async (t) => {
+  await agent();
+  await turnOn();
+  const env = { ...process.env };
+  const transport = new StdioClientTransport({ command: process.execPath, args: [BIN, "mcp"], env });
+  const client = new Client({ name: "test", version: "0" });
+  await client.connect(transport);
+  const before = sent.length;
+  let release;
+  holdReceipts = new Promise((r) => (release = r));
+  t.after(() => ((holdReceipts = null), release()));
+  const go = { ...SEND, dry_run: false, job_id: "killed-1" };
+  const call = client.callTool({ name: "send", arguments: go }).catch((e) => e);
+  for (let i = 0; i < 300 && sent.length === before; i += 1) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(sent.length, before + 1, "submitted");
+  process.kill(transport.pid, "SIGKILL");
+  await call;
+  holdReceipts = null;
+  release();
+  const s = await connect(t);
+  const job = await s.call("job", { job_id: "killed-1" });
+  assert.equal(job.sato_agent.ok, true, JSON.stringify(job));
+  assert.match(JSON.stringify(job), /killed-1/);
+  const again = await s.call("send", go);
+  assert.equal(again.existing, true, JSON.stringify(again));
+  assert.equal(sent.length, before + 1);
+  assert.equal(reserved("killed-1"), 1);
 });
 
 // One call of every action tool as the real command line reads it, with every request refused before it leaves (test/stubs/no-network.mjs).

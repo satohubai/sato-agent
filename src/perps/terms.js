@@ -49,14 +49,16 @@ export const PERPS_HELP = `  perps enable --key-days <1-180> [--approve <code>]
                                          the approved builder fee and the trading key's address and expiry (never the key)
   perps revoke                           at once: perps off, every trading key retired, the builder fee set to 0% on Hyperliquid.
                                          Closing still works afterwards (see perps close)
-  perps open --market <BTC> --side <buy|sell> --size <coin units> --leverage <n> [--slippage-bps <n>] [--approve <code>]
+  perps open --market <BTC> --side <buy|sell> --size <coin units> --leverage <n> [--slippage-bps <n>] [--approve <code>] [--dry-run]
                                          one immediate-or-cancel order on Hyperliquid, isolated margin, inside the owner's perps
                                          limits: a signed plan from Sato Hub (needed to open), checked here, then signed with the
                                          trading key. The price band is the owner's --swap-slippage-bps (--slippage-bps may only
                                          be lower). An outcome that cannot be read stays counted (exit 4); never run it again
                                          blindly: \`perps orders\` shows what Hyperliquid has. ${HL_BUILDER_MAX_FEE_RATE} builder fee on every perp order.
-  perps close --market <BTC> [--slippage-bps <n>]
-                                         close that position with a reduce-only order. Needs no Sato Hub and is never stopped
+                                         --dry-run builds the order and checks the limits; it signs, sends and saves nothing,
+                                         and does not ask Sato Hub for the plan.
+  perps close --market <BTC> [--slippage-bps <n>] [--dry-run]
+                                         close that position with a reduce-only order (--dry-run shows it and sends nothing). Needs no Sato Hub and is never stopped
                                          by the opening limits. The band is the owner's --swap-slippage-bps or a lower
                                          --slippage-bps; with no owner band, --slippage-bps is required. Signed with the
                                          trading key; with none (perps revoked, or the key expired) the kit uses the

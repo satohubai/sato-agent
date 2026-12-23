@@ -233,9 +233,7 @@ export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = 
       return { ...needsOwner(done), mcp: { dry_run: false, job_id: given } };
     }
     const id = given ?? newJobId();
-    let document;
-    if (Array.isArray(plan)) document = await run({ ...tool, command: plan, options: {}, fixed: [] }, {}, signal);
-    else document = await run(withFlags("--dry-run", ...(tool.command.join(" ") === "exchange order" ? [`--job-id=${id}`] : [])), terms, signal);
+    const document = await run(withFlags("--dry-run", ...(tool.command.join(" ") === "exchange order" ? [`--job-id=${id}`] : [])), terms, signal);
     if (!document.sato_agent.ok) return needsOwner(document);
     if (planned.size >= 1000) planned.delete(planned.keys().next().value);
     planned.set(id, same);
@@ -245,8 +243,7 @@ export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = 
         dry_run: true,
         job_id: id,
         request: terms,
-        checked: !Array.isArray(plan),
-        note: Array.isArray(plan) ? "This command has no dry run: nothing about this order was checked or priced. What is shown is the account as it stands; every check runs when it is done." : "Nothing was signed or sent.",
+        note: "Nothing was signed or sent.",
         to_do_it: `Call \`${tool.name}\` with the same arguments, dry_run: false and this job_id.`,
       },
     };

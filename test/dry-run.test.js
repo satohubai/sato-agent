@@ -132,7 +132,7 @@ for (const approval of ["auto", "ask"]) {
     assert.equal(JSON.parse(seen.stdout).positions.length, 1);
     const acted = []; // every command is tried before the test fails, so a failure shows all that acted, and what each one sent
     const said = [];
-    for (const args of [OPEN, CLOSE, ["perps", "close-all"], ["perps", "enable", "--key-days", "30"], ["perps", "revoke"]]) {
+    for (const args of [["perps", "close-all"], ["perps", "enable", "--key-days", "30"], ["perps", "revoke"]]) {
       for (const json of [[], ["--json"]]) {
         const what = [...args, "--dry-run", ...json].join(" ");
         writeFileSync(LOG, "");
@@ -149,8 +149,31 @@ for (const approval of ["auto", "ask"]) {
       assert.match(stderr, new RegExp(`^usage: \`sato-agent ${args[0]} ${args[1]}\` has no dry run\\. Nothing was done`));
       assert.match(stderr, /`perps status`, `perps positions` and `perps orders`/);
     }
-    assert.match((await run(home, ...OPEN, "--dry-run")).stderr, /Without --dry-run it places a real order\./);
-    for (const c of [CLOSE, ["perps", "close-all"]]) assert.match((await run(home, ...c, "--dry-run")).stderr, /Without --dry-run it sends real orders/);
+    assert.match((await run(home, "perps", "close-all", "--dry-run")).stderr, /Without --dry-run it sends real orders/);
+  });
+
+  test(`perps open and close with --dry-run, approval "${approval}": the order is shown, nothing is sent, no file changes`, async () => {
+    const home = await tradingHome(approval);
+    const was = files(home);
+    for (const args of [OPEN, CLOSE]) {
+      writeFileSync(LOG, "");
+      const r = await run(home, ...args, "--dry-run", "--json");
+      assert.equal(r.status, 0, r.stderr);
+      const d = JSON.parse(r.stdout);
+      assert.deepEqual([d.dry_run, d.signed, d.sent], [true, false, false], args.join(" "));
+      assert.deepEqual(requests().filter((l) => l.includes("/exchange") || l.includes("/api/route")), [], args.join(" "));
+      assert.deepEqual(files(home), was, args.join(" "));
+      if (args === OPEN) {
+        assert.equal(d.size, "0.001");
+        assert.ok(d.notional_usd > 0 && d.builder_fee_usd_estimate > 0 && Number(d.limit_px) > 0);
+        assert.equal(d.counts_against.orders_last_24h_with_this, d.counts_against.orders_last_24h + 1);
+      } else {
+        assert.deepEqual(d.would_close.map((c) => [c.market, c.reduce_only]), [["BTC", true]]);
+      }
+      const text = await run(home, ...args, "--dry-run");
+      assert.equal(text.status, 0, text.stderr);
+      assert.match(text.stdout, /DRY RUN[\s\S]*Nothing was signed, sent or saved\./);
+    }
   });
 }
 
@@ -172,19 +195,24 @@ test("with a ledger that cannot be read: the looks that fail are the ones src/co
 
 test("no spelling of the flag gets past the refusal", async () => {
   const home = await tradingHome("auto");
+  const ALL = ["perps", "close-all"]; // a command that acts and has no dry run
   const forms = [
-    ["--dry-run", ...CLOSE], // before the command
-    [...CLOSE, "--dry-run", "--dry-run"], // twice
+    ["--dry-run", ...ALL], // before the command
+    [...ALL, "--dry-run", "--dry-run"], // twice
+    [...ALL, "--dry-run=false"],
+    [...ALL, "--dry-run=true"],
+    [...ALL, "--dry-run", "--dry-run=false"],
+    [...ALL, "--no-dry-run"],
+    [...ALL, "--dry-run", "false"],
+    [...ALL, "--", "--dry-run"], // after `--` everything is a plain word, not a flag
+    [...ALL, "—dry-run"], // a chat app turned the two dashes into one long one
+    [...ALL, "––dry-run"],
+    [...ALL, "dry-run"],
+    [...ALL, "--approve", "--dry-run"],
+    // perps close has a dry run: a flag that was not read as one still sends nothing.
     [...CLOSE, "--dry-run=false"],
-    [...CLOSE, "--dry-run=true"],
-    [...CLOSE, "--dry-run", "--dry-run=false"],
-    [...CLOSE, "--no-dry-run"],
-    [...CLOSE, "--dry-run", "false"],
-    [...CLOSE, "--", "--dry-run"], // after `--` everything is a plain word, not a flag
-    [...CLOSE, "—dry-run"], // a chat app turned the two dashes into one long one
-    [...CLOSE, "––dry-run"],
+    [...CLOSE, "—dry-run"],
     [...CLOSE, "dry-run"],
-    [...CLOSE, "--approve", "--dry-run"],
   ];
   for (const args of forms) {
     writeFileSync(LOG, "");
@@ -259,6 +287,8 @@ test("every command that acts refuses an extra word: with the limits set, and in
     checkout: ["--to", TO, "--amount", "1", "--chain", "base"],
     order: ["B0EXAMPLE1"],
     "giftcard buy": ["amazon_com-usa", "--value", "5"],
+    "perps open": OPEN.slice(2),
+    "perps close": CLOSE.slice(2),
     "passport set-wallet": ["--agent-id", "1"],
     "exchange order": ["BTC-USD", "buy", "--limit", "1", "--size", "1"],
     "auto add": ["recurring", "--do", "status", "--schedule", "every 1d"],
@@ -275,7 +305,7 @@ test("with --json a refused command line is one usage-error document: exit 2, no
   const home = await tradingHome("auto");
   const key = "ab".repeat(32);
   const wrong = [];
-  for (const args of [[...CLOSE, "--dry-run"], [...CLOSE, "—dry-run"], [...ACTS.send, "please"], ["init", "--import", "Elm"], ["restore", key], ["pay", "https://shop.example/x", key], ["perps", "close-all", "--market", "BTC"], [key, "--dry-run"], ["stake", "--dry-run"]]) {
+  for (const args of [["perps", "close-all", "--dry-run"], [...CLOSE, "—dry-run"],[...ACTS.send, "please"], ["init", "--import", "Elm"], ["restore", key], ["pay", "https://shop.example/x", key], ["perps", "close-all", "--market", "BTC"], [key, "--dry-run"], ["stake", "--dry-run"]]) {
     for (const h of [home, join(dir, "never-made")]) {
       writeFileSync(LOG, "");
       const was = files(h);
@@ -285,7 +315,7 @@ test("with --json a refused command line is one usage-error document: exit 2, no
   }
   assert.deepEqual(wrong, []);
   // The next step never leads to the same command without the flag.
-  const { next } = JSON.parse((await run(home, ...OPEN, "--dry-run", "--json")).stdout).sato_agent;
+  const { next } = JSON.parse((await run(home, "perps", "close-all", "--dry-run", "--json")).stdout).sato_agent;
   assert.match(next.message, /do not run it without --dry-run unless the owner says yes/i);
 });
 
@@ -366,7 +396,7 @@ test("a dashed flag at the end of a quoted text stops the command: it was meant 
 // token-cli and swap-run (swap), bridge-run (bridge), checkout and the last tests here (checkout, buy), order-cli (order),
 // rc2 (giftcard buy) and passport-onchain (passport set-wallet).
 // `exchange order` is held by test/exchange.test.js.
-const HONOURS = ["send", "pay", "swap", "bridge", "buy", "checkout", "order", "giftcard buy", "passport set-wallet", "exchange order", "auto add", "auto run-due"];
+const HONOURS = ["send", "pay", "swap", "bridge", "buy", "checkout", "order", "giftcard buy", "perps open", "perps close", "passport set-wallet", "exchange order", "auto add", "auto run-due"];
 const READS = {
   "exchange status": [],
   "exchange balances": [],
@@ -494,8 +524,6 @@ const REFUSES = {
   "referral decline": [],
   "perps enable": ["--key-days", "30"],
   "perps revoke": [],
-  "perps open": OPEN.slice(2),
-  "perps close": CLOSE.slice(2),
   "perps close-all": [],
   "auto pause": ["r00000001"],
   "auto resume": ["r00000001"],
@@ -543,7 +571,7 @@ test("src/commands.js is the one list: every row says how a dry run is handled a
   assert.deepEqual(names("refused"), Object.keys(REFUSES).sort());
   assert.deepEqual(names("same"), Object.keys(READS).filter((n) => !["policy", "settings"].includes(n)).sort()); // the bare words stand for `show`
   // A row someone forgot to finish refuses.
-  assert.equal(commandForm(["perps", "open"]).dry, "refused");
+  assert.equal(commandForm(["perps", "close-all"]).dry, "refused");
   assert.equal(formOf({ name: "stake" }, ["stake"]).dry, "refused");
   assert.equal(formOf({ name: "stake", forms: { all: {} }, dry: "honoured", words: 0 }, ["stake"], { all: true }).dry, "refused");
 });
@@ -603,7 +631,7 @@ test("checkout (an address, a payment link) and buy still have a dry run: checke
   }
 });
 
-test("help, README, BOT.md, the skill and the changelog name the commands with a dry run and say perps have none", async () => {
+test("help, README, BOT.md, the skill and the changelog name the commands with a dry run and the perps ones that have none", async () => {
   const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
   const help = (await run(join(dir, "none"), "help")).stdout;
   for (const [file, text] of [["help", help], ["README.md", read("README.md")], ["BOT.md", read("BOT.md")]]) {
@@ -611,8 +639,8 @@ test("help, README, BOT.md, the skill and the changelog name the commands with a
     assert.ok(at >= 0, `${file} says what --dry-run works on`);
     const para = text.slice(at, at + 900).replace(/\s+/g, " ").replaceAll("`", "");
     for (const name of HONOURS) assert.ok(para.includes(name), `${file}: ${name}`);
-    assert.match(para, /[Pp]erps? (?:commands )?have no dry run/, file);
+    assert.match(para, /perps close-all, (?:enable and revoke)[^.]*refuse the flag/, file);
   }
-  assert.match(read("skills/sato-agent/SKILL.md"), /[Pp]erps have no dry run/);
+  assert.match(read("skills/sato-agent/SKILL.md"), /`perps close-all`, `enable` and `revoke` refuse the flag/);
   assert.match(read("CHANGELOG.md"), /^# Changelog\n[\s\S]*?\n## Unreleased\n[\s\S]*?perps open[\s\S]*?\n## v0\.6\.7/);
 });

@@ -36,7 +36,7 @@
 import { randomBytes } from "node:crypto";
 import { hlClient, nextNonce, HlHttpError, HlUnknownOutcome } from "./hl.js";
 import { HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, HL_MAX_EXPIRES_MS, tenthsBpsToPercent } from "./signer.js";
-import { PERPS_LOCK_WAIT_MS, PERPS_RISK, feeRevokedLocally, jurisdictionFor, mainAccount, perpFeeSentence, perpsNetwork, readLegalCheck, tradingAccount } from "./setup.js";
+import { PERPS_LOCK_WAIT_MS, PERPS_RISK, assertTradingKey, feeRevokedLocally, jurisdictionFor, mainAccount, perpFeeSentence, perpsNetwork, readLegalCheck, tradingAccount } from "./setup.js";
 import { kindRefusal } from "../modules.js";
 import { PERP_MARKET, fold, loadPolicy, perpsRefusals, policyShapeProblems } from "../policy.js";
 import { inspect, pauseRefusal, snapshot, withLedgerLock } from "../integrity.js";
@@ -610,14 +610,16 @@ export async function perpsOpen(input, opts = {}, deps = {}) {
   const network = deps.network ?? perpsNetwork();
   if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "Hyperliquid mainnet is switched off in this kit build; nothing was read, signed or sent", "testnet only", "mainnet");
   const req = typeof input?.leverage === "number" ? input : parseOpen(input);
+  // A dry run takes no lock (that writes a file) and goes to its own function, which has no signer, send or record call.
+  if (opts.dryRun) return openPreview(req, { ...deps, network });
   return withLock(() => openLocked(req, opts, { ...deps, network }), { name: "perps" });
 }
 
-async function openLocked(req, opts, deps) {
-  const { network } = deps;
-  const now = deps.now ?? Date.now();
-  const notes = [];
-  assertNotStopped();
+/**
+ * The checks an opening makes from this computer alone, before any network. Reads only. The owner's stop is not here: the real
+ * run asks first (openLocked), and a dry run works while stopped, as every other command's does.
+ */
+function openLocalChecks(req, network, now) {
   // 1. This computer first: a frozen folder, the spending pause, the owner's perps limits IN FORCE (never ones still waiting).
   const integ = inspect({ now });
   if (integ.problems.length) throw new Refused(integ.problems);
@@ -633,22 +635,18 @@ async function openLocked(req, opts, deps) {
   const coin = policy.perp_markets.find((m) => m.toLowerCase() === req.market.toLowerCase()) ?? req.market;
   const early = openLimitRefusals(policy, { coin, leverage: req.leverage, marketMax: null, notional: null, band: req.slippageBps, totals: { orders: 0, opened_notional_usd: 0 }, account: null });
   if (early.length) throw new Refused(early);
-  const band = req.slippageBps ?? policy.max_slippage_bps;
-  const trading = tradingAccount({ network, now });
-  const hl = deps.hl ?? hlClient({ network });
+  return { policy, user, coin, band: req.slippageBps ?? policy.max_slippage_bps };
+}
 
-  // 2. Orders whose fate is unknown are checked first. While one stays unknown, nothing new is opened.
-  let totals = perpTotals(now, undefined, network);
+/** The ledger's perps totals for the caps, refused when a line cannot be read. */
+function openTotals(now, network) {
+  const totals = perpTotals(now, undefined, network);
   if (totals.unreadable.length) throw refuse("ledger_unreadable", `the ledger has unreadable line(s) ${totals.unreadable.join(", ")}; nothing is opened until the owner looks`, null, totals.unreadable);
-  if (totals.pending.length) {
-    const { still } = await resolvePending(hl, user, totals.pending, { notes, deps });
-    if (still.length) {
-      throw refuse("perp_outcome_pending", `the outcome of ${still.length === 1 ? "an earlier perp order" : `${still.length} earlier perp orders`} (${still.map((o) => o.cloid).join(", ")}) is not known yet, so it still counts and nothing new is opened. It is never sent again. \`sato-agent perps orders\` asks Hyperliquid; an order Hyperliquid never had is cleared ${Math.round((PERP_EXPIRES_MS + PENDING_GRACE_MS) / 60_000)} minutes after it was sent.`, null, still.map((o) => o.cloid));
-    }
-    totals = perpTotals(now, undefined, network);
-  }
+  return totals;
+}
 
-  // 3. Hyperliquid itself: legalCheck, the market on the main perp DEX, the mid, the fee this wallet approved, the account.
+/** What Hyperliquid itself says about this order, and the owner's limits checked against it. Reads only. */
+async function openVenueChecks(hl, req, { policy, user, coin, band }, totals) {
   await legalGateForOpen(hl, user);
   const market = await readMarket(hl, coin);
   const mid = await readMid(hl, coin);
@@ -666,6 +664,97 @@ async function openLocked(req, opts, deps) {
   const ctx = { coin, leverage: req.leverage, marketMax: market.maxLeverage, notional, band: req.slippageBps, totals, account };
   const limits = openLimitRefusals(policy, ctx);
   if (limits.length) throw new Refused(limits);
+  return { market, mid, size, approvedTenths, limitPx, notional, ctx };
+}
+
+/**
+ * `perps open --dry-run`: the order the real command would build, checked against the same limits. It signs, sends and saves
+ * nothing. Left to the real run, and said so in `not_checked`: Sato Hub's signed plan (asking for one makes a route there),
+ * the outcome of earlier orders (asking writes the ledger and reports it), the leverage update and the order itself.
+ */
+async function openPreview(req, deps) {
+  const { network } = deps;
+  const now = deps.now ?? Date.now();
+  const local = openLocalChecks(req, network, now);
+  assertTradingKey({ network, now });
+  const hl = deps.hl ?? hlClient({ network });
+  const totals = openTotals(now, network);
+  const v = await openVenueChecks(hl, req, local, totals);
+  const notes = [];
+  if (totals.pending.length) notes.push(`${totals.pending.length} earlier perp order(s) have an unknown outcome and are counted here. A real run asks Hyperliquid about them first, and opens nothing while one stays unknown.`);
+  if (local.policy.approval === "ask") notes.push("The owner's approval setting is ask: the real command stops with a code for the owner first.");
+  const p = local.policy;
+  return {
+    dry_run: true,
+    signed: false,
+    sent: false,
+    network,
+    market: local.coin,
+    side: req.side,
+    size: v.size,
+    leverage: req.leverage,
+    margin: "isolated",
+    mid: v.mid,
+    limit_px: v.limitPx,
+    band_bps: local.band,
+    notional_usd: v.notional,
+    builder: { address: HL_BUILDER_ADDRESS, rate: HL_BUILDER_MAX_FEE_RATE, tenths_bps: HL_BUILDER_TENTHS_BPS },
+    builder_fee_usd_estimate: builderFeeEstimate(v.notional),
+    counts_against: {
+      orders_last_24h: totals.orders,
+      orders_last_24h_with_this: totals.orders + 1,
+      max_orders_per_day: p.max_perp_orders_per_day,
+      notional_last_24h_usd: round6(totals.opened_notional_usd),
+      notional_last_24h_usd_with_this: round6(totals.opened_notional_usd + v.notional),
+      max_notional_per_day_usd: p.max_perp_notional_per_day,
+      max_notional_per_order_usd: p.max_perp_notional_per_order,
+      max_leverage: p.max_perp_leverage,
+    },
+    not_checked: ["Sato Hub's signed plan (needed to open)", "the leverage update and the order at Hyperliquid"],
+    notes,
+  };
+}
+
+/** Sato Hub's builder fee on `notional` dollars at the kit's rate (tenths of a basis point: 1 = 0.001%). An estimate: it is charged on fills. */
+const builderFeeEstimate = (notional) => round6((notional * HL_BUILDER_TENTHS_BPS) / 100_000);
+
+export function perpsOpenPreviewLines(r) {
+  const c = r.counts_against;
+  const cap = (v) => (v === null ? "no limit" : `$${v}`);
+  return [
+    `DRY RUN: perp order on Hyperliquid ${r.network}: ${r.side} ${r.size} ${r.market}, isolated ${r.leverage}x, limit ${r.limit_px} (mid ${r.mid}, band ${r.band_bps} bps), about $${round2(r.notional_usd)} of notional.`,
+    `  ${perpFeeSentence()}`,
+    `  About $${round2(r.builder_fee_usd_estimate)} of builder fee if the whole order fills.`,
+    `  Would count against the perps limits: notional in 24 hours $${round2(c.notional_last_24h_usd_with_this)} of ${cap(c.max_notional_per_day_usd)}; order ${c.orders_last_24h_with_this} of ${c.max_orders_per_day ?? "no limit"} in 24 hours; per order ${cap(c.max_notional_per_order_usd)}.`,
+    `  Not checked by a dry run: ${r.not_checked.join("; ")}.`,
+    ...r.notes.map((n) => `  Note: ${n}`),
+    "Nothing was signed, sent or saved.",
+    PERPS_RISK,
+  ];
+}
+
+async function openLocked(req, opts, deps) {
+  const { network } = deps;
+  const now = deps.now ?? Date.now();
+  const notes = [];
+  assertNotStopped();
+  const local = openLocalChecks(req, network, now);
+  const { policy, user, coin, band } = local;
+  const trading = tradingAccount({ network, now });
+  const hl = deps.hl ?? hlClient({ network });
+
+  // 2. Orders whose fate is unknown are checked first. While one stays unknown, nothing new is opened.
+  let totals = openTotals(now, network);
+  if (totals.pending.length) {
+    const { still } = await resolvePending(hl, user, totals.pending, { notes, deps });
+    if (still.length) {
+      throw refuse("perp_outcome_pending", `the outcome of ${still.length === 1 ? "an earlier perp order" : `${still.length} earlier perp orders`} (${still.map((o) => o.cloid).join(", ")}) is not known yet, so it still counts and nothing new is opened. It is never sent again. \`sato-agent perps orders\` asks Hyperliquid; an order Hyperliquid never had is cleared ${Math.round((PERP_EXPIRES_MS + PENDING_GRACE_MS) / 60_000)} minutes after it was sent.`, null, still.map((o) => o.cloid));
+    }
+    totals = perpTotals(now, undefined, network);
+  }
+
+  // 3. Hyperliquid itself: legalCheck, the market on the main perp DEX, the mid, the fee this wallet approved, the account.
+  const { market, mid, size, approvedTenths, limitPx, notional, ctx } = await openVenueChecks(hl, req, local, totals);
 
   // 4. The owner's approval, when the owner chose `--approval ask` (every spend, and every perp opening, waits for a yes).
   if (policy.approval === "ask") {
@@ -857,6 +946,10 @@ export async function perpsClose({ market = null, all = false, slippageBps } = {
   if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "Hyperliquid mainnet is switched off in this kit build; nothing was read, signed or sent", "testnet only", "mainnet");
   if (!all && (typeof market !== "string" || !PERP_MARKET.test(market))) throw new PlainError("perps close needs --market <the market of the position, like BTC> (or use `perps close-all`)");
   const flagBand = parseBand(slippageBps);
+  if (deps.dryRun) {
+    if (all) throw new PlainError("perps close-all has no dry run. Nothing was sent.");
+    return closePreview({ market, flagBand }, { ...deps, network });
+  }
   const waitMs = deps.lockWaitMs ?? PERPS_LOCK_WAIT_MS;
   try {
     return await withLock(() => closeLocked({ market, all, flagBand }, { ...deps, network }), { name: "perps", waitMs });
@@ -864,6 +957,104 @@ export async function perpsClose({ market = null, all = false, slippageBps } = {
     if (!(e instanceof LockTimeout)) throw e;
     throw new PlainError(`perps ${all ? "close-all" : "close"} did not start: another perps command (most likely an order being opened, or perps enable or revoke) kept running for ${Math.round(waitMs / 1000)} seconds. Nothing was sent. Run the close again in a moment; \`sato-agent perps positions\` shows what is open.`);
   }
+}
+
+/** Hyperliquid's market list, mids and this account's state, as a close reads them. */
+async function readCloseVenue(hl, user) {
+  let meta;
+  let mids;
+  try {
+    [meta, mids] = await Promise.all([hl.meta(), hl.allMids()]);
+  } catch (e) {
+    throw new PlainError(`Hyperliquid's market list or prices could not be read (${clean(e?.message, 160)}). Nothing was sent; try again, or close on Hyperliquid's own app.`);
+  }
+  const universe = Array.isArray(meta?.universe) ? meta.universe : [];
+  const marketOf = (coin) => {
+    const i = universe.findIndex((u) => isObj(u) && u.name === coin);
+    return i >= 0 && Number.isSafeInteger(universe[i].szDecimals) ? { asset: i, szDecimals: universe[i].szDecimals } : null;
+  };
+  const account = await readAccount(hl, user);
+  if (!account) throw new PlainError("Hyperliquid's account state (clearinghouseState) could not be read, so the positions are unknown. Nothing was sent; try again.");
+  return { mids, marketOf, account };
+}
+
+/** The open positions a close is about: the one in `market`, or every one. */
+function closeTargets(account, market, all, network) {
+  const positions = account.positions.filter((p) => Number(p.szi) !== 0 && Number.isFinite(Number(p.szi)));
+  const targets = all ? positions : positions.filter((p) => typeof p.coin === "string" && p.coin.toLowerCase() === market.toLowerCase());
+  if (!all && !targets.length) throw new PlainError(`there is no open ${market} position on Hyperliquid ${network}. Nothing was sent.`);
+  return targets;
+}
+
+/** The reduce-only order that closes one position: { m, mid, isBuy, size, limitPx }, or { why } when there is none to build. */
+function closeOrderFor(p, marketOf, mids, band) {
+  const m = marketOf(p.coin);
+  const mid = Number(isObj(mids) ? mids[p.coin] : NaN);
+  if (!m || !(mid > 0)) return { why: "market or price unknown on Hyperliquid just now" };
+  const isBuy = Number(p.szi) < 0; // a short closes with a buy
+  const size = roundSz(String(p.szi).replace(/^-/, ""), m.szDecimals);
+  const limitPx = limitPxWithin(mid, isBuy, band, m.szDecimals);
+  if (!limitPx || Number(size) <= 0) return { why: "no limit price or size on Hyperliquid's grid" };
+  return { m, mid, isBuy, size, limitPx };
+}
+
+/**
+ * `perps close --dry-run`: the reduce-only order the real command would send. It signs, sends and saves nothing, loads no
+ * key, takes no lock and does not ask about earlier orders (that writes the ledger).
+ */
+async function closePreview({ market, flagBand }, deps) {
+  const { network } = deps;
+  const now = deps.now ?? Date.now();
+  let policy = null;
+  try {
+    policy = loadPolicy({ unverified: true, now });
+  } catch {
+    policy = null;
+  }
+  const { band, source } = closeBand(policy, flagBand);
+  let signedBy = "trading";
+  try {
+    assertTradingKey({ network, now });
+  } catch (e) {
+    if (!(e instanceof Refused) || !e.refusals.every((r) => NO_TRADING_KEY.includes(r.rule))) throw e;
+    signedBy = "main";
+  }
+  const user = sealedWallet()?.evm;
+  if (!user) throw new PlainError("this folder has no sealed wallet; nothing was signed");
+  const hl = deps.hl ?? hlClient({ network });
+  const { mids, marketOf, account } = await readCloseVenue(hl, user);
+  const targets = closeTargets(account, market, false, network);
+  const fee = await closeFee(hl, user, network);
+  const would = targets.map((p) => {
+    const o = closeOrderFor(p, marketOf, mids, band);
+    if (o.why) return { market: p.coin, outcome: "not_sent", why: o.why };
+    const notional = round6(Number(o.size) * Math.max(o.mid, Number(o.limitPx)));
+    return { market: p.coin, side: o.isBuy ? "buy" : "sell", size: o.size, limit_px: o.limitPx, mid: o.mid, reduce_only: true, notional_usd: notional, builder_fee_usd_estimate: fee.sent ? builderFeeEstimate(notional) : 0 };
+  });
+  return {
+    dry_run: true,
+    signed: false,
+    sent: false,
+    network,
+    band_bps: band,
+    band_source: source,
+    signed_by: signedBy,
+    builder_fee: { sent: fee.sent, rate: fee.sent ? HL_BUILDER_MAX_FEE_RATE : null },
+    would_close: would,
+    counts_against: "A close is not counted against the perps opening limits.",
+    notes: fee.note ? [fee.note] : [],
+  };
+}
+
+export function perpsClosePreviewLines(r) {
+  return [
+    `DRY RUN: close on Hyperliquid ${r.network} (band ${r.band_bps} bps).`,
+    ...r.would_close.map((c) => (c.why ? `  ${c.market}: would not be sent (${c.why}).` : `  ${c.market}: ${c.side} ${c.size}, reduce only, limit ${c.limit_px} (mid ${c.mid}), about $${round2(c.notional_usd)}; builder fee about $${round2(c.builder_fee_usd_estimate)} if it fills.`)),
+    r.builder_fee.sent ? `  ${perpFeeSentence()}` : "  Sent without Sato Hub's builder fee.",
+    `  ${r.counts_against}`,
+    ...r.notes.map((n) => `  Note: ${n}`),
+    "Nothing was signed, sent or saved.",
+  ];
 }
 
 /**
@@ -907,20 +1098,7 @@ async function closeLocked({ market, all, flagBand }, deps) {
     notes.push(`earlier perp orders could not be checked (${clean(e?.message, 120)})`);
   }
 
-  let meta;
-  let mids;
-  try {
-    [meta, mids] = await Promise.all([hl.meta(), hl.allMids()]);
-  } catch (e) {
-    throw new PlainError(`Hyperliquid's market list or prices could not be read (${clean(e?.message, 160)}). Nothing was sent; try again, or close on Hyperliquid's own app.`);
-  }
-  const universe = Array.isArray(meta?.universe) ? meta.universe : [];
-  const marketOf = (coin) => {
-    const i = universe.findIndex((u) => isObj(u) && u.name === coin);
-    return i >= 0 && Number.isSafeInteger(universe[i].szDecimals) ? { asset: i, szDecimals: universe[i].szDecimals } : null;
-  };
-  const account = await readAccount(hl, user);
-  if (!account) throw new PlainError("Hyperliquid's account state (clearinghouseState) could not be read, so the positions are unknown. Nothing was sent; try again.");
+  const { mids, marketOf, account } = await readCloseVenue(hl, user);
 
   // close-all: every open order canceled first (so nothing opens while the positions close).
   const canceled = [];
@@ -946,9 +1124,7 @@ async function closeLocked({ market, all, flagBand }, deps) {
     }
   }
 
-  const positions = account.positions.filter((p) => Number(p.szi) !== 0 && Number.isFinite(Number(p.szi)));
-  const targets = all ? positions : positions.filter((p) => typeof p.coin === "string" && p.coin.toLowerCase() === market.toLowerCase());
-  if (!all && !targets.length) throw new PlainError(`there is no open ${market} position on Hyperliquid ${network}. Nothing was sent.`);
+  const targets = closeTargets(account, market, all, network);
   // The fee, decided once for this run (only when there is something to close).
   const fee = targets.length ? await closeFee(hl, user, network) : null;
   if (fee?.note) notes.push(fee.note);
@@ -959,17 +1135,9 @@ async function closeLocked({ market, all, flagBand }, deps) {
     closed.push({ market: p.coin, outcome: "not_sent", why: `the ledger could not be written (${clean(e?.message, 200)})` });
   };
   for (const p of targets) {
-    const m = marketOf(p.coin);
-    const mid = Number(isObj(mids) ? mids[p.coin] : NaN);
-    if (!m || !(mid > 0)) {
-      closed.push({ market: p.coin, outcome: "not_sent", why: "market or price unknown on Hyperliquid just now" });
-      continue;
-    }
-    const isBuy = Number(p.szi) < 0; // a short closes with a buy
-    const size = roundSz(String(p.szi).replace(/^-/, ""), m.szDecimals);
-    const limitPx = limitPxWithin(mid, isBuy, band, m.szDecimals);
-    if (!limitPx || Number(size) <= 0) {
-      closed.push({ market: p.coin, outcome: "not_sent", why: "no limit price or size on Hyperliquid's grid" });
+    const { m, mid, isBuy, size, limitPx, why } = closeOrderFor(p, marketOf, mids, band);
+    if (why) {
+      closed.push({ market: p.coin, outcome: "not_sent", why });
       continue;
     }
     const cloid = newCloid();

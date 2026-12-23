@@ -174,10 +174,10 @@ test("preflight: the target is sent as typed, a kind is only guessed when there 
   assert.match(text, /Read:\n {2}listing: unknown \(2026-12-21\)\nNot read:\n {2}package\n/);
 });
 
-test("preflight --fail-on: exit 3 at or below the level, the same result plus failed_on; unknown and no verdict never fail", async () => {
+test("preflight --fail-on: exit 3 at or below the level, the same result plus failed_on; unknown never fails", async () => {
   const body = fixtures.answers[HUB_READS.preflight.tool];
   const target = ["https://github.com/a/b"];
-  for (const [verdict, level, exit] of [["no", "no", 3], ["caution", "no", 0], ["go", "no", 0], ["unknown", "no", 0], ["no", "caution", 3], ["caution", "caution", 3], ["go", "caution", 0], ["unknown", "caution", 0], [undefined, "caution", 0]]) {
+  for (const [verdict, level, exit] of [["no", "no", 3], ["caution", "no", 0], ["go", "no", 0], ["unknown", "no", 0], ["no", "caution", 3], ["caution", "caution", 3], ["go", "caution", 0], ["unknown", "caution", 0]]) {
     answer = { ...body, verdict };
     const plain = await run("preflight", { words: target, flags: {} });
     const gated = await run("preflight", { words: target, flags: { "fail-on": level } });
@@ -225,12 +225,27 @@ test("find-service: the listed price is dated, the pay command is given and not 
   assert.equal(first.price.usd, 0.01);
   assert.equal(first.price.observed_as_of, "2026-12-19T06:00:00Z");
   assert.match(first.price.label, /Observed catalog price, dated 2026-12-19.*Not a quote/);
-  assert.deepEqual(first.pay_request.argv, ["pay", "https://api.seller.example/quote?sym=eth", "--chain", "base", "--dry-run"]);
-  assert.equal(first.pay_request.line, "sato-agent pay 'https://api.seller.example/quote?sym=eth' --chain base --dry-run");
+  assert.deepEqual(first.pay_request.argv, ["pay", "https://api.seller.example/quote?sym=eth", "--chain", "base", "--max-price", "0.05", "--dry-run"]);
+  assert.equal(first.pay_request.line, "sato-agent pay 'https://api.seller.example/quote?sym=eth' --chain base --max-price 0.05 --dry-run");
   assert.equal(first.pay_request.ran, false);
   assert.equal(second.price.usd, null, "unknown is not 0");
   assert.equal(second.pay_request, null);
   assert.equal(asked.length, 1, "the seller is never called");
+  const open = (await run("find-service", { words: ["price data"], flags: {} })).json.data.hits[0];
+  assert.deepEqual(open.pay_request.argv, ["pay", "https://api.seller.example/quote?sym=eth", "--chain", "base", "--dry-run"], "no ceiling given, none printed");
+});
+
+test("find-service: no command for a listed address with a part still to be filled in", async () => {
+  const base = { network: "eip155:8453", chain: "Base", price_usd: 0.01 };
+  const open = [":slug", "{id}", "<name>", "[id]", "%7Bid%7D", "%3Cid%3E"].map((part) => `https://api.seller.example/item/${part}`);
+  answer = { hits: [...open, "https://api.seller.example/q?sym=:sym", "https://api.seller.example:8443/eip155:8453/a[0]=1"].map((url) => ({ ...base, url })) };
+  const hits = (await run("find-service")).json.data.hits;
+  const concrete = hits.pop();
+  assert.ok(concrete.pay_request, "a port, a chain id and a bracket inside a segment are not template parts");
+  for (const h of hits) {
+    assert.equal(h.pay_request, null, h.url);
+    assert.match(h.pay_unavailable, /must be filled in first/, h.url);
+  }
 });
 
 test("changes: saves the place after a complete batch, shows a change once, and an unchanged cursor ends the poll", async () => {
@@ -264,9 +279,40 @@ test("changes: --since shows the whole window again, and --no-save writes nothin
 test("changes: an incomplete batch does not move the place", async () => {
   answer = { ...fixtures.answers.onchain_agent_get_changes, next_since: "2026-12-15", coverage: { unavailable: ["updated"] } };
   const r = await run("changes", { words: [], flags: {} });
-  assert.deepEqual([r.exit, r.json.data.cursor.saved, r.json.next], [0, false, undefined]);
+  assert.deepEqual([r.exit, r.json.data.cursor.saved, r.json.next], [1, false, undefined]);
+  assert.deepEqual([r.reason, r.json.ok, r.json.data.complete, r.json.error.code], ["partial_answer", false, false, "partial_answer"]);
+  assert.equal(r.json.data.added.length, 1, "what did come is still shown");
   assert.equal(existsSync(process.env.SATO_AGENT_HUB_STATE), false);
   assert.match(r.json.data.notes.join(" "), /not complete.*updated/);
+  const shell = await cli(mkdtempSync(join(root, "home-")), ["changes"]);
+  assert.equal(shell.code, 1, shell.stderr);
+  assert.match(shell.stdout, /added {4}\S/, "the rows are on stdout");
+  assert.match(shell.stdout, /not complete/);
+});
+
+test("a success without its required rows is an error for every command, never an empty result", async () => {
+  const BROKEN = {
+    search: { count: 2, total: 4, has_more: true },
+    resource: { claims: [] },
+    skills: { total: 1 },
+    preflight: { rule: "R1", evidence: [] },
+    "install-steps": { slug: "a", name: "A" },
+    plan: { goal: "a payment agent" },
+    agents: { total: 3 },
+    changes: { since: "2026-12-15", next_since: "2026-12-20", added: [] },
+    "find-service": { matched: 2 },
+  };
+  assert.deepEqual(Object.keys(BROKEN).sort(), [...HUB_COMMANDS].sort());
+  for (const [name, body] of Object.entries(BROKEN)) {
+    answer = body;
+    const r = await run(name);
+    assert.deepEqual([r.exit, r.json.ok, r.json.error.code, r.json.data ?? null], [1, false, "unexpected_answer", null], name);
+  }
+  answer = {};
+  const home = mkdtempSync(join(root, "home-"));
+  const r = await cli(home, ["recommend", "a payment agent", "--json"]);
+  assert.equal(r.code, 1, r.stdout);
+  assert.equal(JSON.parse(r.stdout).sato_agent.error.code, "unexpected_answer");
 });
 
 test("changes: an unreadable state file is said and replaced; a place inside the wallet's folder is refused", async () => {

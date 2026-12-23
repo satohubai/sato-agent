@@ -8,7 +8,8 @@ async function run(command, words) {
   const r = await hub(command, words, flags);
   // `preflight --fail-on` ends with exit 3 on a result that was read: it is printed like any other, with what to do next.
   const next = r.failed ? { next: { by: "agent", action: "tell_owner", args: null, message: "The verdict is at or below the level given to --fail-on. Do not go on with what this check was a gate for; tell the owner the verdict and the evidence." } } : {};
-  if (flags.json || r.json.ok) out(r.lines.join("\n"), r.json, { code: r.reason, message: r.failed ?? r.json.error?.message, ...next });
+  // An incomplete page of `changes` has rows: they are printed like a result, and the exit code says it is not whole.
+  if (flags.json || r.json.ok || r.reason === "partial_answer") out(r.lines.join("\n"), r.json, { code: r.reason, message: r.failed ?? r.json.error?.message, ...next });
   else console.error(r.lines.join("\n"));
   process.exitCode = r.exit;
 }

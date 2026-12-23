@@ -27,6 +27,8 @@ section "Upgrading to v0.7.0" is the short version.
   `policy set --chains` (`docs/chains.md`).
 - **`research` and Sato Hub data commands** (`search`, `resource`, `skills`, `preflight`, `install-steps`, `plan`, `agents`,
   `changes`, `find-service`). They need no wallet and sign nothing. An unknown value stays unknown, never 0.
+  An answer without what it has to hold, and a page of `changes` that is not whole, end with exit 1, never as an empty result.
+  `find-service` prints no `pay` command for an address with a part still to be filled in, and carries `--max-price` into the command.
 - **A local MCP server, `sato-agent mcp`** (`docs/mcp.md`). Its tools look things up. `mcp actions on` (the owner's approval, then
   24 hours) adds tools that act: each is one command of the kit, with the same limits and checks, and outside the limits it is
   refused with the rule. Asked for a chain that cannot do that action, a tool says why. New dependency:

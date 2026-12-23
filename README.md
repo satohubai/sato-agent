@@ -689,7 +689,7 @@ A run takes at most about 2 minutes, and at most 20 seconds for one spend. It st
 
 ### When a node refuses a payment, or it fails onchain
 
-Once a signed payment has been handed to a node, only the proof above, or the owner's `holds clear`, takes it out of the 24-hour total. A refusal ("nonce too low", "insufficient funds", a failed preflight) is not proof: the node has the signed transaction and can still pass it on. So the command ends with exit 4 (outcome unknown, do not retry), and the spend stays counted until `reconcile` finds proof or the owner clears it with `holds clear`.
+Once a signed payment has been handed to a node, it takes the proof above, or the owner's `holds clear`, to take it out of the 24-hour total. A refusal ("nonce too low", "insufficient funds", a failed preflight) is not proof: the node has the signed transaction and can still pass it on. So the command ends with exit 4 (outcome unknown, do not retry), and the spend stays counted until `reconcile` finds proof or the owner clears it with `holds clear`.
 
 Most ordinary refusals never get that far. The kit simulates a payment on Solana, an order or a swap before it signs, and on EVM chains it also checks that the wallet can cover the network fee. A payment that fails there was never signed and is given back at once. (On Base and Arbitrum, the part of the fee that pays for data on Ethereum is not in that check.)
 

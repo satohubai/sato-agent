@@ -88,12 +88,12 @@ test("a repeat of a paid request is the ledger's own rule: written down, not com
   assert.deepEqual([log()[0].repeated_rules, log()[0].agree], [["payment_already_made"], true]);
 });
 
-test("the two differences: an old unresolved spend, and an asset with no price", async () => {
+test("an old unresolved spend is refused by both; the difference is an asset with no price", async () => {
   setup();
-  // $20 sent 25 hours ago and never confirmed: the ledger counts it as nothing now, the authority still holds it.
+  // $20 sent 25 hours ago and never confirmed: both still count it.
   record({ id: "stuck", ts: new Date(Date.now() - 25 * 3_600_000).toISOString(), status: "submitted", ...send(20) });
-  assert.equal(await outcome(send(10)), "allow");
-  assert.deepEqual([log()[0].new_decision, log()[0].new_rules, log()[0].agree], ["refuse", ["max_usd_per_day"], false]);
+  assert.equal(await outcome(send(10)), "max_usd_per_day");
+  assert.deepEqual([log()[0].new_decision, log()[0].new_rules, log()[0].agree], ["refuse", ["max_usd_per_day"], true]);
   setup();
   // A token with no price passes the ledger's dollar limits at $0 (the owner's yes is asked for before this point, in the command).
   assert.equal(await outcome(send(null, { asset: "MEME", asset_address: "0xmeme", unpriced: true })), "allow");

@@ -322,6 +322,7 @@ export function describe(def) {
     else lines.push("It has no price bound: once triggered it swaps at the price of that moment, held to the slippage.");
     if (def.bound && def.action.args.chain === "solana") lines.push("On Solana, a quote that expires before it is signed is rebuilt once, and the rebuilt one is held to the same bound before signing.");
   }
+  if (w && !def.repeat) lines.push("A run that was refused, or that failed with nothing spent, does not use up its one time; a run that was cut off does, whatever it did. `auto resume` lets it run once more.");
   if (def.type === "rebalance") {
     const r = def.rebalance;
     lines.push(`On the schedule "${def.schedule}", brings ${labelOf(r.chain)} holdings back to ${Object.entries(r.weights).map(([s, p]) => `${p}% ${s}`).join(", ")} when one is off by more than ${r.drift_pct} points, with at most ${r.max_swaps} swaps a run. $${r.keep_gas_usd} of the gas coin is left out. Stablecoins are counted as $1.`);

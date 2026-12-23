@@ -108,9 +108,15 @@ for, such as one that ended before it could record a spend.
 
 - A run more than 15 minutes late is recorded as `missed`. After a long stop there is no burst: with
   `--missed skip` (the default) none of them runs; with `--missed run_one`, one does.
-- Every run has its own id, `auto:<rule>:<scheduled time>`, written down before the command starts and given
-  to the command as its `--job-id`. A run with that id is not started again, and if it were asked again the
-  command would answer with what became of it and send nothing.
+- Every run has its own id, written down before the command starts. A scheduled run's id is
+  `auto:<rule>:<scheduled time>`; it is given to the command as its `--job-id`, a run with that id is not
+  started again, and if it were asked again the command would answer with what became of it and send
+  nothing.
+- A rule that runs once (`when` without `--repeat`, `limit`, `stop`) spends under one job id from the time
+  you add or resume it (`auto:<rule>:once:<that time>`; a number is added after a try that was given back
+  with nothing sent). Before it fires, the kit looks for a run since then that finished, was cut off or is
+  on the ledger. If there is one, the rule turns itself off instead. A run that was refused, or that failed
+  with nothing spent, does not use up its one time. `auto resume` lets it run once more.
 - A run cut off part way shows as `unknown` and is not repeated. A payment may have been sent: check
   `sato-agent status` and `sato-agent reconcile`.
 - After 3 failures in a row (`--max-failures`) a rule turns itself off and says why. `auto resume` turns it

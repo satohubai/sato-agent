@@ -3,6 +3,10 @@
 //
 // One `run-due` at a time (a lock). An occurrence has an id (`auto:<rule>:<time>`); its `started` line is written before the
 // command, and an id already in the run log is never run again, so a crash leaves an `unknown`, not a second spend.
+//
+// A rule that runs once (a condition or an order without --repeat) has a new occurrence id each minute, so its crash guard is
+// another one: before it fires, a run since it was added or last resumed that spent, or may have, switches it off instead. Its
+// job id is one per arming, so two processes that both reach the command meet the kit's job-id guard.
 
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -141,13 +145,45 @@ function ledgerUse(rows, ruleId) {
   const orders = perpOrders({ rows })
     .filter(ours)
     .map((o) => {
-      const opened = typeof o.opened_notional_usd === "number" ? o.opened_notional_usd : ["rejected", "never_placed", "released"].includes(o.status) ? 0 : Number(o.notional_usd) || 0;
-      return { id: o.job_id, usd: o.reduce_only === true ? 0 : opened, at: Date.parse(o.reserved_at), live: o.status !== "released" };
+      const unplaced = ["rejected", "never_placed", "released"].includes(o.status);
+      const opened = typeof o.opened_notional_usd === "number" ? o.opened_notional_usd : unplaced ? 0 : Number(o.notional_usd) || 0;
+      return { id: o.job_id, usd: o.reduce_only === true ? 0 : opened, at: Date.parse(o.reserved_at), live: o.status !== "released", unplaced };
     });
   return [...spends, ...orders];
 }
 
 const logged = (past, ruleId) => past.filter((r) => r.rule === ruleId && FINISHED.includes(r.state));
+/** The job id a logged run spent under: its own id, except for a rule that runs once. */
+const jobOf = (r) => r.job_id ?? r.id;
+
+/** A rule that runs once each time the owner arms it: a condition or an order without --repeat. */
+export const firesOnce = (rule) => !rule.schedule && !rule.repeat;
+/** The job ids of one arming start with this. It is armed when added, and again by `auto resume`. */
+const armingOf = (rule) => `auto:${rule.id}:once:${rule.armed_at ?? rule.created_at}`;
+
+/**
+ * The run of a rule that runs once which spent, or may have, since it was armed: from the run log, or from the ledger (a
+ * command that outlived its `run-due` still reserves there, whatever the log says). `{ how, at }`, or null.
+ */
+export function earlierRun(rule, past, rows = ledgerLines().rows) {
+  const arming = armingOf(rule);
+  const since = Date.parse(rule.armed_at ?? rule.created_at);
+  const thisArming = (id, at) => String(id).startsWith(arming) || at >= since;
+  const run = logged(past, rule.id).find((r) => thisArming(jobOf(r), Date.parse(r.at)));
+  if (run) return { how: run.state === "ok" ? "it ran" : "a run was started and its end is not known", at: run.at };
+  const spend = ledgerUse(rows, rule.id).find((u) => u.live && !u.unplaced && thisArming(u.id, u.at));
+  return spend ? { how: "the ledger has its spend", at: Number.isFinite(spend.at) ? iso(spend.at) : "a time not on record" } : null;
+}
+
+/**
+ * The job id a rule that runs once spends under: the same for every try since it was armed. A try the ledger shows as given
+ * back (nothing was sent) used its id up, so the next one has the next number.
+ */
+function onceJobId(rule, rows = ledgerLines().rows) {
+  const base = armingOf(rule);
+  const used = new Set(rows.map((r) => r?.job_id).filter((id) => id === base || id?.startsWith(`${base}:`)));
+  return used.size ? `${base}:${used.size + 1}` : base;
+}
 
 /**
  * USD this rule put to work in the last 24 hours, from the ledger. The run log only adds an occurrence the ledger says nothing
@@ -159,14 +195,14 @@ export function usdInDay(past, ruleId, now, except = null, rows = ledgerLines().
   const inDay = (at) => now - at < DAY_MS;
   const fromLedger = used.filter((u) => u.id !== except && inDay(u.at)).reduce((sum, u) => sum + u.usd, 0);
   return logged(past, ruleId)
-    .filter((r) => !known.has(r.id) && r.id !== except && inDay(Date.parse(r.at)))
+    .filter((r) => !known.has(jobOf(r)) && jobOf(r) !== except && inDay(Date.parse(r.at)))
     .reduce((sum, r) => sum + (Number(r.usd) || 0), fromLedger);
 }
 
 /** The runs this rule made: each time it spent (from the ledger) or ran (from the log), counted once. */
 export function countedRuns(past, ruleId, rows = ledgerLines().rows) {
   const made = new Set(ledgerUse(rows, ruleId).filter((u) => u.live).map((u) => occurrenceOf(u.id)));
-  for (const r of logged(past, ruleId)) if (!r.leg_of) made.add(occurrenceOf(r.id));
+  for (const r of logged(past, ruleId)) if (!r.leg_of) made.add(occurrenceOf(jobOf(r)));
   return made.size;
 }
 
@@ -230,16 +266,17 @@ async function preflight(rule, command, { id, io, past, now }) {
 }
 
 /**
- * One command of a rule, under the id `id`. Returns the run as recorded, or null when that id has already been run.
+ * One command of a rule, under the id `id`, spending under `jobId` (the same, except for a rule that runs once). Returns the
+ * run as recorded, or null when that id has already been run.
  */
-async function runOne(rule, id, command, shown, { io, now, extra = {} }) {
+async function runOne(rule, id, command, shown, { io, now, extra = {}, jobId = id }) {
   const past = runs(runLines(), { running: null });
   if (past.some((r) => r.id === id)) return null;
-  const base = { id, rule: rule.id, at: iso(now), command: shown, ...extra };
+  const base = { id, rule: rule.id, at: iso(now), command: shown, ...(jobId !== id && takesJobId(command) ? { job_id: jobId } : {}), ...extra };
   // The ledger already has this occurrence's job (the run log lost its line): the command answers `existing` and sends nothing,
   // so its checks are not asked again.
-  const made = takesJobId(command) ? ledgerUse(ledgerLines().rows, rule.id).find((u) => u.id === id) : null;
-  const before = made ? { usd: made.usd } : await preflight(rule, command, { id, io, past, now });
+  const made = takesJobId(command) ? ledgerUse(ledgerLines().rows, rule.id).find((u) => u.id === jobId) : null;
+  const before = made ? { usd: made.usd } : await preflight(rule, command, { id: jobId, io, past, now });
   if (before.state) {
     const line = { ...base, ...before };
     logRun(line);
@@ -249,7 +286,7 @@ async function runOne(rule, id, command, shown, { io, now, extra = {} }) {
   if (readStop().stopped) return { ...base, state: "stopped", message: "The kit is stopped." };
   const started = { ...base, state: "started", usd: before.usd };
   logRun(started);
-  const r = await io.run(withJobId(before.command ?? command, id), { dryRun: false });
+  const r = await io.run(withJobId(before.command ?? command, jobId), { dryRun: false });
   const end = outcomeOf(r, spends(rule));
   const line = { ...started, ...end, receipt: receiptOf(r.doc), finished_at: iso(Math.max(now, Date.now())) };
   logRun(line);
@@ -369,10 +406,19 @@ async function runTriggered(rule, state, ctx) {
   if (!seen.met) return [];
   saveState(rule.id, { fired_at: iso(now) });
   const id = `auto:${rule.id}:${iso(now - (now % 60_000))}`;
-  const line = await runOne(rule, id, commandOf(rule), commandText(rule), ctx);
+  const line = await runOne(rule, id, commandOf(rule), commandText(rule), { ...ctx, jobId: rule.repeat ? id : onceJobId(rule) });
   if (!line) return [];
-  settle(rule, line, now);
-  if (!rule.repeat && (line.state === "ok" || line.state === "unknown")) disable(rule, line.state === "ok" ? "done: it ran once" : "its one run ended unknown; see `sato-agent history`", now);
+  if (rule.repeat) {
+    settle(rule, line, now);
+    return [line];
+  }
+  try {
+    settle(rule, line, now);
+    if (line.state === "ok" || line.state === "unknown") disable(rule, line.state === "ok" ? "done: it ran once" : "its one run ended unknown; see `sato-agent history`", now);
+  } catch (err) {
+    // The run is on record, so the next look finds it and switches the rule off (`spent`).
+    return [{ ...line, message: line.message ?? clean(`The rule could not be updated after its run: ${err.message}`, 400) }];
+  }
   return [line];
 }
 
@@ -380,6 +426,8 @@ async function runTriggered(rule, state, ctx) {
 function spent(rule, past, now) {
   if (rule.expires_at && now >= Date.parse(rule.expires_at)) return "expired";
   if (rule.caps.max_runs !== null && countedRuns(past, rule.id) >= rule.caps.max_runs) return `done: ${rule.caps.max_runs} runs made`;
+  const earlier = firesOnce(rule) ? earlierRun(rule, past) : null;
+  if (earlier) return `fired: ${earlier.how} (${earlier.at}), so it does not fire again; see \`sato-agent history\``;
   return null;
 }
 

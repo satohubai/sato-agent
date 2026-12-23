@@ -104,6 +104,38 @@ test("widening needs the owner and then waits 24 hours; a stop in between drops 
   assert.deepEqual([rules()[0].caps.max_runs, rules()[0].pending], [50, null], "the raise queued before the stop is gone");
 });
 
+test("a limit order killed after `started` never spends again by itself; `auto resume` lets it fire once more", async () => {
+  const rule = keep("raaaaaaa9", "limit", { chain: "base", from: "USDC", to: "ETH", amount: "5", "max-price": "3000" });
+  const at = Date.parse(rule.created_at) + 500;
+  const killed = await spawned([WORKER, String(at)]);
+  assert.equal(killed.signal, "SIGKILL", killed.stderr);
+  assert.deepEqual(mine(rule.id).map((r) => r.state), ["unknown"]);
+  assert.equal(mine(rule.id)[0].job_id, `auto:${rule.id}:once:${rule.created_at}`);
+  const old = new Date(Date.now() - 180_000);
+  utimesSync(paths.lock("automation-run"), old, old);
+  const calls = [];
+  const io = { price: async () => 2500, run: async (c, o = {}) => (calls.push({ c, dry: Boolean(o.dryRun) }), { exit: 0, doc: { dry_run: Boolean(o.dryRun), usd: 5 }, timedOut: false }) };
+  // Past the cooldown, with the condition still true.
+  await runDue({ io, clock: () => at + 2 * 3_600_000 });
+  assert.equal(calls.length, 0);
+  assert.equal(rules()[0].enabled, false);
+  assert.match(rules()[0].disabled_reason, /^fired: a run was started and its end is not known/);
+
+  const asked = await cli("auto", "resume", rule.id);
+  assert.equal(asked.status, 5, asked.stderr);
+  assert.match(asked.stdout, /It was already used \(a run was started and its end is not known/);
+  const resumed = await cli("auto", "resume", rule.id, "--approve", codeAsked(home));
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.notEqual(rules()[0].armed_at, undefined);
+  await runDue({ io, clock: () => at + 3 * 3_600_000 });
+  const spent = calls.filter((x) => !x.dry);
+  assert.equal(spent.length, 1, "once more");
+  assert.equal(spent[0].c.args.at(-1), `--job-id=auto:${rule.id}:once:${rules()[0].armed_at}`);
+  await runDue({ io, clock: () => at + 5 * 3_600_000 });
+  assert.equal(calls.filter((x) => !x.dry).length, 1);
+  assert.equal(rules()[0].enabled, false);
+});
+
 test("removing needs no approval, and a rule that spends is not added to a wallet whose owner asks before every spend", async () => {
   assert.equal((await cli("auto", "remove", "all")).status, 0);
   assert.equal(rules().length, 0);

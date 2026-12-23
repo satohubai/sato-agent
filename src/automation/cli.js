@@ -13,7 +13,7 @@ import { LockTimeout, paths, withLock } from "../store.js";
 import { readStop, stopLine, stopRefusals, stopShown } from "../stop.js";
 import { clean } from "../text.js";
 import { ACTIONS, applyChanges, buildRule, changesOf, commandText, describe, expiryAt, shownUrl, spends, TYPES } from "./rules.js";
-import { countedRuns, dueTimes, runDue, spendsWithoutFee, usdInDay } from "./runner.js";
+import { countedRuns, dueTimes, earlierRun, firesOnce, runDue, spendsWithoutFee, usdInDay } from "./runner.js";
 import { next, parseSchedule } from "./schedule.js";
 import { clearOwnLeftover, commitRules, dropState, readRules, readState, runLines, runs, saveState, TAMPERED } from "./store.js";
 
@@ -142,8 +142,11 @@ async function resume(id) {
   if (spends(rule) && (await import("../policy.js")).loadPolicy({ now: Date.now() })?.approval === "ask") {
     throw new Refused([{ rule: "approval_mode_ask", message: "the owner has this wallet ask before every spend, so a rule that spends could never run by itself. Nothing changed. The owner can allow spends inside the limits with `sato-agent policy set --approval auto`." }]);
   }
-  await authorize({ cmd: "auto resume", rule_id: rule.id, rule_sha256: definitionSha(rule) }, ["Lets this rule run again with no further approval:", ...describe(rule).map((l) => `  ${l}`)]);
-  commitRules((rules) => rules.map((r) => (r.id === rule.id ? { ...r, enabled: true, paused: false, disabled_reason: null } : r)), { status: "resumed", rule: rule.id, approved_with: flags.approve });
+  const earlier = firesOnce(rule) ? earlierRun(rule, history()) : null;
+  const again = earlier ? [`It was already used (${earlier.how}, ${earlier.at}). Approving lets it spend once more: \`sato-agent history\` shows what the wallet did.`] : [];
+  await authorize({ cmd: "auto resume", rule_id: rule.id, rule_sha256: definitionSha(rule) }, ["Lets this rule run again with no further approval:", ...describe(rule).map((l) => `  ${l}`), ...again]);
+  // Resuming arms it again: a rule that runs once counts its runs from here.
+  commitRules((rules) => rules.map((r) => (r.id === rule.id ? { ...r, enabled: true, paused: false, disabled_reason: null, armed_at: iso(Date.now()) } : r)), { status: "resumed", rule: rule.id, approved_with: flags.approve });
   // What fell due while it was off stays undone.
   saveState(rule.id, { cursor: rule.schedule ? Date.now() : undefined, failures: 0, fired_at: undefined });
   return out(`Rule ${rule.id} is on again.`, { id: rule.id, status: "on" });

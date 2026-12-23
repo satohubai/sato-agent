@@ -2,7 +2,8 @@
 // stop, failures, price bounds and rebalancing. Nothing is started and no network is asked.
 
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { freshHome } from "./helpers.js";
 
@@ -339,6 +340,103 @@ test("a pay rule whose method is not GET or HEAD is given its own caps as --max-
   await tick(get, T0);
   assert.equal(get.calls.length, 2);
   assert.equal(get.calls.some((c) => c.args.some((a) => a.startsWith("--max-price="))), false);
+});
+
+const WHEN_SEND = { ...SEND, price: "ETH", above: "2000" };
+const ONCE_RULES = [
+  ["limit", { chain: "base", from: "USDC", to: "ETH", amount: "10", "max-price": "3000" }],
+  ["stop", { chain: "base", from: "ETH", to: "USDC", amount: "0.01", trigger: "2600" }],
+  ["when", WHEN_SEND],
+];
+const died = () => {
+  throw new Error("the process died here");
+};
+
+test("a rule that runs once, cut off after `started`, is switched off instead of spending again", async () => {
+  for (const [type, flags] of ONCE_RULES) {
+    rmSync(runLogFile, { force: true });
+    const r = only(type, flags);
+    await assert.rejects(tick(fake({ real: died }), T0), /died/);
+    assert.equal(rule().enabled, true, `${type}: the kill left it armed`);
+    const again = fake();
+    const seen = await runDue({ io: again, clock: () => T0 + 2 * HOUR, dry: true });
+    assert.deepEqual(seen.due.map((d) => d.would), ["switch_off"], type);
+    await tick(again, T0 + 2 * HOUR);
+    await tick(again, T0 + 4 * HOUR);
+    assert.equal(again.calls.length, 0, `${type}: not one further command`);
+    assert.deepEqual([rule().id, rule().enabled], [r.id, false]);
+    assert.match(rule().disabled_reason, /^fired: a run was started and its end is not known/);
+  }
+});
+
+test("the ledger alone stops it: a command that outlived its run-due reserved, and the run log says nothing", async () => {
+  rmSync(runLogFile, { force: true });
+  const r = only("when", WHEN_SEND);
+  record({ kind: "send", status: "submitted", usd: 10, job_id: `auto:${r.id}:once:${r.created_at}`, ts: new Date(T0).toISOString() });
+  const io = fake();
+  await tick(io, T0 + 2 * HOUR);
+  assert.equal(io.calls.length, 0);
+  assert.match(rule().disabled_reason, /^fired: the ledger has its spend/);
+});
+
+test("the job id of a rule that runs once is one per arming; a try given back gets the next number, and arming again starts over", async () => {
+  rmSync(runLogFile, { force: true });
+  const r = only("when", WHEN_SEND);
+  const base = `auto:${r.id}:once:${r.created_at}`;
+  const refused = fake({ real: (command) => {
+    const row = record({ kind: "send", status: "submitted", usd: 10, job_id: jobIdOf(command), ts: new Date(T0).toISOString() });
+    record({ id: row.id, status: "failed", reason: "nothing was sent" });
+    return { exit: 1, doc: { sato_agent: { error: { message: "the node said no" } } }, timedOut: false };
+  } });
+  await tick(refused, T0);
+  await tick(refused, T0 + 2 * HOUR);
+  assert.deepEqual(refused.spent().map(jobIdOf), [base, `${base}:2`]);
+  assert.equal(rule().enabled, true, "nothing was spent, so its one time is not used up");
+
+  const good = fake();
+  await tick(good, T0 + 4 * HOUR);
+  assert.deepEqual(good.spent().map(jobIdOf), [`${base}:3`]);
+  assert.equal(rule().enabled, false);
+
+  // What `auto resume` writes: it is on again and armed from now.
+  const armed_at = new Date(T0 + 5 * HOUR).toISOString();
+  commitRules((rules) => rules.map((x) => ({ ...x, enabled: true, disabled_reason: null, armed_at })), { status: "test", rule: r.id });
+  saveState(r.id, { fired_at: undefined });
+  const more = fake();
+  await tick(more, T0 + 6 * HOUR);
+  await tick(more, T0 + 8 * HOUR);
+  assert.deepEqual(more.spent().map(jobIdOf), [`auto:${r.id}:once:${armed_at}`]);
+});
+
+test("a repeating rule cut off after `started` fires again after its cooldown", async () => {
+  rmSync(runLogFile, { force: true });
+  only("when", { ...WHEN_SEND, repeat: true, cooldown: "1h" });
+  await assert.rejects(tick(fake({ real: died }), T0), /died/);
+  const again = fake();
+  await tick(again, T0 + 2 * HOUR);
+  assert.equal(again.spent().length, 1);
+  assert.equal(rule().enabled, true);
+});
+
+test("when the rule cannot be switched off after its run, the run is still answered and the next look switches it off", async () => {
+  rmSync(runLogFile, { force: true });
+  only("when", WHEN_SEND);
+  const file = join(dirname(runLogFile), "automation.json");
+  let sealed = null;
+  const io = fake({ real: () => {
+    sealed = readFileSync(file, "utf8");
+    writeFileSync(file, sealed + " "); // no longer what was sealed: nothing can write the rules
+    return { exit: 0, doc: { status: "confirmed" }, timedOut: false };
+  } });
+  const done = await tick(io, T0);
+  assert.deepEqual(done.runs.map((x) => x.state), ["ok"]);
+  assert.match(done.runs[0].message, /could not be updated/);
+  writeFileSync(file, sealed);
+  assert.equal(rule().enabled, true);
+  const next = fake();
+  await tick(next, T0 + 2 * HOUR);
+  assert.equal(next.calls.length, 0);
+  assert.match(rule().disabled_reason, /^fired: it ran/);
 });
 
 // Last: the stop stays on in this folder.

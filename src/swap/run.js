@@ -51,6 +51,7 @@ import * as sol from "./solana.js";
 import { rpc as solanaRpc } from "../solana.js";
 import { approvalFeeCeiling, approvalFeeLine, feePercent, feeText, feeTierRefusals, pairTier } from "./fee-tier.js";
 import { referralFeeSentence, referralView, referrerFor, referrerRefusalMessage } from "./referral.js";
+import { assertMinOut } from "../automation/bound.js";
 
 const refuse = (rule, message, limit = null, observed = null) => new Refused([{ rule, limit, observed, message }]);
 /** The kit's own fee tier for a sized swap: from which side is a major (its symbol) and which a long-tail token. */
@@ -793,8 +794,13 @@ async function prepareSolana(sized, deps) {
         // Rebuilt from scratch and held to every check again, with a fresh independent price.
         const firstMin = BigInt(plan.quote.min_out);
         plan = await planOnce();
-        await (deps.verifySolanaSwapPlan ?? sol.verifySolanaSwapPlan)(plan, intentFor(plan), deps.solDeps ?? {});
+        const verified = await (deps.verifySolanaSwapPlan ?? sol.verifySolanaSwapPlan)(plan, intentFor(plan), deps.solDeps ?? {});
         const decimals = solDecimals(plan, "out", sized);
+        // `--min-out` holds for the quote that is signed, not only for the one first shown.
+        if (deps.minOut !== undefined) {
+          const whole = (units) => (units === null || units === undefined ? null : String(Number(units) / 10 ** decimals));
+          assertMinOut({ buy: { asset: sized.to, minimum: whole(plan.quote.min_out), minimum_in_transaction: whole(verified?.jupiter?.enforced_min_out) } }, deps.minOut);
+        }
         let usdNow = held;
         let fresh = sized;
         if (sized.volatile) fresh = await freshOracle(sized, deps);

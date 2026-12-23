@@ -2,14 +2,18 @@
 // stop, failures, price bounds and rebalancing. Nothing is started and no network is asked.
 
 import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
 import test from "node:test";
 import { freshHome } from "./helpers.js";
 
 freshHome();
 const { initWallet } = await import("../src/wallet.js");
 const { buildRule } = await import("../src/automation/rules.js");
-const { rebalanceLegs, runDue } = await import("../src/automation/runner.js");
-const { commitRules, readRules, readState, runLines, runs } = await import("../src/automation/store.js");
+const { countedRuns, rebalanceLegs, runDue } = await import("../src/automation/runner.js");
+const { commitRules, readRules, readState, runLines, runs, saveState } = await import("../src/automation/store.js");
+const { record } = await import("../src/ledger.js");
+const { runsPath } = await import("../src/automation/store.js");
+const runLogFile = runsPath();
 const { setStop } = await import("../src/stop.js");
 
 initWallet();
@@ -55,7 +59,7 @@ test("a recurring rule runs on its schedule under its own id, and the same time 
   const io = fake();
   const first = await tick(io, T0);
   assert.deepEqual(first.runs.map((x) => [x.id, x.state]), [[`auto:${r.id}:2027-01-01T00:00:00.000Z`, "ok"]]);
-  assert.deepEqual(io.spent()[0].args, ["--chain=base", `--to=${SEND.to}`, "--amount=10", "--asset=USDC"]);
+  assert.deepEqual(io.spent()[0].args, ["--chain=base", `--to=${SEND.to}`, "--amount=10", "--asset=USDC", `--job-id=auto:${r.id}:2027-01-01T00:00:00.000Z`]);
   assert.deepEqual((await tick(io, T0 + 60_000)).runs, []);
   assert.equal(io.spent().length, 1);
 });
@@ -70,6 +74,60 @@ test("the rule's daily cap: three buys of 10 under a cap of 25 run twice and the
   assert.match(mine(r.id)[2].message, /over its cap of \$25/);
   assert.equal(rule().enabled, true, "a cap is not a failure");
   assert.equal((await tick(io, T0 + 25 * HOUR)).runs[0].state, "ok", "a day later there is room again");
+});
+
+const jobIdOf = (command) => command.args.find((a) => a.startsWith("--job-id="))?.slice("--job-id=".length);
+/** A command that records its spend as the kit's own would: a ledger row under the job id it was given. */
+const spending = (usd, at) => (command) => {
+  record({ kind: "send", status: "submitted", usd, job_id: jobIdOf(command), ts: new Date(at()).toISOString() });
+  return { exit: 0, doc: { status: "confirmed", hash: "0xabc" }, timedOut: false };
+};
+
+test("every spending command of a rule is given the occurrence's job id", async () => {
+  const r = only("recurring", { ...SEND, schedule: "every 1h" });
+  const io = fake();
+  await tick(io, T0);
+  assert.equal(jobIdOf(io.spent()[0]), `auto:${r.id}:2027-01-01T00:00:00.000Z`);
+});
+
+test("a rule's caps are counted from the ledger, so editing or deleting the run log does not get past them", async () => {
+  const r = only("recurring", { ...SEND, schedule: "every 1h", "max-usd-per-day": "25" });
+  let at = T0;
+  const io = fake({ real: spending(10, () => at) });
+  for (at of [T0, T0 + HOUR]) await tick(io, at);
+  rmSync(runLogFile, { force: true });
+  assert.equal(mine(r.id).length, 0, "the run log is gone");
+  at = T0 + 2 * HOUR;
+  assert.equal((await tick(io, at)).runs[0].state, "capped");
+  assert.equal(io.spent().length, 2);
+
+  const twice = only("recurring", { ...SEND, schedule: "every 1h", "max-runs": "2" });
+  const io2 = fake({ real: spending(10, () => at) });
+  for (at of [T0, T0 + HOUR]) await tick(io2, at);
+  rmSync(runLogFile, { force: true });
+  at = T0 + 2 * HOUR;
+  assert.deepEqual((await tick(io2, at)).runs, []);
+  assert.equal(io2.spent().length, 2);
+  assert.equal(rule().id, twice.id);
+  assert.equal(rule().enabled, false, "its two runs are made");
+});
+
+test("an occurrence asked again after the run log lost it comes back existing and counts once", async () => {
+  const r = only("recurring", { ...SEND, schedule: "every 1h", "max-usd-per-day": "25", "max-runs": "2" });
+  let at = T0;
+  const made = new Set();
+  const spend = spending(10, () => at);
+  const io = fake({ real: (command) => (made.has(jobIdOf(command)) ? { exit: 0, doc: { job_id: jobIdOf(command), existing: true }, timedOut: false } : (made.add(jobIdOf(command)), spend(command))) });
+  await tick(io, at);
+  rmSync(runLogFile, { force: true });
+  // The rule's own cursor is lost with it, so the same time comes round again.
+  saveState(r.id, { cursor: T0 - 60_000 });
+  const again = await tick(io, at);
+  assert.deepEqual(again.runs.map((x) => [x.id, x.state, x.existing]), [[`auto:${r.id}:2027-01-01T00:00:00.000Z`, "ok", true]]);
+  assert.equal(made.size, 1, "nothing was sent again");
+  assert.equal(countedRuns(runs(runLines()), r.id), 1);
+  at = T0 + HOUR;
+  assert.equal((await tick(io, at)).runs[0].state, "ok", "one run of $10 counted, so there is room for one more");
 });
 
 test("the rule's per-run cap, and a USD cap with an amount nobody can price, refuse before the command", async () => {
@@ -216,7 +274,7 @@ test("a rebalance inside its drift threshold swaps nothing; outside it, sells co
   const r = only("rebalance", { chain: "base", weights: "USDC=50,ETH=50", schedule: "every 1d" });
   const off = fake({ price: 2500, balance: { base: { usdc: "20", eth: "0.0808" } } });
   await tick(off, T0);
-  assert.deepEqual(off.spent().map((c) => c.args), [["--chain=base", "--from=ETH", "--to=USDC", "--amount=0.036"]]);
+  assert.deepEqual(off.spent().map((c) => c.args), [["--chain=base", "--from=ETH", "--to=USDC", "--amount=0.036", `--job-id=auto:${r.id}:2027-01-01T00:00:00.000Z:1`]]);
   assert.equal(mine(r.id).length, 1);
 
   const three = { rebalance: { chain: "base", weights: { USDC: 20, ETH: 80 }, drift_pct: 5, max_swaps: 1, keep_gas_usd: 0 } };

@@ -30,7 +30,7 @@ export async function main(command, args) {
       // Sized and checked against the owner's choices and an independent price (where one exists); the owner's approval where it is due
       // (before the quote in ask mode, and for a reason known up front; after the quote for a reason only the quote shows); then the
       // quote, the chain module's verification and its simulation. Nothing is signed in here. (src/swap/run.js has the order.)
-      const { prepared } = await runSwap(req, { approve: flags.approve, dryRun: Boolean(flags["dry-run"]), skipCheck: Boolean(flags["skip-check"]) }, flags["no-referrer"] ? { referrer: null } : {});
+      const { prepared } = await runSwap(req, { approve: flags.approve, dryRun: Boolean(flags["dry-run"]), skipCheck: Boolean(flags["skip-check"]) }, { ...(flags["no-referrer"] ? { referrer: null } : {}), ...(flags["min-out"] !== undefined ? { minOut: flags["min-out"] } : {}) });
       const d = prepared.display;
       // A limit or stop order's price bound (src/automation/bound.js): under it, nothing is signed.
       if (flags["min-out"] !== undefined) assertMinOut(d, flags["min-out"]);

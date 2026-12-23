@@ -320,7 +320,7 @@ export function describe(def) {
     lines.push(`A ${def.type} order: when ${condition}, runs ${what()} once.`);
     if (def.bound) lines.push(`The swap is refused unless the least it can pay out is ${def.bound.min_out} ${String(def.action.args.to).toUpperCase()} (a price no ${def.bound.max_price !== undefined ? `higher than ${def.bound.max_price}` : `lower than ${def.bound.min_price}`}).`);
     else lines.push("It has no price bound: once triggered it swaps at the price of that moment, held to the slippage.");
-    if (def.bound && def.action.args.chain === "solana") lines.push("On Solana, a quote that expires before it is signed is rebuilt once, and the bound is not checked against the rebuilt one.");
+    if (def.bound && def.action.args.chain === "solana") lines.push("On Solana, a quote that expires before it is signed is rebuilt once, and the rebuilt one is held to the same bound before signing.");
   }
   if (def.type === "rebalance") {
     const r = def.rebalance;

@@ -8,6 +8,8 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { findCommand } from "../commands.js";
 import { ledgerLines } from "../integrity.js";
+import { JOB_COMMANDS } from "../jobs.js";
+import { perpOrders } from "../ledger.js";
 import { LockTimeout, withLock } from "../store.js";
 import { readStop } from "../stop.js";
 import { getChain, isStableSymbol, oracleChainOf, stablesOf } from "../chains.js";
@@ -75,7 +77,7 @@ export function realIo() {
 }
 
 /** A command that takes a job id gets the occurrence's. */
-const takesJobId = (command) => Boolean(findCommand(command.words)?.job_id);
+const takesJobId = (command) => JOB_COMMANDS.includes(findCommand(command.words)?.name);
 const withJobId = (command, id) => (takesJobId(command) ? { ...command, args: [...command.args, `--job-id=${id}`] } : command);
 
 const errorOf = (r) => clean(r.doc?.sato_agent?.error?.message ?? r.doc?.error?.message ?? "", 400);
@@ -85,6 +87,8 @@ const refusalsOf = (r) => (Array.isArray(r.doc?.refused) ? r.doc.refused : []);
 /** How a run ended, from what the command answered. A spend with no readable answer is unknown, never failed. */
 export function outcomeOf(r, spending) {
   if (r.timedOut) return { state: "unknown", message: "The command did not finish in time and was stopped. What it did is not known: see `sato-agent history`." };
+  // The same job id was asked again: the command reports what became of it and sends nothing.
+  if (r.doc?.existing === true) return { state: r.exit === 0 ? "ok" : r.exit === 4 ? "unknown" : "error", existing: true, message: "This run was already made under this job id; nothing was sent again." };
   if (r.exit === 0) return { state: "ok", message: null };
   if (r.exit === 4) return { state: "unknown", message: errorOf(r) || "The outcome is not known: see `sato-agent history`." };
   if (r.exit === 5) return { state: "needs_approval", message: "This run would need the owner's approval, so it did not run. Automation asks for none." };
@@ -102,9 +106,51 @@ const RECEIPT = ["status", "hash", "tx", "tx_hash", "signature", "order_id", "ex
 const receiptOf = (doc) => Object.fromEntries(RECEIPT.flatMap((k) => (["string", "number"].includes(typeof doc?.[k]) ? [[k, clean(doc[k], 200)]] : [])));
 
 const FINISHED = ["ok", "unknown", "started"];
-/** USD that runs of this rule put to work in the last 24 hours. An interrupted or unknown one counts. */
-const usdInDay = (past, ruleId, now) => past.filter((r) => r.rule === ruleId && FINISHED.includes(r.state) && now - Date.parse(r.at) < DAY_MS).reduce((sum, r) => sum + (Number(r.usd) || 0), 0);
-export const countedRuns = (past, ruleId) => past.filter((r) => r.rule === ruleId && FINISHED.includes(r.state) && !r.leg_of).length;
+/** The time a job id stands for: a rebalance leg `<time>:<n>` belongs to its run. */
+const occurrenceOf = (id) => id.replace(/Z:\d+$/, "Z");
+
+/**
+ * What the ledger shows this rule put to work: its rows carry the job id of the occurrence (`auto:<rule>:<time>[:leg]`). The
+ * ledger is chained and sealed, so a cap is counted from it. Returns `[{ id, usd, at, live }]`; `live` is false for a spend
+ * that was given back.
+ */
+function ledgerUse(rows, ruleId) {
+  const prefix = `auto:${ruleId}:`;
+  const ours = (r) => typeof r?.job_id === "string" && r.job_id.startsWith(prefix);
+  const failed = new Set(rows.filter((r) => r?.status === "failed").map((r) => r.id));
+  const spends = rows.filter((r) => ours(r) && r.kind !== "perp" && r.status === "submitted").map((r) => ({ id: r.job_id, usd: failed.has(r.id) ? 0 : Number(r.usd) || 0, at: Date.parse(r.ts), live: !failed.has(r.id) }));
+  // A closing order only reduces a position. An order the venue never took opened nothing.
+  const orders = perpOrders({ rows })
+    .filter(ours)
+    .map((o) => {
+      const opened = typeof o.opened_notional_usd === "number" ? o.opened_notional_usd : ["rejected", "never_placed", "released"].includes(o.status) ? 0 : Number(o.notional_usd) || 0;
+      return { id: o.job_id, usd: o.reduce_only === true ? 0 : opened, at: Date.parse(o.reserved_at), live: o.status !== "released" };
+    });
+  return [...spends, ...orders];
+}
+
+const logged = (past, ruleId) => past.filter((r) => r.rule === ruleId && FINISHED.includes(r.state));
+
+/**
+ * USD this rule put to work in the last 24 hours, from the ledger. The run log only adds an occurrence the ledger says nothing
+ * about (a run that ended before it reserved), so editing the log never lowers the total. `except`: the run being made now.
+ */
+function usdInDay(past, ruleId, now, except = null, rows = ledgerLines().rows) {
+  const used = ledgerUse(rows, ruleId);
+  const known = new Set(used.map((u) => u.id));
+  const inDay = (at) => now - at < DAY_MS;
+  const fromLedger = used.filter((u) => u.id !== except && inDay(u.at)).reduce((sum, u) => sum + u.usd, 0);
+  return logged(past, ruleId)
+    .filter((r) => !known.has(r.id) && r.id !== except && inDay(Date.parse(r.at)))
+    .reduce((sum, r) => sum + (Number(r.usd) || 0), fromLedger);
+}
+
+/** The runs this rule made: each time it spent (from the ledger) or ran (from the log), counted once. */
+export function countedRuns(past, ruleId, rows = ledgerLines().rows) {
+  const made = new Set(ledgerUse(rows, ruleId).filter((u) => u.live).map((u) => occurrenceOf(u.id)));
+  for (const r of logged(past, ruleId)) if (!r.leg_of) made.add(occurrenceOf(r.id));
+  return made.size;
+}
 
 /** The command's declared amount plus the fee it says it takes, or null when it does not say. */
 function declaredUsd(doc) {
@@ -119,7 +165,7 @@ function declaredUsd(doc) {
  * Before the command: its dry run (so a run that would be refused or need approval never starts), and the rule's USD caps.
  * `{ usd }` to go ahead, or `{ state, message, rules }` to record instead.
  */
-async function preflight(rule, command, { io, past, now }) {
+async function preflight(rule, command, { id, io, past, now }) {
   const action = ACTIONS[rule.action.do];
   if (!action.spends) return { usd: 0 };
   const { max_usd_per_run: perRun, max_usd_per_day: perDay } = rule.caps;
@@ -147,7 +193,7 @@ async function preflight(rule, command, { io, past, now }) {
   if (perRun === null && perDay === null) return { usd };
   if (usd === null) return { state: "refused", message: "What this run would spend in USD is not known, and the rule has a USD cap, so it did not run." };
   if (perRun !== null && usd > perRun + 1e-9) return { state: "capped", message: `This run is $${usd.toFixed(2)}, over the rule's cap of $${perRun} a run.` };
-  const spent = usdInDay(past, rule.id, now);
+  const spent = usdInDay(past, rule.id, now, id);
   if (perDay !== null && spent + usd > perDay + 1e-9) return { state: "capped", message: `The rule has used $${spent.toFixed(2)} in the last 24 hours and this run is $${usd.toFixed(2)}, over its cap of $${perDay}.` };
   return { usd };
 }
@@ -159,7 +205,10 @@ async function runOne(rule, id, command, shown, { io, now, extra = {} }) {
   const past = runs(runLines(), { running: null });
   if (past.some((r) => r.id === id)) return null;
   const base = { id, rule: rule.id, at: iso(now), command: shown, ...extra };
-  const before = await preflight(rule, command, { io, past, now });
+  // The ledger already has this occurrence's job (the run log lost its line): the command answers `existing` and sends nothing,
+  // so its checks are not asked again.
+  const made = takesJobId(command) ? ledgerUse(ledgerLines().rows, rule.id).find((u) => u.id === id) : null;
+  const before = made ? { usd: made.usd } : await preflight(rule, command, { id, io, past, now });
   if (before.state) {
     const line = { ...base, ...before };
     logRun(line);

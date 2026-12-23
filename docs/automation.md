@@ -70,8 +70,8 @@ the price is at or below `--trigger`, and `--min-price` is the least you will ta
 again at execution, as `swap --min-out`: if the least the swap can pay out is under it, nothing is signed,
 and the rule waits for the next look. These are not orders resting on an exchange: they happen only when the
 kit looks and finds the price there. A price that touches the level between two looks is not acted on. On
-Solana the transaction can be rebuilt on a newer quote after the check, held to your slippage and not to
-this bound.
+Solana a quote that expires before it is signed is rebuilt once, and the rebuilt one is held to the same
+bound before anything is signed.
 
 **rebalance**: keep target weights among a chain's stablecoins and majors.
 
@@ -98,12 +98,17 @@ and `--expires` (`30d`, or a date). A run that would pass a cap is refused befor
 `capped`. The dollar amount is what the command says it would move, plus Sato Hub's fee where it states one.
 If it cannot be known and the rule has a dollar cap, the run is refused.
 
+What a rule has already spent, and how many runs it has made, are counted from the kit's sealed ledger, by
+the job id each run carries. The run log is the record you read; it adds only a run the ledger has no line
+for, such as one that ended before it could record a spend.
+
 ## Missed runs, failures and unknown results
 
 - A run more than 15 minutes late is recorded as `missed`. After a long stop there is no burst: with
   `--missed skip` (the default) none of them runs; with `--missed run_one`, one does.
-- Every run has its own id, `auto:<rule>:<scheduled time>`, written down before the command starts. A run
-  with that id is never started again.
+- Every run has its own id, `auto:<rule>:<scheduled time>`, written down before the command starts and given
+  to the command as its `--job-id`. A run with that id is not started again, and if it were asked again the
+  command would answer with what became of it and send nothing.
 - A run cut off part way shows as `unknown` and is not repeated. A payment may have been sent: check
   `sato-agent status` and `sato-agent reconcile`.
 - After 3 failures in a row (`--max-failures`) a rule turns itself off and says why. `auto resume` turns it
@@ -121,7 +126,11 @@ rule has already placed or signed can still fill or settle after the kit stops.
 
 The list of rules is sealed: if it is changed outside the kit, nothing runs, and only the owner clears it
 with `sato-agent auto remove all`. The run log and the record of each rule's last look are plain files and
-are not sealed. Whoever can edit them could make a rule's own caps count less; your wallet's limits are kept
-in the kit's ledger and still hold.
+are not sealed. A rule's spending and runs are counted from the sealed ledger, so editing the run log does
+not get past its caps; a run that never reached the ledger is known only from the log. Your wallet's limits
+are kept in the ledger too.
+
+While `auto daemon` runs, it also sends your alerts (`docs/alerts.md`), if you have set any up: what rules
+did after each look, and low balances and the daily summary every 15 minutes.
 
 Run one `auto daemon` or cron line for each wallet folder.

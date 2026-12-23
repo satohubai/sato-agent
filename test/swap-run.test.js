@@ -214,6 +214,37 @@ test("Solana: a rebuilt plan that is off-market, or has no fresh price, is never
   assert.equal(c.counts().signed, 0);
 });
 
+test("Solana: --min-out is checked again on a rebuilt quote, before anything is signed", async () => {
+  const plan = (outLamports) => ({ agent: "A", from: "USDC", to: "SOL", amount_in: "11000000", quote: { out_amount: String(outLamports), min_out: String(Math.floor(outLamports * 0.99)) }, disclosure: ["line"] });
+  const attempt = async (rebuiltOut, enforced) => {
+    let built = 0;
+    let signed = 0;
+    const p = await prepareSwap(
+      { chain: "solana", from: "USDC", to: "SOL", amount: "11" },
+      {
+        minOut: "0.098",
+        oraclePrice: solPrice(110),
+        callTool: async () => ({ structured: satoSol() }),
+        verifySignature: async () => ({ ok: true }),
+        verifySolanaSwapPlan: async () => ({ simulated: { ok: true }, ...(enforced === undefined ? {} : { jupiter: { enforced_min_out: enforced } }) }),
+        planSolanaSwap: async () => (built++ === 0 ? plan(99_500_000) : plan(rebuiltOut)),
+        executeSolanaSwap: async () => {
+          if (built === 1) throw new PlanStale("old");
+          signed++;
+          return { tx: "sig" };
+        },
+        solDeps: {},
+      },
+    );
+    return { refused: await rules(p.execute()), signed };
+  };
+  // the rebuilt minimum is 0.097515, under the 0.098 asked for
+  assert.deepEqual(await attempt(98_500_000), { refused: ["price_bound"], signed: 0 });
+  // the quote says enough, but the rebuilt transaction would accept less
+  assert.deepEqual(await attempt(99_500_000, "97000000"), { refused: ["price_bound"], signed: 0 });
+  assert.deepEqual(await attempt(99_500_000), { refused: [], signed: 1 });
+});
+
 test("Solana: the transaction is held to the owner's slippage and Sato's disclosed fee, not the plan's own", async () => {
   const seen = [];
   const plan = { agent: "A", from: "USDC", to: "SOL", amount_in: "11000000", quote: { out_amount: "99500000", min_out: "98505000" }, disclosure: [] };

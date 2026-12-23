@@ -139,6 +139,9 @@ async function resume(id) {
   const rule = ruleById(readRules().rules, id);
   if (rule.enabled && !rule.paused) throw new UsageError(`rule ${rule.id} is already on`);
   if (flags["dry-run"]) throw new UsageError("auto resume has no dry run");
+  if (spends(rule) && (await import("../policy.js")).loadPolicy({ now: Date.now() })?.approval === "ask") {
+    throw new Refused([{ rule: "approval_mode_ask", message: "the owner has this wallet ask before every spend, so a rule that spends could never run by itself. Nothing changed. The owner can allow spends inside the limits with `sato-agent policy set --approval auto`." }]);
+  }
   await authorize({ cmd: "auto resume", rule_id: rule.id, rule_sha256: definitionSha(rule) }, ["Lets this rule run again with no further approval:", ...describe(rule).map((l) => `  ${l}`)]);
   commitRules((rules) => rules.map((r) => (r.id === rule.id ? { ...r, enabled: true, paused: false, disabled_reason: null } : r)), { status: "resumed", rule: rule.id, approved_with: flags.approve });
   // What fell due while it was off stays undone.
@@ -199,7 +202,27 @@ async function runNow() {
   return out(result.runs.map(runLine).join("\n") || "Nothing was due.", { runs: result.runs });
 }
 
+/** Low balances and the daily summary read the chain, so the daemon asks for them this often, not every minute. */
+const CHECK_EVERY_TICKS = 15;
+
+/** What has been recorded goes to the owner's alert channels, if there are any. An alert never stops the automation. */
+async function tellOwner(from, checks) {
+  try {
+    const { anyChannel, flush, gather } = await import("../notify/index.js");
+    if (!anyChannel()) return;
+    await gather({ from });
+    if (checks) {
+      const [{ runChecks }, { readConfig }] = await Promise.all([import("../notify/checks.js"), import("../notify/config.js")]);
+      await runChecks(readConfig());
+    }
+    await flush({ budgetMs: 30_000 });
+  } catch {
+    /* the next look tries again */
+  }
+}
+
 async function daemon() {
+  const startedAt = Date.now();
   let ending = false;
   let wake = () => {};
   const end = () => {
@@ -229,6 +252,7 @@ async function daemon() {
             if (note !== problem) say(note);
             problem = note;
           }
+          await tellOwner(startedAt, ticks % CHECK_EVERY_TICKS === 0);
           ticks++;
           if (flags.once || ending) break;
           // To the next whole minute, so a daily time is met within seconds.

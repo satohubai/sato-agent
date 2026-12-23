@@ -87,6 +87,7 @@ sato-agent notify events --set default|all|none
 | `automation_ran` (off by default), `automation_refused`, `automation_disabled` | automation rules, where the kit has them |
 | `sale_settled` | a sale was settled |
 | `exchange_order_placed`, `exchange_order_filled`, `exchange_order_cancelled` | an exchange order was taken, filled, or cancelled or expired |
+| `extension_granted`, `extension_disabled_changed` | an extension's tools were selected, or an extension was turned off, stopped because it changed, or set aside |
 | `low_balance` | gas or the stablecoin is below a floor you set; at most once a day each |
 | `daily_summary` (off by default) | counts for the last 24 hours |
 

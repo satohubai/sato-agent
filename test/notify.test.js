@@ -315,6 +315,15 @@ test("a waiting alert only ever goes to the destination it was queued for", asyn
 
 test("the alert step after a command has one second and a half in all", () => assert.equal(END_BUDGET_MS, 1_500));
 
+test("an extension's grant and stop raise alerts, and adding one with no tool does not", async () => {
+  withWebhook();
+  await gather({ from: Date.now() });
+  for (const status of ["added", "selected", "stopped", "removed"]) record({ id: `e-${status}`, kind: "extension", status, ext: "weather" });
+  const added = await gather();
+  assert.deepEqual(added.map((e) => [e.type, e.data.status]), [["extension_granted", "selected"], ["extension_disabled_changed", "stopped"]]);
+  assert.equal(added[0].data.what, "Extension weather");
+});
+
 test("exchange orders raise their own alerts and have their own part of the report", async () => {
   withWebhook();
   const started = Date.now();

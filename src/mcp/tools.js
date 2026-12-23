@@ -1,6 +1,7 @@
 // The tools of `sato-agent mcp`: one explicit list. A tool is one read-only command of this kit with a typed input, plus `kit_status`,
 // which runs no command. What is not here does not exist for a host: no tool runs a command by name, passes a call on to another server or
-// an address, signs, spends, approves, or changes a module or a limit.
+// an address, signs, spends, approves, or changes a module or a limit. The tools of extensions the owner added are not in this table:
+// they are another server's, named ext_… and offered by src/extend/mcp.js.
 //
 // Before a line is added: read the command's code to its end. It must sign nothing, write nothing and open no wallet or key file, whatever
 // its row in src/commands.js says. `passport pending` is a "read" that signs, the gift card reads sign in to Bitrefill, and `bridge status`

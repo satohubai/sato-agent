@@ -4,7 +4,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 
 const dir = new URL("../src/cli/", import.meta.url);
-const WITH_COMMANDS = ["trading.js", "lookup.js", "light.js", "payments.js", "identity.js", "owner.js", "look.js", "settings.js", "perps.js", "doctor.js", "mcp.js", "stop.js", "hub.js", "../overview/cli.js", "sell.js", "exchange.js", "../notify/cli.js", "../report/cli.js", "../fund/cli.js"];
+const WITH_COMMANDS = ["trading.js", "lookup.js", "light.js", "payments.js", "identity.js", "owner.js", "look.js", "settings.js", "perps.js", "doctor.js", "mcp.js", "stop.js", "hub.js", "../overview/cli.js", "sell.js", "exchange.js", "extend.js", "../notify/cli.js", "../report/cli.js", "../fund/cli.js"];
 const WITHOUT = ["io.js", "policy-text.js", "sign.js", "usage.js"];
 
 export function cliSource() {

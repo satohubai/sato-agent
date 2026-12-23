@@ -32,6 +32,7 @@ const LOADERS = [
   [["token", "check", "recommend"], () => import("../src/cli/lookup.js")],
   [HUB_WORDS, () => import("../src/cli/hub.js")],
   [["mcp"], () => import("../src/cli/mcp.js")],
+  [["add", "ext", "create"], () => import("../src/cli/extend.js")],
   [["doctor"], () => import("../src/cli/doctor.js")],
   [["address", "balance", "history", "proof", "status", "reconcile"], () => import("../src/cli/look.js")],
   [["overview"], () => import("../src/overview/cli.js")],
@@ -49,7 +50,7 @@ const LOADERS = [
   [["fund"], () => import("../src/fund/cli.js")],
 ];
 /** These read none of this agent's files, not even to word an error (`stop` reads the stop itself, and must work when the rest is damaged). */
-const READS_NOTHING = [...LOADERS[0][0], ...HUB_WORDS, "mcp", "stop"];
+const READS_NOTHING = [...LOADERS[0][0], ...HUB_WORDS, "mcp", "stop", "add", "ext", "create"];
 
 // Every line this process prints passes here, on both outputs: an RPC address the owner set is shown as its host only, because the rest
 // of it often holds an access key and error texts repeat it (src/rpc-redact.js). With --json the lines go to stderr by way of `machine`.
@@ -150,6 +151,15 @@ try {
       "max-per-day": { type: "string" },
       "max-unpaid-per-minute": { type: "string" },
       env: { type: "string", multiple: true },
+      url: { type: "string" },
+      command: { type: "string" },
+      arg: { type: "string", multiple: true },
+      "allow-local": { type: "boolean" },
+      tools: { type: "string" },
+      "all-listed": { type: "boolean" },
+      test: { type: "string" },
+      dir: { type: "string" },
+      template: { type: "string" },
       "public-url": { type: "string" },
       discoverable: { type: "boolean" },
       perps: { type: "string" },
@@ -159,11 +169,9 @@ try {
       "perp-max-leverage": { type: "string" },
       "perp-max-orders-per-day": { type: "string" },
       "key-days": { type: "string" },
-      // `notify`, `report` and `fund` (NEW_FLAGS below).
-      url: { type: "string" },
+      // `notify`, `report` and `fund` (NEW_FLAGS below). `notify` takes `--url` and `--arg` too, declared with `ext`'s above.
       "chat-id": { type: "string" },
       program: { type: "string" },
-      arg: { type: "string", multiple: true },
       set: { type: "string" },
       gas: { type: "string" },
       stable: { type: "string" },
@@ -236,11 +244,16 @@ if (flags.collect && flags["give-up"]) usageExit("--collect and --give-up are tw
 for (const flag of RESEARCH_FLAGS) if (cmd !== "research" && flags[flag] !== undefined) usageExit(`--${flag} is for \`research\` only`, undefined, "unsupported_flag");
 for (const [flag, takers] of Object.entries(HUB_FLAGS)) if (!takers.includes(cmd) && flags[flag] !== undefined) usageExit(`--${flag} is for \`${takers.join("`, `")}\` only`, undefined, "unsupported_flag");
 // The flags of `notify`, `report` and `fund`: refused on every other command, never ignored.
-const NEW_FLAGS = { url: "notify", "chat-id": "notify", program: "notify", arg: "notify", set: "notify", gas: "notify", stable: "notify", format: "report", out: "report", "no-qr": "fund" };
+const NEW_FLAGS = { "chat-id": "notify", program: "notify", set: "notify", gas: "notify", stable: "notify", format: "report", out: "report", "no-qr": "fund" };
 for (const [flag, taker] of Object.entries(NEW_FLAGS)) if (cmd !== taker && flags[flag] !== undefined) usageExit(`--${flag} is for \`${taker}\` only`, undefined, "unsupported_flag");
 // `sell`'s own: ignored elsewhere, `pay --price 1` would look like a cap that it is not.
 const SELL_FLAGS = ["price", "host", "port", "exec", "proxy", "file", "env", "facilitator", "max-per-day", "max-unpaid-per-minute", "public-url", "discoverable"];
-for (const flag of SELL_FLAGS) if (cmd !== "sell" && flags[flag] !== undefined) usageExit(`--${flag} is for \`sell\` only`, undefined, "unsupported_flag");
+for (const flag of SELL_FLAGS) if (cmd !== "sell" && !(flag === "env" && cmd === "ext") && flags[flag] !== undefined) usageExit(`--${flag} is for \`sell\` only`, undefined, "unsupported_flag");
+// `ext`'s and `create`'s own (src/extend/).
+for (const flag of ["command", "allow-local", "tools", "all-listed", "test"]) if (cmd !== "ext" && flags[flag] !== undefined) usageExit(`--${flag} is for \`ext\` only`, undefined, "unsupported_flag");
+// A webhook's address and an alert program's arguments are `notify`'s, a server's address and a program's arguments `ext`'s.
+for (const flag of ["url", "arg"]) if (!["notify", "ext"].includes(cmd) && flags[flag] !== undefined) usageExit(`--${flag} is for \`notify\` and \`ext\` only`, undefined, "unsupported_flag");
+for (const flag of ["dir", "template"]) if (cmd !== "create" && flags[flag] !== undefined) usageExit(`--${flag} is for \`create\` only`, undefined, "unsupported_flag");
 // JSON mode (src/machine.js): the commands hand their fields to `machine`, which writes ONE document when the run ends. Whatever else
 // would have been printed on standard output goes to stderr, so standard output holds that document and nothing more.
 const startedAt = Date.now();

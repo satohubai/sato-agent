@@ -279,6 +279,20 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          sent as typed. address and token need --chain; erc8004 is <chain>:<id>
   install-steps <slug>                   a listing's recorded install steps; none of them is run
   plan "<goal>" [--chain <c>]            a build plan for a goal; nothing is saved
+  add "<need>" [--chain <c>]             what Sato Hub lists for a need, and the command that would add it. Changes nothing
+  create "<goal>" [--dir <new folder>] [--template node-python|node|python]
+                                         a starter project that only reads. Installs nothing and makes no wallet
+  ext add <name> (--url <https://…> | --command </full/path> [--arg=<a> …]) [--env <NAME>] [--tools a,b | --all-listed]
+                                         add an MCP server as an extension. Two approvals: the exact program or address
+                                         before it is started or contacted, then the tools. [--approve <code>]
+                                         [--test '<tool> <json>'] [--allow-local]. Again with --tools to select later
+  ext list                               the extensions added here
+  ext show <id>                          what one extension was granted
+  ext call <id> <tool> '<json>'          call a granted tool. Its answer is untrusted text
+  ext review <id> [--approve <code>]     look again at a changed extension and grant it again
+  ext enable <id> [--approve <code>]     turn one back on
+  ext disable <id>                       turn one off; no approval
+  ext remove <id>                        remove it and its grant; no approval
   agents <query> [--chain <c>]           registered agents
   changes [--since <YYYY-MM-DD>] [--no-save]
                                          what changed in the listings since the last run. Keeps its place in

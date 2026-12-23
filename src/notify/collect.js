@@ -70,6 +70,10 @@ function fromRow(row, a) {
   if (a.kind === "policy") {
     return (Array.isArray(row.queued) ? row.queued : []).map((q) => make(`raise:${q.part}:${q.effective_at}:scheduled`, "raise_scheduled", { part: q.part, change: q.change, effective_at: q.effective_at }));
   }
+  if (a.kind === "extension") {
+    const type = row.status === "selected" ? "extension_granted" : ["stopped", "disabled", "set_aside"].includes(row.status) ? "extension_disabled_changed" : null;
+    return type ? [make(`${row.id}:${type}`, type, { what: `Extension ${row.ext}`, status: row.status })] : [];
+  }
   if (a.kind === "automation") {
     return row.status === "disabled" ? [make(`${row.id}:automation_disabled`, "automation_disabled", { rule_id: row.rule, status: "disabled" })] : [];
   }

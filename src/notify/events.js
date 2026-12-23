@@ -25,6 +25,8 @@ export const EVENT_TYPES = Object.freeze({
   exchange_order_placed: "Exchange order placed",
   exchange_order_filled: "Exchange order filled",
   exchange_order_cancelled: "Exchange order cancelled",
+  extension_granted: "Extension tools granted or changed",
+  extension_disabled_changed: "Extension turned off or stopped",
   low_balance: "Low balance",
   daily_summary: "Daily summary",
 });

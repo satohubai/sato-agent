@@ -9,19 +9,20 @@ import { baseFile, journalFile } from "../authority/journal.js";
 import { jobsFromRows, readKitFolder } from "../authority/import.js";
 import { shadowReport, trimShadow } from "../authority/shadow-log.js";
 import { OPEN } from "../authority/state.js";
-import { PlainError, UsageError } from "../errors.js";
+import { PlainError, Refused, UsageError } from "../errors.js";
 import { dec } from "../exchange/amounts.js";
 import { CLOSED, ordersFrom, readExchangeLedger } from "../exchange/ledger.js";
 import { orderView } from "./exchange.js";
 import { actions, PERP_OUTCOMES, perpOrders, read, unfinishedSpends } from "../ledger.js";
 import { releaseUnfinished, signerPending } from "../reconcile.js";
 import { clean } from "../text.js";
-import { collectable } from "../x402-unfinished.js";
+import { collectable, redeemableUntil } from "../x402-unfinished.js";
 import { flags, out } from "./io.js";
 import { authorizeOwner } from "./sign.js";
 
 const ENDED = ["settled", "failed", "refused"];
-const NOT_PROOF = "Clearing a hold does not prove the spend failed: it only stops the kit from counting it against the limits. If it was sent, or a command is still working on it, the money can move. Check the transaction yourself.";
+const NOT_PROOF = "Clearing a hold does not prove the spend failed: it only stops the kit from counting it against the limits. If it can still go through, it can take your money on top of what you then spend in the room this frees, so check the transaction yourself.";
+const STILL_REDEEMABLE = "payment_still_redeemable";
 
 /** The authority's jobs, when it has a record: reading a job never creates or changes one. */
 const authorityJobs = (rows) => (fs.existsSync(journalFile()) || fs.existsSync(baseFile()) ? peekJobs(rows) : []);
@@ -130,12 +131,15 @@ const line = (j) =>
 
 const HOUR = 3_600_000;
 
-/** What can resolve a held spend. `pay --collect` and `sign release` apply to some only; `holds clear` is the owner's way out of all. */
-const resolveWith = (job_id, o, waiting) => [
+/**
+ * What can resolve a held spend. `pay --collect` and `sign release` apply to some only; `holds clear` is the owner's way out of all,
+ * of a signed x402 payment only once it can no longer be used (`until`).
+ */
+const resolveWith = (job_id, o, waiting, until = null) => [
   ...(o ? ["sato-agent reconcile"] : []),
   ...(o?.kind === "x402" && collectable(o.row) ? ["sato-agent pay <the same link, method, data and headers> --collect"] : []),
   ...(o && waiting.has(o.id) ? [`sato-agent sign release ${o.id}`] : []),
-  `sato-agent holds clear ${job_id}`,
+  ...(until === null ? [`sato-agent holds clear ${job_id}`] : []),
 ];
 
 /**
@@ -169,9 +173,11 @@ function holdsNow(now = Date.now()) {
           kind: o.kind,
           references: [...new Set([o.row.tx, o.row.approve_tx, o.row.order_id, o.row.signer_ref].filter((x) => typeof x === "string"))],
         };
-    return { ...entry, source: twin ? "both" : "ledger", ledger_id: o.id, status: o.status, resolve_with: resolveWith(job_id, o, waiting) };
+    // A signed x402 payment whose authorization can still be used is not released: releasing it would let the same link be paid again.
+    const until = o.kind === "x402" ? redeemableUntil(o.lines, now) : null;
+    return { ...entry, source: twin ? "both" : "ledger", ledger_id: o.id, status: o.status, clearable_after: until === null ? null : new Date(until).toISOString(), resolve_with: resolveWith(job_id, o, waiting, until) };
   });
-  const only = held.filter((j) => !used.has(j.job_id)).map((j) => ({ ...fromAuthority(j), source: "authority", ledger_id: null, status: null, resolve_with: resolveWith(j.job_id, null, waiting) }));
+  const only = held.filter((j) => !used.has(j.job_id)).map((j) => ({ ...fromAuthority(j), source: "authority", ledger_id: null, status: null, clearable_after: null, resolve_with: resolveWith(j.job_id, null, waiting) }));
   return [...list, ...only];
 }
 
@@ -181,7 +187,7 @@ function listHolds() {
   const text = list.length
     ? [
         `${list.length} held spend(s): sent or possibly sent, outcome not recorded. Each counts against the limits until it is resolved, however old it is.`,
-        ...list.flatMap((h) => [clean(`  ${h.job_id}  ${h.kind} on ${h.chain}  ${h.usd === null ? `${h.amount_units ?? "?"} units (no price)` : `$${h.usd}`}  ${h.age_hours}h old`, 300), clean(`    resolve with: ${h.resolve_with.join(" | ")}`, 400)]),
+        ...list.flatMap((h) => [clean(`  ${h.job_id}  ${h.kind} on ${h.chain}  ${h.usd === null ? `${h.amount_units ?? "?"} units (no price)` : `$${h.usd}`}  ${h.age_hours}h old`, 300), clean(`    resolve with: ${h.resolve_with.join(" | ")}${h.clearable_after ? ` (\`holds clear\` from ${h.clearable_after}: the signed payment can still be used until then)` : ""}`, 400)]),
         "`reconcile` looks up what became of them and signs nothing. To stop counting one without proof, the owner runs: sato-agent holds clear <job-id>",
       ].join("\n")
     : "No held spends.";
@@ -191,6 +197,11 @@ function listHolds() {
 async function clearHeld(id) {
   const hold = holdsNow().find((h) => h.job_id === id);
   if (!hold) throw new PlainError(`no held spend has the job id ${clean(id, 110)}. See \`sato-agent holds\`.`);
+  // Before the owner is asked: a yes would not change it.
+  if (hold.clearable_after) {
+    const collect = hold.resolve_with.some((c) => c.endsWith("--collect")) ? "`sato-agent pay <the same link, method, data and headers> --collect` and " : "";
+    throw new Refused([{ rule: STILL_REDEEMABLE, limit: "released only once the signed payment can no longer be used", observed: hold.clearable_after, message: `this signed payment can still be used, so releasing it could get the same thing paid twice. \`holds clear\` can release it from ${hold.clearable_after}. Until then: ${collect}\`sato-agent reconcile\`. Nothing was changed.` }]);
+  }
   const amount = hold.usd === null ? `${hold.amount_units ?? "an unknown number of"} units (no price)` : `$${hold.usd}`;
   await authorizeOwner({ cmd: "holds clear", job: id, ledger_id: hold.ledger_id, chain: hold.chain, usd: hold.usd, amount_units: hold.amount_units, to: hold.to }, [`Stop counting held job ${id}: ${hold.kind} of ${amount} on ${hold.chain}, ${hold.age_hours}h old.`, ...(hold.references.length ? [`Reference: ${hold.references.join(", ")}`] : []), NOT_PROOF]);
   const { rows } = read();

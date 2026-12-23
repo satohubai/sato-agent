@@ -32,7 +32,7 @@ import { DEFAULT_EVM_CHAIN, evmChain, getChain, isEvm, isKnownChain, labelOf, st
 import { COLLECT_HINT, PlainError, Refused } from "./errors.js";
 import { collectable, dropKept, tidyKept, x402Facts, x402FactsText } from "./x402-unfinished.js";
 import { snapshot, withLedgerLock } from "./integrity.js";
-import { PERP_KIND, PERP_UNRESOLVED, SPEND_STATUS, openRows, perpOrders, read, record, recordPerp, release, unfinishedSpends } from "./ledger.js";
+import { PERP_KIND, PERP_UNRESOLVED, SPEND_STATUS, openRows, perpOrders, read, record, recordPerp, release, releasedSpends, unfinishedSpends } from "./ledger.js";
 import { hlClient } from "./perps/hl.js";
 import { hyperliquidTime, readOrderStatus } from "./perps/run.js";
 import { chainTransport } from "./rpc.js";
@@ -558,7 +558,7 @@ export function releaseAtSigner(id) {
 export function releaseUnfinished(id) {
   return withLedgerLock(() => {
     if (!unfinishedSpends(trusted().ledger).some((x) => x.id === id)) return false;
-    release({ id }, "released by the owner with `holds clear`; it is not proof that nothing was sent", { released_by: "owner" });
+    release({ id }, "released by the owner with `holds clear`; it is not proof that nothing was sent", { released_by: "owner", released_with: "holds clear" });
     return true;
   });
 }
@@ -641,13 +641,14 @@ function trusted() {
 /** Write a verdict, under the ledger lock and only if the spend's lines are still the ones it was reached on. */
 function settle(o, v) {
   return withLedgerLock(() => {
-    const now = trusted().ledger.rows.filter((r) => r?.id === o.id);
+    // The release line of `holds clear` is not one of the lines a released spend was judged on.
+    const now = trusted().ledger.rows.filter((r) => r?.id === o.id && !(o.released && r.released_with === "holds clear"));
     if (now.length !== o.lines.length) return hold("its ledger row changed while it was being looked up; run this again");
     const more = { ...v.proof, ...settledAllowance(o.row, v.status), reconciled: true };
     if (v.status === "failed") {
       release({ id: o.id }, v.reason, more);
       if (o.kind === "x402") dropKept(o.id); // the signed payment kept for its answer can never be used now
-    } else record({ id: o.id, status: v.status, ...more });
+    } else record({ id: o.id, status: v.status, ...more, ...(o.released ? { landed_after_release: true, reason: "released with `holds clear`, then found to have gone through: it counts again" } : {}) });
     return v;
   });
 }
@@ -794,6 +795,9 @@ async function lookAll(deps) {
     return inOrder(await run.run({ ...run.getStore(), until }, () => lookThrough(round, { ledger, wallet }, deps)));
   };
   const spendsOut = [...(await group(recent, end - forPerps - forOlder)), ...(await group(older, end - forPerps)), ...(await settlePerps(openPerps, wallet, deps))];
+  // Released by `holds clear`: looked up with the time that is left, so it never keeps an unfinished spend waiting.
+  const looked = await lookThrough(releasedSpends(trusted().ledger).map((o) => ({ ...o, released: true })), { ledger, wallet }, deps);
+  const released = looked.filter((s) => s.status).map(({ id, kind, chain, usd, status, reason, proof }) => ({ id, kind, chain, usd, status, reason, proof, counts_again: status !== "failed" }));
   const resolved = spendsOut.filter((s) => s.status);
   return {
     checked: spendsOut.filter((s) => s.looked_at).length,
@@ -802,6 +806,8 @@ async function lookAll(deps) {
     not_looked_at: spendsOut.filter((s) => !s.looked_at).length,
     unfinished: unfinishedSummary(),
     spends: spendsOut,
+    released,
+    released_still_unknown: looked.length - released.length,
   };
 }
 
@@ -846,8 +852,12 @@ const OUTCOME = { failed: "resolved, did not go through", confirmed: "settled", 
 
 /** The lines `reconcile` prints. "Settled" is only ever a payment that went through. */
 export function reconcileLines(res) {
-  if (!res.checked && !res.not_looked_at) return ["Nothing is unfinished: every spend in the ledger has a known outcome. Nothing was signed or sent."];
-  const lines = [];
+  const released = (res.released ?? []).map((s) => {
+    const what = `${clean(s.id.slice(0, 8), 8)}  ${s.kind}  ${s.usd === null ? "no price" : `$${money(s.usd)}`}`;
+    return s.counts_again ? `${what}: released earlier with \`holds clear\`, but it went through, so it counts again (from the time it was made). ${s.reason}` : `${what}: released earlier with \`holds clear\`; now proven that it did not go through. ${s.reason}`;
+  });
+  if (!res.checked && !res.not_looked_at) return released.length ? [...released, "Nothing is unfinished. Nothing was signed or sent."] : ["Nothing is unfinished: every spend in the ledger has a known outcome. Nothing was signed or sent."];
+  const lines = [...released];
   for (const s of res.spends.filter((x) => x.looked_at)) {
     const amount = s.kind === PERP_KIND ? `$${money(s.notional_usd)} order` : s.kind === FILE_KIND ? `agent ${clean(s.agent_id ?? "not recorded", 80)}` : s.usd === null ? "no price" : `$${money(s.usd)}`;
     const where = s.kind === PERP_KIND ? `Hyperliquid${s.network ? ` ${clean(s.network, 10)}` : ""}` : isKnownChain(s.chain) ? labelOf(s.chain) : s.chain ? clean(s.chain, 20) : "";

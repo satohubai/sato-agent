@@ -81,7 +81,41 @@ function rowsOf(s) {
     if (s.rows[i]) rows.push(noPrev(s.rows[i]));
     else if (i > pinned) bad.push(i + 1);
   });
-  return { rows, bad };
+  return { rows: withLandings(rows), bad };
+}
+
+/** The statuses that say the money went. */
+const LANDED = ["confirmed", "sent", "filled"];
+
+/**
+ * A spend the owner released with `holds clear` and that went through after all (a later line says so: `reconcile`'s proof, or the
+ * command that was still at work) no longer reads as failed: the release line loses its status, so every reader counts the spend
+ * once, from the time it was reserved.
+ */
+export function withLandings(rows) {
+  const released = new Set();
+  const landed = new Set();
+  for (const r of rows) {
+    if (r?.released_with === "holds clear") released.add(r.id);
+    else if (r && released.has(r.id) && (r.landed_after_release === true || LANDED.includes(r.status))) landed.add(r.id);
+  }
+  if (!landed.size) return rows;
+  return rows.map((r) => {
+    if (r?.released_with !== "holds clear" || !landed.has(r.id)) return r;
+    const { status: _released, ...rest } = r;
+    return rest;
+  });
+}
+
+/**
+ * What `holds clear` released and nothing has proven either way since, as it stood before the release (the shape of
+ * unfinishedSpends). It counts in no total; `reconcile` goes on looking it up.
+ */
+export function releasedSpends(ledger = read()) {
+  const released = new Set(ledger.rows.filter((r) => r?.released_with === "holds clear").map((r) => r.id));
+  if (!released.size) return [];
+  const provenDead = new Set(ledger.rows.filter((r) => r?.status === "failed" && r.reconciled === true).map((r) => r.id));
+  return unfinishedSpends({ rows: ledger.rows.filter((r) => released.has(r?.id) && !provenDead.has(r.id) && r.released_with !== "holds clear") });
 }
 
 export function entries() {

@@ -20,7 +20,7 @@ const readRows = () => read().rows;
 const { loadPolicy, setPolicy } = await import("../src/policy.js");
 const { addresses, initWallet } = await import("../src/wallet.js");
 initWallet();
-const { reconcile } = await import("../src/reconcile.js");
+const { reconcile, reconcileLines, releaseUnfinished } = await import("../src/reconcile.js");
 const { usdInDay } = await import("../src/automation/runner.js");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -102,7 +102,9 @@ test("an unfinished payment keeps counting at 23, 24, 25 and 49 hours, from the 
     assert.deepEqual([hold.job_id, hold.usd, hold.kind, hold.chain], ["floating", 60, "x402", "base"]);
     assert.equal(typeof hold.ledger_id, "string");
     assert.ok(hold.resolve_with.includes("sato-agent reconcile"), hold.resolve_with.join());
-    assert.ok(hold.resolve_with.includes("sato-agent holds clear floating"), hold.resolve_with.join());
+    // Signed moments ago, the payment can still be used: `holds clear` is offered only once it cannot.
+    assert.equal(hold.resolve_with.includes("sato-agent holds clear floating"), h === 25, hold.resolve_with.join());
+    assert.equal(hold.clearable_after === null, h === 25);
   }
   const text = await cli(["holds", "--practice"], 25);
   assert.match(text.stdout, /floating {2}x402 on base {2}\$60 {2}25h old/);
@@ -217,6 +219,83 @@ test("`reconcile` proving an old spend can never go through frees it, and the ne
   assert.equal(readRows().filter((r) => r.id === id).at(-1).status, "confirmed");
   assert.equal(spentLast24h().usd, 0, "made 25 hours ago: not counted for another 24");
   await reserve(loadPolicy(), spend);
+});
+
+const startOver = () => {
+  for (const id of new Set(readRows().map((x) => x.id))) record({ id, status: "failed", reason: "test" });
+};
+/** The owner's `holds clear`, in this process's folder. */
+const release_ = async (id) => releaseUnfinished(id);
+
+test("`holds clear` refuses a signed x402 payment until it can no longer be used, its own expiry when that is later", async () => {
+  const home = process.env.SATO_AGENT_HOME;
+  // A payment signed now whose authorization lasts an hour, written to the ledger the children read.
+  const out = await new Promise((resolve) => {
+    const script = `const { record } = await import("./src/ledger.js"); const { id } = record({ kind: "x402", status: "submitted", chain: "base", asset: "USDC", usd: 5, to: "${TO}", job_id: "long-auth" }); record({ id, status: "signed", auth_valid_before: Math.floor(Date.now() / 1000) + 3600 });`;
+    execFile(process.execPath, ["--input-type=module", "-e", script], { cwd: root, env: { ...childEnv(), SATO_AGENT_PRACTICE: "1" }, timeout: 30_000 }, (err, stdout, stderr) => resolve({ err, stderr }));
+  });
+  assert.equal(out.err, null, out.stderr);
+  assert.equal(process.env.SATO_AGENT_HOME, home);
+  for (const h of [0, 0.75]) {
+    const refused = await cli(["holds", "clear", "long-auth", "--practice"], h);
+    assert.equal(refused.code, 3, `+${h}h: ${refused.text}`);
+    assert.match(refused.text, /payment_still_redeemable|can still be used/);
+    assert.match(refused.text, /reconcile/);
+    const { doc } = await json(["holds"], h);
+    const hold = doc.holds.find((x) => x.job_id === "long-auth");
+    assert.equal(typeof hold.clearable_after, "string", "when it can be cleared");
+    assert.ok(!hold.resolve_with.some((c) => c.includes("holds clear")), hold.resolve_with.join());
+  }
+  await owner(["holds", "clear", "long-auth", "--practice"], 1.1);
+  assert.ok(!(await json(["holds"], 1.1)).doc.holds.some((x) => x.job_id === "long-auth"));
+});
+
+test("a payment with no recorded expiry is held back from `holds clear` for 30 minutes from its own time", async () => {
+  const { redeemableUntil } = await import("../src/x402-unfinished.js");
+  const t0 = Date.parse("2026-01-10T00:00:00Z");
+  const line = { kind: "x402", status: "signed_unconfirmed", ts: at(t0) };
+  assert.equal(redeemableUntil([line], t0), t0 + HOUR / 2);
+  assert.equal(redeemableUntil([line], t0 + HOUR / 2 - 1), t0 + HOUR / 2);
+  assert.equal(redeemableUntil([line], t0 + HOUR / 2), null);
+  // A later line has a later time of its own; it is counted from the signing.
+  assert.equal(redeemableUntil([{ ...line, status: "signed" }, { ...line, ts: at(t0 + HOUR) }], t0 + HOUR), null);
+  assert.equal(redeemableUntil([line, { ...line, status: "signed_not_sent" }], t0), null, "never handed out");
+});
+
+test("released by `holds clear`, then found to have gone through: `reconcile` counts it once, from its own time", async () => {
+  startOver();
+  const hash = `0x${"55".repeat(32)}`;
+  const made = Date.now() - 2 * HOUR;
+  const { id } = reserved("send", { ts: at(made) });
+  record({ id, status: "signed", tx: hash, tx_nonce: 9 });
+  await release_(id);
+  assert.equal(spentLast24h().usd, 0);
+
+  // No proof yet: it stays released and is not reported.
+  const none = await reconcile({ evm: chain({ getTransactionReceipt: async () => Promise.reject(Object.assign(new Error("not found"), { name: "TransactionReceiptNotFoundError" })), getTransactionCount: async () => 9, getTransaction: async () => Promise.reject(Object.assign(new Error("not found"), { name: "TransactionNotFoundError" })) }) });
+  assert.deepEqual([none.released, none.released_still_unknown, spentLast24h().usd], [[], 1, 0]);
+
+  const landed = chain({ getTransactionReceipt: async () => ({ transactionHash: hash, from: addresses().base, status: "success", blockNumber: 900n, blockHash: `0x${"0".repeat(63)}b` }) });
+  const found = await reconcile({ evm: landed });
+  assert.deepEqual(found.released.map((r) => [r.id, r.status, r.counts_again]), [[id, "confirmed", true]]);
+  assert.match(reconcileLines(found).join("\n"), /released earlier with `holds clear`, but it went through, so it counts again/);
+  assert.deepEqual([spentLast24h().usd, spentLast24h().swaps], [60, 0]);
+  assert.equal(spentLast24h(made + DAY - 1).usd, 60);
+  assert.equal(spentLast24h(made + DAY).usd, 0, "from the time it was made, not from the proof");
+
+  const again = await reconcile({ evm: landed });
+  assert.deepEqual([again.released, again.released_still_unknown], [[], 0]);
+  assert.equal(spentLast24h().usd, 60, "once");
+});
+
+test("a released payment reads as unknown, not as unpaid", async () => {
+  const { x402Facts } = await import("../src/x402-unfinished.js");
+  startOver();
+  const { id } = reserved("x402", { ts: at(Date.now() - HOUR) });
+  record({ id, status: "signed_unconfirmed" });
+  await release_(id);
+  const row = Object.assign({}, ...readRows().filter((r) => r.id === id));
+  assert.equal(x402Facts(row).payment, "unknown");
 });
 
 test("the spending authority counts a spend confirmed days later from the ledger's time too", async () => {

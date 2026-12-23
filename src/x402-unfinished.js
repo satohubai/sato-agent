@@ -46,6 +46,20 @@ export const DUPLICATE_RULE = "duplicate_request";
 /** An open payment can be given up by the owner only after this long: by then no authorization this kit signs can still be used. */
 const OPEN_GIVE_UP_MS = 30 * 60 * 1000;
 
+/** Released by the owner with `holds clear`, and nothing has proven what became of it since: not the same as not paid. */
+const releasedUnproven = (r) => r.status === "failed" && r.released_with === "holds clear" && r.reconciled !== true;
+
+/**
+ * Until when the signed payment of these ledger lines may still be used (ms), or null when it no longer can, or was never handed
+ * out. The age rule of `--give-up` (no authorization this kit signs outlasts it), and the recorded expiry when that is later.
+ */
+export function redeemableUntil(lines, now = Date.now()) {
+  if (lines.at(-1)?.status === "signed_not_sent") return null;
+  const signed = lines.find((l) => l.status === "signed") ?? lines[0];
+  const until = Math.max(Date.parse(signed.ts) + OPEN_GIVE_UP_MS, ...lines.map((l) => (Number.isSafeInteger(l.auth_valid_before) ? l.auth_valid_before * 1000 : 0)));
+  return now < until ? until : null;
+}
+
 // ---------------------------------------------------------------- the two facts
 
 const OPEN = ["signed", "signed_unconfirmed", "signed_unsettled"];
@@ -56,7 +70,7 @@ const is2xx = (n) => n >= 200 && n < 300;
  * only whether the last HTTP status was 2xx. `payment` and `delivery` are the states above.
  */
 export function x402Facts(r) {
-  const settled = r.status === "confirmed" ? true : r.status === "failed" ? false : null;
+  const settled = r.status === "confirmed" ? true : r.status === "failed" && !releasedUnproven(r) ? false : null;
   const http = Number.isInteger(r.http_status) ? r.http_status : null;
   const basis = settled === null ? null : r.reconciled === true ? "the chain" : settled ? "the server's receipt" : "nothing was signed";
   return {
@@ -70,6 +84,7 @@ export function x402Facts(r) {
 }
 
 function deliveryOf(r) {
+  if (releasedUnproven(r)) return "unknown";
   if (r.status === "failed" || r.status === "signed_not_sent") return null;
   if (r.purchase) return "unknown";
   if (r.delivery) return r.delivery;
@@ -83,7 +98,7 @@ const PAYMENT_TEXT = {
   settled: (r, f) => `settled (${f.payment_basis})`,
   not_settled: () => "proven not settled (the chain)",
   not_signed: () => "not signed",
-  unknown: (r) => (r.status === "submitted" ? "not known (no signature was recorded)" : r.status === "signed_not_sent" ? "signed and not sent" : "signed, outcome not known"),
+  unknown: (r) => (releasedUnproven(r) ? "released by the owner; whether it moved money is not known" : r.status === "submitted" ? "not known (no signature was recorded)" : r.status === "signed_not_sent" ? "signed and not sent" : "signed, outcome not known"),
 };
 const DELIVERY_TEXT = {
   awaiting: () => "awaiting an answer",
@@ -215,6 +230,7 @@ export function collectRefusal(found, { chain, headers = {} } = {}) {
   if (row.purchase) return none(`this payment is a purchase with its own delivery check${row.purchase === "giftcard" && row.invoice_id ? `: \`sato-agent giftcard status ${clean(row.invoice_id, 100)}\`` : ""}.`);
   if (row.status === "submitted") return none(`the ledger shows no signature for this request (${paymentText(row)}).`);
   if (row.status === "signed_not_sent") return none(`this payment was signed and held back on purpose, so it is not sent (${paymentText(row)}).`);
+  if (releasedUnproven(row)) return none(`the owner released this payment with \`holds clear\`, and whether it moved money is not known (\`sato-agent reconcile\` looks it up).`);
   if (row.status === "failed") return none(row.reconciled === true ? `this payment never moved money and never can (${paymentText(row)}). Paying for the same request again is a new payment, with the usual checks.` : "nothing was signed for this request.");
   if (row.given_up === true) return none(`the owner gave this payment up (${paymentText(row)}).`);
   if (deliveryOf(row) === "delivered") return none(`the answer to this payment already arrived (${paymentText(row)}), and the kit keeps no copy of it.`);
@@ -381,7 +397,8 @@ export function tidyKept(ledger, now = Date.now()) {
       const row = rows.get(name.replace(/\.json(\..*)?$/, ""));
       const old = now - fs.statSync(path).mtimeMs > KEEP_MS;
       // Written just before its ledger line: a file with no use yet by the ledger's word may belong to a run at work.
-      const done = row && (row.given_up === true || ["failed", "signed_not_sent"].includes(row.status) || deliveryOf(row) === "delivered");
+      // One released by `holds clear` is kept: if it turns out to have settled, `--collect` needs it for the answer.
+      const done = row && !releasedUnproven(row) && (row.given_up === true || ["failed", "signed_not_sent"].includes(row.status) || deliveryOf(row) === "delivered");
       if (old || done) fs.rmSync(path, { force: true });
     } catch {
       /* gone already, or not ours to delete */

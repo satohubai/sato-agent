@@ -386,7 +386,8 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          (another request under it is refused). It is made for you when you give none
   jobs [--open] [--limit n]              the jobs on record, newest first
   holds | holds clear <job-id>           spends counted against the limits because their outcome is not known; clearing one
-                                         takes the owner's approval, stops it counting and does not prove the spend failed
+                                         takes the owner's approval, stops it counting and does not prove the spend failed.
+                                         A signed x402 payment can be cleared only once it can no longer be used
   authority shadow-report                how often the spending authority (SATO_AGENT_AUTHORITY=shadow) and today's limits agreed
   auto add <recurring|when|limit|stop|rebalance> ... [--name <n>] [--dry-run]
                                          a rule the owner approves once; it then runs kit commands on a schedule or a

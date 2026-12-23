@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { findCommand } from "../commands.js";
 import { ledgerLines } from "../integrity.js";
 import { JOB_COMMANDS } from "../jobs.js";
-import { PERP_UNRESOLVED, perpOrders, unfinishedSpends } from "../ledger.js";
+import { PERP_UNRESOLVED, perpOrders, unfinishedSpends, withLandings } from "../ledger.js";
 import { LockTimeout, withLock } from "../store.js";
 import { readStop } from "../stop.js";
 import { getChain, isStableSymbol, oracleChainOf, stablesOf } from "../chains.js";
@@ -132,7 +132,8 @@ export function spendsWithoutFee(ruleId, now, rows = ledgerLines().rows) {
  * ledger is chained and sealed, so a cap is counted from it. Returns `[{ id, usd, at, live, open }]`; `live` is false for a
  * spend that was given back, and `open` is true while its outcome is not known (src/ledger.js unfinishedSpends).
  */
-function ledgerUse(rows, ruleId) {
+function ledgerUse(lines, ruleId) {
+  const rows = withLandings(lines);
   const prefix = `auto:${ruleId}:`;
   const ours = (r) => typeof r?.job_id === "string" && r.job_id.startsWith(prefix);
   const failed = new Set(rows.filter((r) => r?.status === "failed").map((r) => r.id));

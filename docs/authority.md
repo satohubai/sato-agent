@@ -64,6 +64,9 @@ Without either it is refused. The standing cap only matters with the switch on.
 each. `holds clear <job-id>` takes the owner's approval code, the same way `unpause` does. It stops the spend counting in both:
 it writes a `failed` line marked as released by the owner in the ledger, and clears the authority's hold. It does not prove the
 spend failed. A ledger that does not match its seal gets no line, so the spend goes on counting there.
+A signed x402 payment that can still be used is refused (`payment_still_redeemable`, exit 3) before the owner is asked, and
+`holds` gives the time it can be cleared from. `reconcile` goes on looking up what was released; one it finds went through
+counts again in the ledger's totals (the authority's record stays cleared, and the stricter of the two still decides).
 
 ## In plain words
 

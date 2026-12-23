@@ -26,6 +26,7 @@ const { initWallet } = await import("../src/wallet.js");
 const { loadPolicy, setPolicy } = await import("../src/policy.js");
 const { reserve } = await import("../src/ledger.js");
 const { createAuthority } = await import("../src/authority/index.js");
+const { commitRules } = await import("../src/automation/store.js");
 
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const BIN = at("../bin/sato-agent.js");
@@ -128,7 +129,13 @@ const GOOD = {
   job: [{ job_id: "job_one" }, ["job", "--json", "--", "job_one"], []],
   jobs: [{ open: true, count: 5 }, ["jobs", "--json", "--open", "--limit=5"], []],
   holds: [{}, ["holds", "--json"], []],
+  auto_list: [{}, ["auto", "list", "--json"], []],
+  auto_show: [{ id: "r00000001" }, ["auto", "show", "--json", "--", "r00000001"], []],
+  auto_history: [{}, ["auto", "runs", "--json"], []],
+  auto_next: [{}, ["auto", "next", "--json"], []],
 };
+/** The one rule `auto_show` is asked about. Paused, so nothing in the answers moves with the clock. */
+const RULE = { id: "r00000001", type: "recurring", name: null, action: { do: "balance", args: {} }, schedule: "every 1h", missed: "skip", max_failures: 3, caps: { max_usd_per_run: null, max_usd_per_day: null, max_runs: null, expires: null }, created_at: "2026-01-01T00:00:00.000Z", expires_at: null, enabled: true, paused: true, disabled_reason: null, pending: null };
 /** The tools that read only this kit's own records: no network, so they answer with every server down. */
 const LOCAL = ["job", "jobs", "holds"];
 /** The fields the inputs above leave out. */
@@ -144,6 +151,7 @@ const MORE = {
   agents: [{ query: "trading", chain: "base" }],
   find_service: [{ query: "price data", chain: "base", max_price: "0.05", count: 2 }],
   exchange_quote: [{ product: "BTC-USD", side: "sell", size: "0.001" }],
+  auto_history: [{ id: "r00000001" }],
 };
 const BOUND = TOOLS.filter((t) => t.command);
 const toolNamed = (name) => TOOLS.find((t) => t.name === name);
@@ -187,6 +195,10 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     ["job", "job", LOOKS],
     ["jobs", "jobs", LOOKS],
     ["holds", "holds", LOOKS],
+    ["auto_list", "auto list", LOOKS],
+    ["auto_show", "auto show", LOOKS],
+    ["auto_history", "auto runs", LOOKS],
+    ["auto_next", "auto next", LOOKS],
   ]);
   for (const t of BOUND) {
     const row = COMMANDS.find((c) => c.name === t.command.join(" "));
@@ -255,6 +267,7 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   createAuthority().importFromLedger(); // not ok when the suite runs with the authority on: the reservation then wrote it
   assert.ok(createAuthority().jobs().some((j) => j.job_id === "job_one"));
   setPolicy({ modules: "research" });
+  commitRules(() => [RULE], { status: "added", rule: RULE.id });
   const before = snapshot(home);
   const s = await connect(t, { home });
 
@@ -297,8 +310,9 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   // The exchange reads look at the exchange's own record, which this folder does not have.
   // Every command run for a tool looks whether the alert settings (notify/config.json) still match their seal.
   // `job`, `jobs` and `holds` also read the spending authority's record (the openSync is inside each read): no lock, no write.
+  // The `auto_` tools read the rules and their run log, and the run lock to tell a run in progress from one that was cut off.
   const record = ["existsSync journal.jsonl", "openSync base.json", "openSync journal.jsonl", "openSync snapshot.json", "readFileSync base.json", "readFileSync journal.jsonl", "readFileSync snapshot.json"];
-  assert.deepEqual(s.touched(), [...record, "existsSync extensions.json", "existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync config.json", "readFileSync exchange-ledger.jsonl", "readFileSync exchange-seal.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json"].sort());
+  assert.deepEqual(s.touched(), [...record, "existsSync extensions.json", "existsSync policy.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync config.json", "readFileSync exchange-ledger.jsonl", "readFileSync exchange-seal.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json", "existsSync automation-runs.jsonl", "existsSync automation-state.json", "readFileSync automation-run.lock", "readFileSync automation.json"].sort());
   assert.deepEqual(snapshot(home), before, "the folder is as it was");
   assert.deepEqual(s.lines("net").filter((l) => !/^fetch https:\/\/(satohub\.ai|registry\.npmjs\.org|api\.mainnet-beta\.solana\.com|[\w.-]*base[\w.-]*)\//.test(`${l}/`)), []);
 });
@@ -530,6 +544,8 @@ test("a failure keeps the kit's code and next step, and shows no private RPC add
   const part = ["my", "private", "part"].join("-");
   const s = await connect(t, { home, world: { down: true }, env: { SATO_AGENT_BASE_RPC: `https://user:${part}@rpc.example.com/v2/${part}` } });
   for (const [name, [input]] of Object.entries(GOOD)) {
+    // The automation reads ask no network, so none can fail that way.
+    if (name.startsWith("auto_")) continue;
     const d = await s.call(name, input);
     // No exchange key is configured here, so these ask nobody and succeed. Their failures are in test/exchange.test.js.
     if (name.startsWith("exchange_")) continue;

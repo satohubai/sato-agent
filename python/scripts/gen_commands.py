@@ -30,6 +30,7 @@ TARGET = HERE.parent / "src" / "sato_agent" / "_commands.py"
 SKIPPED = {
     "mcp": "a server that runs until its host leaves: use SatoAgentMCP",
     "restore": "reads the backup from standard input, which this package keeps closed: run it in a terminal",
+    "auto daemon": "runs until it is ended: start it in a terminal or as a service, or call auto_run_due",
 }
 
 

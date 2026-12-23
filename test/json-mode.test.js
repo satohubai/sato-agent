@@ -215,6 +215,17 @@ const CASES = {
   holds: { run: ["holds"], exit: 0, bad: ["holds", "nope"] },
   "holds clear": { run: ["holds", "clear", "none"], exit: 1, bad: ["holds", "clear"] },
   "authority shadow-report": { run: ["authority", "shadow-report"], exit: 0, bad: ["authority", "shadow-report", "--nope"] },
+  "auto add": { run: ["auto", "add", "recurring", "--do", "balance", "--schedule", "every 1h"], exit: 5, bad: ["auto", "add"] },
+  "auto list": { run: ["auto", "list"], exit: 0, bad: ["auto", "list", "--nope"] },
+  "auto show": { run: ["auto", "show", "r00000001"], exit: 2, bad: ["auto", "show"] },
+  "auto next": { run: ["auto", "next"], exit: 0, bad: ["auto", "next", "--nope"] },
+  "auto runs": { run: ["auto", "runs"], exit: 0, bad: ["auto", "runs", "--nope"] },
+  "auto pause": { run: ["auto", "pause", "r00000001"], exit: 2, bad: ["auto", "pause"] },
+  "auto resume": { run: ["auto", "resume", "r00000001"], exit: 2, bad: ["auto", "resume"] },
+  "auto set": { run: ["auto", "set", "r00000001", "--max-runs", "1"], exit: 2, bad: ["auto", "set"] },
+  "auto remove": { run: ["auto", "remove", "all"], exit: 0, bad: ["auto", "remove"] },
+  "auto run-due": { run: ["auto", "run-due"], exit: 0, bad: ["auto", "run-due", "--nope"] },
+  "auto daemon": { run: ["auto", "daemon", "--once"], exit: 0, bad: ["auto", "daemon", "extra"] },
 };
 
 /** The commands bin/sato-agent.js really has: each `case` of main(), and the subcommands its body names. */

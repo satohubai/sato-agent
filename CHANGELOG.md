@@ -26,6 +26,7 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 - **Behaviour change:** `backup --reveal` now prints the keys only when its output is a terminal, and never under `sato-agent mcp` (refused, rule `backup_reveal_needs_terminal`). BOT.md no longer has the agent show the keys in chat.
 - With modules chosen, `backup --to` needs `payments`, as `backup --reveal` does.
 - `wallet.json` with looser permissions is set back to mode 600 when it is read.
+**Automation: `auto`.** A rule the owner approves once runs kit commands on a schedule or a condition (recurring, when, limit, stop, rebalance), inside the wallet's limits and its own caps, with no further approval. See docs/automation.md. `swap` also takes `--min-out`: the swap is refused unless the least it can pay out is at least that.
 
 **`pay --collect`: ask again for an x402 answer that was lost or failed, without paying twice.** The same command with `--collect` sends the payment that is already signed and signs nothing new. It never runs by itself (README, "Paid, but no answer").
 
@@ -48,7 +49,7 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 - The stop is kept in `stop.json` and as a sealed ledger line; each one alone is a stop. `unpause`, `repair` and `restore` do not end it, and `resume` ends no pause and no freeze. `status`, `doctor`, `history` and the MCP tool `kit_status` show it; the MCP server cannot stop or resume.
 - **Versions of the kit without `stop` ignore it.** A process on an older version keeps running: end that process. The stop covers one folder on one computer. The kit cannot tell who types a command, and an agent that can write to the folder could remove the stop by hand or use the key without the kit. A transaction that was already sent cannot be taken back.
 
-**Modules: the owner can choose which parts of the kit an agent has.** `policy set --modules <list>` takes `research`, `trading`, `payments`, `identity` and `automation` (README, "Choosing modules"). Research is always on; nothing belongs to automation yet. **Nothing changes for an agent whose owner chooses nothing.**
+**Modules: the owner can choose which parts of the kit an agent has.** `policy set --modules <list>` takes `research`, `trading`, `payments`, `identity` and `automation` (README, "Choosing modules"). Research is always on; the `auto` rules belong to automation. **Nothing changes for an agent whose owner chooses nothing.**
 
 - A command outside the choice is refused (exit 3, rule `module_not_enabled`) before a key or the network is touched. The message says which module it needs and gives the owner's command that adds it, with any module that is already waiting, and says that an AI never runs it by itself. `help` and `help --json` list what is there, then what was left out and why.
 - Sending to another address belongs to payments; trading alone does not cover it. `bridge` belongs to trading: it always sends to this agent's own address. Showing the private keys (`backup --reveal`) belongs to payments too.

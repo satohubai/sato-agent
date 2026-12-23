@@ -8,6 +8,7 @@ import { recordSwapOutcome } from "../last-outcome.js";
 import { swapOffer } from "../referral-names.js";
 import { reportSettlement, settlementLine } from "../swap/referral.js";
 import { runSwap, swapLines } from "../swap/run.js";
+import { assertMinOut } from "../automation/bound.js";
 import { clean } from "../text.js";
 import { flags, out, say } from "./io.js";
 import { CHAIN_ALL, CHAIN_BRIDGE_FROM, CHAIN_SWAP } from "./usage.js";
@@ -31,6 +32,8 @@ export async function main(command, args) {
       // quote, the chain module's verification and its simulation. Nothing is signed in here. (src/swap/run.js has the order.)
       const { prepared } = await runSwap(req, { approve: flags.approve, dryRun: Boolean(flags["dry-run"]), skipCheck: Boolean(flags["skip-check"]) }, flags["no-referrer"] ? { referrer: null } : {});
       const d = prepared.display;
+      // A limit or stop order's price bound (src/automation/bound.js): under it, nothing is signed.
+      if (flags["min-out"] !== undefined) assertMinOut(d, flags["min-out"]);
       // Route labels (Jupiter), token names and the fee sentence (Sato Hub) are outside text: one cleaned line each.
       const shown = swapLines(d).map((l) => clean(l, 1000)).join("\n");
       if (flags["dry-run"]) {

@@ -3,7 +3,7 @@
 // missing from it.
 //
 // The choice is `modules` in policy.json, next to the limits and under the same seal (src/integrity.js). No choice = every module.
-// "research" is always on. "automation" can be chosen, and nothing runs under it yet. The five names and what they mean are those of the
+// "research" is always on. "automation" is the rules of `auto` (src/automation/): a run also needs the module of the command it runs. The five names and what they mean are those of the
 // library, @satohub/kit.
 //
 // Pure: it reads no file and imports nothing that can, so asking which module a command needs loads no wallet, signer or ledger.
@@ -12,7 +12,6 @@ import { COMMANDS, findCommand } from "./commands.js";
 import { RAISE_DELAY_MS } from "./facts.js";
 
 export const KIT_MODULES = Object.freeze(["research", "trading", "payments", "identity", "automation"]);
-export const AUTOMATION_NOTE = "The automation module has nothing to run yet: no command of this kit belongs to it.";
 
 /**
  * Commands no choice of modules takes away, and why:
@@ -109,6 +108,17 @@ export const COMMAND_MODULES = Object.freeze({
   holds: LOOKS,
   "holds clear": UPKEEP, // it gives budget back, so it takes the owner's approval
   "authority shadow-report": LOOKS,
+  "auto add": "automation",
+  "auto list": LOOKS,
+  "auto show": LOOKS,
+  "auto pause": LOWERS,
+  "auto resume": "automation",
+  "auto set": "automation",
+  "auto remove": LOWERS,
+  "auto runs": LOOKS,
+  "auto run-due": "automation",
+  "auto daemon": "automation",
+  "auto next": LOOKS,
   "settings show": LOOKS,
   "settings set": LOWERS, // --ship-clear and --referrer none; what adds something is a form below
   "referral create": "identity",
@@ -185,7 +195,7 @@ export const KIND_MODULES = Object.freeze({
 });
 
 /** The commands an approval is asked for, where the name in the approval is not the command's own. */
-export const INTENT_MODULES = Object.freeze({ giftcard: "payments", "pay --give-up": "payments", "settings set --referrer": "trading" });
+export const INTENT_MODULES = Object.freeze({ "auto add": "automation", "auto resume": "automation", "auto set": "automation", giftcard: "payments", "pay --give-up": "payments", "settings set --referrer": "trading" });
 
 const isModule = (m) => KIT_MODULES.includes(m);
 
@@ -350,7 +360,7 @@ export function helpFor(text, state) {
   }
   const out = leftOut(enabled);
   const byModule = KIT_MODULES.map((m) => [m, out.filter((x) => x.module === m).map((x) => x.command)]).filter(([, names]) => names.length);
-  return [...lines.slice(0, first), ...kept, "", `Left out. ${whyLeftOut(enabled, state)}`, ...byModule.map(([m, names]) => `  ${m}: ${names.join(", ")}`), ...(enabled.includes("automation") ? [AUTOMATION_NOTE] : []), ...lines.slice(end)].join("\n");
+  return [...lines.slice(0, first), ...kept, "", `Left out. ${whyLeftOut(enabled, state)}`, ...byModule.map(([m, names]) => `  ${m}: ${names.join(", ")}`), ...lines.slice(end)].join("\n");
 }
 
 /** The same for `help --json` (src/machine.js helpDocument): the command list without what is left out, and a `modules` field. */

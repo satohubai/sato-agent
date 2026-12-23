@@ -1,0 +1,127 @@
+# Automation: rules that run without asking
+
+You approve a rule once. After that the kit runs it by itself, inside the limits you already set, with no
+further question. A rule is nothing more than a kit command plus when to run it: each run goes through the
+same checks, limits, simulation and fee disclosure as the command typed by hand. Automation signs nothing
+of its own.
+
+A rule runs only while something runs the kit: `sato-agent auto daemon`, or `sato-agent auto run-due` from
+cron ([deploy/README.md](../deploy/README.md)). A machine that is off or asleep runs nothing.
+
+## Who may do what
+
+| Action | Who | Waits 24 hours |
+|---|---|---|
+| `auto add`, `auto resume` | the owner, with a one-time code | no |
+| `auto set` that widens (a higher cap, a later expiry, more runs) | the owner, with a one-time code | yes, like a raised limit |
+| `auto set` that narrows, `auto pause`, `auto remove` | anyone using the kit | no |
+| `auto list`, `show`, `runs`, `next` | anyone; also as MCP tools | |
+
+A widening that is still waiting is dropped if you use `sato-agent stop`.
+
+A wallet set to ask before every spend (`policy set --approval ask`) cannot have rules that spend: every run
+would stop and wait for you. `auto add` says so and adds nothing.
+
+`--dry-run` on `auto add` shows the rule in plain words and adds nothing. `--dry-run` on `auto run-due` shows
+what is due and runs nothing.
+
+## The rule types
+
+**recurring**: a command on a schedule.
+
+```sh
+sato-agent auto add recurring --do swap --chain base --from USDC --to ETH --amount 10 \
+  --schedule "daily at 09:00 America/Chicago" --max-usd-per-day 25 --name "daily ETH"
+```
+
+`--do` is one of `swap`, `send`, `pay` (the address to pay is `--url`), `perps-open`, `perps-close`,
+`balance`, `overview`, `price`, `changes`, `status`, `history`, `reconcile`. `--skip-check` is not accepted
+in a rule.
+
+Schedules: `every 15m`, `every 6h`, `every 2d`; `daily at 09:00 Europe/London`;
+`weekly on monday at 14:30 UTC`; or five cron fields with an optional time zone (`"0 9 * * 1-5 Asia/Tokyo"`).
+With no zone, UTC. When clocks go forward, a time that does not exist that day runs after the gap; when they
+go back, a time that happens twice runs once.
+
+**when**: a condition on something the kit can read starts one command.
+
+```sh
+sato-agent auto add when --price ETH --above 5000 --do swap --chain base --from ETH --to USDC --amount 0.05 \
+  --once
+sato-agent auto add when --balance USDC --chain base --below 20 --do balance --cooldown 6h
+sato-agent auto add when --changes --do recommend
+```
+
+The condition is `--price <asset>` or `--balance <asset>` with `--above` or `--below`, or `--changes` (Sato
+Hub's listings changed; `--slug` narrows it). `--once` fires one time. `--repeat` (the default) waits
+`--cooldown` (1h unless you say) between firings. Price conditions use a Chainlink feed read from the chain,
+never a venue's own quote; an asset with no such feed is refused when you add the rule. A read that fails is
+"not known" and starts nothing.
+
+**limit** and **stop**: a swap when the price reaches a level.
+
+```sh
+sato-agent auto add limit --chain base --from USDC --to ETH --amount 50 --max-price 2500
+sato-agent auto add stop --chain base --from ETH --to USDC --amount 0.02 --trigger 2000 --min-price 1900
+```
+
+A limit order buys at `--max-price` or lower, or sells at `--min-price` or higher. A stop order sells once
+the price is at or below `--trigger`, and `--min-price` is the least you will take. The bound is checked
+again at execution, as `swap --min-out`: if the least the swap can pay out is under it, nothing is signed,
+and the rule waits for the next look. These are not orders resting on an exchange: they happen only when the
+kit looks and finds the price there. A price that touches the level between two looks is not acted on. On
+Solana the transaction can be rebuilt on a newer quote after the check, held to your slippage and not to
+this bound.
+
+**rebalance**: keep target weights among a chain's stablecoins and majors.
+
+```sh
+sato-agent auto add rebalance --chain base --weights USDC=50,ETH=50 --drift 5 --max-swaps 2 \
+  --schedule "weekly on monday at 14:00 UTC" --max-usd-per-run 100
+```
+
+Nothing happens while every weight is within `--drift` percentage points of its target. Outside that it
+makes ordinary swaps, at most `--max-swaps` in a run, and stops at the first that does not succeed.
+`--keep-gas` (2 dollars unless you say) of the chain's coin is left out of the count. A balance or price it
+cannot read means it does nothing.
+
+**Hyperliquid perps.** `--do perps-open` and `--do perps-close` wrap the kit's commands, which place
+immediate-or-cancel orders: filled at once or not at all. The kit places no resting, stop-loss or
+take-profit order on Hyperliquid itself, so a perps rule protects a position only while the kit runs and
+looks. Venue-native orders would need limit orders that rest and trigger orders, with a way to list, track
+and cancel them and to count what they hold against your limits.
+
+## A rule's own caps
+
+On top of the wallet's limits: `--max-usd-per-run`, `--max-usd-per-day` (any 24 hours), `--max-runs` (in all)
+and `--expires` (`30d`, or a date). A run that would pass a cap is refused before it starts and recorded as
+`capped`. The dollar amount is what the command says it would move, plus Sato Hub's fee where it states one.
+If it cannot be known and the rule has a dollar cap, the run is refused.
+
+## Missed runs, failures and unknown results
+
+- A run more than 15 minutes late is recorded as `missed`. After a long stop there is no burst: with
+  `--missed skip` (the default) none of them runs; with `--missed run_one`, one does.
+- Every run has its own id, `auto:<rule>:<scheduled time>`, written down before the command starts. A run
+  with that id is never started again.
+- A run cut off part way shows as `unknown` and is not repeated. A payment may have been sent: check
+  `sato-agent status` and `sato-agent reconcile`.
+- After 3 failures in a row (`--max-failures`) a rule turns itself off and says why. `auto resume` turns it
+  on again, with your approval. A price that was not there and a cap that was reached are not failures.
+
+## What is and is not enforced
+
+Enforced, by the command each run executes: your wallet's per-transaction and 24-hour limits, allowed
+chains and recipients, the check gate, the stop, the pause and the simulation.
+
+Enforced by automation: a rule's caps, its expiry, one run per scheduled time, no catch-up burst.
+
+`sato-agent stop` means no rule runs. It does not reach what is already at a venue: an order or payment a
+rule has already placed or signed can still fill or settle after the kit stops.
+
+The list of rules is sealed: if it is changed outside the kit, nothing runs, and only the owner clears it
+with `sato-agent auto remove all`. The run log and the record of each rule's last look are plain files and
+are not sealed. Whoever can edit them could make a rule's own caps count less; your wallet's limits are kept
+in the kit's ledger and still hold.
+
+Run one `auto daemon` or cron line for each wallet folder.

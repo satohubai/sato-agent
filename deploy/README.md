@@ -89,6 +89,59 @@ give your MCP host this command (with the full path to the file):
 }
 ```
 
+## Automation: keeping your rules running
+
+A rule made with `sato-agent auto add` runs only when something runs the kit. Use one of these, not two.
+[docs/automation.md](../docs/automation.md) explains the rules themselves.
+
+**Docker Compose.** The `auto` service looks at the rules once a minute and starts again after a reboot:
+
+```sh
+docker compose -f deploy/compose.yaml run --rm kit auto add recurring --do balance --schedule "every 1h"
+docker compose -f deploy/compose.yaml --profile auto up -d auto
+docker compose -f deploy/compose.yaml logs -f auto     # what ran
+docker compose -f deploy/compose.yaml stop auto        # stops the looking; the rules stay
+```
+
+Do not run `auto run-due` in a second container beside it: two containers cannot tell whether the other
+one's process is alive.
+
+**cron.** On a machine that is always on, one line looks every minute. A run more than 15 minutes late is
+recorded as missed, so do not call it less often than every 15 minutes if you want every run.
+
+```cron
+* * * * * /usr/local/bin/sato-agent auto run-due >> "$HOME/sato-auto.log" 2>&1
+```
+
+cron starts with a short `PATH`: write the full path `which sato-agent` shows, and set
+`SATO_AGENT_HOME` on the line if your wallet is not in the usual folder.
+
+**systemd.** Save as `/etc/systemd/system/sato-agent-auto.service`, with your own user and paths:
+
+```ini
+[Unit]
+Description=Sato Agent automation
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=agent
+Environment=SATO_AGENT_HOME=/home/agent/.sato-agent
+ExecStart=/usr/local/bin/sato-agent auto daemon
+Restart=always
+RestartSec=60
+# On stop, the run in progress is allowed to finish.
+KillMode=mixed
+TimeoutStopSec=660
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then `sudo systemctl enable --now sato-agent-auto`, and `journalctl -u sato-agent-auto -f` to watch.
+
+To stop money moving, use `sato-agent stop`: the service keeps looking and runs nothing.
+
 ## Your own RPC addresses
 
 Set them in your shell before the command, for example `SATO_AGENT_BASE_RPC` or

@@ -261,6 +261,8 @@ test("every command that acts refuses an extra word: with the limits set, and in
     "giftcard buy": ["amazon_com-usa", "--value", "5"],
     "passport set-wallet": ["--agent-id", "1"],
     "exchange order": ["BTC-USD", "buy", "--limit", "1", "--size", "1"],
+    "auto add": ["recurring", "--do", "status", "--schedule", "every 1d"],
+    "auto run-due": [],
     ...REFUSES,
   };
   for (const name of HONOURS) assert.ok(args[name], `${name}: give it a line here`);
@@ -364,7 +366,7 @@ test("a dashed flag at the end of a quoted text stops the command: it was meant 
 // token-cli and swap-run (swap), bridge-run (bridge), checkout and the last tests here (checkout, buy), order-cli (order),
 // rc2 (giftcard buy) and passport-onchain (passport set-wallet).
 // `exchange order` is held by test/exchange.test.js.
-const HONOURS = ["send", "pay", "swap", "bridge", "buy", "checkout", "order", "giftcard buy", "passport set-wallet", "exchange order"];
+const HONOURS = ["send", "pay", "swap", "bridge", "buy", "checkout", "order", "giftcard buy", "passport set-wallet", "exchange order", "auto add", "auto run-due"];
 const READS = {
   "exchange status": [],
   "exchange balances": [],
@@ -430,6 +432,10 @@ const READS = {
   "perps status": [],
   "perps orders": [],
   "perps positions": [],
+  "auto list": [],
+  "auto show": ["r00000001"],
+  "auto next": [],
+  "auto runs": [],
   backup: [],
 };
 const REFUSES = {
@@ -484,6 +490,11 @@ const REFUSES = {
   "perps open": OPEN.slice(2),
   "perps close": CLOSE.slice(2),
   "perps close-all": [],
+  "auto pause": ["r00000001"],
+  "auto resume": ["r00000001"],
+  "auto set": ["r00000001", "--max-runs", "1"],
+  "auto remove": ["r00000001"],
+  "auto daemon": [],
 };
 
 /** Every command and subcommand bin/sato-agent.js has a branch for, read from its source; a group's bare name is left out unless it runs. */

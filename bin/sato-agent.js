@@ -19,6 +19,7 @@ import { modulesFor } from "../src/modules.js";
 import { hideRpc } from "../src/rpc-redact.js";
 import { HUB_FLAGS } from "../src/hub/flags.js";
 import { JOB_COMMANDS, jobRefusals, notedSpend, reachedReserve, requestDigest, startJob, validJobId, wroteRow } from "../src/jobs.js";
+import { AUTO_FLAGS, AUTO_OPTIONS } from "../src/automation/flags.js";
 import { begin, errLine, kindLabel, scrub, scrubWith } from "../src/cli/io.js";
 
 /**
@@ -38,6 +39,7 @@ const LOADERS = [
   [["address", "balance", "history", "proof", "status", "reconcile"], () => import("../src/cli/look.js")],
   [["job", "jobs", "holds", "authority"], () => import("../src/cli/jobs.js")],
   [["overview"], () => import("../src/overview/cli.js")],
+  [["auto"], () => import("../src/automation/cli.js")],
   [["init", "backup", "restore", "repair", "unpause", "policy", "keys"], () => import("../src/cli/owner.js")],
   [["settings", "referral"], () => import("../src/cli/settings.js")],
   [["swap", "bridge"], () => import("../src/cli/trading.js")],
@@ -195,6 +197,7 @@ try {
       "per-order": { type: "string" },
       products: { type: "string" },
       ...Object.fromEntries(RESEARCH_FLAGS.map((flag) => [flag, { type: "string" }])),
+      ...AUTO_OPTIONS,
     },
   }));
 } catch (err) {
@@ -247,17 +250,17 @@ for (const flag of ["collect", "give-up"]) if (flags[flag] && !["pay", "buy"].in
 if (flags.collect && flags["give-up"]) usageExit("--collect and --give-up are two different things: use one");
 if (flags.open && cmd !== "jobs" && !(cmd === "exchange" && positionals[1] === "orders")) usageExit("--open is for `jobs` and `exchange orders` only", undefined, "unsupported_flag");
 for (const flag of RESEARCH_FLAGS) if (cmd !== "research" && flags[flag] !== undefined) usageExit(`--${flag} is for \`research\` only`, undefined, "unsupported_flag");
-for (const [flag, takers] of Object.entries(HUB_FLAGS)) if (!takers.includes(cmd) && flags[flag] !== undefined) usageExit(`--${flag} is for \`${takers.join("`, `")}\` only`, undefined, "unsupported_flag");
+for (const [flag, takers] of Object.entries({ ...HUB_FLAGS, ...AUTO_FLAGS })) if (!takers.includes(cmd) && flags[flag] !== undefined) usageExit(`--${flag} is for \`${takers.join("`, `")}\` only`, undefined, "unsupported_flag");
 // The flags of `notify`, `report` and `fund`: refused on every other command, never ignored.
 const NEW_FLAGS = { "chat-id": "notify", program: "notify", set: "notify", gas: "notify", stable: "notify", format: "report", out: "report", "no-qr": "fund" };
 for (const [flag, taker] of Object.entries(NEW_FLAGS)) if (cmd !== taker && flags[flag] !== undefined) usageExit(`--${flag} is for \`${taker}\` only`, undefined, "unsupported_flag");
 // `sell`'s own: ignored elsewhere, `pay --price 1` would look like a cap that it is not.
 const SELL_FLAGS = ["price", "host", "port", "exec", "proxy", "file", "env", "facilitator", "max-per-day", "max-unpaid-per-minute", "public-url", "discoverable"];
-for (const flag of SELL_FLAGS) if (cmd !== "sell" && !(flag === "env" && cmd === "ext") && flags[flag] !== undefined) usageExit(`--${flag} is for \`sell\` only`, undefined, "unsupported_flag");
+for (const flag of SELL_FLAGS) if (cmd !== "sell" && !(flag === "env" && cmd === "ext") && !(flag === "price" && cmd === "auto") && flags[flag] !== undefined) usageExit(`--${flag} is for \`sell\` only`, undefined, "unsupported_flag");
 // `ext`'s and `create`'s own (src/extend/).
 for (const flag of ["command", "allow-local", "tools", "all-listed", "test"]) if (cmd !== "ext" && flags[flag] !== undefined) usageExit(`--${flag} is for \`ext\` only`, undefined, "unsupported_flag");
 // A webhook's address and an alert program's arguments are `notify`'s, a server's address and a program's arguments `ext`'s.
-for (const flag of ["url", "arg"]) if (!["notify", "ext"].includes(cmd) && flags[flag] !== undefined) usageExit(`--${flag} is for \`notify\` and \`ext\` only`, undefined, "unsupported_flag");
+for (const flag of ["url", "arg"]) if (!["notify", "ext"].includes(cmd) && !(flag === "url" && cmd === "auto") && flags[flag] !== undefined) usageExit(`--${flag} is for \`notify\` and \`ext\` only`, undefined, "unsupported_flag");
 for (const flag of ["dir", "template"]) if (cmd !== "create" && flags[flag] !== undefined) usageExit(`--${flag} is for \`create\` only`, undefined, "unsupported_flag");
 // JSON mode (src/machine.js): the commands hand their fields to `machine`, which writes ONE document when the run ends. Whatever else
 // would have been printed on standard output goes to stderr, so standard output holds that document and nothing more.

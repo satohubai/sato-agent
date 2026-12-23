@@ -13,6 +13,8 @@
 //                   sending to the destinations saved in it (notifyFile), and changes no spending.
 //                   With an extension added, it holds `extensions_sha256`, the SHA-256 of extensions.json (the programs and
 //                   servers the owner approved): a hand edit there stops every extension (extensions_tampered), not spending.
+//                   With an automation rule, it holds `automation_sha256`, the SHA-256 of automation.json (the owner's rules): a hand
+//                   edit there stops every rule, not spending by command.
 //
 // If anything is missing, cut short, out of order or does not match, every spend is refused (ledger_tampered, policy_tampered,
 // wallet_tampered, wallet_missing) until the owner asks for `sato-agent repair`. Deleting a file never unlocks spending: a wallet
@@ -610,6 +612,22 @@ export function commitPerps(text, row) {
 }
 
 /**
+ * Write automation.json (the owner's automation rules), record `row` and seal the new digest as `automation_sha256`: one step under
+ * the ledger lock, like commitPerps. A folder with no readable seal takes no rules. src/automation/store.js compares the two.
+ */
+export function commitAutomation(text, row) {
+  return withLedgerLock(() => {
+    const integ = readJsonOr(paths.integrity());
+    if (!integ || integ === UNREADABLE) throw new PlainError("This folder has no readable seal (integrity.json), so no automation rule can be kept here. Nothing was changed. Run `sato-agent init` first, or tell the owner.");
+    writePrivate(join(home(), "automation.json"), text, { atomic: true });
+    appendRow(row);
+    const now = readJsonOr(paths.integrity());
+    if (now && now !== UNREADABLE) writeSeal({ ...strip(now), automation_sha256: sha256(text) });
+    return row;
+  });
+}
+
+/**
  * perps.json as the kit last wrote it: `{ text, problem }`. `text` is the file's bytes (null when there is none); `problem` is a
  * `perps_tampered` refusal when the file does not match the seal's `perps_sha256` (edited, swapped, deleted, or there with no digest
  * sealed), else null. Read under the ledger lock, so a write in progress is never mistaken for tampering. It stops perps only.
@@ -788,7 +806,9 @@ export function repair({ now = Date.now() } = {}) {
       const notify = integ && integ !== UNREADABLE && typeof integ.notify_sha256 === "string" ? { notify_sha256: integ.notify_sha256 } : {};
       // So is the extension list's: a repair never accepts a changed list.
       const extensions = integ && integ !== UNREADABLE && typeof integ.extensions_sha256 === "string" ? { extensions_sha256: integ.extensions_sha256 } : {};
-      writeSeal({ wallet: sealWallet, policy_sha256: policy, ledger: { lines: before.raw.length + 1, head: sha256(text) }, ...perps, ...notify, ...extensions, ...mark });
+      // The automation rules' digest likewise (without one, no rule runs until `auto remove all`).
+      const automation = integ && integ !== UNREADABLE && typeof integ.automation_sha256 === "string" ? { automation_sha256: integ.automation_sha256 } : {};
+      writeSeal({ wallet: sealWallet, policy_sha256: policy, ledger: { lines: before.raw.length + 1, head: sha256(text) }, ...perps, ...notify, ...extensions, ...automation, ...mark });
     } else {
       // The ledger matches (or is a pre-chain one, sealed by this write): an ordinary line, then the seal's wallet and digest.
       appendRow(row);

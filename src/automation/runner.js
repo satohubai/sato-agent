@@ -1,0 +1,381 @@
+// Running what is due. A run is an ordinary kit command, started as its own process with a fixed list of arguments (no shell),
+// so every check, limit, simulation and fee a person would meet applies unchanged. Nothing here signs, and nothing here approves.
+//
+// One `run-due` at a time (a lock). An occurrence has an id (`auto:<rule>:<time>`); its `started` line is written before the
+// command, and an id already in the run log is never run again, so a crash leaves an `unknown`, not a second spend.
+
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { findCommand } from "../commands.js";
+import { ledgerLines } from "../integrity.js";
+import { LockTimeout, withLock } from "../store.js";
+import { readStop } from "../stop.js";
+import { getChain, isStableSymbol, oracleChainOf, stablesOf } from "../chains.js";
+import { clean } from "../text.js";
+import { Refused } from "../errors.js";
+import { checkCondition } from "./conditions.js";
+import { ACTIONS, applyChanges, commandOf, commandText, oracleOf, spends } from "./rules.js";
+import { between, parseSchedule } from "./schedule.js";
+import { clearOwnLeftover, commitRules, logRun, readRules, readState, runLines, runs, saveState, TAMPERED } from "./store.js";
+
+/** How late a scheduled run may start and still count as on time. */
+export const GRACE_MS = 15 * 60_000;
+export const RUN_TIMEOUT_MS = 10 * 60_000;
+const DAY_MS = 86_400_000;
+const BIN = fileURLToPath(new URL("../../bin/sato-agent.js", import.meta.url));
+const iso = (ms) => new Date(ms).toISOString();
+
+/** Run one kit command with --json in its own process: `{ exit, doc, timedOut }`. */
+export function spawnKit(command, { dryRun = false, timeoutMs = RUN_TIMEOUT_MS } = {}) {
+  const argv = [BIN, ...command.words, ...command.args, ...(dryRun ? ["--dry-run"] : []), "--json", ...command.positionals];
+  return new Promise((resolve) => {
+    // Its own process group, so a Ctrl-C meant for the daemon does not cut a send in half.
+    const child = spawn(process.execPath, argv, { stdio: ["ignore", "pipe", "ignore"], detached: true, env: process.env });
+    let out = "";
+    let timedOut = false;
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (d) => {
+      if (out.length < 4_000_000) out += d;
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+    const done = (exit) => {
+      clearTimeout(timer);
+      let doc = null;
+      try {
+        doc = JSON.parse(out);
+      } catch {
+        /* no document */
+      }
+      resolve({ exit, doc, timedOut });
+    };
+    child.on("error", () => done(1));
+    child.on("close", (code) => done(code ?? 4));
+  });
+}
+
+/** What the outside world is to a run. Tests give their own. */
+export function realIo() {
+  return {
+    run: spawnKit,
+    price: async (asset, chain) => {
+      const { oraclePrice } = await import("../price.js");
+      return (await oraclePrice(asset, { chain: oracleChainOf(chain) })).usd;
+    },
+    mid: async (market) => {
+      const { hlClient } = await import("../perps/hl.js");
+      const { perpsNetwork } = await import("../perps/setup.js");
+      const mids = await hlClient({ network: perpsNetwork() }).allMids();
+      const found = Object.keys(mids ?? {}).find((k) => k.toLowerCase() === String(market).toLowerCase());
+      return Number(mids?.[found]);
+    },
+  };
+}
+
+/** A command that takes a job id gets the occurrence's. */
+const takesJobId = (command) => Boolean(findCommand(command.words)?.job_id);
+const withJobId = (command, id) => (takesJobId(command) ? { ...command, args: [...command.args, `--job-id=${id}`] } : command);
+
+const errorOf = (r) => clean(r.doc?.sato_agent?.error?.message ?? r.doc?.error?.message ?? "", 400);
+// A refusal's --json document lists every reason under `refused`.
+const refusalsOf = (r) => (Array.isArray(r.doc?.refused) ? r.doc.refused : []);
+
+/** How a run ended, from what the command answered. A spend with no readable answer is unknown, never failed. */
+export function outcomeOf(r, spending) {
+  if (r.timedOut) return { state: "unknown", message: "The command did not finish in time and was stopped. What it did is not known: see `sato-agent history`." };
+  if (r.exit === 0) return { state: "ok", message: null };
+  if (r.exit === 4) return { state: "unknown", message: errorOf(r) || "The outcome is not known: see `sato-agent history`." };
+  if (r.exit === 5) return { state: "needs_approval", message: "This run would need the owner's approval, so it did not run. Automation asks for none." };
+  if (r.exit === 3) {
+    const reasons = refusalsOf(r);
+    const rules = reasons.map((x) => x?.rule).filter(Boolean);
+    const why = clean(reasons.map((x) => x?.message).filter(Boolean).join("; "), 400);
+    return { state: "refused", rules, message: why || errorOf(r) || rules.join(", ") || "refused" };
+  }
+  if (spending && !r.doc) return { state: "unknown", message: "The command ended without an answer. What it did is not known: see `sato-agent history`." };
+  return { state: "error", message: errorOf(r) || `the command ended with exit ${r.exit}` };
+}
+
+const RECEIPT = ["status", "hash", "tx", "tx_hash", "signature", "order_id", "explorer"];
+const receiptOf = (doc) => Object.fromEntries(RECEIPT.flatMap((k) => (["string", "number"].includes(typeof doc?.[k]) ? [[k, clean(doc[k], 200)]] : [])));
+
+const FINISHED = ["ok", "unknown", "started"];
+/** USD that runs of this rule put to work in the last 24 hours. An interrupted or unknown one counts. */
+const usdInDay = (past, ruleId, now) => past.filter((r) => r.rule === ruleId && FINISHED.includes(r.state) && now - Date.parse(r.at) < DAY_MS).reduce((sum, r) => sum + (Number(r.usd) || 0), 0);
+export const countedRuns = (past, ruleId) => past.filter((r) => r.rule === ruleId && FINISHED.includes(r.state) && !r.leg_of).length;
+
+/** The command's declared amount plus the fee it says it takes, or null when it does not say. */
+function declaredUsd(doc) {
+  const usd = doc?.usd_held_to_limits ?? (doc?.unpriced ? null : doc?.usd) ?? doc?.terms?.usd ?? (doc?.free ? 0 : null);
+  const n = usd === null || usd === undefined ? NaN : Number(usd);
+  if (!Number.isFinite(n) || n < 0) return null;
+  const bps = Number(doc?.sato_fee?.bps);
+  return n + (Number.isFinite(bps) && bps > 0 ? (n * bps) / 10_000 : 0);
+}
+
+/**
+ * Before the command: its dry run (so a run that would be refused or need approval never starts), and the rule's USD caps.
+ * `{ usd }` to go ahead, or `{ state, message, rules }` to record instead.
+ */
+async function preflight(rule, command, { io, past, now }) {
+  const action = ACTIONS[rule.action.do];
+  if (!action.spends) return { usd: 0 };
+  const { max_usd_per_run: perRun, max_usd_per_day: perDay } = rule.caps;
+  let usd = null;
+  if (action.dry) {
+    const dry = await io.run(command, { dryRun: true });
+    if (dry.exit !== 0) return outcomeOf(dry, false);
+    if (dry.doc?.would_need_approval) {
+      const why = Array.isArray(dry.doc.confirm_reasons) ? `: ${dry.doc.confirm_reasons.map((x) => x?.message ?? x).join("; ")}` : "";
+      return { state: "needs_approval", message: clean(`This run would need the owner's approval${why}. It did not run; automation asks for none.`, 400) };
+    }
+    usd = declaredUsd(dry.doc);
+  } else if (action.reduces) {
+    // Closing only reduces a position.
+    usd = 0;
+  } else if (perRun !== null || perDay !== null) {
+    let mid = NaN;
+    try {
+      mid = await io.mid(rule.action.args.market);
+    } catch {
+      /* unknown */
+    }
+    if (mid > 0) usd = Number(rule.action.args.size) * mid;
+  }
+  if (perRun === null && perDay === null) return { usd };
+  if (usd === null) return { state: "refused", message: "What this run would spend in USD is not known, and the rule has a USD cap, so it did not run." };
+  if (perRun !== null && usd > perRun + 1e-9) return { state: "capped", message: `This run is $${usd.toFixed(2)}, over the rule's cap of $${perRun} a run.` };
+  const spent = usdInDay(past, rule.id, now);
+  if (perDay !== null && spent + usd > perDay + 1e-9) return { state: "capped", message: `The rule has used $${spent.toFixed(2)} in the last 24 hours and this run is $${usd.toFixed(2)}, over its cap of $${perDay}.` };
+  return { usd };
+}
+
+/**
+ * One command of a rule, under the id `id`. Returns the run as recorded, or null when that id has already been run.
+ */
+async function runOne(rule, id, command, shown, { io, now, extra = {} }) {
+  const past = runs(runLines(), { running: null });
+  if (past.some((r) => r.id === id)) return null;
+  const base = { id, rule: rule.id, at: iso(now), command: shown, ...extra };
+  const before = await preflight(rule, command, { io, past, now });
+  if (before.state) {
+    const line = { ...base, ...before };
+    logRun(line);
+    return line;
+  }
+  // A stop given while the dry run was reading.
+  if (readStop().stopped) return { ...base, state: "stopped", message: "The kit is stopped." };
+  const started = { ...base, state: "started", usd: before.usd };
+  logRun(started);
+  const r = await io.run(withJobId(command, id), { dryRun: false });
+  const end = outcomeOf(r, spends(rule));
+  const line = { ...started, ...end, receipt: receiptOf(r.doc), finished_at: iso(Math.max(now, Date.now())) };
+  logRun(line);
+  return line;
+}
+
+const disable = (rule, reason, now) =>
+  commitRules((rules) => rules.map((x) => (x.id === rule.id ? { ...x, enabled: false, disabled_reason: reason, pending: null } : x)), { status: "disabled", rule: rule.id, reason }, { now });
+
+/** Count a finished run against the rule's failures, and switch it off when that is the last one allowed. */
+function settle(rule, line, now) {
+  // The market not meeting the price bound, a cap and a stop are not failures of the rule.
+  if (!line || ["capped", "stopped", "missed"].includes(line.state) || line.rules?.some((x) => x === "price_bound" || x === "kit_stopped")) return;
+  const failures = line.state === "ok" ? 0 : (readState().rules[rule.id]?.failures ?? 0) + 1;
+  saveState(rule.id, { failures });
+  if (failures >= rule.max_failures) disable(rule, `${failures} failures in a row; the last: ${clean(line.message ?? line.state, 200)}`, now);
+}
+
+/** A widening the owner approved takes effect after its wait, unless the kit was stopped in between. */
+function applyPending(rule, now) {
+  const p = rule.pending;
+  if (!p || now < Date.parse(p.at)) return rule;
+  const stopped = ledgerLines().rows.some((r) => r?.kind === "stop" && r.status === "stopped" && r.ts > p.queued_at);
+  const next = stopped ? { ...rule, pending: null } : { ...applyChanges(rule, p.changes, now), pending: null };
+  commitRules((rules) => rules.map((x) => (x.id === rule.id ? next : x)), { status: stopped ? "raise_dropped" : "raise_applied", rule: rule.id }, { now });
+  return next;
+}
+
+/** Which scheduled times are due: `{ run, missed, cursor }`. */
+export function dueTimes(rule, cursor, now) {
+  const spec = parseSchedule(rule.schedule);
+  const anchor = Date.parse(rule.created_at);
+  const from = cursor ?? (spec.kind === "every" ? anchor - 1 : anchor);
+  const due = between(spec, from, now, anchor);
+  if (!due) return { run: null, missed: null, cursor: from };
+  const run = now - due.last <= GRACE_MS || rule.missed === "run_one" ? due.last : null;
+  const count = due.count - (run === null ? 0 : 1);
+  return { run, missed: count > 0 ? { count, from: due.first, to: run === null ? due.last : null } : null, cursor: due.last };
+}
+
+/** The swaps that bring a rebalance rule's holdings back to their weights, or why there are none. */
+export async function rebalanceLegs(rule, { io }) {
+  const { chain, weights, drift_pct, max_swaps, keep_gas_usd, slippage_bps } = rule.rebalance;
+  const r = await io.run({ words: ["balance"], args: [], positionals: [] });
+  const row = r.exit === 0 ? r.doc?.[chain] : null;
+  if (!row || row.error) return { unread: `the balances on ${chain} could not be read${row?.error ? `: ${clean(row.error, 160)}` : ""}` };
+  const native = getChain(chain).native.symbol.toUpperCase();
+  const value = {};
+  const price = {};
+  for (const symbol of Object.keys(weights)) {
+    const held = row[symbol.toLowerCase()];
+    const amount = held === undefined || held === "" ? NaN : Number(held);
+    if (!Number.isFinite(amount)) return { unread: `the ${symbol} balance on ${chain} could not be read` };
+    if (isStableSymbol(chain, symbol)) price[symbol] = 1;
+    else {
+      try {
+        price[symbol] = Number(await io.price(oracleOf(chain, symbol), chain));
+      } catch (err) {
+        return { unread: `no independent price of ${symbol}: ${clean(err.message, 160)}` };
+      }
+      if (!(price[symbol] > 0)) return { unread: `no independent price of ${symbol}` };
+    }
+    value[symbol] = amount * price[symbol];
+    if (symbol === native) value[symbol] = Math.max(0, value[symbol] - keep_gas_usd);
+  }
+  const total = Object.values(value).reduce((a, b) => a + b, 0);
+  if (!(total >= 1)) return { legs: [], total };
+  const off = Object.keys(weights).map((symbol) => ({ symbol, diff: value[symbol] - (total * weights[symbol]) / 100 }));
+  if (!off.some((o) => (Math.abs(o.diff) / total) * 100 > drift_pct)) return { legs: [], total };
+
+  // Every leg goes through the first stablecoin of the chain that is in the weights: sells first, then buys.
+  const stable = stablesOf(chain).map(([s]) => s.toUpperCase()).find((s) => s in weights) ?? stablesOf(chain)[0][0].toUpperCase();
+  const floor = (n, places) => (Math.floor(n * 10 ** places) / 10 ** places).toFixed(places).replace(/\.?0+$/, "");
+  const leg = (from, to, usd) => ({ chain, from, to, amount: floor(usd / (price[from] ?? 1), isStableSymbol(chain, from) ? 2 : 6), ...(slippage_bps ? { "slippage-bps": slippage_bps } : {}) });
+  const moves = off.filter((o) => o.symbol !== stable && Math.abs(o.diff) >= 1);
+  const legs = [
+    ...moves.filter((o) => o.diff > 0).sort((a, b) => b.diff - a.diff).map((o) => leg(o.symbol, stable, o.diff)),
+    ...moves.filter((o) => o.diff < 0).sort((a, b) => a.diff - b.diff).map((o) => leg(stable, o.symbol, -o.diff)),
+  ].slice(0, max_swaps);
+  return { legs, total };
+}
+
+async function runScheduled(rule, at, ctx) {
+  const id = `auto:${rule.id}:${iso(at)}`;
+  if (rule.type !== "rebalance") {
+    const line = await runOne(rule, id, commandOf(rule), commandText(rule), ctx);
+    settle(rule, line, ctx.now);
+    return line ? [line] : [];
+  }
+  const past = runs(runLines());
+  if (past.some((r) => r.id === id || r.id.startsWith(`${id}:`))) return [];
+  const plan = await rebalanceLegs(rule, ctx);
+  if (plan.unread || !plan.legs.length) {
+    const line = { id, rule: rule.id, at: iso(ctx.now), state: plan.unread ? "error" : "ok", usd: 0, message: plan.unread ?? "Within the drift threshold: nothing to do." };
+    // A check that found nothing to do is not one of the rule's runs.
+    logRun(plan.unread ? line : { ...line, leg_of: id });
+    settle(rule, line, ctx.now);
+    return [line];
+  }
+  const done = [];
+  for (const [i, args] of plan.legs.entries()) {
+    const line = await runOne(rule, `${id}:${i + 1}`, commandOf(rule, args), commandText(rule, args), { ...ctx, extra: i ? { leg_of: id } : {} });
+    if (!line) break;
+    done.push(line);
+    settle(rule, line, ctx.now);
+    // A leg that did not go through leaves the later ones wrong: they wait for the next look.
+    if (line.state !== "ok") break;
+  }
+  return done;
+}
+
+async function runTriggered(rule, state, ctx) {
+  const { now } = ctx;
+  if (state.fired_at && now - Date.parse(state.fired_at) < rule.cooldown_ms) return [];
+  const seen = await checkCondition(rule.when, { io: ctx.io, state, now });
+  saveState(rule.id, { ...seen.patch, last_check: { at: iso(now), met: seen.met, observed: seen.observed, note: seen.note ?? null } });
+  if (!seen.met) return [];
+  saveState(rule.id, { fired_at: iso(now) });
+  const id = `auto:${rule.id}:${iso(now - (now % 60_000))}`;
+  const line = await runOne(rule, id, commandOf(rule), commandText(rule), ctx);
+  if (!line) return [];
+  settle(rule, line, now);
+  if (!rule.repeat && (line.state === "ok" || line.state === "unknown")) disable(rule, line.state === "ok" ? "done: it ran once" : "its one run ended unknown; see `sato-agent history`", now);
+  return [line];
+}
+
+/** Why a rule will not run whatever its condition, or null. */
+function spent(rule, past, now) {
+  if (rule.expires_at && now >= Date.parse(rule.expires_at)) return "expired";
+  if (rule.caps.max_runs !== null && countedRuns(past, rule.id) >= rule.caps.max_runs) return `done: ${rule.caps.max_runs} runs made`;
+  return null;
+}
+
+/** What `run-due` would do now. Reads; runs nothing and writes nothing. */
+async function dryRun(rules, { io, now }) {
+  const state = readState().rules;
+  const past = runs(runLines());
+  const out = [];
+  for (const rule of rules.filter((r) => r.enabled && !r.paused)) {
+    const s = state[rule.id] ?? {};
+    const over = spent(rule, past, now);
+    if (over) out.push({ rule: rule.id, would: "switch_off", reason: over });
+    else if (rule.schedule) {
+      const due = dueTimes(rule, s.cursor, now);
+      if (due.run === null && !due.missed) continue;
+      const row = { rule: rule.id, would: due.run === null ? "record_missed" : "run", occurrence: due.run === null ? null : iso(due.run), missed: due.missed?.count ?? 0 };
+      if (due.run !== null && rule.type === "rebalance") {
+        const plan = await rebalanceLegs(rule, { io });
+        row.commands = (plan.legs ?? []).map((args) => commandText(rule, args));
+        if (plan.unread) row.reason = plan.unread;
+      } else if (due.run !== null) row.commands = [commandText(rule)];
+      out.push(row);
+    } else {
+      if (s.fired_at && now - Date.parse(s.fired_at) < rule.cooldown_ms) continue;
+      const seen = await checkCondition(rule.when, { io, state: s, now });
+      out.push({ rule: rule.id, would: seen.met ? "run" : "wait", observed: seen.observed, reason: seen.note ?? null, commands: seen.met ? [commandText(rule)] : [] });
+    }
+  }
+  return out;
+}
+
+/**
+ * Run what is due, once. `{ stopped, busy, runs }`, or with `dry` `{ due }`. `clock` gives the time in milliseconds.
+ */
+export async function runDue({ io = realIo(), clock = Date.now, dry = false } = {}) {
+  const stop = readStop();
+  if (stop.stopped) return { stopped: stop.since ?? true, busy: false, runs: [] };
+  const read = readRules();
+  if (read.tampered) throw new Refused([{ rule: "automation_tampered", message: TAMPERED }]);
+  if (dry) return { stopped: false, busy: false, due: await dryRun(read.rules, { io, now: clock() }) };
+  if (!read.rules.some((r) => r.enabled && !r.paused)) return { stopped: false, busy: false, runs: [] };
+  try {
+    clearOwnLeftover("automation-run");
+    return await withLock(
+      async () => {
+        const done = [];
+        for (const listed of read.rules) {
+          if (readStop().stopped) break;
+          // Read again: a rule paused or removed while an earlier one ran does not run.
+          let rule = readRules().rules.find((r) => r.id === listed.id);
+          if (!rule?.enabled || rule.paused) continue;
+          const now = clock();
+          rule = applyPending(rule, now);
+          const over = spent(rule, runs(runLines()), now);
+          if (over) {
+            disable(rule, over, now);
+            continue;
+          }
+          const state = readState().rules[rule.id] ?? {};
+          if (!rule.schedule) {
+            done.push(...(await runTriggered(rule, state, { io, now })));
+            continue;
+          }
+          const due = dueTimes(rule, state.cursor, now);
+          if (due.run === null && !due.missed) continue;
+          if (due.missed) logRun({ id: `auto:${rule.id}:missed:${iso(due.missed.from)}`, rule: rule.id, at: iso(now), state: "missed", count: due.missed.count, from: iso(due.missed.from) });
+          // The schedule moves on before the command starts, so a crash never brings the same time round again.
+          saveState(rule.id, { cursor: due.cursor });
+          if (due.run !== null) done.push(...(await runScheduled(rule, due.run, { io, now })));
+        }
+        return { stopped: false, busy: false, runs: done };
+      },
+      { name: "automation-run", waitMs: 100 },
+    );
+  } catch (err) {
+    if (err instanceof LockTimeout && err.lock === "automation-run") return { stopped: false, busy: true, runs: [] };
+    throw err;
+  }
+}

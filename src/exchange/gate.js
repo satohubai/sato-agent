@@ -18,6 +18,19 @@ export function permissionReading(doc) {
   };
 }
 
+/**
+ * The owner approved the exchange limits for one portfolio, and it is stored with them: another key, with the variable changed
+ * to match it, does not get them. Null when the key's portfolio is that one.
+ */
+export function portfolioRefusal(portfolio, limits) {
+  const approved = limits?.portfolio?.toLowerCase();
+  if (approved && approved === portfolio?.toLowerCase()) return null;
+  const message = approved
+    ? "The exchange limits were approved for another portfolio than the one this key belongs to. To trade this one, run `sato-agent exchange enable` again."
+    : "The exchange limits do not say which portfolio they were approved for. Run `sato-agent exchange enable` again.";
+  return { rule: "exchange_portfolio_not_approved", limit: approved ?? null, observed: portfolio ?? null, message };
+}
+
 /** Why no order can be placed with this key, [] when one can. `reading` null: the permissions could not be read. */
 export function tradeRefusals(reading, env = process.env) {
   const no = (rule, message, observed = null) => ({ rule, limit: null, observed, message });

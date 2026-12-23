@@ -9,7 +9,7 @@ import { clean } from "../text.js";
 import { dec, str } from "../exchange/amounts.js";
 import { ExchangeError, exchangeClient } from "../exchange/client.js";
 import { ENV, configured, credentials } from "../exchange/credentials.js";
-import { permissionReading, tradeRefusals } from "../exchange/gate.js";
+import { permissionReading, portfolioRefusal, tradeRefusals } from "../exchange/gate.js";
 import { CLOSED, appendExchange, dayUse, ordersFrom, readExchangeLedger, reserved, setAsideDamaged, settingsFrom, withExchangeLock } from "../exchange/ledger.js";
 import { DEFAULT_PRODUCTS, JOB_ID, PRODUCT_ID, QUOTE_CURRENCIES, cancelOrders, findOrder, placeOrder, planOrder, previewOf, readProduct, reconcile, refuse, seen } from "../exchange/orders.js";
 import { flags, out } from "./io.js";
@@ -76,8 +76,9 @@ async function permissions(api) {
 
 /** Read again before every order. */
 async function mayTrade(api) {
-  const { refused } = await permissions(api);
+  const { reading, refused } = await permissions(api);
   if (refused.length) refuse(refused[0].rule, refused.map((r) => r.message).join(" "), { observed: refused[0].observed });
+  return reading;
 }
 
 const limitsLine = (l) => `$${l.per_order_usd} per order, $${l.per_day_usd} per 24 hours, ${l.products.join(", ")}`;
@@ -124,6 +125,8 @@ async function status() {
   }
   const read = api ? await permissions(api) : null;
   const refused = read ? [...read.refused] : [{ rule: "exchange_not_configured", message: problem ?? `No exchange key is configured (${ENV.name} and ${ENV.key}, or ${ENV.file}).` }];
+  const other = read?.reading && (active ?? pending?.limits) ? portfolioRefusal(read.reading.portfolio_uuid, active ?? pending.limits) : null;
+  if (other) refused.push(other);
   if (L.damaged) refused.push({ rule: "exchange_ledger_damaged", message: L.damaged });
   if (!active) refused.push({ rule: pending ? "exchange_not_yet_enabled" : "exchange_not_enabled", message: pending ? `Approved; orders start at ${pending.effective_at}.` : "The owner has not enabled exchange orders (`sato-agent exchange enable`)." });
   const stopped = readStop().stopped;
@@ -222,8 +225,8 @@ async function order(args, dryRun) {
   const jobId = flags["job-id"] ?? `ex-${randomUUID()}`;
   if (!JOB_ID.test(jobId)) throw new UsageError("--job-id takes up to 80 letters, digits and . _ : -");
   const api = connect();
-  await mayTrade(api);
-  const r = await placeOrder(api, { jobId, input, dryRun });
+  const { portfolio_uuid: portfolio } = await mayTrade(api);
+  const r = await placeOrder(api, { jobId, input, portfolio, dryRun });
   if (r.dryRun) {
     const request = { method: "POST", url: "https://api.coinbase.com/api/v3/brokerage/orders", body: r.request };
     return out(
@@ -340,9 +343,10 @@ async function raise(command, limits, api) {
   const effective_at = new Date(Date.now() + RAISE_DELAY_MS).toISOString();
   await withExchangeLock(async () => {
     if (readExchangeLedger().damaged) setAsideDamaged();
-    appendExchange({ kind: "raise", limits, effective_at });
+    // With the portfolio the card named: the gate holds every order to it.
+    appendExchange({ kind: "raise", limits: { ...limits, portfolio }, effective_at });
   });
-  out(`Approved. Exchange limits of ${limitsLine(limits)} start at ${effective_at}. \`sato-agent exchange disable\` ends them at once.`, { approved: true, limits: settingsFrom(readExchangeLedger().rows).active, pending: { limits, effective_at } });
+  out(`Approved. Exchange limits of ${limitsLine(limits)} start at ${effective_at}. \`sato-agent exchange disable\` ends them at once.`, { approved: true, limits: settingsFrom(readExchangeLedger().rows).active, pending: { limits: { ...limits, portfolio }, effective_at } });
 }
 
 async function enable() {
@@ -364,7 +368,7 @@ async function limitsCommand() {
     const now = settingsFrom(readExchangeLedger().rows);
     const base = now.active ?? now.pending?.limits;
     if (!base) throw new PlainError("Exchange orders are not enabled: use `sato-agent exchange enable --per-order <usd> --per-day <usd>`.");
-    const next = checked({ per_order_usd: amount("per-order") ?? base.per_order_usd, per_day_usd: amount("per-day") ?? base.per_day_usd, products: productList(base.products) });
+    const next = checked({ per_order_usd: amount("per-order") ?? base.per_order_usd, per_day_usd: amount("per-day") ?? base.per_day_usd, products: productList(base.products), portfolio: base.portfolio });
     const lower = now.active && dec(next.per_order_usd) <= dec(now.active.per_order_usd) && dec(next.per_day_usd) <= dec(now.active.per_day_usd) && next.products.every((p) => now.active.products.includes(p));
     if (lower) appendExchange({ kind: "lower", limits: next });
     return [next, Boolean(lower)];

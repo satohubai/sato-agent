@@ -106,6 +106,7 @@ expect differences.
 - Provider wallets: Coinbase Developer Platform, Privy, Turnkey, WalletConnect and your own external command
   (`docs/wallets.md`). The kit's own wallet is the default.
 - The Coinbase Advanced Trade connector, `exchange` (`docs/exchange.md`). No request has been sent to Coinbase from this code.
+  Its limits apply only to the portfolio you approved them for.
 - The x402 facilitators `sell` talks to.
 - Alert channels: webhook, Telegram and your own command (`docs/alerts.md`).
 - The container files in `deploy/`: the tests read them as text and build no image.

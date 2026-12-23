@@ -6,6 +6,7 @@ import { Pending, Refused } from "../errors.js";
 import { clean } from "../text.js";
 import { dec, divDown, floorTo, max, mulUp, str } from "./amounts.js";
 import { ExchangeError } from "./client.js";
+import { portfolioRefusal } from "./gate.js";
 import { CLOSED, DAY_MS, appendExchange, dayUse, ordersFrom, readExchangeLedger, settingsFrom, withExchangeLock } from "./ledger.js";
 
 /** Dollars are what the limits are in: USDC is counted one for one. */
@@ -174,9 +175,10 @@ function unknown(o, why) {
 
 /**
  * Place one order, or answer for the order this job id already placed. `dryRun` stops after the limits, writing nothing.
- * Returns { replay, order } or { dryRun: true, plan, client_order_id, day }.
+ * Returns { replay, order } or { dryRun: true, plan, client_order_id, day }. `portfolio` is the one the key belongs to, as just
+ * read from the exchange: it has to be the one the limits were approved for.
  */
-export function placeOrder(api, { jobId, input, dryRun = false }) {
+export function placeOrder(api, { jobId, input, portfolio, dryRun = false }) {
   const cid = clientOrderId(jobId);
   return withExchangeLock(async () => {
     const L = healthy();
@@ -192,6 +194,8 @@ export function placeOrder(api, { jobId, input, dryRun = false }) {
       return { replay: true, order };
     }
     const limits = activeLimits(L.rows);
+    const other = portfolioRefusal(portfolio, limits);
+    if (other) refuse(other.rule, other.message, { limit: other.limit, observed: other.observed });
     if (!limits.products.includes(input.product)) refuse("exchange_product_not_allowed", `The owner's exchange limits do not list this market. Listed: ${limits.products.join(", ")}.`, { observed: input.product });
     if (!dryRun) await refreshOpen(api); // what has filled or gone since the last run
     const plan = await planOrder(api, input);

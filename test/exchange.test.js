@@ -152,7 +152,7 @@ async function enabled(limits = {}) {
   const was = process.env.SATO_AGENT_HOME;
   process.env.SATO_AGENT_HOME = home();
   const { appendExchange } = await import("../src/exchange/ledger.js");
-  appendExchange({ kind: "lower", limits: { per_order_usd: "50", per_day_usd: "100", products: ["BTC-USD", "ETH-USD"], ...limits } });
+  appendExchange({ kind: "lower", limits: { per_order_usd: "50", per_day_usd: "100", products: ["BTC-USD", "ETH-USD"], portfolio: PORTFOLIO, ...limits } });
   if (was === undefined) delete process.env.SATO_AGENT_HOME;
   else process.env.SATO_AGENT_HOME = was;
 }
@@ -216,6 +216,32 @@ test("the owner enables with an approval code, and it starts a day later; a rais
   assert.equal((await run(ex("limits", "--products", "BTC-USD,DOGE-USD"))).status, 5, "so does a new market");
   assert.equal((await run(ex("disable"))).status, 0);
   assert.match((await run(ORDER())).stderr, /exchange_not_enabled/);
+  assert.equal(posted(), 0);
+});
+
+test("the limits belong to the portfolio they were approved for: another key, with the variable changed to match, gets none", async () => {
+  const args = ex("enable", "--per-order", "25", "--per-day", "100");
+  const code = (await run(args)).all.match(/--approve ([A-Za-z0-9_-]{6,})/)?.[1];
+  const approved = await run([...args, "--approve", code]);
+  assert.equal(approved.status, 0, approved.all);
+  assert.equal(record().at(-1).limits.portfolio, PORTFOLIO, "stored with the limits");
+
+  await enabled(); // a day later
+  const other = "99999999-2222-4333-8444-555555555555";
+  world.permissions = { ...world.permissions, portfolio_uuid: other };
+  const env = { SATO_AGENT_CB_PORTFOLIO: other };
+  const refused = await run(ORDER(), env);
+  assert.equal(refused.status, 3, refused.all);
+  assert.match(refused.stderr, /exchange_portfolio_not_approved/);
+  assert.match(refused.stderr, /exchange enable` again/);
+  const status = (await json(ex("status"), env)).doc;
+  assert.equal(status.trading, "refused");
+  assert.ok(status.refused.some((r) => r.rule === "exchange_portfolio_not_approved"));
+  assert.equal(posted(), 0);
+  // A lowered limit keeps the approved portfolio.
+  assert.equal((await run(ex("limits", "--per-order", "10"), env)).status, 0);
+  assert.equal(record().at(-1).limits.portfolio, PORTFOLIO);
+  assert.equal((await run(ORDER(), env)).status, 3);
   assert.equal(posted(), 0);
 });
 

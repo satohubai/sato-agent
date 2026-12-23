@@ -35,7 +35,8 @@ The kit cannot keep a program on your computer that can read your environment fr
 
 The connector reads the key's permissions and refuses unless the key can view and trade, **cannot** transfer, belongs to the
 portfolio you named, and that portfolio is not a derivatives (INTX) one. If the answer does not say "cannot transfer", it refuses;
-balances, markets and previews still work.
+balances, markets and previews still work. The limits are stored with the portfolio you approved them for: after a change of
+key and portfolio id, orders are refused until you run `exchange enable` again.
 
 ## Limits
 

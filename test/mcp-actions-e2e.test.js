@@ -315,7 +315,7 @@ test("exchange_order then exchange_cancel over MCP: one order posted, one cancel
   // The exchange limits in force, as they are a day after the owner approved them.
   process.env.SATO_AGENT_HOME = home;
   const { appendExchange } = await import("../src/exchange/ledger.js");
-  appendExchange({ kind: "lower", limits: { per_order_usd: "50", per_day_usd: "100", products: ["BTC-USD"] } });
+  appendExchange({ kind: "lower", limits: { per_order_usd: "50", per_day_usd: "100", products: ["BTC-USD"], portfolio: PORTFOLIO } });
   const s = await connect(t);
   const posted = () => exchange.asked.filter((a) => a === "POST /orders").length;
   const cancels = () => exchange.asked.filter((a) => a === "POST /orders/batch_cancel").length;

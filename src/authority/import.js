@@ -7,7 +7,7 @@ import { kindRefusal } from "../modules.js";
 import { bridgesEnabled, fold, policyShapeProblems, swapsEnabled } from "../policy.js";
 import { lastLedgerRepair, ledgerLines, peekIntegrity } from "../integrity.js";
 import { paths } from "../store.js";
-import { GRANT_SCHEMA, normalizeGrant, SPEND_OPERATIONS } from "./grants.js";
+import { DAY_MS, GRANT_SCHEMA, normalizeGrant, SPEND_OPERATIONS } from "./grants.js";
 import { chargedMicro, normalizeTerms, termsDigest } from "./jobs.js";
 
 /**
@@ -128,6 +128,36 @@ export function jobsFromRows(rows) {
     });
   }
   return { jobs, skipped: { perp } };
+}
+
+/**
+ * The ledger's spends of the last 24 hours that `held` (the authority's own jobs) does not have: made with the switch off or in
+ * shadow mode, or of a kind the authority does not decide. They come in the shape of imported jobs; one with no final ledger
+ * line is "held". A released one is not listed. One spend is never listed twice: a job covers the row with its `ledger:<row id>`,
+ * or else one row with its job id (a refused job took nothing, so it covers none).
+ */
+export function missingJobs(held, rows, now = Date.now()) {
+  const own = new Map(held.filter((j) => j.owner_scope === "local").map((j) => [j.job_id, j]));
+  const jobIdOfRow = new Map(rows.filter((r) => r?.status === "submitted" && typeof r.job_id === "string").map((r) => [r.id, r.job_id]));
+  const ledger = jobsFromRows(rows).jobs.map((job) => ({ job, row: job.job_id.split(":")[1] }));
+  const used = new Set();
+  // A job that was released belongs to the released row of its id, not to a later spend that carries the same id.
+  for (const { job, row } of ledger) if (job.state === "failed" && own.get(jobIdOfRow.get(row))?.state === "failed") used.add(jobIdOfRow.get(row));
+  const uses = new Map();
+  for (const id of jobIdOfRow.values()) uses.set(id, (uses.get(id) ?? 0) + 1);
+  const out = [];
+  for (const { job, row } of ledger) {
+    if (job.state === "failed" || own.has(job.job_id)) continue;
+    const id = jobIdOfRow.get(row);
+    const mine = own.get(id);
+    if (mine && mine.state !== "refused" && !used.has(id)) {
+      used.add(id);
+      continue;
+    }
+    if (!(now - Date.parse(job.created_at) < DAY_MS)) continue;
+    out.push({ ...job, job_id: validJobId(id) && uses.get(id) === 1 && !own.has(id) ? id : job.job_id });
+  }
+  return out;
 }
 
 /**

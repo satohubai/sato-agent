@@ -147,7 +147,9 @@ async function clearHeld(id) {
   const amount = hold.usd === null ? `${hold.amount_units ?? "an unknown number of"} units (no price)` : `$${hold.usd}`;
   await authorizeOwner({ cmd: "holds clear", job: id, chain: hold.chain, usd: hold.usd, amount_units: hold.amount_units, to: hold.to }, [`Stop counting held job ${id}: ${hold.kind} of ${amount} on ${hold.chain}, ${hold.age_hours}h old.`, ...(hold.references.length ? [`Reference: ${hold.references.join(", ")}`] : []), NOT_PROOF]);
   const authority = createAuthority();
-  syncJobs(authority, read().rows);
+  const { rows } = read();
+  if (authorityMode() === "on") authority.adopt(rows); // a held spend made with the switch off is listed before it is written down
+  syncJobs(authority, rows);
   const r = authority.clearHold(id, { by: "owner", note: "cleared by the owner with `sato-agent holds clear`" });
   if (!r.ok) throw new PlainError(`the hold was not cleared: ${r.reason}`);
   return out(`Cleared the hold on ${id}. ${NOT_PROOF}\nThe ledger is unchanged: an unfinished spend of the last 24 hours still counts there.`, { cleared: id, note: NOT_PROOF });

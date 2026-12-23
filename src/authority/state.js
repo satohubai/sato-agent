@@ -24,6 +24,7 @@ export function apply(state, e) {
       return { ...state, stop: { since: e.at, by: e.by, reason: e.reason ?? null } };
     case "resume":
       return { ...state, stop: null };
+    case "adopted": // a spend the ledger holds and the journal did not (src/authority/import.js, missingJobs)
     case "reserved":
     case "refused":
       return put(state, e.job);

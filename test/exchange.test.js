@@ -280,10 +280,26 @@ test("the same job id answers with its order and places no second one; other ter
   const again = await json(ORDER({ size: "0.10", limit: "100.0" }));
   assert.equal(again.doc.result, "replayed", again.all);
   assert.equal(again.doc.order.order_id, first.doc.order.order_id);
+  assert.deepEqual([first.doc.existing, again.doc.existing], [undefined, true]);
   const other = await run(ORDER({ size: "0.2" }));
   assert.equal(other.status, 3);
   assert.match(other.stderr, /exchange_job_conflict/);
   assert.equal(posted(), 1);
+});
+
+test("jobs and job show exchange orders from the exchange record, marked as exchange and added to nothing onchain", async () => {
+  await enabled();
+  await json(ORDER());
+  const listed = await json(["jobs"]);
+  assert.equal(listed.status, 0, listed.all);
+  assert.deepEqual(listed.doc.jobs.map((j) => [j.job_id, j.kind, j.state, j.in_authority]), [["job-1", "exchange", "unresolved", false]]);
+  assert.equal(listed.doc.jobs[0].actions[0].order_id, listed.doc.jobs[0].references[0]);
+  const one = await json(["job", "job-1"]);
+  assert.equal(one.status, 0, one.all);
+  assert.deepEqual([one.doc.job.kind, one.doc.job.actions[0].product_id, one.doc.exchange_order], ["exchange", "BTC-USD", undefined]);
+  assert.match((await run(["jobs"])).stdout, /job-1 {2}unresolved {2}exchange {2}BTC-USD {2}BUY 0\.1 at 100/);
+  assert.deepEqual((await json(["holds"])).doc.holds, []);
+  assert.ok(!fs.existsSync(join(home(), "ledger.jsonl")) || !/job-1/.test(fs.readFileSync(join(home(), "ledger.jsonl"), "utf8")), "nothing of it is on the onchain ledger");
 });
 
 test("a refusal by the exchange counts nothing", async () => {

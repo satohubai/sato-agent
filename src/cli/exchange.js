@@ -82,7 +82,7 @@ async function mayTrade(api) {
 
 const limitsLine = (l) => `$${l.per_order_usd} per order, $${l.per_day_usd} per 24 hours, ${l.products.join(", ")}`;
 
-function orderView(o) {
+export function orderView(o) {
   return {
     job_id: o.job_id,
     client_order_id: o.client_order_id,
@@ -234,7 +234,7 @@ async function order(args, dryRun) {
   const view = orderView(r.order);
   out(
     `${r.replay ? "This job id already has its order. Nothing new was sent" : "Order placed"}: ${orderLine(view)}\nJob id: ${jobId}${r.plan ? `\nFee in the exchange's preview: $${r.plan.fee_usd}. The kit adds no fee.` : ""}`,
-    { result: r.replay ? "replayed" : "placed", job_id: jobId, order: view, fee_usd_preview: r.order.fee_usd, sato_fee_usd: "0", day: r.day ?? null, read_at: now() },
+    { result: r.replay ? "replayed" : "placed", ...(r.replay ? { existing: true } : {}), job_id: jobId, order: view, fee_usd_preview: r.order.fee_usd, sato_fee_usd: "0", day: r.day ?? null, read_at: now() },
   );
 }
 

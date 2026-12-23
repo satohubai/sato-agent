@@ -10,6 +10,9 @@ import { jobsFromRows } from "../authority/import.js";
 import { shadowReport, trimShadow } from "../authority/shadow-log.js";
 import { OPEN } from "../authority/state.js";
 import { PlainError, UsageError } from "../errors.js";
+import { dec } from "../exchange/amounts.js";
+import { CLOSED, ordersFrom, readExchangeLedger } from "../exchange/ledger.js";
+import { orderView } from "./exchange.js";
 import { actions, PERP_OUTCOMES, perpOrders, read } from "../ledger.js";
 import { clean } from "../text.js";
 import { flags, out } from "./io.js";
@@ -43,7 +46,31 @@ export function allJobs() {
     if (!jobs.has(job.job_id)) jobs.set(job.job_id, { job_id: job.job_id, ledger: [], authority: null });
     jobs.get(job.job_id).authority = job;
   }
-  return [...jobs.values()].map(describe).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  return [...[...jobs.values()].map(describe), ...exchangeJobs()].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+}
+
+/**
+ * The orders in the exchange's own record, each an entry of its own marked `kind: "exchange"`. They are listed here and nowhere
+ * added to anything onchain: an exchange order is not a ledger row, takes nothing from the onchain limits and is no hold.
+ */
+function exchangeJobs() {
+  return [...ordersFrom(readExchangeLedger().rows).values()].map((o) => {
+    const filled = (dec(o.filled_size) ?? 0n) > 0n || o.status === "filled";
+    const state = !CLOSED.includes(o.status) ? "unresolved" : filled ? "settled" : "failed";
+    return {
+      job_id: o.job_id,
+      kind: "exchange",
+      state,
+      created_at: o.created_at,
+      terms: o.terms,
+      reservation: null,
+      steps: [],
+      in_authority: false,
+      references: [o.order_id, o.client_order_id].filter((x) => typeof x === "string"),
+      actions: [{ kind: "exchange", ...orderView(o) }],
+      open: state === "unresolved" ? ["the exchange record shows no final state: `sato-agent reconcile` asks the exchange"] : [],
+    };
+  });
 }
 
 function describe({ job_id, ledger, authority }) {
@@ -88,7 +115,13 @@ const amountOf = (j) => {
   if (typeof a?.notional_usd === "number") return `$${a.notional_usd} notional`;
   return j.terms?.amount_units ? `${j.terms.amount_units} units of ${j.terms.asset}` : "amount unknown";
 };
-const line = (j) => clean(`${j.job_id}  ${j.state}  ${j.actions[0]?.kind ?? j.terms?.operation ?? "?"}  ${j.actions[0]?.chain ?? j.terms?.chain ?? "?"}  ${amountOf(j)}  ${j.created_at ?? ""}`, 300);
+const line = (j) =>
+  clean(
+    j.kind === "exchange"
+      ? `${j.job_id}  ${j.state}  exchange  ${j.terms.product}  ${j.terms.side} ${j.actions[0].size} at ${j.terms.limit_price}  ${j.created_at}`
+      : `${j.job_id}  ${j.state}  ${j.actions[0]?.kind ?? j.terms?.operation ?? "?"}  ${j.actions[0]?.chain ?? j.terms?.chain ?? "?"}  ${amountOf(j)}  ${j.created_at ?? ""}`,
+    300,
+  );
 
 const HOUR = 3_600_000;
 const holdsNow = (now = Date.now()) =>
@@ -121,10 +154,13 @@ export async function main(command, args) {
   switch (command) {
     case "job": {
       if (args.length !== 1) throw new UsageError("use `sato-agent job <job-id>`");
-      const job = allJobs().find((j) => j.job_id === args[0]);
+      // One id can name an onchain job and an exchange order: the onchain one is `job`, the order is beside it.
+      const [job, order] = allJobs()
+        .filter((j) => j.job_id === args[0])
+        .sort((a, b) => Number(a.kind === "exchange") - Number(b.kind === "exchange"));
       if (!job) throw new PlainError(`no job ${clean(args[0], 110)} is on record here. A command that reserved nothing (a refusal, a dry run) leaves none.`);
-      const text = [line(job), ...(job.references.length ? [`  references: ${job.references.join(", ")}`] : []), ...job.actions.map((a) => clean(`  ledger: ${a.kind} ${a.status}${a.explorer ? `  ${a.explorer}` : ""}`, 300)), ...job.open.map((o) => `  open: ${o}`)].join("\n");
-      return out(text, { job });
+      const show = (j) => [line(j), ...(j.references.length ? [`  references: ${j.references.join(", ")}`] : []), ...j.actions.map((a) => clean(`  ${j.kind === "exchange" ? "exchange record" : "ledger"}: ${a.kind} ${a.status}${a.explorer ? `  ${a.explorer}` : ""}`, 300)), ...j.open.map((o) => `  open: ${o}`)];
+      return out([...show(job), ...(order ? show(order) : [])].join("\n"), { job, ...(order ? { exchange_order: order } : {}) });
     }
     case "jobs": {
       const limit = flags.limit === undefined ? 20 : Number(flags.limit);

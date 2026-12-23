@@ -21,7 +21,8 @@ for `pay`, `buy` and `giftcard buy`, whose output ends in a paid answer or a cod
 - Another run with the same id at the same moment is stopped at the reservation (`job_exists`).
 - A job that failed is not tried again under its id.
 
-`job <id>`, `jobs [--open] [--limit n]` and `holds` read them and write nothing: they show the authority's record as it stands
+`jobs` and `job <id>` also list the orders in the exchange's own record, marked `kind: "exchange"`; they are not ledger rows, take
+nothing from these limits and are never holds. `job <id>`, `jobs [--open] [--limit n]` and `holds` read them and write nothing: they show the authority's record as it stands
 against the ledger. The same three are read-only tools of `sato-agent mcp` (`job`, `jobs`, `holds`); `holds clear` is not offered
 there. A paid link is shown without its query. `--collect` and `--give-up` take no job id.
 

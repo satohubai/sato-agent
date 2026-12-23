@@ -11,7 +11,9 @@
 
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { chainKeys, isKnownChain } from "../chains.js";
 import { COMMANDS } from "../commands.js";
+import { reasonFor } from "../coverage/chains.js";
 import { Refused, UsageError, refusalsOf, unknownOutcome } from "../errors.js";
 import { grantProblem, moduleState } from "../grants.js";
 import { newJobId } from "../jobs.js";
@@ -153,6 +155,19 @@ const wrongInput = (tool, why) => failure(tool.command ?? SELF, new UsageError(`
 const refused = (tool, err) => failure(tool.command, err, { fields: { refused: refusalsOf(err) } });
 
 /**
+ * An action asked for on a chain the kit knows and does not support it on: the refusal, with the reason from the coverage matrix, or
+ * null. A value that is no chain of the kit is left to the schema, so nothing a caller typed is repeated.
+ */
+function notCovered(tool, input) {
+  for (const [field, capability] of Object.entries(tool.coverage ?? {})) {
+    const value = input?.[field];
+    const why = isKnownChain(value) ? reasonFor(value, capability) : null;
+    if (why) return new Refused([{ rule: "chain_no_feature", limit: chainKeys().filter((k) => reasonFor(k, capability) === null), observed: value, message: `${why}. Nothing ran.` }]);
+  }
+  return null;
+}
+
+/**
  * Whether the owner turned the action tools on. A look at the file first, so that a folder where nobody did is only read; then, for a
  * yes, the file as it must be to decide anything: matching its seal. Anything that cannot be told is off.
  */
@@ -282,6 +297,8 @@ export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = 
       if (!tool) return failure(SELF, new UsageError("this server has no tool with that name. Nothing ran"), { code: "unknown_tool", next: agent("list_tools", `Ask for the list of tools, or call ${STATUS_TOOL}. What is not there is not offered; do not look for another way to do it.`) });
       const problem = await problemOf(tool);
       if (problem) return refused(tool, problem);
+      const uncovered = notCovered(tool, input);
+      if (uncovered) return refused(tool, uncovered);
       const why = await inputProblem(tool, input ?? {});
       if (why) return wrongInput(tool, why);
       if (tool.action) return act(tool, input ?? {}, signal);

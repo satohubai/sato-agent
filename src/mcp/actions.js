@@ -28,8 +28,10 @@ const TWO_STEP = "Call first with dry_run true (the default), then with dry_run 
 /**
  * `plan`: how the dry run is made. "dry-run": the command's own --dry-run. null: no two steps, it acts at once (it only takes back
  * or pauses). `jobId`: whether the command takes --job-id. `lowers`: it can only reduce what is at risk.
+ * `coverage`: a field that names a chain -> the capability (src/coverage/chains.js) the action needs there, so that a chain the kit
+ * knows but does not support for it is refused with the reason, not with the schema's list of values.
  */
-function action(name, command, { title, description, fields, required = [], check = null, plan = "dry-run", jobId = true, lowers = false, maxPrice = false }) {
+function action(name, command, { title, description, fields, required = [], check = null, plan = "dry-run", jobId = true, lowers = false, maxPrice = false, coverage = {} }) {
   const two = plan === null ? {} : { dry_run: [null, DRY], job_id: [null, JOB] };
   const all = { ...fields, ...(maxPrice ? { max_price: [null, MAX_PRICE] } : {}), ...two };
   return Object.freeze({
@@ -42,6 +44,7 @@ function action(name, command, { title, description, fields, required = [], chec
     check,
     fixed: Object.freeze([]),
     timeoutMs: 300_000,
+    coverage: Object.freeze({ ...coverage }),
     action: Object.freeze({ plan, jobId, lowers }),
   });
 }
@@ -50,6 +53,7 @@ export const ACTION_TOOLS = Object.freeze([
   action("send", "send", {
     title: "Send money",
     description: "Sends a token from this agent's wallet to an address. A sent transaction cannot be taken back.",
+    coverage: { chain: "send" },
     fields: {
       chain: ["chain", chain(chainsWith("send"), "Chain to send on.")],
       to: ["to", text(64, "Recipient address on that chain.")],
@@ -61,6 +65,7 @@ export const ACTION_TOOLS = Object.freeze([
   action("swap", "swap", {
     title: "Swap tokens",
     description: "Swaps one token for another on one chain. The dry run shows the quote, the minimum received and Sato Hub's fee. To get it, a quote request is made to Sato Hub, and it carries this wallet's address.",
+    coverage: { chain: "swap" },
     fields: {
       chain: ["chain", chain(chainsWith("swap"), "Chain to swap on.")],
       from: ["from", text(80, "Token to sell: symbol, 0x contract address or Solana mint.")],
@@ -73,6 +78,7 @@ export const ACTION_TOOLS = Object.freeze([
   action("bridge", "bridge", {
     title: "Bridge to another chain",
     description: "Moves this agent's own funds to its own wallet on another chain, through deBridge. The dry run shows what arrives and the fees. To get them, a quote request is made to Sato Hub, and it carries this wallet's addresses.",
+    coverage: { from_chain: "bridge_from", to_chain: "bridge_to" },
     fields: {
       from_chain: ["chain", chain(BRIDGE_SOURCES, "Chain the funds leave.")],
       to_chain: ["to-chain", chain(chainKeys(), "Chain the funds arrive on.")],
@@ -86,6 +92,7 @@ export const ACTION_TOOLS = Object.freeze([
     title: "Pay an x402 link",
     description: "Pays a server that asks for payment (x402) in USDC and returns its answer. With GET, the dry run sends the request once, unpaid, to read the price: a server that asks for no payment answers it and may act on it. With POST, the dry run sends nothing, so the price is unknown until you execute, and executing needs `max_price`.",
     maxPrice: true,
+    coverage: { chain: "x402" },
     fields: {
       url: [WORD, text(2000, "The https address to pay.", { pattern: "^https?://" })],
       chain: ["chain", chain(chainsWith("x402"), "Chain to pay on. Left out: the owner's one chain.")],
@@ -98,6 +105,7 @@ export const ACTION_TOOLS = Object.freeze([
   action("checkout", "checkout", {
     title: "Pay a checkout",
     description: "Pays a payment request link (solana: or ethereum:), or an exact stablecoin amount to a deposit address. Money paid cannot be taken back.",
+    coverage: { chain: "payment_links" },
     fields: {
       link: [WORD, text(2000, "A solana: or ethereum: payment link. Give this, or to, amount and chain.")],
       to: ["to", text(64, "Deposit address.")],
@@ -113,6 +121,7 @@ export const ACTION_TOOLS = Object.freeze([
     title: "Buy a gift card",
     description: "Buys a gift card, eSIM or top-up from Bitrefill in USDC. The answer to the real purchase holds the code. A product and a face value are enough for the dry run: it does not sign in and makes no invoice. The store's invoice sets the USDC price when you execute; it is checked against the owner's limits, and against `max_price` when you give one, before anything is paid.",
     maxPrice: true,
+    coverage: { chain: "giftcards" },
     fields: {
       product: [WORD, text(120, "Product id.", { pattern: "^[A-Za-z0-9._-]+$" })],
       value: ["value", text(40, "One of the product's values.")],

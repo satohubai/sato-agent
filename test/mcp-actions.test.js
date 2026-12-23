@@ -14,6 +14,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { keccak256 } from "viem";
 import { freshHome, raisesTakeEffect } from "./helpers.js";
 
+const { chainKeys } = await import("../src/chains.js");
+const { reasonFor } = await import("../src/coverage/chains.js");
+
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const FEED = "0x71041dddad3595f9ced3dccfbe3d1f4b0a16bb70";
 const TO = "0x1111111111111111111111111111111111111111";
@@ -235,6 +238,40 @@ test("on: the schemas take no flag, unit or field the kit does not offer, and a 
   assert.ok(!names.includes("swap") && !names.includes("perps_open") && !names.includes("exchange_order"), names.join(" "));
   assert.ok(["send", "pay", "perps_close", "exchange_cancel", "auto_pause"].every((n) => names.includes(n)), names.join(" ")); // the last three only lower
   assert.equal((await s.call("swap", { chain: "base", from: "USDC", to: "ETH", amount: "1" })).sato_agent.ok, false);
+});
+
+test("on: a chain the kit does not support for an action is refused with the coverage reason, before the schema", async (t) => {
+  await agent();
+  await turnOn();
+  const s = await connect(t);
+  const before = sent.length;
+  const cases = [
+    ["swap", { chain: "ethereum", from: "USDC", to: "ETH", amount: "1" }, "ethereum", "swap"],
+    ["swap", { chain: "optimism", from: "USDC", to: "ETH", amount: "1" }, "optimism", "swap"],
+    ["pay", { url: "https://example.invalid/x", chain: "bnb" }, "bnb", "x402"],
+    ["bridge", { from_chain: "bnb", to_chain: "base", asset: "USDC", amount: "1" }, "bnb", "bridge_from"],
+  ];
+  for (const [tool, input, chain, capability] of cases) {
+    const d = await s.call(tool, input);
+    assert.deepEqual([d.sato_agent.ok, d.refused?.[0]?.rule, d.refused?.[0]?.observed], [false, "chain_no_feature", chain], `${tool} on ${chain}: ${JSON.stringify(d)}`);
+    assert.ok(d.refused[0].message.includes(reasonFor(chain, capability)), `${tool} on ${chain}: ${d.refused[0].message}`);
+  }
+  // Every chain field of every action tool is held to the matrix: each value the schema takes is supported, and each known chain it
+  // does not take has a reason.
+  const { ACTION_TOOLS } = await import("../src/mcp/actions.js");
+  for (const tool of ACTION_TOOLS) {
+    for (const [field, schema] of Object.entries(tool.inputSchema.properties)) {
+      if (!schema.enum?.includes("base")) continue;
+      const capability = tool.coverage[field];
+      assert.ok(capability, `${tool.name}.${field} names a chain and has no capability`);
+      for (const key of chainKeys()) if (!schema.enum.includes(key)) assert.notEqual(reasonFor(key, capability), null, `${tool.name}.${field}: ${key}`);
+    }
+  }
+  // A word that is no chain of the kit is still the schema's to refuse, and is not repeated.
+  const unknown = await s.call("swap", { chain: "nowhere-chain", from: "USDC", to: "ETH", amount: "1" });
+  assert.equal(unknown.sato_agent.exit_code, 2);
+  assert.doesNotMatch(JSON.stringify(unknown), /nowhere-chain/);
+  assert.equal(sent.length, before);
 });
 
 test("on: where the owner asks to be asked, the answer says so, carries no code, and nothing is sent", async (t) => {

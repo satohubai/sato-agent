@@ -110,6 +110,31 @@ test("a practice folder turns the MCP action tools on at once, after the same ap
   }
 });
 
+test("`mcp actions on --practice` in a folder with a real wallet keeps the 24-hour wait", async () => {
+  // `--practice` uses the folder's `practice/`. Here that folder was made by a plain run, so the wallet sealed into it is a real one.
+  const base = join(scratch, "actions-real-with-flag");
+  const real = join(base, "practice");
+  assert.equal((await cli(["init"], { folder: real })).code, 0);
+  assert.notEqual(JSON.parse(readFileSync(join(real, "wallet.json"), "utf8")).practice, true, "the wallet is a real one, not a practice one");
+  const set = ["policy", "set", "--chains", "base", "--per-tx", "1", "--per-day", "2", "--approval", "auto", "--check-gate", "off"];
+  let r = await cli(set, { folder: real });
+  if (r.code === 5) r = await cli([...set, "--approve", /--approve ([0-9a-f]{8})/.exec(r.stderr)[1]], { folder: real });
+  assert.equal(r.code, 0, r.text);
+  const folder = base;
+  r = await cli(["mcp", "actions", "on", "--practice"], { folder });
+  assert.equal(r.code, 5, r.text);
+  r = await cli(["mcp", "actions", "on", "--practice", "--approve", /--approve ([0-9a-f]{8})/.exec(r.stderr)[1], "--json"], { folder });
+  assert.equal(r.code, 0, r.text);
+  const state = JSON.parse(r.stdout);
+  assert.equal(state.on ?? state.actions?.on, false, r.stdout);
+  const until = Date.parse(state.waiting_until ?? state.actions?.waiting_until);
+  assert.ok(until - Date.now() > 23 * 3_600_000, `the wait is a day: ${r.stdout}`);
+  // Read again without the flag, as the next session does: still off.
+  r = await cli(["mcp", "actions", "--json"], { folder: real });
+  const later = JSON.parse(r.stdout);
+  assert.equal(later.on ?? later.actions?.on, false, r.stdout);
+});
+
 test("a full practice session: send, swap, pay a local seller, perps refused; nothing leaves this computer", async () => {
   let r = await cli(["practice", "start"]);
   assert.equal(r.code, 0, r.text);

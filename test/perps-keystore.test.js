@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -363,4 +363,73 @@ test("revoke with the keychain locked reports the copy a cut-off move to the key
   process.env.FAKE_KEYCHAIN_FAIL = "";
   assert.deepEqual((await perpsRevoke({ network: "testnet", hl: f.hl.hl })).problems, []);
   assert.deepEqual(tradingEntries(f), []);
+});
+
+/** A moved folder whose move back to the keychain stopped after the store: one key in two entries, the file naming only the old one. */
+async function twoEntries() {
+  const f = await folder("keychain");
+  await enable(f);
+  const address = record().address;
+  moveFolder();
+  const run = cli(["keys", "migrate", "--to", "file"]);
+  assert.equal(run.status, 0, run.stderr);
+  moveKeys("keychain");
+  assert.throws(() => moveTradingKeys("keychain", { at: (s) => { if (s === "trading-stored") throw new Error("cut off"); } }), /cut off/);
+  assert.equal(tradingEntries(f).length, 2, "the old folder's entry and this folder's");
+  return { f, address };
+}
+
+test("revoke removes this folder's own entry too when the file names only the one a moved folder left", async () => {
+  const { f } = await twoEntries();
+  assert.deepEqual((await perpsRevoke({ network: "testnet", hl: f.hl.hl })).problems, []);
+  assert.deepEqual(tradingEntries(f), []);
+});
+
+test("enable retiring an expired key removes this folder's own entry too", async () => {
+  const { f, address } = await twoEntries();
+  await assert.rejects(perpsEnable({ network: "testnet", hl: f.hl.hl, keyDays: "30", now: Date.now() + 31 * 86_400_000 }), NeedsApproval);
+  assert.deepEqual(tradingEntries(f).filter((n) => n.includes(address)), []);
+});
+
+test("an edited perps.json cannot make revoke delete another folder's trading key", async () => {
+  const other = await folder("keychain");
+  await enable(other);
+  const [theirs] = tradingEntries(other);
+  const { address, keychain_item } = record();
+  const f = await folder("keychain");
+  await enable(f);
+  copyFileSync(join(other.chain, theirs), join(f.chain, theirs)); // one user has one keychain
+  const state = JSON.parse(readFileSync(paths.perps(), "utf8"));
+  Object.assign(state.networks.testnet.agent, { address, keychain_item });
+  writeFileSync(paths.perps(), JSON.stringify(state));
+  const r = await perpsRevoke({ network: "testnet", hl: f.hl.hl });
+  assert.ok(existsSync(join(f.chain, theirs)), "the other folder's entry is still there");
+  assert.deepEqual(tradingEntries(f), [theirs], "this folder's own key is removed");
+  assert.match(r.problems.join(" "), new RegExp(`entry of ${address}.*left alone`));
+  assert.doesNotMatch(perpsRevokeLines(r).join("\n"), /is erased and never used again/);
+});
+
+test("revoke in a moved folder whose spend record was changed leaves the old entry, and says so", async () => {
+  const f = await folder("keychain");
+  await enable(f);
+  const address = record().address;
+  moveFolder();
+  appendFileSync(paths.ledger(), "not a line of this record\n");
+  const r = await perpsRevoke({ network: "testnet", hl: f.hl.hl });
+  assert.match(r.problems.join(" "), new RegExp(`entry of ${address}.*left alone`));
+  assert.equal(tradingEntries(f).length, 1);
+});
+
+test("revoke still finishes when the lists of entry names in perps.json are not lists", async () => {
+  for (const bad of [5, "perps-testnet:x", { a: 1 }, true]) {
+    const f = await folder("keychain");
+    await enable(f);
+    const state = JSON.parse(readFileSync(paths.perps(), "utf8"));
+    state.networks.testnet.agent.left_keychain_items = bad;
+    state.networks.testnet.retired = [{ address: "0x0000000000000000000000000000000000000001", keychain_items: bad }];
+    writeFileSync(paths.perps(), JSON.stringify(state));
+    await perpsRevoke({ network: "testnet", hl: f.hl.hl });
+    assert.deepEqual(tradingEntries(f), [], JSON.stringify(bad));
+    await perpsRevoke({ network: "testnet", hl: f.hl.hl }); // and again, over what the first run sealed
+  }
 });

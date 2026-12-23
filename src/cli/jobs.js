@@ -151,8 +151,10 @@ async function clearHeld(id) {
   // A held spend made with the switch off is listed before it is written down. As at a send, nothing is taken from a ledger
   // that does not check out: a hold already in the authority's record can still be cleared.
   const { frozen } = readKitFolder();
-  if (authorityMode() === "on" && !frozen.length) authority.adopt(rows);
-  syncJobs(authority, rows);
+  if (!frozen.length) {
+    if (authorityMode() === "on") authority.adopt(rows);
+    syncJobs(authority, rows);
+  }
   const r = authority.clearHold(id, { by: "owner", note: "cleared by the owner with `sato-agent holds clear`" });
   if (!r.ok) throw new PlainError(`the hold was not cleared: ${r.reason}${frozen.length ? ". The folder is frozen, so nothing from its ledger is written down; see `sato-agent status`" : ""}`);
   return out(`Cleared the hold on ${id}. ${NOT_PROOF}\nThe ledger is unchanged: an unfinished spend of the last 24 hours still counts there.`, { cleared: id, note: NOT_PROOF });

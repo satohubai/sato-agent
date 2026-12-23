@@ -29,7 +29,7 @@ import {
   isAddress,
 } from "@solana/kit";
 import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda } from "@solana-program/token";
-import { ExactSvmScheme, SOLANA_MAINNET_CAIP2 } from "@x402/svm";
+import { ExactSvmScheme, resolveTransactionVersion, SOLANA_MAINNET_CAIP2 } from "@x402/svm";
 import { ExactSvmSchemeV1 } from "@x402/svm/v1";
 import { MAX_BLOCKHASH_LIFETIME_BLOCKS, rpc as defaultRpc, USDC_MINT } from "./solana.js";
 import { solanaAdapter, solanaPartialSigner } from "./signers/sign.js";
@@ -57,6 +57,16 @@ export function preSignRefusals(req, owner) {
   }
   if (typeof req.payTo !== "string" || !isAddress(req.payTo)) {
     out.push({ rule: "pay_to", limit: "a Solana address", observed: req.payTo ?? null, message: "the recipient is not a valid Solana address" });
+  }
+  // The kit signs version 0 only. Asked of the library's own rule, so a price quote says what `pay` would.
+  if (req.extra && typeof req.extra === "object") {
+    let version = null;
+    try {
+      version = resolveTransactionVersion(req.extra);
+    } catch {
+      /* a list the library cannot read, or one with no version it builds */
+    }
+    if (version !== 0) out.push({ rule: "unsupported_transaction_version", limit: "version 0", observed: clean(JSON.stringify(req.extra.transactionVersions) ?? "unknown", 40), message: "the server does not accept a version 0 Solana transaction, the only one this kit signs; nothing was signed" });
   }
   return out;
 }

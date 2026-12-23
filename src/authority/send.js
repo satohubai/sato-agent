@@ -168,7 +168,8 @@ export function authorizeSend({ spend, policyText, ledgerRefusals, rows, now = D
     const authority = createAuthority({ now: () => now });
     const blocked = importOnce(authority);
     if (blocked.length) return { refusals: blocked, job_id };
-    syncJobs(authority, rows);
+    // Nothing is written from a ledger that does not check out: a line added by hand would end a hold.
+    if (!ledgerRefusals.some((r) => r.rule === "ledger_tampered" || r.rule === "ledger_unreadable")) syncJobs(authority, rows);
     if (!refreshGrant(authority, policyText, now)) return { refusals: [refusal("limits_not_set", "the spending authority has no grant: the owner sets limits with `sato-agent policy set`")], job_id };
 
     const { terms, exception } = sendTerms(spend);

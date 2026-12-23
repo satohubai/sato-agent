@@ -12,6 +12,7 @@ import { cancelPending, endPause, loadPolicy, setPolicy, unpausePlan } from "../
 import { stopLine, stopShown } from "../stop.js";
 import { describeStore, PREVIEW } from "../keystore/index.js";
 import { backupTarget, writeBackupFile } from "../keystore/backup-file.js";
+import { moveTradingKeys } from "../perps/setup.js";
 import { home, paths, readJson, withLock } from "../store.js";
 import { clean } from "../text.js";
 import { ownAddresses as addresses, backupKeys, initWallet, moveKeys, restoreWallet, walletExists } from "../wallet.js";
@@ -183,7 +184,8 @@ export async function main(command, args) {
       // The same check as a backup: keys that are not this folder's sealed wallet are never moved.
       const wrong = walletRefusals({ solana: true });
       if (wrong.length) throw new Refused(wrong);
-      const r = moveKeys(to);
+      // Under the "perps" lock, so no perps command rewrites perps.json in the middle of its trading key's move.
+      const r = await withLock(() => ({ ...moveKeys(to), ...moveTradingKeys(to) }), { name: "perps" });
       const where = to === "keychain" ? "the operating system's keychain" : "wallet.json in the agent folder (mode 600)";
       return out(
         [
@@ -191,6 +193,8 @@ export async function main(command, args) {
           `  EVM:    ${r.evm_address}`,
           `  Solana: ${r.solana_address}`,
           to === "keychain" ? `The keychain must be unlocked for the agent to sign. ${PREVIEW}` : null,
+          ...(r.trading_keys ?? []).map((k) => `  Hyperliquid trading key (${k.network}) ${k.address}: ${k.moved ? "moved with them" : `key_store: ${k.key_store}`}`),
+          r.trading_key_note,
           r.old_copy_removed ? null : "A keychain entry for this wallet may be left over: it could not be checked or removed, or it belongs to another folder. The wallet does not use it. Running the same command again tries once more.",
         ].filter(Boolean).join("\n"),
         { ...r, ...(to === "keychain" ? { preview: true } : {}) },

@@ -19,6 +19,7 @@ import { isReferralName, referrer as savedReferrer, shipToStatus } from "../sett
 import * as solana from "../solana.js";
 import { stopLine, stopShown } from "../stop.js";
 import { describeStore } from "../keystore/index.js";
+import { describeTradingKeys, tradingKeyLine } from "../perps/agent-key.js";
 import { paths, readJson } from "../store.js";
 import { clean } from "../text.js";
 import { VERSION } from "../version.js";
@@ -157,6 +158,7 @@ export async function main(command, args) {
       } catch {
         wallet = null; // an unreadable wallet file shows as a problem below
       }
+      const tradingKeys = describeTradingKeys({ check: false });
       const walletRows = ledger.rows.filter((e) => e.kind === "wallet");
       const backups = walletRows.filter((e) => e.status === "backup_shown");
       const written = walletRows.filter((e) => e.status === "backup_written");
@@ -183,6 +185,7 @@ export async function main(command, args) {
         [
           wallet ? `wallet:          ${wallet.base} (${evmChainKeys().map(labelOf).join(", ")}) · Solana ${wallet.solana}${restoredRow ? ` (restored from a backup ${c(restoredRow.ts, 40)})` : ""}` : "wallet:          none here",
           keyStore ? `private keys:    ${keyStore === "keychain" ? "in the operating system's keychain (preview)" : "in wallet.json in the agent folder"} (key_store: ${keyStore})` : null,
+          ...(tradingKeys ?? []).map((k) => `trading key:     ${tradingKeyLine(k)}`),
           ...signerLines(signers),
           stopped ? `⛔ STOPPED: ${stopLine(stopped)}` : null,
           ...seal.problems.map((x) => `⛔ FROZEN (${x.rule}): ${x.message}`),
@@ -216,6 +219,7 @@ export async function main(command, args) {
           evm_address: wallet?.base ?? null,
           solana_address: wallet?.solana ?? null,
           key_store: keyStore,
+          trading_keys: tradingKeys,
           signers,
           stopped,
           frozen: seal.problems,

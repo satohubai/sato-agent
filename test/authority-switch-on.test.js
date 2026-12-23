@@ -1,0 +1,123 @@
+// SATO_AGENT_AUTHORITY turned on after spends it did not record (made with the switch off or in shadow mode, or of a kind it
+// does not decide): the sealed ledger's spends of the last 24 hours count in the authority's totals too, each one once.
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import { freshHome } from "./helpers.js";
+
+freshHome();
+const { initWallet } = await import("../src/wallet.js");
+const { loadPolicy, setPolicy } = await import("../src/policy.js");
+const { read, record, reserve } = await import("../src/ledger.js");
+const { paths } = await import("../src/store.js");
+const { Refused } = await import("../src/errors.js");
+const { createAuthority } = await import("../src/authority/index.js");
+const { authorizeSend, peekJobs, standingCapCovers } = await import("../src/authority/send.js");
+const { journalFile } = await import("../src/authority/journal.js");
+
+const TO = "0x00000000000000000000000000000000000000bb";
+const mode = (m) => (m ? (process.env.SATO_AGENT_AUTHORITY = m) : delete process.env.SATO_AGENT_AUTHORITY);
+const spend = (usd, more = {}) => ({ kind: "send", chain: "base", asset: "USDC", usd, to: TO, ...more });
+const newFolder = async () => {
+  freshHome();
+  await initWallet();
+  setPolicy({ chains: "base", perTx: "80", perDay: "100" });
+};
+async function sent(usd, { final = "confirmed", ...more } = {}) {
+  const row = await reserve(loadPolicy(), spend(usd, more));
+  if (final) record({ id: row.id, status: final });
+  return row;
+}
+const usdOf = () => createAuthority().spent().usd;
+const journal = () => fs.readFileSync(journalFile(), "utf8");
+const judge = (usd) => authorizeSend({ spend: spend(usd), policyText: fs.readFileSync(paths.policy(), "utf8"), ledgerRefusals: [], rows: read().rows }).refusals.map((r) => r.rule);
+
+for (const before of [undefined, "shadow"]) {
+  test(`a send made ${before ?? "with the switch off"} counts in the authority's 24-hour total once it is on again`, async () => {
+    await newFolder();
+    mode("on");
+    await sent(10); // the authority takes over the history here
+    mode(before);
+    await sent(60);
+    assert.equal(usdOf(), 10, "the gap: its own record does not have the send made meanwhile");
+    mode("on");
+    await sent(5);
+    assert.equal(usdOf(), 75);
+    assert.deepEqual(judge(30), ["max_usd_per_day"], "the authority by itself refuses over the combined total");
+    await assert.rejects(reserve(loadPolicy(), spend(30)), (e) => e instanceof Refused && e.refusals.some((r) => r.rule === "max_usd_per_day"));
+    mode(undefined);
+  });
+}
+
+test("a spend both records hold counts once, however often the totals are taken", async () => {
+  await newFolder();
+  mode(undefined);
+  await sent(10); // in the history taken over at the first send with the switch on
+  mode("on");
+  await sent(11); // reserved by the authority itself
+  mode(undefined);
+  await sent(12); // ledger only
+  await sent(13, { job_id: "mine-1" }); // ledger only, under the caller's job id
+  mode("on");
+  await sent(1);
+  await sent(2);
+  assert.equal(usdOf(), 49);
+  const jobs = createAuthority().jobs();
+  assert.equal(jobs.length, 6);
+  assert.equal(jobs.filter((j) => j.job_id === "mine-1").length, 1);
+  assert.equal(peekJobs(read().rows).length, 6);
+  assert.equal(createAuthority().adopt(read().rows), 0);
+  mode(undefined);
+});
+
+test("an unfinished spend made with the switch off counts as spent, a released one does not, and a cleared hold stays cleared", async () => {
+  await newFolder();
+  mode("on");
+  await sent(1);
+  mode(undefined);
+  await sent(40, { final: null, job_id: "open-1" });
+  await sent(30, { final: "failed" });
+  mode("on");
+  assert.equal(peekJobs(read().rows).find((j) => j.job_id === "open-1")?.state, "held", "listed before the next send writes it");
+  await sent(2);
+  assert.equal(usdOf(), 43);
+  assert.equal(createAuthority().clearHold("open-1", { by: "owner", note: "test" }).ok, true);
+  await sent(3);
+  assert.equal(usdOf(), 6, "the owner's clearHold is not undone");
+  mode(undefined);
+});
+
+test("a standing cap in the token's own units counts what was sent with the switch off", async () => {
+  await newFolder();
+  const token = "0x00000000000000000000000000000000000000cc";
+  setPolicy({ chains: "base", perTx: "80", perDay: "100", unitCap: [`base:${token}:none:10`] });
+  const policy = loadPolicy();
+  const cap = { chain: "base", asset: token, per_tx_units: null, per_24h_units: "10" };
+  const withCap = { ...policy, unit_caps: [cap] };
+  const plan = { chain: "base", asset: { address: token }, units: 5n };
+  mode("on");
+  await sent(1);
+  assert.equal(standingCapCovers(withCap, plan, read().rows), true);
+  record({ kind: "send", status: "submitted", chain: "base", asset_address: token, amount_units: "8", usd: null, unpriced: true, to: TO });
+  assert.equal(standingCapCovers(withCap, plan, read().rows), false);
+  mode(undefined);
+});
+
+for (const [name, damage, rule] of [
+  ["changed", (text) => text.replace('"usd":60', '"usd":1'), /ledger/],
+  ["unreadable", (text) => `${text}not json\n`, /ledger/],
+]) {
+  test(`a ledger that is ${name} still refuses the send, and nothing from it is written into the authority's record`, async () => {
+    await newFolder();
+    mode("on");
+    await sent(1);
+    mode(undefined);
+    await sent(60);
+    fs.writeFileSync(paths.ledger(), damage(fs.readFileSync(paths.ledger(), "utf8")));
+    mode("on");
+    await assert.rejects(reserve(loadPolicy(), spend(1)), (e) => e instanceof Refused && e.refusals.some((r) => rule.test(r.rule)));
+    assert.equal(journal().includes('"adopted"'), false);
+    mode(undefined);
+  });
+}

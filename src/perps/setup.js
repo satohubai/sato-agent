@@ -8,10 +8,10 @@
 //   2. Hyperliquid's own legalCheck on the wallet: a refusal stops setup, and so does a check that cannot be run (fail closed);
 //   3. Sato Hub's builder fee: the exact sentence (built from HL_BUILDER_TENTHS_BPS, never typed twice), then an approval of
 //      exactly that rate (never a higher cap), read back from Hyperliquid (maxBuilderFee) before it counts;
-//   4. a NEW trading (agent) key, made on this computer, sealed beside wallet.json (perps.json, 0600, its digest in
-//      integrity.json), approved by the main key with valid_until at most 180 days ahead (milliseconds). The address approved is
+//   4. a NEW trading (agent) key, made on this computer, recorded in the sealed perps.json beside wallet.json (0600, its digest
+//      in integrity.json; the key itself is in the store the wallet's keys are in, src/perps/agent-key.js), approved by the main key with valid_until at most 180 days ahead (milliseconds). The address approved is
 //      read back from the sealed file, never passed in. A key that expires, is replaced or is revoked is retired: its private
-//      key is erased from the file, so it can never be used again.
+//      key is erased from where it was kept, so it can never be used again.
 // Before step 1 the owner's perps limits must all be chosen (`policy set --perps on ...`, no defaults); turning perps on waits
 // 24 hours like every raise, and setup may run during that wait. Opening a position (src/perps/run.js) needs them in force.
 //
@@ -31,6 +31,10 @@ import { hlClient, nextNonce, HlHttpError, HlUnknownOutcome } from "./hl.js";
 import { HL_AGENT_MAX_VALID_MS, HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_REVOKE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, tenthsBpsToPercent } from "./signer.js";
 import { HL_AGENT_NAME, PERPS_HELP, PERPS_NETWORK_TEXT, REVOKE_STANDIN_MS } from "./terms.js";
 import { commitPerps, inspect, perpsFile, sealedWallet, sha256 } from "../integrity.js";
+import { agentKeyStore, eraseAgentKey, isKeyOf, readAgentKey, storeAgentKey, walletKeyStore } from "./agent-key.js";
+import { KeystoreError } from "../keystore/index.js";
+import { read } from "../ledger.js";
+import fs from "node:fs";
 import { PERPS_SET_COMMAND, fold, loadPolicy, perpsOn, perpsRefusals, setPolicy } from "../policy.js";
 import { hyperliquidAgentSigner, hyperliquidMainSigner, newTradingKey, outsideEvmAccount, tradingKeyAddress, walletGate } from "../signers/sign.js";
 import { activeSealedWallet, otherWalletChosen } from "../wallet-choice.js";
@@ -38,7 +42,8 @@ import { loadWallet } from "../wallet.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { NeedsApproval, PlainError, Refused, afterSigning, unknownOutcome } from "../errors.js";
 import { assertNotStopped } from "../stop.js";
-import { LockTimeout, withLock } from "../store.js";
+import { home, LockTimeout, withLock } from "../store.js";
+import { join } from "node:path";
 import { clean } from "../text.js";
 
 export { PERPS_HELP, PERPS_NETWORK_TEXT };
@@ -142,10 +147,34 @@ function writeState(state, row, now) {
 /** Retire the network's trading key: its private key is erased; only its address and dates stay, so it is never used again. */
 function retireKey(n, reason, now) {
   if (!n.agent) return null;
-  const { private_key: _erased, ...pub } = n.agent;
+  const { private_key: _erased, key_store: _store, keychain_item: _item, ...pub } = n.agent;
   n.retired.push({ address: pub.address, valid_until: pub.valid_until ?? null, created_at: pub.created_at ?? null, approved_at: pub.approved_at ?? null, retired_at: iso(now), reason });
   delete n.agent;
   return pub.address;
+}
+
+/**
+ * After the record stopped naming them: the keychain entries of retired trading keys, removed. `keys`: [{ network, address }].
+ * Returns the ones whose entry could not be removed. A key kept in the file went with the write of perps.json.
+ * A key the ledger never put in the keychain, in a `file` wallet, is not looked for there (`always`: `keys migrate`, which
+ * also removes what a cut-off run left), and a keychain that cannot be read is not reported for it.
+ */
+function eraseEntries(keys, { always = false } = {}) {
+  const recorded = new Set(read().rows.filter((r) => r.kind === "perps" && r.key_store === "keychain").map((r) => `${r.network}:${r.address}`));
+  const inWallet = walletKeyStore() === "keychain";
+  return keys.filter((k) => {
+    if (!k.address) return false;
+    const was = recorded.has(`${k.network}:${k.address}`);
+    if (!was && !inWallet && !always) return false;
+    return eraseAgentKey(k.network, k.address) === false && was;
+  });
+}
+
+/** Every trading key this folder ever made or retired: the record's retired list, and the ledger's creation lines. */
+function everMade(state) {
+  const made = read().rows.filter((r) => r.kind === "perps" && r.status === "trading_key_created");
+  const gone = Object.entries(state.networks).flatMap(([network, n]) => (n?.retired ?? []).map((r) => ({ network, address: r.address })));
+  return [...new Map([...made, ...gone].map((k) => [`${k.network}:${k.address}`, { network: k.network, address: k.address }])).values()];
 }
 
 /** A new trading key that is not any key this folder ever had (a retired address is never approved again). */
@@ -251,8 +280,10 @@ async function sendMain(hl, main, action, extra = {}) {
 async function approveSealedAgent(hl, main, network, now, { standIn = false } = {}) {
   const { state } = readState();
   const a = state.networks?.[network]?.agent;
-  if (!a?.private_key) throw refuse("hl_agent_key_missing", "there is no sealed trading key to approve; nothing was signed");
-  const derived = tradingKeyAddress(a.private_key);
+  // A stand-in's private key is never kept anywhere, so there is nothing to check its address against but the record.
+  const pk = standIn && a?.tombstone ? null : readAgentKey(a);
+  if (!a || (!pk && !(standIn && a.tombstone))) throw refuse("hl_agent_key_missing", "there is no sealed trading key to approve; nothing was signed");
+  const derived = pk ? tradingKeyAddress(pk) : a.address;
   if (!derived || !same(derived, a.address)) throw refuse("perps_tampered", "the sealed trading key does not match its own address; nothing was signed. Tell the owner; only the owner can ask for `sato-agent perps revoke`.", a.address, derived);
   return sendMain(hl, main, { type: "approveAgent", agentAddress: derived, agentName: a.name, nonce: nextNonce() }, { expectedAgent: derived, now, ...(standIn ? { standIn } : {}) });
 }
@@ -341,13 +372,17 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
   let agents = await extraAgents(hl, main.address);
   const listed = (addr) => agents.some((a) => same(a.address, addr));
   if (n.agent) {
-    const why = !(n.agent.valid_until > now) ? "expired" : !n.agent.approved_at && !listed(n.agent.address) ? "never approved" : !listed(n.agent.address) ? "no longer on Hyperliquid's list" : null;
+    // A keychain that cannot be read stops here (readAgentKey throws): a key is retired as lost only when its entry is not there.
+    const lost = !n.agent.tombstone && readAgentKey(n.agent) === null;
+    const why = !(n.agent.valid_until > now) ? "expired" : lost ? "its key is not in the key store any more" : !n.agent.approved_at && !listed(n.agent.address) ? "never approved" : !listed(n.agent.address) ? "no longer on Hyperliquid's list" : null;
     if (n.agent.tombstone) {
-      retireKey(n, "stand-in key", now);
+      const gone = retireKey(n, "stand-in key", now);
       writeState(state, { status: "trading_key_retired", network, reason: "stand-in key" }, now);
+      eraseEntries([{ network, address: gone }]);
     } else if (why) {
       const gone = retireKey(n, why, now);
       writeState(state, { status: "trading_key_retired", network, address: gone, reason: why }, now);
+      if (eraseEntries([{ network, address: gone }]).length) done.push(`the keychain entry of trading key ${gone} could not be removed; \`perps revoke\` tries again`);
       done.push(`trading key ${gone} retired (${why}); it is never used again`);
     } else if (!n.agent.approved_at) {
       n.agent.approved_at = iso(now);
@@ -363,9 +398,10 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
     state = readState().state;
     n = netOf(state, network);
     const { pk, address } = newKey(state);
-    n.agent = { address, private_key: pk, name: `${HL_AGENT_NAME} valid_until ${validUntil}`, valid_until: validUntil, created_at: iso(now), approved_at: null };
+    const kept = storeAgentKey({ network, address, privateKey: pk, store: walletKeyStore() });
+    n.agent = { address, ...kept, name: `${HL_AGENT_NAME} valid_until ${validUntil}`, valid_until: validUntil, created_at: iso(now), approved_at: null };
     // Sealed before it is approved: a crash after this leaves a key the next run checks on Hyperliquid, never one approved and lost.
-    writeState(state, { status: "trading_key_created", network, address, valid_until: validUntil }, now);
+    writeState(state, { status: "trading_key_created", network, address, valid_until: validUntil, key_store: kept.key_store ?? "file" }, now);
     const answer = await approveSealedAgent(hl, main, network, now);
     signed.push("the trading key approval");
     if (!venueOk(answer)) throw refuse("hl_refused", `Hyperliquid refused the trading-key approval: ${venueWords(answer)}. The key stays unapproved and is retired on the next \`perps enable\`.`);
@@ -388,7 +424,7 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
     waiting_until: inForce ? null : (policy?.pending?.perps?.effective_at ?? null),
     legal_check: legal,
     builder_fee: { rate: HL_BUILDER_MAX_FEE_RATE, max_builder_fee: HL_BUILDER_TENTHS_BPS },
-    trading_key: { address: n.agent.address, valid_until: iso(n.agent.valid_until) },
+    trading_key: { address: n.agent.address, valid_until: iso(n.agent.valid_until), key_store: agentKeyStore(n.agent) },
   };
 }
 
@@ -398,7 +434,7 @@ function tradingKeyRecord({ network, now }) {
   checkNow(now);
   const { state } = readState();
   const a = state.networks?.[network]?.agent;
-  if (!a?.private_key || a.tombstone || !a.approved_at) throw refuse("hl_agent_key_missing", "there is no approved trading key for perps; the owner runs `sato-agent perps enable`");
+  if (!agentKeyStore(a) || a.tombstone || !a.approved_at) throw refuse("hl_agent_key_missing", "there is no approved trading key for perps; the owner runs `sato-agent perps enable`");
   if (!(a.valid_until > now)) throw refuse("hl_agent_key_expired", "the trading key has expired; the owner runs `sato-agent perps enable` for a new one (the old one is never used again)", iso(a.valid_until), iso(now));
   return a;
 }
@@ -411,7 +447,10 @@ export function assertTradingKey({ network = perpsNetwork(), now = Date.now() } 
 /** The approved, unexpired trading key sealed for `network`, as a signing account. Refused otherwise; a retired key is gone. */
 export function tradingAccount({ network = perpsNetwork(), now = Date.now() } = {}) {
   const a = tradingKeyRecord({ network, now });
-  const acct = hyperliquidAgentSigner(a.private_key);
+  const pk = readAgentKey(a);
+  // As with a revoked or never-approved key, a close can then be signed with the wallet's own key.
+  if (pk === null) throw refuse("hl_agent_key_missing", "the trading key is not in the keychain any more; nothing was signed with it. The owner runs `sato-agent perps enable` for a new one");
+  const acct = hyperliquidAgentSigner(pk);
   if (!acct) throw refuse("perps_tampered", "the sealed trading key cannot be read (it is not a valid private key). Nothing was signed. Tell the owner; only the owner can ask for `sato-agent perps revoke`.");
   if (!same(acct.address, a.address)) throw refuse("perps_tampered", "the sealed trading key does not match its own address. Tell the owner; only the owner can ask for `sato-agent perps revoke`.");
   return acct;
@@ -515,7 +554,7 @@ export async function perpsStatus({ network = perpsNetwork(), hl = null, now = D
     }
   }
   const a = n.agent && !n.agent.tombstone ? n.agent : null;
-  const trading_key = a ? { address: a.address, valid_until: iso(a.valid_until), expired: !(a.valid_until > now), approved: Boolean(a.approved_at) } : null;
+  const trading_key = a ? { address: a.address, valid_until: iso(a.valid_until), expired: !(a.valid_until > now), approved: Boolean(a.approved_at), key_store: agentKeyStore(a) } : null;
   // Whether the account holds funds is asked only where the fund-this-address line is shown (Hyperliquid allows the wallet, an
   // approved unexpired trading key, a perps.json that matches its seal): the same gate, so a restricted wallet is never read further.
   let funding = { status: "not read" };
@@ -635,7 +674,7 @@ export function perpsStatusLines(s) {
     `jurisdiction confirmed by the owner: ${s.jurisdiction.confirmed ? `yes (${s.jurisdiction.confirmed_at})` : "no"}`,
     `Hyperliquid legalCheck: ${s.legal_check.status}${s.legal_check.userAllowed !== undefined ? ` (userAllowed ${s.legal_check.userAllowed}${s.legal_check.ipAllowed !== undefined ? `, ipAllowed ${s.legal_check.ipAllowed}` : ""}${s.legal_check.restrictions ? `, restrictions "${s.legal_check.restrictions}"` : ""})` : ""}`,
     `builder fee approved on Hyperliquid (maxBuilderFee): ${s.max_builder_fee ? s.max_builder_fee.rate : s.set_up === false ? "not read" : "could not be read"} (Sato Hub's rate is ${HL_BUILDER_MAX_FEE_RATE}, to ${s.builder})`,
-    `trading key: ${s.trading_key ? `${s.trading_key.address}, ${s.trading_key.expired ? "EXPIRED" : "valid"} until ${s.trading_key.valid_until}${s.trading_key.approved ? "" : " (not approved yet)"}` : "none"}${s.retired_keys ? ` · ${s.retired_keys} retired (never used again)` : ""}`,
+    `trading key: ${s.trading_key ? `${s.trading_key.address}, ${s.trading_key.expired ? "EXPIRED" : "valid"} until ${s.trading_key.valid_until}${s.trading_key.approved ? "" : " (not approved yet)"} · key_store: ${s.trading_key.key_store ?? "unknown"}` : "none"}${s.retired_keys ? ` · ${s.retired_keys} retired (never used again)` : ""}`,
     // Only once Hyperliquid allows the wallet and a usable trading key is approved: never after a legalCheck no or failure, a
     // revoke, or a perps.json that does not match its seal (perps.json is written at step 1, before legalCheck runs).
     s.account && s.legal_check?.status === "allowed" && s.trading_key?.approved && !s.trading_key.expired && !s.perps_file ? fundLine(s.account) : null,
@@ -729,6 +768,10 @@ async function revokeLocked({ network = perpsNetwork(), hl = null, now = Date.no
     localOk = false;
     report.problems.push(`retire: ${clean(e?.message ?? String(e), 300)}`);
   }
+  if (localOk) {
+    const left = eraseEntries(everMade(state));
+    if (left.length) report.problems.push(`the keychain could not remove the entry of ${left.map((k) => `${k.address} (${k.network})`).join(", ")}. The kit no longer signs with it; run \`perps revoke\` again with the keychain unlocked`);
+  }
   // 3. Hyperliquid.
   if (network === "mainnet" && !HL_MAINNET_ENABLED) {
     report.builder_fee = "not sent: Hyperliquid mainnet is switched off in this kit build (nothing was approved there by this kit)";
@@ -766,9 +809,9 @@ async function revokeLocked({ network = perpsNetwork(), hl = null, now = Date.no
     const s3 = readState().state;
     const n3 = netOf(s3, network);
     const old = n3.retired.filter((r) => r.reason === "revoked").map((r) => r.address);
-    const { pk, address } = newKey(s3);
+    const { address } = newKey(s3); // its private key is dropped here: the stand-in is approved by address and never signs
     const until = now + REVOKE_STANDIN_MS;
-    n3.agent = { address, private_key: pk, name: `${HL_AGENT_NAME} valid_until ${until}`, valid_until: until, created_at: iso(now), approved_at: null, tombstone: true };
+    n3.agent = { address, name: `${HL_AGENT_NAME} valid_until ${until}`, valid_until: until, created_at: iso(now), approved_at: null, tombstone: true };
     writeState(s3, { status: "standin_key_created", network, address, valid_until: until }, now);
     let answer;
     try {
@@ -799,4 +842,57 @@ export function perpsRevokeLines(r) {
     "  closing still works: `perps close` / `perps close-all` use the wallet's own key to sign the close, without Sato Hub's builder fee once Hyperliquid reads the approval as 0%",
     ...r.problems.map((p) => `  ⚠ ${p}`),
   ];
+}
+
+// ---------- keys migrate ----------
+/**
+ * Move the trading keys to the store the wallet's keys were just moved to (`keys migrate`, under the "perps" lock). As for the
+ * wallet: the new copy is made and read back, one write of perps.json is the moment of the move, and the old copy goes only
+ * after. Running it again finishes what was left. `at` is called after each step (tests stop it there). Returns addresses and
+ * store names, never a key.
+ */
+export function moveTradingKeys(to, { at = () => {}, now = Date.now() } = {}) {
+  const none = { trading_keys: [], trading_key_note: null };
+  const f = perpsFile();
+  if (f.text === null && !f.problem) return none;
+  const state = f.problem ? null : parseState(f.text);
+  if (!state) return { ...none, trading_keys: null, trading_key_note: "The perps file does not match its seal or cannot be read, so no trading key was moved. Tell the owner; only the owner can ask for `sato-agent perps revoke`." };
+  const out = [];
+  const notes = [];
+  for (const [network, n] of Object.entries(state.networks)) {
+    const a = n?.agent;
+    const from = agentKeyStore(a);
+    if (!from) continue;
+    let moved = false;
+    if (from !== to) {
+      let pk;
+      try {
+        pk = readAgentKey(a);
+        if (pk !== null && !isKeyOf(pk, a.address)) pk = null;
+        if (pk === null) {
+          notes.push(`The ${network} trading key ${a.address} could not be found where it was kept, so it was not moved. The owner runs \`sato-agent perps enable\` for a new one.`);
+          out.push({ network, address: a.address, key_store: from, moved });
+          continue;
+        }
+        const kept = storeAgentKey({ network, address: a.address, privateKey: pk, store: to });
+        at("trading-stored");
+        const { private_key: _k, key_store: _s, keychain_item: _i, ...rest } = a;
+        n.agent = { ...rest, ...kept };
+        writeState(state, { status: "trading_key_moved", network, address: a.address, key_store: to }, now);
+        moved = true;
+        at("trading-switched");
+      } catch (err) {
+        if (!(err instanceof KeystoreError)) throw err;
+        throw new PlainError(`The wallet's keys are now in ${to === "keychain" ? "the keychain" : "wallet.json"}, but the ${network} trading key was not moved: ${err.message} Run \`keys migrate --to ${to}\` again.`);
+      }
+    }
+    out.push({ network, address: a.address, key_store: to, moved });
+  }
+  // Old keychain copies: of a key now in the file (also one left by a run that was cut off), and of every retired key.
+  const inKeychain = new Set(Object.entries(state.networks).filter(([, n]) => agentKeyStore(n?.agent) === "keychain").map(([network, n]) => `${network}:${n.agent.address}`));
+  const stale = everMade(state).concat(out).filter((k) => !inKeychain.has(`${k.network}:${k.address}`));
+  if (eraseEntries(stale, { always: true }).length) notes.push("A keychain entry of a trading key may be left over: it could not be removed. Running the same command again tries once more.");
+  // A cut-off rewrite of perps.json can leave a temporary file that holds a key.
+  for (const file of fs.readdirSync(home())) if (/^perps\.json\.\d+\.tmp$/.test(file)) fs.rmSync(join(home(), file), { force: true });
+  return { trading_keys: out, trading_key_note: notes.length ? notes.join(" ") : null };
 }

@@ -1,5 +1,6 @@
 // `sato-agent overview [--chain <c>]`: the text of src/overview/read.js, or with --json its fields.
 
+import { tradingKeyLine } from "../perps/agent-key.js";
 import { chainKeys, isKnownChain, orList } from "../chains.js";
 import { flags, limitText, out, untilText } from "../cli/io.js";
 import { UsageError } from "../errors.js";
@@ -29,6 +30,8 @@ export function overviewLines(v) {
   if (s.paused_until && Date.parse(s.paused_until) > Date.parse(v.read_at)) lines.push(`Spending paused until ${s.paused_until} (${untilText(s.paused_until)}).`);
 
   if (v.wallet?.key_store) lines.push(`Private keys, key_store: ${v.wallet.key_store}${v.wallet.key_store === "keychain" ? " (preview; the keychain must be unlocked for the agent to sign)" : ""}`);
+
+  for (const k of v.trading_keys ?? []) lines.push(`Hyperliquid trading key, ${tradingKeyLine(k)}`);
 
   lines.push(...signerLines(v.signers));
 

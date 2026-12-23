@@ -13,7 +13,7 @@ import { currentJob, newJobId, validJobId } from "../jobs.js";
 import { checkAgainstGrant } from "./check.js";
 import { normalizeGrant, unitsUsed } from "./grants.js";
 import { createAuthority } from "./index.js";
-import { grantFromPolicy, jobsFromRows, termsFromSpend } from "./import.js";
+import { grantFromPolicy, jobsFromRows, missingJobs, termsFromSpend } from "./import.js";
 import { appendShadow } from "./shadow-log.js";
 import { apply, jobKey, OPEN } from "./state.js";
 import { baseFile, journalFile, load } from "./journal.js";
@@ -47,7 +47,9 @@ export function standingCapCovers(policy, plan, rows) {
   const same = (a, b) => (a?.startsWith("0x") ? a.toLowerCase() === String(b).toLowerCase() : a === b);
   const cap = (policy?.unit_caps ?? []).find((c) => c.chain === plan.chain && same(c.asset, asset) && (c.per_tx_units === null || c.per_tx_units === undefined || plan.units <= BigInt(c.per_tx_units)));
   if (!cap) return false;
-  const jobs = fs.existsSync(journalFile()) || fs.existsSync(baseFile()) ? createAuthority().jobs() : jobsFromRows(rows).jobs;
+  const own = fs.existsSync(journalFile()) || fs.existsSync(baseFile()) ? createAuthority().jobs() : null;
+  // With no record yet, the whole history the first import would take; else the record and what the ledger has beside it.
+  const jobs = own === null ? jobsFromRows(rows).jobs : [...own, ...missingJobs(own, rows)];
   const [wanted] = normalizeGrant({ ...grantFromPolicy(policy), unit_caps: [cap] }).unit_caps;
   return unitsUsed(jobs, wanted, Date.now()) + plan.units <= BigInt(cap.per_24h_units);
 }
@@ -109,6 +111,8 @@ function recordNow() {
 export function peekJobs(rows) {
   let state = recordNow();
   const at = new Date().toISOString();
+  // What `adopt` would write at the next send.
+  if (authorityMode() === "on" && state.imported) for (const job of missingJobs(Object.values(state.jobs), rows)) state = apply(state, { type: "adopted", job, at });
   const change = (job_id, event) => {
     state = apply(state, { ...event, at, key: jobKey("local", job_id) });
   };
@@ -168,11 +172,14 @@ export function authorizeSend({ spend, policyText, ledgerRefusals, rows, now = D
     if (!refreshGrant(authority, policyText, now)) return { refusals: [refusal("limits_not_set", "the spending authority has no grant: the owner sets limits with `sato-agent policy set`")], job_id };
 
     const { terms, exception } = sendTerms(spend);
+    // Spends made with the switch off are in the ledger only: they count here too. Nothing is written from a ledger that refuses.
+    if (!ledgerRefusals.length) authority.adopt(rows);
 
     if (ledgerRefusals.length) {
       // The ledger refuses already: nothing is reserved. Ask the authority the same, to write down a difference.
       const s = authority.state();
-      const theirs = checkAgainstGrant(s.grant, terms, { now, jobs: Object.values(s.jobs), stopped: s.stop !== null, paused_until: s.paused_until, exception });
+      const jobs = [...Object.values(s.jobs), ...missingJobs(Object.values(s.jobs), rows, now)];
+      const theirs = checkAgainstGrant(s.grant, terms, { now, jobs, stopped: s.stop !== null, paused_until: s.paused_until, exception });
       if (!theirs.length) disagreement(spend, now, rules(ledgerRefusals), []);
       return { refusals: [], job_id };
     }

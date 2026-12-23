@@ -12,7 +12,7 @@ import { RUNS_WHILE_STOPPED } from "../commands.js";
 import { readStop } from "../stop.js";
 import { checkAgainstGrant } from "./check.js";
 import { effectiveGrant, exposure, normalizeGrant, SPEND_OPERATIONS } from "./grants.js";
-import { readKitFolder } from "./import.js";
+import { missingJobs, readKitFolder } from "./import.js";
 import { append, load } from "./journal.js";
 import { chargedMicro, CLIENTS, newJob, normalizeTerms, termsDigest } from "./jobs.js";
 import { withAuthorityLock } from "./lock.js";
@@ -189,6 +189,20 @@ export function createAuthority({ now = () => Date.now(), kitStopped = () => rea
         if (l.seq !== 0) return { ok: false, reason: "not_empty" };
         append(l, { type: "imported", at: at(t), grant: folder.grant, revision: 1, jobs: folder.jobs, paused_until: folder.paused_until, skipped: folder.skipped });
         return { ok: true, jobs: folder.jobs.length, skipped: folder.skipped };
+      });
+    },
+
+    /**
+     * Write down the ledger's spends of the last 24 hours that this record does not have (see missingJobs), so every total taken
+     * from it counts them. Only adds; does nothing before the history was imported.
+     */
+    adopt(rows) {
+      return locked((l, t) => {
+        if (!l.state.imported) return 0;
+        const jobs = missingJobs(Object.values(l.state.jobs), rows, t);
+        let next = l;
+        for (const job of jobs) next = append(next, { type: "adopted", at: at(t), key: jobKey(job.owner_scope, job.job_id), job });
+        return jobs.length;
       });
     },
 

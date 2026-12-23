@@ -77,6 +77,11 @@ section "Upgrading to v0.7.0" is the short version.
 - `referral create`, `referral set-payout` and the Bitrefill sign-in sign only with the wallet this folder was made with.
 - A folder from before v0.6.0 that has a wallet and no limits needs the owner's `repair` once before commands of a module run.
 - `wallet.json` with looser permissions is set back to mode 600 when it is read.
+- The Hyperliquid trading key is now kept where the wallet's keys are. In a `wallet.json` wallet nothing moves (it stays in
+  `perps.json`). In a keychain wallet a new trading key goes into the keychain, and one that `perps.json` already holds keeps
+  working from there until `keys migrate` moves it (also `--to keychain` on a wallet that is already there). `keys migrate --to
+  file` moves it back. `doctor`, `status`, `overview` and `perps status` say where it is (`key_store`). A backup does not hold
+  the trading key, as before.
 - Node 20.18 or newer. A normal install prints one engine warning for a tool inside a dependency that the kit never loads;
   `npm install --engine-strict` needs Node 22.12 or newer. This changelog is now part of the package.
 
@@ -105,6 +110,9 @@ section "Upgrading to v0.7.0" is the short version.
   what became of the approval.
 - After a perps order, the kit says only that its report to Sato Hub was sent, failed or was not attempted, and after a swap
   with a referrer it says which of five things happened. Hyperliquid's own time decides that an order was never placed.
+- With `SATO_AGENT_AUTHORITY=on` (off by default), the spending authority's 24-hour totals now count the ledger's spends that
+  its own record does not have: sends made with the switch off or in shadow mode, and payments, swaps, bridges and purchases.
+  Each counts once; a released one does not; one with no known outcome is held (`docs/authority.md`).
 
 ### Preview (tested only against stand-ins)
 

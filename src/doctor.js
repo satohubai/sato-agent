@@ -11,6 +11,7 @@ import fs from "node:fs";
 import { VERSION } from "./version.js";
 import { home, paths, readJson } from "./store.js";
 import { describeStore, newStoreNote } from "./keystore/index.js";
+import { describeTradingKeys, tradingKeyLine } from "./perps/agent-key.js";
 import { peekIntegrity, pauseCauseText } from "./integrity.js";
 import { loadPolicy, perpsOn } from "./policy.js";
 import { labelOf } from "./chains.js";
@@ -85,6 +86,7 @@ export function doctorReport({ now = Date.now() } = {}) {
     pause: { paused: false, until: null, cause: null, sealed: null },
     chains: null,
     perps: null,
+    trading_keys: [], // the Hyperliquid trading keys and where each is kept, in the words of key_store
     last_swap: null,
     // The spending authority (src/authority/): "on" decides `send` beside today's limits; "shadow" only records.
     authority: ["on", "shadow"].includes(process.env.SATO_AGENT_AUTHORITY) ? process.env.SATO_AGENT_AUTHORITY : "off",
@@ -102,6 +104,7 @@ export function doctorReport({ now = Date.now() } = {}) {
     }
   }
   if (!hasHome) return report;
+  report.trading_keys = describeTradingKeys();
 
   try {
     const s = peekIntegrity({ now });
@@ -148,6 +151,8 @@ export function doctorLines(r) {
   if (r.solana_address) lines.push(`Solana:       ${r.solana_address}`);
   if (r.key_store) lines.push(`key store:    ${r.key_store}${r.key_store_ok === false ? " ⛔ cannot be read" : ""}. ${r.key_store_note}`);
   else if (r.key_store_note) lines.push(`key store:    ${r.key_store_note}`);
+  for (const k of r.trading_keys ?? []) lines.push(`trading key:  ${tradingKeyLine(k)}`);
+  if (r.trading_keys === null) lines.push("trading key:  the perps file could not be read, so where it is kept is not known");
   if (r.frozen.length) lines.push(`⛔ frozen:     ${r.frozen.join(", ")} (\`status\` says what to do)`);
   if (r.pause.error) lines.push(`pause:        could not be read (${r.pause.error})`);
   else if (r.pause.paused) lines.push(`pause:        spending paused until ${r.pause.until}, after ${pauseCauseText(r.pause.cause)} (\`status\` says how to end it early)`);

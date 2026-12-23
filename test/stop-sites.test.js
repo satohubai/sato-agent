@@ -193,7 +193,8 @@ const KEYS = /\b(?:signingAccount|evmAccount|solanaSecret|evmKey|createKeyPairSi
 
 const KEY_FILES = [
   "src/exchange/credentials.js", // the exchange API key from the environment: it signs a request's login token, no transaction
-  "src/signers/hyperliquid-agent.js", // the perps trading key (kept in perps.json) and the wallet's key, as signers
+  "src/perps/agent-key.js", // where the perps trading key is kept: it derives the key's address to check what was read back, and signs nothing
+  "src/signers/hyperliquid-agent.js", // the perps trading key (in the wallet's key store) and the wallet's key, as signers
   "src/signers/local.js",
   "src/signers/sign.js", // makes the keys into signers for the local adapter, and derives the Solana address for the seal check
   "src/wallet.js",

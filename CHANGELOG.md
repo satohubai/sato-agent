@@ -81,7 +81,9 @@ section "Upgrading to v0.7.0" is the short version.
   `perps.json`). In a keychain wallet a new trading key goes into the keychain, and one that `perps.json` already holds keeps
   working from there until `keys migrate` moves it (also `--to keychain` on a wallet that is already there). `keys migrate --to
   file` moves it back. `doctor`, `status`, `overview` and `perps status` say where it is (`key_store`). A backup does not hold
-  the trading key, as before.
+  the trading key, as before. `perps revoke` also removes the entry after the folder was moved, and says when it cannot
+  confirm that a keychain entry is gone. On Linux, a `secret-tool` lookup that prints an error now counts as a keyring that
+  cannot be read, not as a missing entry.
 - Node 20.18 or newer. A normal install prints one engine warning for a tool inside a dependency that the kit never loads;
   `npm install --engine-strict` needs Node 22.12 or newer. This changelog is now part of the package.
 

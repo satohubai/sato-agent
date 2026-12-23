@@ -56,12 +56,19 @@ export function storeAgentKey({ network, address, privateKey, store }) {
 export const isKeyOf = (privateKey, address) => typeof privateKey === "string" && addressOf(privateKey) === String(address).toLowerCase();
 
 /**
- * Remove this folder's keychain entry for one trading key: true removed, false it could not be, null there was none to remove.
- * The name is worked out here, never taken from a record, so a copied folder or an edited file removes nothing of another's.
+ * The entry that holds this key. `item` is the name on record: the folder may have been moved since it was written, and this
+ * folder's own name is then another one. It is used only when it can be this very key's entry (network and address), so an
+ * edited file removes nothing else.
  */
-export function eraseAgentKey(network, address) {
+function entryOf(network, address, item) {
+  const start = `perps-${network}:${address}:`;
+  return typeof item === "string" && item.startsWith(start) && /^[0-9a-f]{12}$/.test(item.slice(start.length)) ? item : agentAccount(network, address);
+}
+
+/** Remove the keychain entry of one trading key: true removed, false it could not be, null it was not there. */
+export function eraseAgentKey(network, address, item) {
   if (!keychain.keychainTool()) return null;
-  const account = agentAccount(network, address);
+  const account = entryOf(network, address, item);
   try {
     if (keychain.get(account) === null) return null;
     keychain.remove(account);

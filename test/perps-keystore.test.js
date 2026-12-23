@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,31 +15,37 @@ const PRELOAD = new URL("./approval-preload.js", import.meta.url).href;
 const ROOT = mkdtempSync(join(tmpdir(), "sato-perps-keystore-"));
 const TOOL = join(ROOT, process.platform === "linux" ? "secret-tool" : "security");
 // An entry is a file in $FAKE_KEYCHAIN_DIR. $FAKE_KEYCHAIN_FAIL: store | find | delete make that call fail.
-const script =
-  process.platform === "linux"
-    ? `case "$1" in
+// `dbus`: what the real `secret-tool` does when the keyring cannot be reached, exit 1 as for "no such entry", with why on stderr.
+const linuxScript = `case "$1" in
   store) read -r value; fails store && exit 1; printf '%s\\n' "$value" > "$(entry "$7")" ;;
-  lookup) fails find && exit 2; [ -f "$(entry "$5")" ] || exit 1; cat "$(entry "$5")" ;;
-  clear) fails delete && exit 2; rm -f "$(entry "$5")" ;;
+  lookup) fails dbus && { echo "secret-tool: Cannot autolaunch D-Bus without X11 \\$DISPLAY" >&2; exit 1; }; fails find && exit 2; [ -f "$(entry "$5")" ] || exit 1; cat "$(entry "$5")" ;;
+  clear) fails dbus && { echo "secret-tool: Cannot autolaunch D-Bus without X11 \\$DISPLAY" >&2; exit 1; }; fails delete && exit 2; rm -f "$(entry "$5")" ;;
   *) exit 2 ;;
-esac`
-    : `case "$1" in
+esac`;
+const macScript = `case "$1" in
   -i) read -r cmd _u _s _svc _a account _w value; fails store && exit 36; printf '%s\\n' "$value" > "$(entry "$account")" ;;
   find-generic-password) fails find && exit 36; [ -f "$(entry "$5")" ] || exit 44; cat "$(entry "$5")" ;;
   delete-generic-password) fails delete && exit 36; [ -f "$(entry "$5")" ] || exit 44; rm "$(entry "$5")" ;;
   *) exit 2 ;;
 esac`;
-writeFileSync(
-  TOOL,
-  `#!/bin/sh
+const standIn = (file, script) => {
+  writeFileSync(
+    file,
+    `#!/bin/sh
 d="$FAKE_KEYCHAIN_DIR"
 [ -n "$d" ] || exit 1
 entry() { printf '%s/entry_%s' "$d" "$(printf '%s' "$1" | tr ':/' '__')"; }
 fails() { case " $FAKE_KEYCHAIN_FAIL " in *" $1 "*) return 0;; esac; return 1; }
 ${script}
 `,
-);
-chmodSync(TOOL, 0o755);
+  );
+  chmodSync(file, 0o755);
+  return file;
+};
+standIn(TOOL, process.platform === "linux" ? linuxScript : macScript);
+// The Linux tool's behaviour, run on any computer: the kit tells the two tools apart by the file's name.
+mkdirSync(join(ROOT, "linux"));
+const SECRET_TOOL = standIn(join(ROOT, "linux", "secret-tool"), linuxScript);
 process.env.SATO_TEST_KEYCHAIN_TOOL = TOOL;
 globalThis[Symbol.for("sato-agent.test.keychain-tool")] = TOOL;
 process.env.SATO_AGENT_HL_TESTNET = "1";
@@ -51,7 +57,7 @@ const { NeedsApproval } = await import("../src/errors.js");
 const { closeSigner } = await import("../src/perps/run.js");
 const { hlClient } = await import("../src/perps/hl.js");
 const { percentToTenthsBps } = await import("../src/perps/signer.js");
-const { moveTradingKeys, perpsEnable, perpsRevoke, perpsStatus, tradingAccount } = await import("../src/perps/setup.js");
+const { moveTradingKeys, perpsEnable, perpsRevoke, perpsRevokeLines, perpsStatus, tradingAccount } = await import("../src/perps/setup.js");
 const { describeTradingKeys, notedTradingKeys } = await import("../src/perps/agent-key.js");
 const { read } = await import("../src/ledger.js");
 
@@ -260,4 +266,101 @@ test("a temporary perps file left by a cut-off write goes with the move", async 
   moveKeys("keychain");
   moveTradingKeys("keychain");
   assert.equal(existsSync(tmp), false);
+});
+
+/** The folder moved (renamed) after its keys went into the keychain. */
+function moveFolder() {
+  const to = `${process.env.SATO_AGENT_HOME}-moved`;
+  renameSync(process.env.SATO_AGENT_HOME, to);
+  process.env.SATO_AGENT_HOME = to;
+}
+
+test("revoke in a moved folder removes the entry the key is really in, also when it only can on a second run", async () => {
+  const f = await folder("keychain");
+  await enable(f);
+  const address = record().address;
+  moveFolder();
+  assert.equal(trading(), address, "signing reads the entry on record");
+  process.env.FAKE_KEYCHAIN_FAIL = "delete";
+  const stuck = await perpsRevoke({ network: "testnet", hl: f.hl.hl });
+  assert.match(stuck.problems.join(" "), new RegExp(`could not remove the entry of ${address}`));
+  assert.doesNotMatch(perpsRevokeLines(stuck).join("\n"), /is erased and never used again/);
+  assert.equal(tradingEntries(f).length, 1);
+  process.env.FAKE_KEYCHAIN_FAIL = "";
+  const done = await perpsRevoke({ network: "testnet", hl: f.hl.hl });
+  assert.deepEqual(done.problems, []);
+  assert.deepEqual(tradingEntries(f), []);
+});
+
+test("keys migrate --to file in a moved folder says the old entry is left over, and revoke then removes it", async () => {
+  const f = await folder("keychain");
+  await enable(f);
+  const address = record().address;
+  moveFolder();
+  const run = cli(["keys", "migrate", "--to", "file", "--json"]);
+  assert.equal(run.status, 0, run.stderr);
+  const doc = JSON.parse(run.stdout);
+  assert.equal(doc.old_copy_removed, false, "what the wallet's own move says");
+  assert.match(doc.trading_key_note, new RegExp(`trading key ${address}.*left over.*another folder`));
+  assert.equal(tradingEntries(f).length, 1, "an entry named for another folder is not removed by a move: it may be a copy's original");
+  assert.equal(trading(), address);
+  assert.deepEqual((await perpsRevoke({ network: "testnet", hl: f.hl.hl })).problems, []);
+  assert.deepEqual(tradingEntries(f), []);
+});
+
+test("revoke never says a keychain key was removed when its entry is not there", async () => {
+  const f = await folder("keychain");
+  await enable(f);
+  const address = record().address;
+  for (const n of tradingEntries(f)) rmSync(join(f.chain, n));
+  const r = await perpsRevoke({ network: "testnet", hl: f.hl.hl });
+  assert.match(r.problems.join(" "), new RegExp(`entry of ${address}.*not found.*could not be confirmed`));
+});
+
+test("revoke uses an entry name from the file only when it is this key's own", async () => {
+  const f = await folder("keychain");
+  await enable(f);
+  const wallet = entries(f).find((n) => !n.startsWith("entry_perps-"));
+  const state = JSON.parse(readFileSync(paths.perps(), "utf8"));
+  state.networks.testnet.agent.keychain_item = JSON.parse(readFileSync(paths.wallet(), "utf8")).keychain_item;
+  writeFileSync(paths.perps(), JSON.stringify(state));
+  await perpsRevoke({ network: "testnet", hl: f.hl.hl });
+  assert.ok(entries(f).includes(wallet), "the wallet's own keys are still there");
+  assert.deepEqual(tradingEntries(f), []);
+});
+
+test("Linux: a keyring that cannot be reached is not read as no entry, by revoke or by enable", async () => {
+  globalThis[Symbol.for("sato-agent.test.keychain-tool")] = SECRET_TOOL;
+  try {
+    const f = await folder("keychain");
+    await enable(f);
+    moveKeys("file"); // the wallet alone: only the trading key is left to the keyring
+    const before = record();
+    process.env.FAKE_KEYCHAIN_FAIL = "dbus";
+    await assert.rejects(enable(f), (e) => /trading key is kept in the keychain/.test(e.message) && !/D-Bus/.test(e.message));
+    assert.deepEqual(record(), before, "not retired as lost");
+    const r = await perpsRevoke({ network: "testnet", hl: f.hl.hl });
+    assert.match(r.problems.join(" "), new RegExp(`could not remove the entry of ${before.address}`));
+    assert.doesNotMatch(JSON.stringify(r), /D-Bus/);
+    assert.equal(tradingEntries(f).length, 1);
+    process.env.FAKE_KEYCHAIN_FAIL = "";
+    assert.deepEqual((await perpsRevoke({ network: "testnet", hl: f.hl.hl })).problems, []);
+    assert.deepEqual(tradingEntries(f), []);
+  } finally {
+    globalThis[Symbol.for("sato-agent.test.keychain-tool")] = TOOL;
+  }
+});
+
+test("revoke with the keychain locked reports the copy a cut-off move to the keychain left", async () => {
+  const f = await folder("file");
+  await enable(f);
+  const address = record().address;
+  moveKeys("keychain");
+  assert.throws(() => moveTradingKeys("keychain", { at: (s) => { if (s === "trading-stored") throw new Error("cut off"); } }), /cut off/);
+  process.env.FAKE_KEYCHAIN_FAIL = "find";
+  const r = await perpsRevoke({ network: "testnet", hl: f.hl.hl });
+  assert.match(r.problems.join(" "), new RegExp(`could not be checked for an entry of ${address}`));
+  process.env.FAKE_KEYCHAIN_FAIL = "";
+  assert.deepEqual((await perpsRevoke({ network: "testnet", hl: f.hl.hl })).problems, []);
+  assert.deepEqual(tradingEntries(f), []);
 });

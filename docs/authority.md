@@ -44,9 +44,10 @@ The first run imports the history. It says once, on stderr, how many earlier spe
 **Spends it did not record still count.** A spend made with the switch off or in shadow mode, or a payment, swap, bridge or
 purchase (which the ledger alone decides), is in the ledger and not in the authority's record. Before the authority judges a send,
 it writes into its record every ledger spend of the last 24 hours that it does not have (`adopted`): once each, matched by the
-ledger row and the job id. A released one is not written. One with no final ledger line is held: it counts until the ledger shows
+ledger row and the job id (a job with the same id covers a row only if it takes at least the row's dollars and token units).
+A released one is not written. One with no final ledger line is held: it counts until the ledger shows
 an outcome or the owner clears it, also after 24 hours. Nothing is written from a ledger that refuses the send (changed, cut short
-or unreadable).
+or unreadable), and `holds clear` adopts nothing from such a ledger either.
 
 **No new approval.** An action the policy allows is not asked about. For a token with no price:
 

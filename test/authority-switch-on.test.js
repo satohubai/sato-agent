@@ -2,8 +2,10 @@
 // does not decide): the sealed ledger's spends of the last 24 hours count in the authority's totals too, each one once.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { freshHome } from "./helpers.js";
 
 freshHome();
@@ -16,6 +18,10 @@ const { createAuthority } = await import("../src/authority/index.js");
 const { authorizeSend, peekJobs, standingCapCovers } = await import("../src/authority/send.js");
 const { journalFile } = await import("../src/authority/journal.js");
 
+const { unitsUsed } = await import("../src/authority/grants.js");
+
+const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
+const PRELOAD = new URL("./approval-preload.js", import.meta.url).href;
 const TO = "0x00000000000000000000000000000000000000bb";
 const mode = (m) => (m ? (process.env.SATO_AGENT_AUTHORITY = m) : delete process.env.SATO_AGENT_AUTHORITY);
 const spend = (usd, more = {}) => ({ kind: "send", chain: "base", asset: "USDC", usd, to: TO, ...more });
@@ -121,3 +127,40 @@ for (const [name, damage, rule] of [
     mode(undefined);
   });
 }
+
+test("a journal job that takes less than the ledger row with its job id does not cover it: both count", async () => {
+  await newFolder();
+  const token = "0x00000000000000000000000000000000000000cc";
+  const units = (n) => ({ asset_address: token, amount_units: String(n), job_id: "same-1" });
+  mode("on");
+  await sent(2); // the authority takes over the history here
+  // Killed after the journal write and before the ledger row.
+  assert.deepEqual(authorizeSend({ spend: spend(1, units(1)), policyText: fs.readFileSync(paths.policy(), "utf8"), ledgerRefusals: [], rows: read().rows }).refusals, []);
+  mode(undefined);
+  await sent(50, units(50));
+  mode("on");
+  assert.equal(peekJobs(read().rows).length, 3);
+  assert.equal(createAuthority().adopt(read().rows), 1);
+  assert.equal(usdOf(), 53);
+  assert.equal(unitsUsed(createAuthority().jobs(), { chain: "base", asset: token, payee: null }, Date.now()), 51n);
+  assert.equal(createAuthority().adopt(read().rows), 0, "once");
+  assert.equal(usdOf(), 53);
+  mode(undefined);
+});
+
+test("`holds clear` writes nothing from a ledger that does not match its seal", async () => {
+  await newFolder();
+  mode("on");
+  await sent(1, { final: null, job_id: "held-1" });
+  createAuthority().unknown("held-1", { reason: "test" });
+  mode(undefined);
+  await sent(60);
+  fs.writeFileSync(paths.ledger(), fs.readFileSync(paths.ledger(), "utf8").replace('"usd":60', '"usd":1'));
+  const clear = (...more) => spawnSync(process.execPath, ["--import", PRELOAD, BIN, "holds", "clear", "held-1", ...more], { env: { ...process.env, SATO_AGENT_AUTHORITY: "on", SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x" }, encoding: "utf8" });
+  const asked = clear();
+  assert.equal(asked.status, 5, asked.stderr);
+  const done = clear("--approve", /--approve (\S+)/.exec(asked.stdout + asked.stderr)[1].replace(/[`.]+$/, ""));
+  assert.equal(done.status, 0, done.stderr);
+  assert.equal(journal().includes('"adopted"'), false);
+  assert.equal(journal().includes('"hold_cleared"'), true, "the hold already in the authority's record is still cleared");
+});

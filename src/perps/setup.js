@@ -31,7 +31,7 @@ import { hlClient, nextNonce, HlHttpError, HlUnknownOutcome } from "./hl.js";
 import { HL_AGENT_MAX_VALID_MS, HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_REVOKE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, tenthsBpsToPercent } from "./signer.js";
 import { HL_AGENT_NAME, PERPS_HELP, PERPS_NETWORK_TEXT, REVOKE_STANDIN_MS } from "./terms.js";
 import { commitPerps, inspect, perpsFile, sealedWallet, sha256 } from "../integrity.js";
-import { agentKeyStore, eraseAgentKey, isKeyOf, readAgentKey, storeAgentKey, walletKeyStore } from "./agent-key.js";
+import { agentAccount, agentKeyStore, eraseAgentKey, isKeyOf, readAgentKey, storeAgentKey, walletKeyStore } from "./agent-key.js";
 import { KeystoreError } from "../keystore/index.js";
 import { read } from "../ledger.js";
 import fs from "node:fs";
@@ -144,37 +144,62 @@ function writeState(state, row, now) {
   commitPerps(JSON.stringify(state, null, 2) + "\n", { id: randomUUID(), ts: iso(now), kind: "perps", ...row });
 }
 
-/** Retire the network's trading key: its private key is erased; only its address and dates stay, so it is never used again. */
+/** The keychain entry names on a record: its key's own, and those a moved folder's `keys migrate --to file` left. */
+const entryNames = (a) => [...new Set([a?.keychain_item, ...(a?.left_keychain_items ?? [])].filter((x) => typeof x === "string"))];
+/** For eraseEntries, before a record is retired: `held` says the record has this key in the keychain. */
+const heldIn = (network, a) => entryNames(a).map((keychain_item) => ({ network, address: a.address, keychain_item, held: true }));
+
+/** Retire the network's trading key: its private key is erased; its address and dates stay, so it is never used again. */
 function retireKey(n, reason, now) {
   if (!n.agent) return null;
-  const { private_key: _erased, key_store: _store, keychain_item: _item, ...pub } = n.agent;
-  n.retired.push({ address: pub.address, valid_until: pub.valid_until ?? null, created_at: pub.created_at ?? null, approved_at: pub.approved_at ?? null, retired_at: iso(now), reason });
+  // The entry names stay (they are no secret): an entry that could not be removed now is still found by them later.
+  const names = entryNames(n.agent);
+  const { private_key: _erased, key_store: _store, keychain_item: _item, left_keychain_items: _left, ...pub } = n.agent;
+  n.retired.push({ address: pub.address, valid_until: pub.valid_until ?? null, created_at: pub.created_at ?? null, approved_at: pub.approved_at ?? null, retired_at: iso(now), reason, ...(names.length ? { keychain_items: names } : {}) });
   delete n.agent;
   return pub.address;
 }
 
 /**
- * After the record stopped naming them: the keychain entries of retired trading keys, removed. `keys`: [{ network, address }].
- * Returns the ones whose entry could not be removed. A key kept in the file went with the write of perps.json.
+ * After the record stopped naming them: the keychain entries of retired trading keys, removed. `keys`: [{ network, address,
+ * keychain_item, held }], the name where one is on record. A key kept in the file went with the write of perps.json.
  * A key the ledger never put in the keychain, in a `file` wallet, is not looked for there (`always`: `keys migrate`, which
  * also removes what a cut-off run left), and a keychain that cannot be read is not reported for it.
+ * Returns what cannot be called removed: `stuck` (in the keychain, not removed), `unchecked` (a keychain wallet whose keychain
+ * could not be asked: a cut-off move may have left a copy) and `missing` (held there, and not found).
  */
 function eraseEntries(keys, { always = false } = {}) {
   const recorded = new Set(read().rows.filter((r) => r.kind === "perps" && r.key_store === "keychain").map((r) => `${r.network}:${r.address}`));
   const inWallet = walletKeyStore() === "keychain";
-  return keys.filter((k) => {
-    if (!k.address) return false;
-    const was = recorded.has(`${k.network}:${k.address}`);
-    if (!was && !inWallet && !always) return false;
-    return eraseAgentKey(k.network, k.address) === false && was;
-  });
+  const left = { stuck: [], unchecked: [], missing: [] };
+  for (const k of keys) {
+    if (!k.address) continue;
+    const was = k.held || recorded.has(`${k.network}:${k.address}`);
+    if (!was && !inWallet && !always) continue;
+    const removed = eraseAgentKey(k.network, k.address, k.keychain_item);
+    if (removed === false && was) left.stuck.push(k);
+    else if (removed === false && inWallet) left.unchecked.push(k);
+    else if (removed === null && k.held) left.missing.push(k);
+  }
+  return left;
+}
+
+/** eraseEntries' answer in words: none when every entry is gone. */
+function leftoverLines({ stuck, unchecked, missing }) {
+  const named = (list) => [...new Set(list.map((k) => `${k.address} (${k.network})`))].join(", ");
+  return [
+    stuck.length ? `the keychain could not remove the entry of ${named(stuck)}. The kit no longer signs with it; \`perps revoke\`, with the keychain unlocked, tries again` : null,
+    unchecked.length ? `the keychain could not be checked for an entry of ${named(unchecked)}, so one may be left there; \`perps revoke\`, with the keychain unlocked, tries again` : null,
+    missing.length ? `the keychain entry of ${named(missing)} was not found, so it could not be confirmed that it was removed. The kit no longer signs with it` : null,
+  ].filter(Boolean);
 }
 
 /** Every trading key this folder ever made or retired: the record's retired list, and the ledger's creation lines. */
 function everMade(state) {
   const made = read().rows.filter((r) => r.kind === "perps" && r.status === "trading_key_created");
-  const gone = Object.entries(state.networks).flatMap(([network, n]) => (n?.retired ?? []).map((r) => ({ network, address: r.address })));
-  return [...new Map([...made, ...gone].map((k) => [`${k.network}:${k.address}`, { network: k.network, address: k.address }])).values()];
+  // A stand-in (`perps revoke`) never had its key kept anywhere.
+  const gone = Object.entries(state.networks).flatMap(([network, n]) => (n?.retired ?? []).filter((r) => !String(r.reason).startsWith("stand-in")).flatMap((r) => (r.keychain_items ?? [undefined]).map((keychain_item) => ({ network, address: r.address, keychain_item }))));
+  return [...new Map([...made, ...gone].map((k) => [`${k.network}:${k.address}:${k.keychain_item ?? ""}`, { network: k.network, address: k.address, keychain_item: k.keychain_item }])).values()];
 }
 
 /** A new trading key that is not any key this folder ever had (a retired address is never approved again). */
@@ -380,9 +405,10 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
       writeState(state, { status: "trading_key_retired", network, reason: "stand-in key" }, now);
       eraseEntries([{ network, address: gone }]);
     } else if (why) {
+      const held = heldIn(network, n.agent);
       const gone = retireKey(n, why, now);
       writeState(state, { status: "trading_key_retired", network, address: gone, reason: why }, now);
-      if (eraseEntries([{ network, address: gone }]).length) done.push(`the keychain entry of trading key ${gone} could not be removed; \`perps revoke\` tries again`);
+      done.push(...leftoverLines(eraseEntries(held.length ? held : [{ network, address: gone }])));
       done.push(`trading key ${gone} retired (${why}); it is never used again`);
     } else if (!n.agent.approved_at) {
       n.agent.approved_at = iso(now);
@@ -753,9 +779,11 @@ async function revokeLocked({ network = perpsNetwork(), hl = null, now = Date.no
   // (every network's confirmation, and one an earlier build stored at the top level)
   const hadConfirmation = Boolean(state.jurisdiction) || Object.values(state.networks).some((n) => n && n.jurisdiction);
   delete state.jurisdiction;
+  const held = []; // the entries of keys whose record has them in the keychain, read before it is retired
   for (const [net, n] of Object.entries(state.networks)) {
     delete n.jurisdiction;
     n.retired ??= [];
+    held.push(...heldIn(net, n.agent));
     const gone = retireKey(n, "revoked", now);
     if (gone) report.retired.push({ network: net, address: gone });
     if (n.builder_fee) n.builder_fee = { ...n.builder_fee, rate: HL_BUILDER_REVOKE_RATE, revoked_at: iso(now) };
@@ -769,8 +797,8 @@ async function revokeLocked({ network = perpsNetwork(), hl = null, now = Date.no
     report.problems.push(`retire: ${clean(e?.message ?? String(e), 300)}`);
   }
   if (localOk) {
-    const left = eraseEntries(everMade(state));
-    if (left.length) report.problems.push(`the keychain could not remove the entry of ${left.map((k) => `${k.address} (${k.network})`).join(", ")}. The kit no longer signs with it; run \`perps revoke\` again with the keychain unlocked`);
+    const rest = everMade(state).filter((k) => !held.some((h) => h.network === k.network && h.address === k.address));
+    report.problems.push(...leftoverLines(eraseEntries([...held, ...rest])));
   }
   // 3. Hyperliquid.
   if (network === "mainnet" && !HL_MAINNET_ENABLED) {
@@ -832,10 +860,11 @@ async function revokeLocked({ network = perpsNetwork(), hl = null, now = Date.no
 }
 
 export function perpsRevokeLines(r) {
+  const leftover = r.problems.some((p) => /entry of 0x/.test(p));
   return [
     `perps revoke (Hyperliquid ${r.network}):`,
     `  policy: ${r.policy ?? "not changed"}`,
-    `  trading keys retired on this computer: ${r.retired.length ? r.retired.map((x) => `${x.address} (${x.network})`).join(", ") : "none held"}; a retired key is erased and never used again`,
+    `  trading keys retired on this computer: ${r.retired.length ? r.retired.map((x) => `${x.address} (${x.network})`).join(", ") : "none held"}; a retired key is ${leftover ? "never used again (its keychain entry: see ⚠ below)" : "erased and never used again"}`,
     `  jurisdiction: ${r.jurisdiction ?? "not changed"}`,
     `  builder fee: ${r.builder_fee ?? "not changed"} (marked revoked on this computer: perps enable asks for it again)`,
     `  trading key on Hyperliquid: ${r.venue_key ?? "not changed"}`,
@@ -876,7 +905,10 @@ export function moveTradingKeys(to, { at = () => {}, now = Date.now() } = {}) {
         }
         const kept = storeAgentKey({ network, address: a.address, privateKey: pk, store: to });
         at("trading-stored");
-        const { private_key: _k, key_store: _s, keychain_item: _i, ...rest } = a;
+        const { private_key: _k, key_store: _s, keychain_item: item, ...rest } = a;
+        // As the wallet's own move: an entry named for another folder is not removed here (a copied folder names the
+        // original's). Its name stays on record, so `perps revoke` removes it.
+        if (to === "file" && item && item !== agentAccount(network, a.address)) rest.left_keychain_items = [...new Set([...(rest.left_keychain_items ?? []), item])];
         n.agent = { ...rest, ...kept };
         writeState(state, { status: "trading_key_moved", network, address: a.address, key_store: to }, now);
         moved = true;
@@ -888,10 +920,15 @@ export function moveTradingKeys(to, { at = () => {}, now = Date.now() } = {}) {
     }
     out.push({ network, address: a.address, key_store: to, moved });
   }
+  for (const [network, n] of Object.entries(state.networks)) {
+    const elsewhere = (n?.agent?.left_keychain_items ?? []).some((left) => left !== agentAccount(network, n.agent.address));
+    if (to === "file" && elsewhere) notes.push(`A keychain entry of the ${network} trading key ${n.agent.address} is left over: it is named for another folder (this one was moved or copied), so it was not removed. This folder does not read it; \`perps revoke\` removes it.`);
+  }
   // Old keychain copies: of a key now in the file (also one left by a run that was cut off), and of every retired key.
   const inKeychain = new Set(Object.entries(state.networks).filter(([, n]) => agentKeyStore(n?.agent) === "keychain").map(([network, n]) => `${network}:${n.agent.address}`));
   const stale = everMade(state).concat(out).filter((k) => !inKeychain.has(`${k.network}:${k.address}`));
-  if (eraseEntries(stale, { always: true }).length) notes.push("A keychain entry of a trading key may be left over: it could not be removed. Running the same command again tries once more.");
+  const { stuck, unchecked } = eraseEntries(stale, { always: true });
+  if (stuck.length || unchecked.length) notes.push("A keychain entry of a trading key may be left over: it could not be removed. Running the same command again tries once more.");
   // A cut-off rewrite of perps.json can leave a temporary file that holds a key.
   for (const file of fs.readdirSync(home())) if (/^perps\.json\.\d+\.tmp$/.test(file)) fs.rmSync(join(home(), file), { force: true });
   return { trading_keys: out, trading_key_note: notes.length ? notes.join(" ") : null };

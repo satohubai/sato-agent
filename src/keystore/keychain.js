@@ -48,12 +48,15 @@ function need() {
 function run(tool, args, input) {
   const r = spawnSync(tool.path, args, { input, encoding: "utf8", timeout: TIMEOUT_MS, killSignal: "SIGKILL", windowsHide: true });
   const how = r.error?.code === "ETIMEDOUT" ? "did not answer in time" : r.error ? "could not be run" : r.status !== 0 ? `ended with exit ${r.status ?? r.signal}` : null;
-  return { how, status: r.status, stdout: r.stdout ?? "" };
+  // Whether it printed why, never what: that text is not kept.
+  return { how, status: r.status, stdout: r.stdout ?? "", complained: Boolean(r.stderr?.trim()) };
 }
 
 const failed = (tool, what, how) => new KeystoreError(`The keychain could not ${what} (\`${tool.name}\` ${how}). It may be locked, or this session may have no access to it.`);
 
 const notThere = (tool) => (tool.name === "security" ? NOT_FOUND : 1);
+// `secret-tool` ends with exit 1 both when there is no entry and when the keyring cannot be reached; only the second prints why.
+const absent = (tool, r) => r.status === notThere(tool) && !(tool.name === "secret-tool" && r.complained);
 const store = (tool, account, value) =>
   tool.name === "security"
     ? run(tool, ["-i"], `add-generic-password -U -s ${SERVICE} -a ${account} -w ${value}\n`)
@@ -76,7 +79,7 @@ export function put(account, value) {
 export function get(account) {
   const tool = need();
   const r = find(tool, account);
-  if (r.status === notThere(tool)) return null;
+  if (absent(tool, r)) return null;
   if (r.how) throw failed(tool, "be read", r.how);
   return valueOf(r) || null;
 }
@@ -96,10 +99,10 @@ export function selfTest() {
   if (!tool) return { ok: false, reason: NO_KEYCHAIN_TOOL };
   const account = `selftest:${randomBytes(8).toString("hex")}`;
   const value = randomBytes(24).toString("base64");
-  const absent = notThere(tool);
+  const none = notThere(tool);
   const differs = (step, r, expected) => ({ ok: false, reason: `The keychain self-test failed at ${step}: \`${tool.name}\` ${r.how ?? `ended with exit ${r.status}`}, expected ${expected}.` });
   let r = find(tool, account);
-  if (r.status !== absent) return differs("looking up an entry that is not there", r, `exit ${absent}`);
+  if (!absent(tool, r)) return differs("looking up an entry that is not there", r, `exit ${none}`);
   let done = false;
   try {
     r = store(tool, account, value);
@@ -109,7 +112,7 @@ export function selfTest() {
     r = drop(tool, account);
     if (r.how) return differs("removing the test entry", r, "exit 0");
     r = find(tool, account);
-    if (r.status !== absent) return differs("looking up the removed entry", r, `exit ${absent}`);
+    if (!absent(tool, r)) return differs("looking up the removed entry", r, `exit ${none}`);
     done = true;
     return { ok: true, reason: null };
   } finally {

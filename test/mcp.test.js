@@ -117,6 +117,7 @@ const GOOD = {
   agents: [{ query: "trading" }, ["agents", "--json", "--", "trading"], ["onchain_agent_search_agents"]],
   changes: [{ since: "2026-12-15" }, ["changes", "--json", "--no-save", "--since=2026-12-15"], ["onchain_agent_get_changes"]],
   find_service: [{ query: "price data" }, ["find-service", "--json", "--", "price data"], ["onchain_agent_find_x402_service"]],
+  chains: [{}, ["chains", "--json"], []],
   overview: [{ chain: "base" }, ["overview", "--json", "--chain=base"], []],
   fund: [{ chain: "base", asset: "usdc", amount: "25" }, ["fund", "--json", "--chain=base", "--asset=usdc", "--amount=25"], []],
   // No exchange key here: each says so, with nothing asked of anyone (test/exchange.test.js has them with a key and a stand-in).
@@ -138,7 +139,7 @@ const GOOD = {
 /** The one rule `auto_show` is asked about. Paused, so nothing in the answers moves with the clock. */
 const RULE = { id: "r00000001", type: "recurring", name: null, action: { do: "balance", args: {} }, schedule: "every 1h", missed: "skip", max_failures: 3, caps: { max_usd_per_run: null, max_usd_per_day: null, max_runs: null, expires: null }, created_at: "2026-01-01T00:00:00.000Z", expires_at: null, enabled: true, paused: true, disabled_reason: null, pending: null };
 /** The tools that read only this kit's own records: no network, so they answer with every server down. */
-const LOCAL = ["job", "jobs", "holds", "sign_pending"];
+const LOCAL = ["chains", "job", "jobs", "holds", "sign_pending"];
 /** The fields the inputs above leave out. */
 const MORE = {
   price: [{ from: TOKEN, to: "0x00000000000000000000000000000000000000bb", amount: "1", chain: "base", from_decimals: 18, to_decimals: 0 }],
@@ -186,6 +187,7 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     ["agents", "agents", LOOKS],
     ["changes", "changes", LOOKS],
     ["find_service", "find-service", LOOKS],
+    ["chains", "chains", LOOKS],
     ["overview", "overview", LOOKS],
     ["fund", "fund", LOOKS],
     ["exchange_status", "exchange status", LOOKS],

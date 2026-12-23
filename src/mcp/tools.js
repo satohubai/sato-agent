@@ -238,6 +238,10 @@ export const TOOLS = Object.freeze([
     },
     required: ["query"],
   }),
+  tool("chains", "chains", {
+    title: "What works on each chain",
+    description: "What this kit does on each chain, and why the rest is off. A fixed table of the kit's own: it reads no wallet, no file of this agent and no network.",
+  }),
   tool("overview", "overview", {
     title: "Account overview",
     description: `This agent's wallet addresses, balances, spending limits used and left, unfinished spends, open commitments from its ledger and, when enabled, perps. It only looks: nothing is signed, sent or written. A USD value is given only where the kit has a price feed; unknown is null, never 0. Chains are not added together except the labelled stablecoin total. ${THIRD_PARTY}`,

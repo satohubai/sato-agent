@@ -4,7 +4,7 @@
 
 ## Reading is always on
 
-The host can always look things up: the account and what is left of the limits (`overview`, `mcp_status`), jobs and their outcomes (`jobs`, `job`), prices, tokens and Sato Hub's listings. These tools sign nothing, spend nothing and change nothing. With `sato-agent mcp --read-only` they are the only tools.
+The host can always look things up: the account and what is left of the limits (`overview`, `mcp_status`), what works on each chain (`chains`), jobs and their outcomes (`jobs`, `job`), prices, tokens and Sato Hub's listings. These tools sign nothing, spend nothing and change nothing. With `sato-agent mcp --read-only` they are the only tools.
 
 ## Actions are off until the owner turns them on, once
 

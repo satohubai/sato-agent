@@ -219,6 +219,17 @@ export function mirrorRow(entry) {
   const job_id = tracked.get(entry.id);
   if (job_id === undefined) return;
   const authority = createAuthority();
+  // Still open at an outside signer (src/signers/sign.js holdOpen): it may yet be signed there, so the job is held and counted,
+  // and the end of this process never releases it as "not sent".
+  if (typeof entry.signer_state === "string") {
+    tracked.delete(entry.id);
+    try {
+      if (OPEN.includes(authority.get(job_id)?.state)) authority.unknown(job_id, { reason: "asked of an outside signer, with no outcome recorded" });
+    } catch {
+      /* the next sync finds it */
+    }
+    return;
+  }
   if (entry.status === "signed") {
     const job = authority.get(job_id);
     if (job?.state === "dispatched") return;

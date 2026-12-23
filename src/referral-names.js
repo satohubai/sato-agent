@@ -11,17 +11,14 @@
 // What it never does: spend, post, DM or share anything, or send a key anywhere. The signature proves the wallet; the key
 // stays here. Swap-time behaviour (the referrer on a swap, the settlement report) stays in src/swap/referral.js.
 
-import { createPrivateKey, createPublicKey, sign as edSign } from "node:crypto";
-import { getBase58Decoder } from "@solana/kit";
-import { privateKeyToAccount } from "viem/accounts";
 import { MCP_URL } from "./satohub.js";
 import { userAgent } from "./version.js";
-import { assertNotStopped, assertNotStoppedBeforeSending } from "./stop.js";
+import { assertNotStoppedBeforeSending } from "./stop.js";
 import { clean } from "./text.js";
 import { PlainError, unknownOutcome } from "./errors.js";
 import { record } from "./ledger.js";
 import { REFERRAL_SHARE_PERCENT } from "./facts.js";
-import { evmAccount, solanaSecret } from "./wallet.js";
+import { baseSignerAddress, messageSigner, solanaSignerAddress } from "./signers/sign.js";
 import { chainKeys, isEvm, isKnownChain, orList, pipeList } from "./chains.js";
 import { isReferralName, loadSettings, normalizeAddress, normalizeReferralName, patchSettings, shortReferrer } from "./settings.js";
 
@@ -31,9 +28,6 @@ export { REFERRAL_SHARE_PERCENT };
 export const NAME_PATH = "/api/referral/name";
 export const NAME_TIMEOUT_MS = 10_000;
 export const LOOKUP_TIMEOUT_MS = 8_000;
-
-const b58 = getBase58Decoder(); // bytes -> base58 string
-const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 
 // ---------------------------------------------------------------- the signed message (contract section 2)
 
@@ -47,42 +41,18 @@ export function referralMessage({ action, name, signer, payout, issuedAt }) {
   return ["Sato Hub referral name", `action: ${action}`, `name: ${action === "create" ? "-" : name}`, `signer: ${signer}`, `payout: ${payout}`, `issued_at: ${issuedAt}`].join("\n");
 }
 
-/** EIP-191 personal_sign of `message` with a Base private key (0x + 64 hex): the signature as 0x + 65 bytes hex. */
-export async function signBase(message, privateKey) {
-  return privateKeyToAccount(privateKey).signMessage({ message });
-}
-
-/** The Base signer address (lower case) for a private key. */
-export const baseSignerAddress = (privateKey) => privateKeyToAccount(privateKey).address.toLowerCase();
-
-const solanaPrivateKey = (secret) => createPrivateKey({ key: Buffer.concat([ED25519_PKCS8_PREFIX, Buffer.from(secret).subarray(0, 32)]), format: "der", type: "pkcs8" });
-
-/** The Solana address (base58) of a keypair given as a 32-byte seed or the wallet's 64-byte seed || public key. */
-export const solanaSignerAddress = (secret) => b58.decode(Buffer.from(createPublicKey(solanaPrivateKey(secret)).export({ format: "jwk" }).x, "base64url"));
-
-/** ed25519 signature over the UTF-8 bytes of `message` with a Solana key (32-byte seed, or 64-byte seed || public key): base58. */
-export function signSolana(message, secret) {
-  return b58.decode(edSign(null, Buffer.from(message, "utf8"), solanaPrivateKey(secret)));
-}
+export { baseSignerAddress, solanaSignerAddress };
 
 /**
- * This bot's signer for a chain: { chain, address, sign(message) }. By default the wallet's own key; `keys` ({ evmKey,
- * solanaSecret }) swaps in another key (the tests sign the contract's vectors this way). The key is never returned. It signs nothing
- * while the kit is stopped, unless `whileStopped` (only `passport cancel-claim` asks for that).
+ * This bot's signer for a chain: { chain, address, sign(message, ctx) }. By default the wallet's own key; `keys` ({ evmKey,
+ * solanaSecret }) swaps in another key (the tests sign the contract's vectors this way). The key is never returned. `ctx` says what
+ * the message is ({ purpose, expect }), and the signer holds the message to it (src/signers/purposes.js). It signs nothing while
+ * the kit is stopped, unless `whileStopped` (only `passport cancel-claim` asks for that, and only its own message is exempt).
  */
 export function makeSigner(chain, keys = {}, { whileStopped = false } = {}) {
-  const guard = () => {
-    if (!whileStopped) assertNotStopped();
-  };
-  if (chain === "base") {
-    const account = keys.evmKey ? privateKeyToAccount(keys.evmKey) : evmAccount();
-    return { chain, address: account.address.toLowerCase(), sign: async (message) => (guard(), account.signMessage({ message })) };
-  }
-  if (chain === "solana") {
-    const secret = keys.solanaSecret ?? solanaSecret();
-    return { chain, address: solanaSignerAddress(secret), sign: async (message) => (guard(), signSolana(message, secret)) };
-  }
-  throw new PlainError("--chain must be base or solana");
+  if (chain !== "base" && chain !== "solana") throw new PlainError("--chain must be base or solana");
+  const own = messageSigner(chain, keys);
+  return { chain, address: own.address, sign: (message, ctx) => own.sign(message, { ...ctx, ...(whileStopped ? { exempt: "passport_cancel_claim" } : {}) }) };
 }
 
 /** The payout class of a chain: every EVM chain pays out as "base" (USDC on Base), Solana as "solana". */
@@ -300,7 +270,7 @@ export async function createReferralName({ chain: requested, payout }, deps = {}
   }
   const issuedAt = (deps.now ?? new Date()).toISOString();
   const message = referralMessage({ action: "create", signer: signer.address, payout: payoutAddress, issuedAt });
-  const signature = await signer.sign(message);
+  const signature = await signer.sign(message, { purpose: "referral_name", expect: { action: "create", name: "-", payout: payoutAddress } });
   const { status, body } = await postSigned({ action: "create", signer: signer.address, payout: payoutAddress, issued_at: issuedAt, signature }, deps);
   const name = normalizeReferralName(body.name);
   if (!name) throw maybeTaken("Sato Hub's answer did not carry a usable name; nothing was saved.");
@@ -332,7 +302,7 @@ export async function setReferralPayout(address, deps = {}) {
   const last = own.lastSignedAt ? Date.parse(own.lastSignedAt) : NaN;
   const issuedAt = new Date(Number.isFinite(last) && now <= last ? last + 1 : now).toISOString();
   const message = referralMessage({ action: "set_payout", name: own.name, signer: signer.address, payout, issuedAt });
-  const signature = await signer.sign(message);
+  const signature = await signer.sign(message, { purpose: "referral_name", expect: { action: "set_payout", name: own.name, payout } });
   const { body } = await postSigned({ action: "set_payout", name: own.name, signer: signer.address, payout, issued_at: issuedAt, signature }, deps);
   if (normalizeReferralName(body.name) !== own.name) throw maybeTaken("Sato Hub's answer named a different referral name; nothing was saved.");
   const payoutChain = body.payout_chain === "base" || body.payout_chain === "solana" ? body.payout_chain : chainOfAddress(payout);

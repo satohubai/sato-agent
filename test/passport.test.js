@@ -20,6 +20,8 @@ const { patchSettings, loadSettings } = await import("../src/settings.js");
 const { registerAgent, registrationUri, agentStanding, keepsPassport, IDENTITY_REGISTRY, identityRegistryAbi } = await import("../src/base.js");
 const { PASSPORT_ID_RE, PASSPORT_SERVICE_NAME, parsePassportId, passportService, passportUrl, passportResultLines, resolveForRegister, resolvePassport, savedPassport, savePassport, withPassportService } = await import("../src/passport.js");
 
+const { filled, realSign } = await import("./evm-fake-sign.js");
+
 const ID = "sato:agt:exmpexmpexmp";
 const ID2 = "sato:agt:pqrstuvwxy23";
 const card = (uri) => JSON.parse(Buffer.from(uri.split(",")[1], "base64").toString());
@@ -49,11 +51,9 @@ function client({ owner, agentId = 99046n } = {}) {
     wallet: {
       async prepareTransactionRequest(req) {
         state.sent.push(req);
-        return { ...req, nonce: req.nonce ?? 7 };
+        return { ...req, ...filled(req), nonce: req.nonce ?? 7 };
       },
-      async signTransaction(p) {
-        return `0x${String(p.nonce).padStart(8, "0")}${keccak256(p.data).slice(2)}`;
-      },
+      signTransaction: realSign,
     },
     pub: {
       async simulateContract() {

@@ -25,6 +25,8 @@ import { MCP_URL } from "./satohub.js";
 import { canonicalJson, pinnedFromJwks, verifyHubSignature } from "./hub-signature.js";
 import { loadPolicy } from "./policy.js";
 import { actions, record, release, reserve } from "./ledger.js";
+import { requestIdFor } from "./jobs.js";
+import { holdOpen } from "./signers/sign.js";
 import { Refused } from "./errors.js";
 import { addressFor } from "./wallet.js";
 import { chainsWith, explorerTx, isEvm, labelOf, stableBySymbol } from "./chains.js";
@@ -35,7 +37,7 @@ import { loadSettings, scrubAddress } from "./settings.js";
 import { checkLimits, purchaseChain, purchaseGate, refuse } from "./purchase.js";
 import { SIM_GAS, decodeBaseTx, simulateBasePurchase } from "./purchase-evm.js";
 import { TOKEN_ACCOUNT_RENT, blockhashValid, decodeWire, inspectPurchaseTx, signWithAgent, simulatePurchaseTx } from "./purchase-solana.js";
-import { broadcastAndConfirm, expiryCeiling, rpc as solanaRpc } from "./solana.js";
+import { USDC_MINT, broadcastAndConfirm, expiryCeiling, rpc as solanaRpc } from "./solana.js";
 import { clients as baseClients, revertFailed, sendFailed, signAndSend } from "./base.js";
 
 export const ORDER_PATH = "/api/commerce/order";
@@ -309,7 +311,9 @@ export async function executeOrder(quote, check, { usd, payer, ...deps }) {
     try {
       // The gas limit is the kit's own simulation's, plus 30%, never more than the simulation's cap: no estimateGas call
       // on a contract someone else chose.
-      receipt = await (deps.signAndSend ?? signAndSend)(c, { to: check.prepared.to, data: check.prepared.data, gas: orderGasLimit(check.gas_used) }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain: quote.chain });
+      // What the signer is told: at most the quoted total of USDC, at the contract or token the order was checked against.
+      const expect = { asset: stableBySymbol(quote.chain, "USDC").address, maxUnits: quote.price.total_base_units, recipient: check.prepared.to };
+      receipt = await (deps.signAndSend ?? signAndSend)(c, { to: check.prepared.to, data: check.prepared.data, gas: orderGasLimit(check.gas_used) }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain: quote.chain, signer: deps.adapter, requestId: requestIdFor(entry), purpose: "purchase_payment", expect });
     } catch (err) {
       receipt = await sendFailed(entry, err, c);
     }
@@ -326,8 +330,11 @@ export async function executeOrder(quote, check, { usd, payer, ...deps }) {
     // spend counted, because this wallet's signature would then be outside this machine.
     await simulateOrder(check.prepared.tx, check.prepared.facts, { payer, max: quote.price.total_base_units, rpc });
     const expires_by_height = await expiryCeiling(rpc); // read after the check above, so it is never too low
-    built = { ...(await signWithAgent(check.prepared.tx, deps.signer)), expires_by_height };
+    const { writable, readonly } = check.prepared.facts.lookup_loaded;
+    const expect = { chain: "solana", asset: USDC_MINT, maxUnits: quote.price.total_base_units, loaded: [...writable, ...readonly] };
+    built = { ...(await signWithAgent(check.prepared.tx, deps.signer, { requestId: requestIdFor(entry), adapter: deps.adapter, expect })), expires_by_height };
   } catch (err) {
+    if (holdOpen(entry, err)) throw err;
     release(entry, "failed before signing; nothing sent", { error: clean(err.message, 300) });
     throw err;
   }

@@ -22,6 +22,7 @@ const base = await import("../src/base.js");
 
 initWallet();
 const me = addresses().base;
+const { filled, realSign } = await import("./evm-fake-sign.js");
 const TO = "0x1111111111111111111111111111111111111111";
 setPolicy({ chains: "arbitrum,base,bnb,polygon,solana", perTx: "5", perDay: "100" });
 
@@ -32,7 +33,7 @@ const lastRow = (kind) => actions().filter((e) => e.kind === kind).at(-1);
 // ------------------------------------------------------------------ sending a stablecoin
 
 test("send on BNB Chain: USDT has 18 decimals — 1.5 USDT is 1.5e18 units, $1.50 against the limits, signed on chain 56 under the chain's own lock", async () => {
-  const { c, state } = fakeChain({ address: me, chainKey: "bnb" });
+  const { c, state } = fakeChain({ address: me, chainKey: "bnb", real: true });
   const r = await base.sendStable({ to: TO, amount: "1.5", chain: "bnb" }, withSim(c));
   const usdt = evmChain("bnb").stables.USDT;
   assert.equal(state.sent[0].to, usdt.address);
@@ -46,23 +47,23 @@ test("send on BNB Chain: USDT has 18 decimals — 1.5 USDT is 1.5e18 units, $1.5
 });
 
 test("send on BNB Chain: the other stablecoin by name; more than 18 decimals refused; the dollar limit reads USD, not token units", async () => {
-  const { c, state } = fakeChain({ address: me, chainKey: "bnb" });
+  const { c, state } = fakeChain({ address: me, chainKey: "bnb", real: true });
   await base.sendStable({ to: TO, amount: "2", chain: "bnb", symbol: "USDC" }, withSim(c));
   assert.equal(state.sent[0].to, evmChain("bnb").stables.USDC.address);
   assert.equal(lastRow("send").asset, "USDC");
-  await assert.rejects(base.sendStable({ to: TO, amount: "1.0000000000000000001", chain: "bnb" }, withSim(fakeChain({ address: me }).c)), /not a USDT amount: .* at most 18 decimals/);
+  await assert.rejects(base.sendStable({ to: TO, amount: "1.0000000000000000001", chain: "bnb" }, withSim(fakeChain({ address: me, real: true }).c)), /not a USDT amount: .* at most 18 decimals/);
   // 6 dollars against a $5 per-transaction limit: refused with the USD figure, however many units that is
-  const refusal = await base.sendStable({ to: TO, amount: "6", chain: "bnb" }, withSim(fakeChain({ address: me }).c)).then(() => null, (e) => e);
+  const refusal = await base.sendStable({ to: TO, amount: "6", chain: "bnb" }, withSim(fakeChain({ address: me, real: true }).c)).then(() => null, (e) => e);
   assert.ok(refusal instanceof Refused);
   assert.deepEqual([refusal.refusals[0].rule, refusal.refusals[0].observed], ["max_usd_per_tx", 6]);
   // the 24-hour total counts dollars too: 1.5 + 2 sent above, so $97 more is over the $100 a day
-  const day = await base.sendStable({ to: TO, amount: "97", chain: "bnb" }, withSim(fakeChain({ address: me }).c)).then(() => null, (e) => e);
+  const day = await base.sendStable({ to: TO, amount: "97", chain: "bnb" }, withSim(fakeChain({ address: me, real: true }).c)).then(() => null, (e) => e);
   assert.ok(day.refusals.some((r) => r.rule === "max_usd_per_tx" || r.rule === "max_usd_per_day"));
 });
 
 test("send on Arbitrum and Polygon: USDC with 6 decimals; a stablecoin Base does not have is refused there", async () => {
   for (const [chain, scan] of [["arbitrum", "https://arbiscan.io"], ["polygon", "https://polygonscan.com"]]) {
-    const { c, state } = fakeChain({ address: me, chainKey: chain });
+    const { c, state } = fakeChain({ address: me, chainKey: chain, real: true });
     const r = await base.sendStable({ to: TO, amount: "1.25", chain }, withSim(c));
     const call = decodeFunctionData({ abi: erc20Abi, data: state.sent[0].data });
     assert.equal(state.sent[0].to, evmChain(chain).stables.USDC.address);
@@ -70,11 +71,11 @@ test("send on Arbitrum and Polygon: USDC with 6 decimals; a stablecoin Base does
     assert.equal(r.usd, 1.25);
     assert.ok(r.explorer.startsWith(`${scan}/tx/`), r.explorer);
     assert.deepEqual([lastRow("send").chain, lastRow("send").asset], [chain, "USDC"]);
-    await assert.rejects(base.sendStable({ to: TO, amount: "1.0000001", chain }, withSim(fakeChain({ address: me }).c)), /at most 6 decimals/);
+    await assert.rejects(base.sendStable({ to: TO, amount: "1.0000001", chain }, withSim(fakeChain({ address: me, real: true }).c)), /at most 6 decimals/);
   }
-  await assert.rejects(base.sendStable({ to: TO, amount: "1", chain: "base", symbol: "USDT" }, withSim(fakeChain({ address: me }).c)), /USDT is not a stablecoin this kit sends on Base/);
+  await assert.rejects(base.sendStable({ to: TO, amount: "1", chain: "base", symbol: "USDT" }, withSim(fakeChain({ address: me, real: true }).c)), /USDT is not a stablecoin this kit sends on Base/);
   // sendUsdc still means USDC: on BNB Chain that is the 18-decimal Binance-Peg token, by name, never USDT
-  const { c, state } = fakeChain({ address: me, chainKey: "bnb" });
+  const { c, state } = fakeChain({ address: me, chainKey: "bnb", real: true });
   await base.sendUsdc({ to: TO, amount: "1", chain: "bnb" }, withSim(c));
   assert.equal(state.sent[0].to, evmChain("bnb").stables.USDC.address);
 });
@@ -82,7 +83,7 @@ test("send on Arbitrum and Polygon: USDC with 6 decimals; a stablecoin Base does
 test("a chain the owner did not choose is refused before anything is signed", async () => {
   const keep = loadPolicy();
   setPolicy({ chains: "base" });
-  const { c, state } = fakeChain({ address: me });
+  const { c, state } = fakeChain({ address: me, real: true });
   await assert.rejects(base.sendStable({ to: TO, amount: "1", chain: "bnb" }, withSim(c)), refused("chain_not_allowed"));
   assert.equal(state.sent.length, 0);
   setPolicy({ chains: keep.chains.join(",") });
@@ -90,7 +91,7 @@ test("a chain the owner did not choose is refused before anything is signed", as
 
 test("a dry run of a send simulates the transfer in the chain's own token and signs nothing", async () => {
   const seen = [];
-  const { c, state } = fakeChain({ address: me });
+  const { c, state } = fakeChain({ address: me, real: true });
   const d = await base.dryRunSendStable({ to: TO, amount: "3", chain: "bnb" }, { ...c, pub: { ...c.pub, simulateContract: async (a) => (seen.push(a), {}) } });
   assert.deepEqual([d.dry_run, d.chain, d.usd, d.simulated], [true, "bnb", 3, true]);
   assert.equal(seen[0].address, evmChain("bnb").stables.USDT.address);
@@ -187,11 +188,9 @@ function registryClient(chain) {
       wallet: {
         async prepareTransactionRequest(req) {
           state.sent.push(req);
-          return { ...req, nonce: req.nonce ?? 3, chain: req.chain };
+          return { ...req, ...filled(req), nonce: req.nonce ?? 3, chain: req.chain };
         },
-        async signTransaction(p) {
-          return `0x${String(p.nonce).padStart(8, "0")}${keccak256(p.data).slice(2)}`;
-        },
+        signTransaction: realSign,
       },
       pub: {
         async simulateContract({ address }) {

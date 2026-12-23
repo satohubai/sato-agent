@@ -429,6 +429,7 @@ const READS = {
   orders: [],
   "order --available": [],
   "bridge status": [],
+  "sign pending": [],
   "perps status": [],
   "perps orders": [],
   "perps positions": [],

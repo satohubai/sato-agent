@@ -36,6 +36,7 @@ import { PERP_KIND, PERP_OUTCOMES, PERP_UNRESOLVED, VALUE_KINDS, perpOrders, rea
 import { hlClient } from "./perps/hl.js";
 import { hyperliquidTime, readOrderStatus } from "./perps/run.js";
 import { chainTransport } from "./rpc.js";
+import { lookupSigner } from "./signers/sign.js";
 import { MAX_BLOCKHASH_LIFETIME_BLOCKS, PUBLIC_SOLANA_RPC, heightOf, rpc as solanaRpc } from "./solana.js";
 import { LockTimeout, paths, withLock } from "./store.js";
 import { clean, openApprovalNote, settledAllowance } from "./text.js";
@@ -141,6 +142,7 @@ const money = (n) => String(Math.round(n * 1e6) / 1e6);
 /** The next step of `status` in JSON mode when something is open. No `args`: those are only ever a command that reads, and this one writes the ledger. */
 export const RECONCILE_NEXT = Object.freeze({ by: "agent", action: "reconcile", args: null, message: "Something this wallet signed has no known outcome. Run `sato-agent reconcile`: it looks up what happened and records it in the ledger; it signs and sends nothing. Do not send any of them again." });
 
+const RESOLVE_AT_SIGNER = "resolve_at_signer";
 const SECOND_SOLANA_RPC = "second_solana_rpc";
 /** How many the time limit kept the run from (those of a silent chain are apart: `skipped`). */
 const outOfTime = (res) => res.spends.filter((s) => !s.looked_at && !s.skipped).length;
@@ -150,6 +152,7 @@ export function reconcileNext(res) {
   // Only when this run got somewhere: otherwise an agent could go round for nothing. A chain that did not answer is no reason to run
   // again.
   if (outOfTime(res) && res.resolved) return { by: "agent", action: "reconcile", args: null, message: "The run stopped at its time limit. Run `sato-agent reconcile` again for the spends it did not look at; it signs and sends nothing. Do not send any of them again." };
+  if (res.spends.some((s) => s.needs === RESOLVE_AT_SIGNER)) return { by: "owner", action: RESOLVE_AT_SIGNER, args: null, message: "A request is still open at an outside signer. Ask the owner to approve or decline it there; then `sato-agent reconcile` records the answer, where that signer can be asked. Do not send it again." };
   if (res.spends.some((s) => s.needs === SECOND_SOLANA_RPC)) return { by: "owner", action: "set_second_solana_rpc", args: null, message: "One Solana RPC's \"not found\" is not proof. Ask the owner to set SATO_AGENT_SOLANA_RPC to a second provider's RPC; then `sato-agent reconcile` can settle it." };
   return null;
 }
@@ -556,12 +559,53 @@ async function judgeSolana(o, wallet, deps) {
   return noEffect(`the transaction never landed and no longer can (${answers.map((a) => a.name).join(" and ")} both have no record of it, past its last valid block)`, { proof: "expired_not_found", ...(x402 ? {} : { tx: sig }), expires_by_height: expires, block: Math.min(...answers.map((a) => a.height)) });
 }
 
+// ---------------------------------------------------------------- waiting at an outside signer
+
+/** A request a signer has not answered (src/signers/sign.js holdOpen), with no signature of it recorded: the chain has nothing to say. */
+const atSigner = (o) => typeof o.row.signer_state === "string" && !o.lines.some((l) => !isApproval(l) && (typeof l.tx === "string" || typeof l.payer_signature === "string" || l.auth_nonce));
+
+/** The unfinished spends that are waiting on an outside signer, as `sign pending` lists them. */
+export const signerPending = (ledger = read()) =>
+  unfinishedSpends(ledger)
+    .filter(atSigner)
+    .map(({ id, kind, chain, usd, first_ts, row }) => ({ id, kind, chain: chain ?? DEFAULT_EVM_CHAIN, usd, first_ts, signer: row.signer, state: row.signer_state, ref: row.signer_ref ?? null }));
+
+/** The adapter a waiting request was made with, or null. `deps.signer(family, chain)`: one handed in by code. */
+async function signerOf(o, deps) {
+  const chain = o.chain ?? DEFAULT_EVM_CHAIN;
+  const family = isEvm(chain) ? "evm" : "svm";
+  try {
+    const adapter = deps.signer ? await deps.signer(family, chain) : await lookupSigner({ family, chain });
+    return adapter?.id === o.row.signer ? adapter : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What the signer says became of it. Only its own "refused" (declined, expired, turned down) gives the reservation back. */
+async function judgeSigner(o, deps) {
+  const who = `the ${clean(o.row.signer, 30)} signer`;
+  const byHand = (why) => hold(`it was asked of ${who}, and ${why}: the owner has to approve or decline it there. It stays counted`, RESOLVE_AT_SIGNER);
+  const ref = o.row.signer_ref;
+  if (!ref) return byHand("it gave no reference to ask by");
+  const adapter = await signerOf(o, deps);
+  if (!adapter) return byHand("this command has no connection to that signer");
+  if (!adapter.canLookup) return byHand("it cannot be asked what became of a request");
+  const answer = await bounded(() => adapter.lookup(ref)).catch(() => ({ status: "dispatch_unknown" }));
+  if (answer.signed) return hold(`${who} has signed it since, and this kit did not send it. The signature exists, so it stays counted`, RESOLVE_AT_SIGNER);
+  if (answer.status === "refused") return noEffect(`${who} did not sign it (${answer.by}: ${clean(answer.reason, 200)}); this kit sent nothing`, { proof: "signer_refused" });
+  if (answer.status === "awaiting_approval") return hold(`${who} is still waiting for approval`, RESOLVE_AT_SIGNER);
+  if (answer.status === "sent") return hold(`${who} says it sent it (reference ${clean(answer.ref, 200)}); it stays counted`);
+  return hold(`${who} cannot say what became of it; it stays counted`);
+}
+
 // ---------------------------------------------------------------- one spend
 
 async function judge(o, ledger, wallet, deps) {
   if (!statusOf(o.kind).unfinished.includes(o.status)) return hold(`its status "${clean(o.status, 40)}" is not one this version knows`);
   // The status its row starts with: `submitted` for a spend, `signed` for a registration file.
   if (o.lines.filter((l) => l.status === o.lines[0].status).length !== 1) return hold("the ledger reserves it more than once");
+  if (atSigner(o)) return judgeSigner(o, deps);
   if (!wallet) return hold("this folder has no sealed wallet, so there is no address to compare with");
   const chain = o.chain ?? DEFAULT_EVM_CHAIN;
   if (!isKnownChain(chain)) return hold(`the ledger names a chain this version does not know (${clean(chain, 30)})`);

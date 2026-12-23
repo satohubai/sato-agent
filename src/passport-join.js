@@ -225,7 +225,7 @@ export async function buildJoinRequest({ name = null, via = "kit", signers, clai
   for (const s of signers) {
     const wallet = { chain: s.chain, address: s.address };
     const message = passportMessage({ action: "join", passport_id: null, wallet, wallets, issued_at: issuedAt, primary, name, via, claim_sha256 });
-    signed.push({ address: s.address, signature: await s.sign(message) });
+    signed.push({ address: s.address, signature: await s.sign(message, { purpose: "passport_join", expect: { action: "join" } }) });
   }
   return {
     body: { wallets: signed, primary: primary.address, issued_at: issuedAt, ...(name === null ? {} : { name }), via, claim_sha256 },
@@ -248,7 +248,7 @@ export async function buildActionRequest({ action, passportId, signer, claimSha2
   const wallet = { chain: signer.chain, address: signer.address };
   const kept = action === "keep_wallet" && keep ? { chain: keep.chain, address: keep.address } : wallet;
   const message = passportMessage({ action, passport_id: passportId, wallet, wallets: [kept], issued_at: issuedAt, claim_sha256: claimSha256 });
-  const signature = await signer.sign(message);
+  const signature = await signer.sign(message, { purpose: "passport_action", expect: { action } });
   const other = action === "keep_wallet" && walletLabel(kept) !== walletLabel(wallet);
   return {
     action,

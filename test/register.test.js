@@ -25,8 +25,10 @@ const { unfinishedSummary } = await import("../src/reconcile.js");
 const { Pending, textOf } = await import("../src/errors.js");
 const { savePassport } = await import("../src/passport.js");
 const { findCommand } = await import("../src/commands.js");
+const { filled, realSign } = await import("./evm-fake-sign.js");
 
-const me = initWallet().base;
+// The wallet in force: a test that makes a new one says so here, because the signed bytes must come from the account the client names.
+let me = initWallet().base;
 setPolicy({ chains: "base", perTx: "1", perDay: "2" });
 
 /** The registry's event for the new agent, 99046. */
@@ -48,11 +50,9 @@ function staleClient({ staleCalls }) {
     wallet: {
       async prepareTransactionRequest(req) {
         state.sent.push(req);
-        return { ...req, nonce: req.nonce ?? 7 };
+        return { ...req, ...filled(req), nonce: req.nonce ?? 7 };
       },
-      async signTransaction(p) {
-        return `0x${String(p.nonce).padStart(8, "0")}${keccak256(p.data).slice(2)}`;
-      },
+      signTransaction: realSign,
     },
     pub: {
       async simulateContract() {
@@ -123,7 +123,7 @@ test("step two waits for a node that has not seen the new agent, then sends with
 
 test("a node that never catches up: stops after a few tries with the --resume hint, having signed nothing more", async () => {
   freshHome();
-  initWallet();
+  me = initWallet().base;
   setPolicy({ chains: "base", perTx: "1", perDay: "2" });
   const { c, state } = staleClient({ staleCalls: 100 });
   await assert.rejects(registerAgent({ name: "Sato Base Agent", description: "test" }, c), /registered as agent 99046, but writing its registration file failed.*--resume 99046/s);
@@ -141,7 +141,7 @@ const isFile = (state) =>state.sent.at(-1).data.startsWith("0x0af28bd3"); // set
 test("step two was signed but is not confirmed: the outcome is unknown, its signed line is in the ledger, and the error says how to look, also on a --resume", async () => {
   for (const resume of [undefined, 99046]) {
     freshHome();
-    initWallet();
+    me = initWallet().base;
     setPolicy({ chains: "base", perTx: "1", perDay: "2" });
     const { c, state } = staleClient({ staleCalls: 0 });
     state.owner = addresses().base;
@@ -231,7 +231,7 @@ test("step two is confirmed and the ledger cannot be written: the error says it 
   const { entries } = await import("../src/ledger.js");
   for (const resume of [undefined, 99046]) {
     freshHome();
-    initWallet();
+    me = initWallet().base;
     setPolicy({ chains: "base", perTx: "1", perDay: "2" });
     const { c, state } = staleClient({ staleCalls: 0 });
     state.owner = addresses().base;
@@ -263,7 +263,7 @@ test("step two is confirmed and the ledger cannot be written: the error says it 
 /** A fresh home and a client that signs as its wallet. */
 function freshClient() {
   freshHome();
-  initWallet();
+  me = initWallet().base;
   setPolicy({ chains: "base", perTx: "1", perDay: "2" });
   const { c, state } = staleClient({ staleCalls: 0 });
   state.owner = addresses().base;
@@ -361,7 +361,7 @@ test("step one is confirmed but its Registered event cannot be read: the error s
 async function registerCli(args, { at = null, how, lose = null, step2 = null, home = false, seed = null, during = null,chains = "base", words = ["register", "--name", "Sato Base Agent", "--description", "test", ...args] } = {}) {
   if (!home) {
     freshHome();
-    initWallet();
+    me = initWallet().base;
     setPolicy({ chains, perTx: "1", perDay: "2" });
     seed?.();
   }

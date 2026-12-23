@@ -2,8 +2,28 @@
 
 `src/signers/` is one interface over "who signs": the kit's own wallet, or an account you already have.
 
-State of this version: no command uses it yet (the commands still sign with the kit's own wallet, as before), there is no
-CLI flag for it, and the package exports no module, so an adapter can only be built by code inside the package.
+State of this version: every Solana signature the kit makes goes through an adapter, and so do an EVM send (`send` of the
+native coin or a token, and a stablecoin checkout), the exact approvals a swap or bridge makes (and their reset to
+zero), an EVM swap, a bridge order, a purchase payment and an x402 payment authorization (which includes a gift card
+payment), on either chain the Sato Passport join and single-wallet actions and the referral name requests, and the
+ERC-8004 registration, registration-file and payment-wallet transactions with the set-wallet proof (each transaction is
+held to the chain's registry address, the proof to the declared agent, this wallet and that registry), and the Bitrefill
+sign-in (held to Bitrefill's host, this wallet's address and one URI line on that host). Hyperliquid still signs with the
+kit's own keys as before. There is no
+CLI flag to choose a signer, and the package exports no module, so an outside adapter can only be built by code inside the
+package.
+
+For an EVM swap the signer is given the token sold and its amount, the pinned router and the token bought, and reads the
+router's `swap` call before anything is signed: another receiver than the signing wallet, another token or another amount
+is refused, and so is a call that is not that function. This does not bound what the router and the contract it hands the
+tokens to do inside the call. The amount of a token that can leave is capped by the exact approval, and the minimum
+received is checked by the kit's own reading of the call and its simulation (`src/swap/`), not by the signer.
+
+For an x402 authorization the signer is given the token contract, the payee, the amount and the latest expiry it may
+carry (now plus the window the chain allows), from the kit's own reservation and never from what the server sent back.
+
+For a bridge order the signer is given the amount, DlnSource and the native coin the order may carry. It does not read
+the order itself: where the money arrives, and how much, is checked by `src/bridge/` before the request is made.
 
 ## The interface
 
@@ -35,6 +55,12 @@ Every sign or send takes `(payload, { requestId, intentDigest })` and ends in ex
 | `{ status: "dispatch_unknown", ref? }` | It may have gone out. Do not send it again before finding out. |
 
 No adapter method throws for a refusal.
+
+A command that gets `awaiting_approval` or `dispatch_unknown` keeps the spend counted and records the signer and its reference.
+`sato-agent sign pending` lists those. `reconcile`, given that adapter from code, calls `lookup(ref)`: `refused` (declined,
+expired) gives the reservation back and records why; every other answer, a signature the kit did not send included, leaves it
+counted. `canLookup` is false for a wallet with no `lookup`; then, and from the command line (which cannot connect another
+signer in this version), the owner approves or declines it in the signer. It stays counted in the 24-hour total.
 
 | Method | `payload` in | `payload` out |
 | --- | --- | --- |

@@ -7,7 +7,10 @@
 
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { keccak256 } from "viem";
+import { keccak256, parseTransaction } from "viem";
+import { purposeRefusal } from "../src/signers/purposes.js";
+import { assertNotStopped } from "../src/stop.js";
+import { filled, realSign } from "./evm-fake-sign.js";
 
 export const FIXTURES = fileURLToPath(new URL("./fixtures/swap-evm/", import.meta.url));
 export const SENDER = "0x20FE51A9229EEf2cF8Ad9E89d91CAb9312cF3b7A"; // public, funded; the taker in the recorded fixtures
@@ -129,21 +132,24 @@ export const transferLog = (token, from, to, value) => ({
  * this wallet from before, { [hash]: nonce }, all in block 100 too. `landed`: a refused transaction is in a block all the same.
  * A broadcast at a nonce one of these has is refused ("nonce too low") and takes no step of the script.
  */
-export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n, balanceAfter = 0n, stale = false, chainKey, estimate = 150_000n, finalized = 1000n, others = {}, landed = false } = {}) {
+export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n, balanceAfter = 0n, stale = false, chainKey, estimate = 150_000n, finalized = 1000n, others = {}, landed = false, real = false } = {}) {
   const state = { allowance, sent: [], hashes: [], staleAllowance: allowance, estimated: [] };
   let n = 0;
   const inBlock = (step) => step !== "nonce" && step !== "used" && (step !== "reject" || landed);
   const chainNo = ++chains;
   const account = { address };
+  // `real`: the address is the test folder's own wallet, which really signs. Otherwise stand-in bytes.
+  const own = () => real;
   const wallet = {
     async prepareTransactionRequest(req) {
       if (stale && !req.data?.startsWith(APPROVE) && req.gas === undefined) {
         throw Object.assign(new Error("Execution reverted with reason: TransferHelper: TRANSFER_FROM_FAILED."), { shortMessage: "Execution reverted with reason: TransferHelper: TRANSFER_FROM_FAILED." });
       }
       state.sent.push({ to: req.to, data: req.data, value: req.value, nonce: req.nonce, gas: req.gas });
-      return { ...req, nonce: req.nonce ?? state.sent.length };
+      return { ...req, ...(own() ? filled(req, chainNo) : {}), nonce: req.nonce ?? state.sent.length };
     },
     async signTransaction(prepared) {
+      if (own()) return realSign(prepared);
       // client + nonce + calldata: two different transactions never share a hash, even on the same nonce
       return `0x${String(chainNo).padStart(8, "0")}${String(prepared.nonce).padStart(8, "0")}${keccak256(prepared.data ?? "0x").slice(2)}`;
     },
@@ -151,7 +157,7 @@ export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n
   const pub = {
     async sendRawTransaction({ serializedTransaction }) {
       // As a real node: a nonce that a transaction in a block has is used up, whatever the script says about the next broadcast.
-      const nonce = Number(serializedTransaction.slice(10, 18));
+      const nonce = own() ? parseTransaction(serializedTransaction).nonce : Number(serializedTransaction.slice(10, 18));
       const used = Object.values(others).includes(nonce) || state.hashes.some((h) => h.nonce === nonce && inBlock(h.step));
       const step = used ? "used" : (receipts[n++] ?? "success");
       state.hashes.push({ hash: keccak256(serializedTransaction), nonce, step, tx: state.sent[state.hashes.length] });
@@ -199,8 +205,33 @@ export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n
     },
   };
   // `chainKey`: the chain this client is for, as a real client (src/base.js `clients`) carries it. None means Base's, like a v0.3 client.
-  return { c: { account, wallet, pub, sleep: async () => {}, ...(chainKey ? { chainKey } : {}) }, state };
+  const c = { account, wallet, pub, sleep: async () => {}, ...(chainKey ? { chainKey } : {}) };
+  if (!real) STAND_INS.set(c, standInSigner(c));
+  return { c, state };
 }
+const STAND_INS = new WeakMap();
+
+/**
+ * A signer for a fake client whose address is a recorded public one, with no key: the request is held to its declared purpose
+ * (src/signers/purposes.js) and the owner's stop as the kit's own adapter holds it, then the fake wallet's stand-in bytes are returned.
+ */
+export function standInSigner(c) {
+  return {
+    id: "stand-in",
+    signTx: async (request, ctx) => {
+      const wrong = await purposeRefusal({ family: "evm", kind: "tx", request, address: c.account.address, ctx });
+      if (wrong) return { status: "refused", by: "adapter", reason: wrong };
+      try {
+        assertNotStopped();
+      } catch (cause) {
+        return { status: "refused", by: "policy", reason: "stopped", cause };
+      }
+      return { status: "signed", payload: await c.wallet.signTransaction(request) };
+    },
+  };
+}
+/** The deps of an execute call, with the stand-in signer of its fake client (none for a `real: true` one, which signs with the folder's key). */
+export const withSigner = (deps) => (STAND_INS.has(deps.c) ? { signer: STAND_INS.get(deps.c), ...deps } : deps);
 let chains = 0;
 const blockHash = (n) => `0x${n.toString(16).padStart(64, "0")}`;
 

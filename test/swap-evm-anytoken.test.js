@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { freshHome, raisesInForce } from "./helpers.js";
-import { SENDER, fakeChain, load, passes, recordedSimulation, satoResponse, topicAddr, transferLog } from "./swap-evm-helpers.js";
+import { SENDER, fakeChain, load, passes, recordedSimulation, satoResponse, topicAddr, transferLog, withSigner } from "./swap-evm-helpers.js";
 
 freshHome();
 const evm = await import("../src/swap/evm.js");
@@ -27,7 +27,7 @@ const DEGEN_L = "DEGEN 0x4ed4…efed";
 const DEGEN = { address: DEGEN_ADDRESS, symbol: "DEGEN", name: "Degen", decimals: 18, native: false, major: false };
 const STRANGER = "0x000000000000000000000000000000000000dEaD";
 const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
-const executeBaseSwap = (plan, deps = {}) => evm.executeBaseSwap(plan, { usdNotional: plan?.usd || 1, ...deps });
+const executeBaseSwap = (plan, deps = {}) => evm.executeBaseSwap(plan, withSigner({ usdNotional: plan?.usd || 1, ...deps }));
 setPolicy({ chains: "base", perTx: "150", perDay: "100000", swapSlippageBps: "500", maxTradesPerDay: "none" });
 
 const rules = async (p) => {

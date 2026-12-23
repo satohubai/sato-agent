@@ -49,6 +49,13 @@ export const currentJob = () => current;
 /** What goes on a ledger reservation. Nothing when no command started a job (a library caller). */
 export const jobFields = () => (current ? { job_id: current.id, job_digest: current.digest } : {});
 
+/**
+ * The `requestId` a signer is given for a reservation: the job id, so an outside signer can tell a repeat from a new request (the
+ * row's own id where a caller has no job). `step` tells apart the several signatures one job needs (approve, swap, reset).
+ * @param {object} entry  The reservation row.
+ */
+export const requestIdFor = (entry, step) => `${entry.job_id ?? entry.id}${step ? `:${step}` : ""}`;
+
 export const noteRow = (id) => void written.add(id);
 /** A reservation by this run is on record. */
 export const wroteRow = () => written.size > 0;

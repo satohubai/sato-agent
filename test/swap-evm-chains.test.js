@@ -10,7 +10,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce } from "./helpers.js";
-import { SENDER, fakeChain, load, passes, satoResponseFrom, topicAddr, transferLog } from "./swap-evm-helpers.js";
+
+/** The swap, signed by the fake client's stand-in signer (test/swap-evm-helpers.js). `evm` is loaded further down. */
+const execute = (plan, deps) => evm.executeBaseSwap(plan, withSigner(deps));
+import { SENDER, fakeChain, load, passes, satoResponseFrom, topicAddr, transferLog, withSigner } from "./swap-evm-helpers.js";
 
 freshHome();
 const evm = await import("../src/swap/evm.js");
@@ -26,6 +29,8 @@ const { KYBER_ROUTER_ABI: ROUTER_ABI } = evm;
 
 setPolicy({ chains: "arbitrum,base,bnb,polygon,solana", perTx: "500", perDay: "100000", swapSlippageBps: "500", maxTradesPerDay: "none" });
 
+/** What `signAndSend` is told of a transaction that sends 0 of the native coin: every signature has a purpose. */
+const NOTHING = { purpose: "evm_transfer", expect: { asset: "native", amountUnits: 0n, recipient: "0x000000000000000000000000000000000000dEaD" } };
 const TAILS = {
   bnb: { address: "0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82", symbol: "CAKE", name: "PancakeSwap Token", decimals: 18, native: false, major: false },
   arbitrum: { address: "0x912CE59144191C1204E64559FE8253a0e49E6548", symbol: "ARB", name: "Arbitrum", decimals: 18, native: false, major: false },
@@ -257,7 +262,7 @@ for (const key of ["bnb", "arbitrum", "polygon"]) {
     const { plan } = await verifyCase(key, "stable-to-native");
     const got = 5n * 10n ** 15n;
     const { c: client, state } = fakeChain({ address: SENDER, chainKey: key, receipts: ["success", { status: "success", spends: plan.amount_in, logs: [] }], balance: 10n ** 18n, balanceAfter: 10n ** 18n + got + 100_000n * 1_000_000n });
-    const out = await evm.executeBaseSwap(plan, { c: client, usdNotional: plan.usd });
+    const out = await execute(plan, { c: client, usdNotional: plan.usd });
     assert.equal(state.sent.length, 2, "an exact approval, then the swap");
     const approve = decodeFunctionData({ abi: (await import("viem")).erc20Abi, data: state.sent[0].data });
     assert.deepEqual([state.sent[0].to, approve.functionName, approve.args[0], approve.args[1]], [stableToken.address, "approve", c.kyber.router, plan.amount_in]);
@@ -429,7 +434,7 @@ async function arbitrumRun({ estimate, receipts = ["success", { status: "success
   const got = 5n * 10n ** 15n;
   const rec = receipts.map((r) => (spends && typeof r === "object" ? { ...r, spends: plan.amount_in } : r));
   const { c, state } = fakeChain({ address: SENDER, chainKey: "arbitrum", estimate, receipts: rec, balance: 10n ** 18n, balanceAfter: 10n ** 18n + got + 100_000n * 1_000_000n });
-  const result = await evm.executeBaseSwap(plan, { c, usdNotional: plan.usd, estimateRetryMs: 0, ...deps }).then((out) => ({ out }), (error) => ({ error }));
+  const result = await execute(plan, { c, usdNotional: plan.usd, estimateRetryMs: 0, ...deps }).then((out) => ({ out }), (error) => ({ error }));
   return { plan, state, ...result };
 }
 
@@ -456,7 +461,7 @@ test("Arbitrum: a swap that needs no approval is estimated too, and a native sal
   const router = evmChain("arbitrum").kyber.router;
   const stable = majorTokens("arbitrum")[evmChain("arbitrum").defaultStable];
   const { c, state } = fakeChain({ address: SENDER, chainKey: "arbitrum", estimate: () => 2_500_000n, receipts: [{ status: "success", logs: [transferLog(stable.address, router, SENDER, plan.quoted_out)] }] });
-  const out = await evm.executeBaseSwap(plan, { c, usdNotional: plan.usd, estimateRetryMs: 0 });
+  const out = await execute(plan, { c, usdNotional: plan.usd, estimateRetryMs: 0 });
   assert.equal(out.sold.asset, "ETH");
   assert.equal(state.sent.length, 1, "no approval, one transaction");
   assert.equal(state.sent[0].gas, 2_500_000n, "the node's estimate is above the simulation-based limit");
@@ -535,7 +540,7 @@ test("on BNB Chain, Polygon and Base the node is never asked to estimate: the li
     const { plan } = await verifyCase(key, "stable-to-native");
     const got = 5n * 10n ** 15n;
     const { c, state } = fakeChain({ address: SENDER, chainKey: key, estimate: () => { throw new Error("must not be asked"); }, receipts: ["success", { status: "success", spends: plan.amount_in, logs: [] }], balance: 10n ** 18n, balanceAfter: 10n ** 18n + got + 100_000n * 1_000_000n });
-    await evm.executeBaseSwap(plan, { c, usdNotional: plan.usd });
+    await execute(plan, { c, usdNotional: plan.usd });
     assert.equal(state.estimated.length, 0, key);
     assert.equal(state.sent[0].gas, undefined, "the approval takes the node's own estimate through viem, as in v0.4.0");
     assert.equal(state.sent[1].gas, evm.swapGasLimit(plan), "after our approval the swap takes the simulation-based limit and the next nonce");
@@ -549,7 +554,7 @@ test("a swap is not signed with a client for another chain (nothing reaches the 
   const { plan } = await verifyCase("bnb", "stable-to-native");
   for (const chainKey of [undefined, "arbitrum", "polygon", "base"]) {
     const { c, state } = fakeChain({ address: SENDER, ...(chainKey ? { chainKey } : {}) });
-    await assert.rejects(evm.executeBaseSwap(plan, { c, usdNotional: plan.usd }), /refusing to swap for bnb with a client for (base|arbitrum|polygon): nothing was signed/, String(chainKey));
+    await assert.rejects(execute(plan, { c, usdNotional: plan.usd }), /refusing to swap for bnb with a client for (base|arbitrum|polygon): nothing was signed/, String(chainKey));
     assert.equal(state.sent.length, 0);
   }
   assert.equal(entries().length, before, "no ledger row was written");
@@ -564,9 +569,9 @@ test("signAndSend: the client's chain must be the transaction's chain", async ()
   assert.equal(none.state.sent.length + arb.state.sent.length, 0);
   // the same chain, named or not, is signed
   const ok = fakeChain({ address: SENDER, chainKey: "polygon" });
-  assert.equal((await baseMod.signAndSend(ok.c, { to, data: "0x" }, undefined, { chain: "polygon" })).status, "success");
+  assert.equal((await baseMod.signAndSend(ok.c, { to, data: "0x" }, undefined, { chain: "polygon", ...NOTHING, signer: withSigner({ c: ok.c }).signer })).status, "success");
   const ok2 = fakeChain({ address: SENDER, chainKey: "bnb" });
-  assert.equal((await baseMod.signAndSend(ok2.c, { to, data: "0x" })).status, "success", "no chain given: the client's own");
+  assert.equal((await baseMod.signAndSend(ok2.c, { to, data: "0x" }, undefined, { ...NOTHING, signer: withSigner({ c: ok2.c }).signer })).status, "success", "no chain given: the client's own");
 });
 
 // ------------------------------------------------------------------ a send that touched more than one endpoint
@@ -579,7 +584,7 @@ test("signAndSend: a node's refusal is Pending (exit 4) after one endpoint as af
       const inner = Object.assign(new Error(message), { shortMessage: message, details: message, ...(hosts === undefined ? {} : { satoSendAttempts: hosts }) });
       throw nested ? Object.assign(new Error("viem wrapped it"), { cause: inner }) : inner;
     };
-    return baseMod.signAndSend(c, { to, data: "0x" }, undefined, { chain: "bnb" }).then(() => null, (e) => e);
+    return baseMod.signAndSend(c, { to, data: "0x" }, undefined, { chain: "bnb", ...NOTHING, signer: withSigner({ c }).signer }).then(() => null, (e) => e);
   };
   for (const message of ["nonce too low: next nonce 7, tx nonce 6", "already known", "replacement transaction underpriced", "insufficient funds for gas * price + value"]) {
     const two = await attempt(message, 2);

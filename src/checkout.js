@@ -21,7 +21,6 @@ import {
   address,
   appendTransactionMessageInstructions,
   compileTransaction,
-  createKeyPairSignerFromBytes,
   createNoopSigner,
   createTransactionMessage,
   getBase64EncodedWireTransaction,
@@ -30,17 +29,17 @@ import {
   pipe,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
-  signTransactionMessageWithSigners,
 } from "@solana/kit";
 import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda, getCreateAssociatedTokenIdempotentInstruction, getTransferCheckedInstruction } from "@solana-program/token";
 import { isAddress as isEvmAddress, getAddress } from "viem";
 import { loadPolicy } from "./policy.js";
 import { release, reserve } from "./ledger.js";
+import { requestIdFor } from "./jobs.js";
 import { Refused } from "./errors.js";
-import { addresses, solanaSecret } from "./wallet.js";
+import { addresses } from "./wallet.js";
+import { holdOpen, signSolanaTx, solanaAdapter } from "./signers/sign.js";
 import { roundUsd, usdcUnits, unitsToText, unitsToUsd } from "./amount.js";
 import { chainsWith, evmChain, isEvm, orList } from "./chains.js";
-import { assertNotStopped } from "./stop.js";
 import { clean } from "./text.js";
 import { userAgent } from "./version.js";
 import { USDC_MINT, assertWalletRecipient, broadcastAndConfirm, expiryCeiling, heightOf, rpc as solanaRpc } from "./solana.js";
@@ -224,10 +223,10 @@ async function transferMessage(req, signer, blockhash) {
   );
 }
 
-async function buildTransfer(req, signer, blockhash) {
-  const message = await transferMessage(req, signer, blockhash);
-  assertNotStopped();
-  const tx = await signTransactionMessageWithSigners(message);
+async function buildTransfer(req, adapter, requestId, blockhash) {
+  const message = await transferMessage(req, createNoopSigner(address(await adapter.address())), blockhash);
+  const expect = { chain: "solana", asset: req.token === "USDC" ? USDC_MINT : "SOL", amountUnits: req.units, recipient: req.recipient };
+  const tx = await signSolanaTx(adapter, compileTransaction(message), { purpose: "solana_pay", requestId, expect });
   return { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), expires_by_height: heightOf(blockhash.lastValidBlockHeight) };
 }
 
@@ -269,14 +268,14 @@ export async function prepareSolanaPayTransfer(req, deps = {}) {
     ...(req.references.length ? [`Order reference${req.references.length > 1 ? "s" : ""}: ${req.references.join(", ")}`] : []),
   ];
   const intent = { cmd: "checkout", kind: "solana-pay-transfer", chain: "solana", to: req.recipient, token: req.token, amount: req.amount, references: req.references, memo: req.memo };
-  const signerOf = async () => deps.signer ?? (await createKeyPairSignerFromBytes(solanaSecret()));
-  const buildAndSimulate = async () => {
+  const signerOf = () => solanaAdapter({ given: deps.adapter, signer: deps.signer });
+  const buildAndSimulate = async (requestId) => {
     const { value: blockhash } = await withTimeout(r.getLatestBlockhash({ commitment: "confirmed" }).send());
     // Simulated BEFORE it is signed: the RPC sees the same transaction without a signature, so one that fails here can never land.
     const wire = await unsignedTransferWire(req, deps.signer?.address ?? addresses().solana, blockhash);
     const sim = await withTimeout(r.simulateTransaction(wire, { encoding: "base64", sigVerify: false, commitment: "confirmed" }).send());
     if (sim.value.err) throw new Error(`simulation failed: ${JSON.stringify(sim.value.err, (_k, v) => (typeof v === "bigint" ? v.toString() : v)).slice(0, 200)}`);
-    return buildTransfer(req, await signerOf(), blockhash);
+    return buildTransfer(req, await signerOf(), requestId, blockhash);
   };
   return {
     usd,
@@ -295,8 +294,9 @@ export async function prepareSolanaPayTransfer(req, deps = {}) {
       const entry = await reserve(deps.policy ?? loadPolicy(), { kind: "checkout", chain: "solana", asset: req.token, usd, to: req.recipient, amount: req.amount, references: req.references, checkout: "solana_pay", request: "transfer" });
       let built;
       try {
-        built = await buildAndSimulate();
+        built = await buildAndSimulate(requestIdFor(entry));
       } catch (err) {
+        if (holdOpen(entry, err)) throw err;
         release(entry, "failed before broadcast; nothing sent", { error: clean(err.message, 300) });
         throw err;
       }
@@ -382,8 +382,11 @@ export async function prepareSolanaPayTransaction(link, deps = {}) {
           throw refuse("checkout_changed", "simulated again just before signing, the merchant's transaction costs more than what was approved, or pays someone else; nothing was signed. Ask for the payment again");
         }
         const expires_by_height = await expiryCeiling(r); // read after the check above, so it is never too low
-        built = { ...(await signWithAgent(tx, d.signer)), expires_by_height };
+        // What the signer is told: at most the cost the owner approved.
+        const expect = { chain: "solana", asset: USDC_MINT, maxUnits: sim.usdc_out, maxNativeUnits: sim.lamports_out, loaded: [...facts.lookup_loaded.writable, ...facts.lookup_loaded.readonly] };
+        built = { ...(await signWithAgent(tx, d.signer, { requestId: requestIdFor(entry), adapter: d.adapter, expect })), expires_by_height };
       } catch (err) {
+        if (holdOpen(entry, err)) throw err;
         release(entry, "failed before signing; nothing sent", { error: clean(err.message, 300) });
         throw err;
       }

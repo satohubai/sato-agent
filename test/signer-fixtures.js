@@ -21,7 +21,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { getBase58Encoder, getBase64Encoder, getTransactionDecoder } from "@solana/kit";
 import { parseTransaction, recoverMessageAddress, recoverTransactionAddress, recoverTypedDataAddress } from "viem";
-import { unsignedUsdcTransferWire } from "../src/solana.js";
+import { USDC_MINT, unsignedUsdcTransferWire } from "../src/solana.js";
 import { setStop } from "../src/stop.js";
 
 export const CTX = Object.freeze({ requestId: "job-1", intentDigest: "sha256:abc" });
@@ -32,17 +32,29 @@ const BLOCKHASH = { blockhash: "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N", l
 const ALL = ["signTx", "sendTx", "signTypedData", "signMessage"];
 
 export const evmTx = (more = {}) => ({ chainId: 8453, to: TO, value: 5n, data: "0x", nonce: 3, gas: 21000n, maxFeePerGas: 2_000_000n, maxPriorityFeePerGas: 1000n, ...more });
+// Payloads the purpose checks accept (src/signers/purposes.js): a Hyperliquid order action, and a referral-name message.
 export const typedData = () => ({
-  domain: { name: "Test", version: "1", chainId: 8453, verifyingContract: TO },
-  types: { Order: [{ name: "to", type: "address" }, { name: "amount", type: "uint256" }] },
-  primaryType: "Order",
-  message: { to: TO, amount: 7n },
+  domain: { name: "Exchange", version: "1", chainId: 1337, verifyingContract: "0x0000000000000000000000000000000000000000" },
+  types: { Agent: [{ name: "source", type: "string" }, { name: "connectionId", type: "bytes32" }] },
+  primaryType: "Agent",
+  message: { source: "a", connectionId: `0x${"07".repeat(32)}` },
 });
+export const note = (address, text) => ["Sato Hub referral name", "action: create", `name: ${text}`, `signer: ${address}`, "payout: -", "issued: -"].join("\n");
+/** CTX with the purpose that goes with the operation, and what that payload is declared to be. `name`: the referral note's. */
+export const ctxFor = (op, family = "evm", name = "hello from the kit") => {
+  if (op === "signTypedData") return { ...CTX, purpose: "hyperliquid_action", expect: { network: "Mainnet", connectionId: typedData().message.connectionId } };
+  if (op === "signMessage") return { ...CTX, purpose: "referral_name", expect: { action: "create", name, payout: "-" } };
+  if (family === "svm") return { ...CTX, purpose: "solana_transfer", expect: { chain: "solana", asset: USDC_MINT, amountUnits: 1_000_000n, recipient: SVM_TO } };
+  return { ...CTX, purpose: "evm_transfer", expect: { chain: "base", asset: "native", amountUnits: 5n, recipient: TO } };
+};
 export const svmTransfer = async (owner, units = 1_000_000n) => new Uint8Array(getBase64Encoder().encode(await unsignedUsdcTransferWire({ owner, to: SVM_TO, units, blockhash: BLOCKHASH })));
 
 export async function payloadFor(family, op, adapter) {
   if (op === "signTypedData") return typedData();
-  if (op === "signMessage") return family === "evm" ? "hello from the kit" : new TextEncoder().encode("hello from the kit");
+  if (op === "signMessage") {
+    const text = note(await adapter.address(), "hello from the kit");
+    return family === "evm" ? text : new TextEncoder().encode(text);
+  }
   if (family === "evm") return evmTx();
   return { transaction: await svmTransfer(await adapter.address()) };
 }
@@ -103,7 +115,7 @@ export function runSignerConformance(subject) {
       const { adapter } = make();
       const payload = await payloadFor(family, op, adapter);
       const copy = structuredClone(payload);
-      const result = await adapter[op](payload, CTX);
+      const result = await adapter[op](payload, ctxFor(op, family));
       assert.deepEqual(Object.keys(result).sort(), ["payload", "status"], JSON.stringify(result));
       assert.equal(result.status, "signed");
       assert.deepEqual(payload, copy);
@@ -114,7 +126,7 @@ export function runSignerConformance(subject) {
   if (ops.includes("sendTx")) {
     t("sendTx returns the reference of what was sent", async () => {
       const { adapter, asked } = make();
-      const result = await adapter.sendTx(await payloadFor(family, "sendTx", adapter), CTX);
+      const result = await adapter.sendTx(await payloadFor(family, "sendTx", adapter), ctxFor("sendTx", family));
       assert.equal(result.status, "sent", JSON.stringify(result));
       assert.ok(result.ref.length > 20);
       assert.equal(asked(), 1);
@@ -124,7 +136,7 @@ export function runSignerConformance(subject) {
   t("a missing capability is refused by name and no signer is asked", async () => {
     const { adapter, asked } = make();
     for (const op of ALL.filter((o) => !ops.includes(o))) {
-      const result = await adapter[op](await payloadFor(family, op, adapter), CTX);
+      const result = await adapter[op](await payloadFor(family, op, adapter), ctxFor(op, family));
       assert.equal(result.status, "refused", op);
       assert.equal(result.by, "adapter");
       assert.match(result.reason, /^this wallet cannot /);
@@ -146,7 +158,7 @@ export function runSignerConformance(subject) {
     t(what, async () => {
       for (const op of ops.filter((o) => o !== "sendTx")) {
         const { adapter, asked } = make(fault);
-        const result = await adapter[op](await payloadFor(family, op, adapter), CTX);
+        const result = await adapter[op](await payloadFor(family, op, adapter), ctxFor(op, family));
         assert.equal(result.status, "refused", `${op} ${JSON.stringify(Object.keys(result))}`);
         assert.equal(result.by, "adapter");
         assert.equal("payload" in result, false);
@@ -159,7 +171,7 @@ export function runSignerConformance(subject) {
     t("awaiting_approval is passed through with its reference", async () => {
       for (const op of ops) {
         const { adapter, asked } = make("awaiting");
-        assert.deepEqual(await adapter[op](await payloadFor(family, op, adapter), CTX), { status: "awaiting_approval", ref: "req-1" }, op);
+        assert.deepEqual(await adapter[op](await payloadFor(family, op, adapter), ctxFor(op, family)), { status: "awaiting_approval", ref: "req-1" }, op);
         assert.equal(asked(), 1);
       }
     });
@@ -169,7 +181,7 @@ export function runSignerConformance(subject) {
     t("dispatch_unknown is passed through and the signer is asked once, never again", async () => {
       for (const op of ops) {
         const { adapter, asked } = make("unknown");
-        assert.equal((await adapter[op](await payloadFor(family, op, adapter), CTX)).status, "dispatch_unknown", op);
+        assert.equal((await adapter[op](await payloadFor(family, op, adapter), ctxFor(op, family))).status, "dispatch_unknown", op);
         assert.equal(asked(), 1);
       }
     });
@@ -179,7 +191,7 @@ export function runSignerConformance(subject) {
     t("a rejection in the wallet is a refusal by the person", async () => {
       for (const op of ops) {
         const { adapter } = make("declined");
-        const result = await adapter[op](await payloadFor(family, op, adapter), CTX);
+        const result = await adapter[op](await payloadFor(family, op, adapter), ctxFor(op, family));
         assert.equal(result.status, "refused", op);
         assert.equal(result.by, "person");
       }
@@ -190,7 +202,7 @@ export function runSignerConformance(subject) {
     t("a signer's error text is never repeated; after a send it is dispatch_unknown", async () => {
       for (const op of ops) {
         const { adapter, asked } = make("error");
-        const result = await adapter[op](await payloadFor(family, op, adapter), CTX);
+        const result = await adapter[op](await payloadFor(family, op, adapter), ctxFor(op, family));
         assert.equal(result.status, op === "sendTx" ? "dispatch_unknown" : "refused", op);
         for (const secret of SECRET_LIKE) assert.equal(JSON.stringify(result).includes(secret), false);
         assert.equal(asked(), 1);
@@ -202,7 +214,7 @@ export function runSignerConformance(subject) {
     subject.stopped(async () => {
       const { adapter, asked } = make();
       for (const op of ops) {
-        const result = await adapter[op](await payloadFor(family, op, adapter), CTX);
+        const result = await adapter[op](await payloadFor(family, op, adapter), ctxFor(op, family));
         assert.equal(result.status, "refused", `${op} ${result.status}`);
         assert.equal(result.by, "policy", result.reason);
       }

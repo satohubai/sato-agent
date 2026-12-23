@@ -7,11 +7,12 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import test from "node:test";
 import { generateKeyPairSigner, getBase58Decoder, getBase64Encoder, getTransactionDecoder } from "@solana/kit";
-import { keccak256, toHex } from "viem";
+import { encodeFunctionData, erc20Abi, keccak256 } from "viem";
 import { freshHome } from "./helpers.js";
 
 freshHome();
 const { initWallet, addresses } = await import("../src/wallet.js");
+const { filled, realSign } = await import("./evm-fake-sign.js");
 const { setPolicy } = await import("../src/policy.js");
 const { Pending } = await import("../src/errors.js");
 const { entries, perpOrders, record, recordPerp, reserve, spentLast24h } = await import("../src/ledger.js");
@@ -60,8 +61,8 @@ function chain({ onSend = () => {}, wait, finalized = 1000n, lagS = 900, balance
     chainKey,
     sleep: async () => s.tick?.(),
     wallet: {
-      prepareTransactionRequest: async (req) => ({ ...req, nonce: req.nonce ?? ++nonces, ...prepare }),
-      signTransaction: async (p) => (s.signed++, toHex(`${p.nonce}:${p.to}:${p.data ?? ""}`)),
+      prepareTransactionRequest: async (req) => ({ ...req, ...filled(req), nonce: req.nonce ?? ++nonces, ...prepare }),
+      signTransaction: async (p) => (s.signed++, realSign(p)),
     },
     pub: {
       simulateContract: async () => ({}),
@@ -123,7 +124,7 @@ async function landsLater(id, deps) {
 const send = (s, amount = "3") => sendStable({ to: TO, amount, chain: "base" }, s.c);
 const order = { price: { total_base_units: "3000000" }, chain: "base", expires_at: new Date(Date.now() + 3_600_000).toISOString(), order_id: "ord_1", title: "Pencil" };
 const orderCheck = { payees: [TO], gas_used: 100_000n, prepared: { chain: "base", to: TO, data: "0x01" } };
-const sendPlan = { chain: "base", to: TO, asset: { symbol: "USDC", decimals: 6, address: TO, native: false }, units: 3_000_000n, amountText: "3", usd: 3, unpriced: false, tx: { to: TO, data: "0x02", value: 0n }, gas: { limit: 100_000n } };
+const sendPlan = { chain: "base", to: TO, asset: { symbol: "USDC", decimals: 6, address: TO, native: false }, units: 3_000_000n, amountText: "3", usd: 3, unpriced: false, tx: { to: TO, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [TO, 3_000_000n] }), value: 0n }, gas: { limit: 100_000n } };
 /** The three commands that send one EVM payment and nothing else. (Swaps and bridges: their own test files.) */
 const PAYERS = {
   send,
@@ -290,7 +291,7 @@ test("EVM: a receipt that cannot be read after the send is Pending, never a rele
   await givenBack(() => send(s));
   assert.equal(s.sent.length, 0);
   // signAndSend itself: after the send there is no other error than Pending.
-  const e = await signAndSend(chain({ onSend: () => { throw refusal("insufficient funds"); } }).c, { to: TO, data: "0x" }, undefined, { counted: false }).catch((x) => x);
+  const e = await signAndSend(chain({ onSend: () => { throw refusal("insufficient funds"); } }).c, { to: TO, data: "0x" }, undefined, { counted: false, purpose: "evm_transfer", expect: { asset: "native", amountUnits: 0n, recipient: TO } }).catch((x) => x);
   assert.ok(e instanceof Pending);
   assert.doesNotMatch(e.message, /stays counted|reconcile/, "a gas-only transaction is in no total");
 });

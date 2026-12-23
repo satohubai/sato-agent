@@ -21,7 +21,6 @@
 
 import { createHash, createPublicKey, verify as edVerify } from "node:crypto";
 import {
-  createKeyPairSignerFromBytes,
   getBase58Decoder,
   getBase58Encoder,
   getBase64Encoder,
@@ -33,7 +32,7 @@ import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda } from "@solana-program/t
 import { ExactSvmScheme, SOLANA_MAINNET_CAIP2 } from "@x402/svm";
 import { ExactSvmSchemeV1 } from "@x402/svm/v1";
 import { MAX_BLOCKHASH_LIFETIME_BLOCKS, rpc as defaultRpc, USDC_MINT } from "./solana.js";
-import { solanaSecret } from "./wallet.js";
+import { solanaAdapter, solanaPartialSigner } from "./signers/sign.js";
 import { clean } from "./text.js";
 
 export const SOLANA_NETWORK = SOLANA_MAINNET_CAIP2; // solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp
@@ -63,8 +62,8 @@ export function preSignRefusals(req, owner) {
 }
 
 /** The Solana side of `pay`: the agent's signer, and the x402 scheme that builds the transaction. */
-export async function solanaSigner(secret = solanaSecret()) {
-  return createKeyPairSignerFromBytes(secret);
+export async function solanaSigner(secret, { adapter, expect = () => undefined, requestId = () => undefined } = {}) {
+  return solanaPartialSigner(await solanaAdapter({ given: adapter, secret }), () => ({ purpose: "x402_solana_payment", expect: expect(), requestId: requestId() }));
 }
 
 /** How long one Solana RPC step may take before the payment is given up. */

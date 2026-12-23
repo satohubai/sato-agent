@@ -32,7 +32,7 @@ import { loadPolicy } from "./policy.js";
 import { record } from "./ledger.js";
 import { Refused } from "./errors.js";
 import { walletNotSealed } from "./integrity.js";
-import { evmAccount } from "./wallet.js";
+import { accountMessageSigner } from "./signers/sign.js";
 import { home, ensureHome, readJson, writePrivate } from "./store.js";
 import { usdcUnits, unitsToText, unitsToUsd } from "./amount.js";
 import { chainKeys, chainsWith, evmChain, isKnownChain, labelList, labelOf, orList } from "./chains.js";
@@ -237,8 +237,8 @@ function clearSession() {
  */
 export async function signIn(deps = {}, { fresh = false } = {}) {
   const d = defaults(deps);
-  const account = d.account ?? evmAccount();
-  const address = getAddress(account.address);
+  const login = await accountMessageSigner({ signer: d.signer, account: d.account }); // the kit's own wallet unless one is handed in
+  const address = getAddress(login.address);
   const g = giftChain(d.chain);
   if (!fresh) {
     const t = loadSession(address, d.now(), g.key);
@@ -253,9 +253,8 @@ export async function signIn(deps = {}, { fresh = false } = {}) {
   const challenge = challengeOf(first);
   if (!challenge) throw refuse("siwx_refused", "Bitrefill's sign-in did not include a sign-in-with-x challenge; nothing was signed");
   const { message, payload } = checkSiwxChallenge(challenge, { address, now: d.now(), chain: g.key });
-  // The kit's only message signature: an EIP-4361 sign-in that passed every check above.
-  assertNotStopped();
-  const signature = await account.signMessage({ message });
+  // An EIP-4361 sign-in that passed every check above. The signer looks at the owner's stop itself just before it signs.
+  const signature = await login.sign(message, { purpose: "bitrefill_login", expect: { recipient: BITREFILL_DOMAIN } });
   const header = Buffer.from(JSON.stringify({ ...payload, signature }), "utf8").toString("base64");
   assertNotStoppedBeforeSending("The sign-in message for Bitrefill", { counted: false });
   const second = await request(d, "POST", "/x402/connect", { body: {}, siwx: header });

@@ -6,7 +6,7 @@ import { chmodSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { encodeAbiParameters, encodeEventTopics, getAddress } from "viem";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce, writeOldPolicy } from "./helpers.js";
-import { fakeChain, sealAs, topicAddr, transferLog } from "./swap-evm-helpers.js";
+import { fakeChain, sealAs, topicAddr, transferLog, withSigner } from "./swap-evm-helpers.js";
 
 freshHome();
 const { addresses } = await import("../src/wallet.js");
@@ -147,7 +147,7 @@ function world(o = {}) {
     fetch: o.fetch,
     ...(o.deps ?? {}),
   };
-  return { deps, state, seen, give, take, fee, c };
+  return { deps: withSigner(deps), state, seen, give, take, fee, c };
 }
 const evmChainName = (k) => (k === "solana" ? "Solana" : evmChain(k).hubName);
 const req = (o = {}) => ({ chain: "base", toChain: "arbitrum", asset: "USDC", amount: "1000", ...o });

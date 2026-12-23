@@ -31,20 +31,20 @@ export function createExternalSvmAdapter(signer, { id = "external-svm", custody 
 
   const ops = {};
   if (canTx) {
-    ops.tx = async ({ transaction }) => {
-      assertNotStopped();
+    ops.tx = async ({ transaction }, { exempt } = {}) => {
+      if (!exempt) assertNotStopped();
       return signer.signTransaction({ ...account, transaction, chain: WALLET_STANDARD_CHAIN });
     };
   }
   if (canSend) {
-    ops.send = async ({ transaction }) => {
-      assertNotStopped();
+    ops.send = async ({ transaction }, { exempt } = {}) => {
+      if (!exempt) assertNotStopped();
       return signer.signAndSendTransaction({ ...account, transaction, chain: WALLET_STANDARD_CHAIN });
     };
   }
   if (canMessage) {
-    ops.message = async (message) => {
-      assertNotStopped();
+    ops.message = async (message, { exempt } = {}) => {
+      if (!exempt) assertNotStopped();
       return signer.signMessage({ ...account, message });
     };
   }

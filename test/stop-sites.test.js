@@ -28,7 +28,7 @@ const COMPUTED = /(?:[sS]igner|[aA]ccount|[wW]allet|[cC]lient|\bpub)\s*(?:\?\.)?
 const POSTS = /["'`](?:POST|PUT|PATCH)["'`]|["'`]\/exchange/i;
 
 /** The kit's own functions around a signature. Each is defined once, in this file, with its guard inside, so a call of one needs none. */
-const WRAPPERS = { signAndSend: "src/base.js", signWithAgent: "src/purchase-solana.js", signAction: "src/perps/signer.js", signIn: "src/bitrefill.js" };
+const WRAPPERS = { signAndSend: "src/base.js", signWithAgent: "src/purchase-solana.js", signAction: "src/perps/signer.js", signIn: "src/bitrefill.js", signSolanaTx: "src/signers/sign.js" };
 const WRAPPED = new RegExp(`(?<![.\\w])(?:${Object.keys(WRAPPERS).join("|")})\\b`, "g");
 
 const GUARD = /\b(?:assertNotStopped|assertNotStoppedBeforeSending|guard)\s*\(/;
@@ -37,47 +37,45 @@ const NEAR = 3;
 const NEAR_REQUEST = 6;
 
 /** The places with a guard: file, the line, and the line of the guard that is there for this one place. */
-const TRANSACTION = "assertNotStopped();";
+/** In an adapter: `exempt` is set only for a purpose that goes on while stopped (src/signers/purposes.js EXEMPTIONS). */
+const ADAPTER = "if (!exempt) assertNotStopped();";
 const GUARDED = [
-  ["src/base.js", "const signedTx = await c.wallet.signTransaction(prepared);", TRANSACTION],
   ["src/base.js", "await c.pub.sendRawTransaction({ serializedTransaction: signedTx });", "assertNotStoppedBeforeSending(`transaction ${h}`, { tx: h, explorer: explorer(chain, h), counted });"],
-  ["src/base.js", "const signature = await c.account.signTypedData(agentWalletTypedData({ chain, agentId: id, newWallet: wallet, owner: wallet, deadline }));", TRANSACTION],
-  ["src/bitrefill.js", "const signature = await account.signMessage({ message });", TRANSACTION],
   ["src/bitrefill.js", 'const second = await request(d, "POST", "/x402/connect", { body: {}, siwx: header });', 'assertNotStoppedBeforeSending("The sign-in message for Bitrefill", { counted: false });'],
-  ["src/checkout.js", "const tx = await signTransactionMessageWithSigners(message);", TRANSACTION],
   ["src/passport-join.js", 'method: "POST",', 'if (!whileStopped) assertNotStoppedBeforeSending("The passport message for Sato Hub", { counted: false });'],
   ["src/perps/hl.js", "return this.exchange(body);", "if (!goesOnWhileStopped(action, { standIn })) assertNotStoppedBeforeSending(`The Hyperliquid ${action.type} action`, action.type === \"order\" ? { explorer: \"`sato-agent perps orders` (it asks Hyperliquid by client order id)\" } : { counted: false });"],
-  ["src/perps/signer.js", "const sig = await account.signTypedData(l1TypedData(hash, isMainnet));", "if (!goesOnWhileStopped(wire)) assertNotStopped();"],
-  ["src/perps/signer.js", "const sig = await account.signTypedData(userTypedData(type, signed));", "if (!goesOnWhileStopped(wire, { standIn })) assertNotStopped();"],
-  ["src/purchase-solana.js", "const signed = await signTransaction([s.keyPair], tx);", TRANSACTION],
-  ["src/referral-names.js", "return { chain, address: account.address.toLowerCase(), sign: async (message) => (guard(), account.signMessage({ message })) };", "same line"],
-  ["src/referral-names.js", "return { chain, address: solanaSignerAddress(secret), sign: async (message) => (guard(), signSolana(message, secret)) };", "same line"],
   ["src/referral-names.js", 'method: "POST",', 'assertNotStoppedBeforeSending("The message for Sato Hub", { counted: false });'],
   ["src/exchange/client.js", 'return call("POST", `${ROOT}/orders`, { body });', "assertNotStopped();"],
-  ["src/send/solana.js", "const tx = await signTransactionMessageWithSigners(message);", TRANSACTION],
-  ["src/signers/external-evm.js", "return client ? client.signTransaction({ ...tx, account, chain: viemChain(tx.chainId) }) : wallet.signTransaction(tx);", TRANSACTION],
-  ["src/signers/external-evm.js", "return client ? client.sendTransaction({ ...tx, account, chain: viemChain(tx.chainId) }) : wallet.sendTransaction(tx);", TRANSACTION],
-  ["src/signers/external-evm.js", "return client ? client.signTypedData({ ...data, account }) : wallet.signTypedData(data);", TRANSACTION],
-  ["src/signers/external-evm.js", "return client ? client.signMessage({ account, message }) : wallet.signMessage({ message });", TRANSACTION],
-  ["src/signers/external-svm.js", "return signer.signTransaction({ ...account, transaction, chain: WALLET_STANDARD_CHAIN });", TRANSACTION],
-  ["src/signers/external-svm.js", "return signer.signAndSendTransaction({ ...account, transaction, chain: WALLET_STANDARD_CHAIN });", TRANSACTION],
-  ["src/signers/external-svm.js", "return signer.signMessage({ ...account, message });", TRANSACTION],
-  ["src/signers/local.js", "return signer.signTransaction(tx, { serializer });", TRANSACTION],
-  ["src/signers/local.js", "return signer.signTypedData(data);", TRANSACTION],
-  ["src/signers/local.js", "return signer.signMessage({ message });", TRANSACTION],
-  ["src/signers/local.js", "const signed = await partiallySignTransaction([signer.keyPair], unsigned);", TRANSACTION],
-  ["src/signers/local.js", "return new Uint8Array(await signBytes(signer.keyPair.privateKey, message));", TRANSACTION],
-  ["src/solana.js", "const tx = await signTransactionMessageWithSigners(message);", TRANSACTION],
+  ["src/signers/external-evm.js", "return client ? client.signTransaction({ ...tx, account, chain: viemChain(tx.chainId) }) : wallet.signTransaction(tx);", ADAPTER],
+  ["src/signers/external-evm.js", "return client ? client.sendTransaction({ ...tx, account, chain: viemChain(tx.chainId) }) : wallet.sendTransaction(tx);", ADAPTER],
+  ["src/signers/external-evm.js", "return client ? client.signTypedData({ ...data, account }) : wallet.signTypedData(data);", ADAPTER],
+  ["src/signers/external-evm.js", "return client ? client.signMessage({ account, message }) : wallet.signMessage({ message });", ADAPTER],
+  ["src/signers/external-svm.js", "return signer.signTransaction({ ...account, transaction, chain: WALLET_STANDARD_CHAIN });", ADAPTER],
+  ["src/signers/external-svm.js", "return signer.signAndSendTransaction({ ...account, transaction, chain: WALLET_STANDARD_CHAIN });", ADAPTER],
+  ["src/signers/external-svm.js", "return signer.signMessage({ ...account, message });", ADAPTER],
+  ["src/signers/local.js", "return signer.signTransaction(tx, { serializer });", ADAPTER],
+  ["src/signers/local.js", "return c.wallet.signTransaction({ ...tx, account: signingAccount(c.account), chain });", ADAPTER],
+  ["src/signers/local.js", "return signer.signTypedData(data);", ADAPTER],
+  ["src/signers/local.js", "return signer.signMessage({ message });", ADAPTER],
+  ["src/signers/local.js", "const signed = await partiallySignTransaction([signer.keyPair], unsigned);", ADAPTER],
+  ["src/signers/local.js", "return new Uint8Array(await signBytes(signer.keyPair.privateKey, message));", ADAPTER],
   ["src/solana.js", 'await withTimeout(r.sendTransaction(wire, { encoding: "base64", preflightCommitment: "confirmed" }).send());', "assertNotStoppedBeforeSending(`transaction ${signature}`, { tx: signature, explorer: url });"],
-  ["src/swap/solana.js", "const tx = await signTransaction([signer.keyPair], decodeTxBase64(plan.swap_transaction));", TRANSACTION],
 ];
 
 /** The places without a guard of their own: file, the line, and why it needs none. */
 const HUB_ASK = "a question to Sato Hub: nothing signed goes with it";
-const MADE_BY_MAKE_SIGNER = "the signer comes from makeSigner (src/referral-names.js), whose `sign` has the guard";
+const MADE_BY_MAKE_SIGNER = "the signer comes from makeSigner (src/referral-names.js), whose `sign` goes through the signer adapter, whose operation has the guard";
 const ELSEWHERE = [
   ["src/notify/channels.js", 'method: "POST",', "an alert to the owner's own webhook: no wallet signature, nothing moves, and it must go out while the kit is stopped"],
   ["src/notify/channels.js", 'method: "POST",', "an alert to the owner's own Telegram chat: no wallet signature, nothing moves, and it must go out while the kit is stopped"],
+  ["src/base.js", 'const signature = await signAccountTyped({ signer: deps.signer, account: c.account }, proof, { purpose: "erc8004_agent_wallet", expect: { chain, agentId: id } });', "through the signer, whose operation has the guard"],
+  ["src/base.js", "const signedTx = await signEvmTx(c, prepared, { signer, chainId: viem.id, purpose, expect: { chain, ...expect }, requestId, counted });", "through the signer, whose operation has the guard"],
+  ["src/bitrefill.js", 'const signature = await login.sign(message, { purpose: "bitrefill_login", expect: { recipient: BITREFILL_DOMAIN } });', "through the signer, whose operation has the guard"],
+  ["src/perps/signer.js", "const sig = await signAccountTyped({ signer: account.signer, account }, l1TypedData(hash, isMainnet), ask);", "through the signer, whose operation has the guard; only a close or a cancel is exempt (test/perps-run.test.js stops at every moment)"],
+  ["src/perps/signer.js", "const sig = await signAccountTyped({ signer: account.signer, account }, userTypedData(type, signed), ask);", "through the signer, whose operation has the guard; only what `perps revoke` sends is exempt"],
+  ["src/signers/sign.js", "export async function signAccountTyped({ signer, account }, data, ctx) {", "hands typed data to the adapter for a given account or signer, whose operation has the guard"],
+  ["src/signers/sign.js", "export async function signEvmTx(c, prepared, { signer, chainId, ...ctx }) {", "hands the plain fields of a prepared transaction to an adapter, whose operation has the guard"],
+  ["src/signers/local.js", "const shown = toAccount({ address: account.address, signMessage: refuse, signTransaction: refuse, signTypedData: refuse });", "the account of a viem client: each of its signing methods refuses"],
   ["src/signers/adapter.js", 'export const METHODS = Object.freeze({ tx: "signTx", send: "sendTx", typed: "signTypedData", message: "signMessage" });', "the interface's method names; each adapter's own operation has the guard"],
   ["src/signers/external-evm.js", 'const [canTx, canSend, canTyped, canMessage] = ["signTransaction", "sendTransaction", "signTypedData", "signMessage"].map((n) => typeof wallet[n] === "function");', "only asks which methods the wallet has"],
   ["src/signers/external-svm.js", 'const [canTx, canSend, canMessage] = ["signTransaction", "signAndSendTransaction", "signMessage"].map((n) => typeof signer[n] === "function");', "only asks which methods the signer has"],
@@ -87,10 +85,10 @@ const ELSEWHERE = [
   ["src/bitrefill.js", 'method: "POST",', "given to `pay` (src/x402.js), which has the guards"],
   ["src/checkout.js", 'const p = await merchantFetch(link, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ account: agent }) }, d);', "asks the merchant for a transaction; it gives an address only"],
   ["src/commerce.js", 'const h = await hubFetch(`${d.origin ?? commerceOrigin()}${ORDER_PATH}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product, chain, payer, recipient }) }, d);', "asks for an order's price and its unsigned transaction"],
-  ["src/commerce.js", 'receipt = await (deps.signAndSend ?? signAndSend)(c, { to: check.prepared.to, data: check.prepared.data, gas: orderGasLimit(check.gas_used) }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain: quote.chain });', "the wrapper of src/base.js; `deps` is for the tests"],
+  ["src/commerce.js", 'receipt = await (deps.signAndSend ?? signAndSend)(c, { to: check.prepared.to, data: check.prepared.data, gas: orderGasLimit(check.gas_used) }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain: quote.chain, signer: deps.adapter, requestId: requestIdFor(entry), purpose: "purchase_payment", expect });', "the wrapper of src/base.js; `deps` is for the tests"],
   ["src/passport-join.js", 'return { chain: chain === "base" ? "evm" : "solana", address: s.address, sign: s.sign };', MADE_BY_MAKE_SIGNER],
-  ["src/passport-join.js", "signed.push({ address: s.address, signature: await s.sign(message) });", MADE_BY_MAKE_SIGNER],
-  ["src/passport-join.js", "const signature = await signer.sign(message);", MADE_BY_MAKE_SIGNER],
+  ["src/passport-join.js", 'signed.push({ address: s.address, signature: await s.sign(message, { purpose: "passport_join", expect: { action: "join" } }) });', MADE_BY_MAKE_SIGNER],
+  ["src/passport-join.js", 'const signature = await signer.sign(message, { purpose: "passport_action", expect: { action } });', MADE_BY_MAKE_SIGNER],
   ["src/perps/hl.js", 'method: "POST",', "the one request function of the client: /info asks, /exchange is reached only through `exchange` below"],
   ["src/perps/hl.js", 'return post("/exchange", body, { write: true });', "inside `exchange`; `send` is its only caller in the kit, and it has the guard"],
   ["src/cli/exchange.js", 'const request = { method: "POST", url: "https://api.coinbase.com/api/v3/brokerage/orders", body: r.request };', "a dry run prints the request it would send; nothing is sent"],
@@ -98,20 +96,22 @@ const ELSEWHERE = [
   ["src/exchange/client.js", 'cancel: (ids) => call("POST", `${ROOT}/orders/batch_cancel`, { body: { order_ids: ids.map(safeId) } }),', "a cancel only takes an order off the book: allowed while stopped"],
   ["src/exchange/jwt.js", 'const signature = signBytes("sha256", Buffer.from(text), { key: privateKey, dsaEncoding: "ieee-p1363" });', "the login token of one request, also a read or a cancel; a new order has its own guard in client.js"],
   ["src/perps/run.js", 'method: "POST",', "the outcome of an order for Sato Hub: nothing signed goes with it"],
-  ["src/perps/signer.js", 'if (!account || typeof account.signTypedData !== "function" || !isAddress(account.address ?? "")) throw notAllowed("no signing key");', "looks whether there is a signer"],
+  ["src/perps/signer.js", 'if (!account || typeof (account.signer ?? account).signTypedData !== "function" || !isAddress(account.address ?? "")) throw notAllowed("no signing key");', "looks whether there is a signer"],
   ["src/receipts.js", 'method: "POST",', "reads from an RPC node"],
-  ["src/referral-names.js", "export async function signBase(message, privateKey) {", "the raw helper; nothing in the kit calls it (next test)"],
-  ["src/referral-names.js", "return privateKeyToAccount(privateKey).signMessage({ message });", "inside signBase"],
-  ["src/referral-names.js", "export function signSolana(message, secret) {", "the raw helper; makeSigner is the only caller, and it guards"],
-  ["src/referral-names.js", 'return b58.decode(edSign(null, Buffer.from(message, "utf8"), solanaPrivateKey(secret)));', "inside signSolana"],
-  ["src/referral-names.js", "const signature = await signer.sign(message);", MADE_BY_MAKE_SIGNER],
-  ["src/referral-names.js", "const signature = await signer.sign(message);", MADE_BY_MAKE_SIGNER],
+  ["src/referral-names.js", 'return { chain, address: own.address, sign: (message, ctx) => own.sign(message, { ...ctx, ...(whileStopped ? { exempt: "passport_cancel_claim" } : {}) }) };', "makeSigner: each message goes through the signer adapter, whose operation has the guard; only a claim cancel is exempt"],
+  ["src/referral-names.js", 'const signature = await signer.sign(message, { purpose: "referral_name", expect: { action: "create", name: "-", payout: payoutAddress } });', MADE_BY_MAKE_SIGNER],
+  ["src/referral-names.js", 'const signature = await signer.sign(message, { purpose: "referral_name", expect: { action: "set_payout", name: own.name, payout } });', MADE_BY_MAKE_SIGNER],
   ["src/research/client.js", 'method: "POST",', HUB_ASK],
   ["src/rpc.js", 'const SEND_METHODS = new Set(["eth_sendRawTransaction", "eth_sendTransaction"]);', "the names of the methods that are never sent twice"],
   ["src/satohub.js", 'method: "POST",', HUB_ASK],
   ["src/swap/evm.js", 'method: "POST",', "asks KyberSwap for the way back; it gives an address only"],
   ["src/swap/referral.js", 'method: "POST",', "tells Sato Hub about a swap that is already confirmed"],
   ["src/swap/solana.js", 'built = await jupiter("/swap", { method: "POST", body: bodyFor(quote) }, d);', "asks Jupiter for an unsigned transaction"],
+  ["src/signers/sign.js", 'const METHODS = { tx: "signTx", typed: "signTypedData", message: "signMessage" };', "the interface's method names"],
+  ["src/signers/sign.js", 'if (given || !(signer || secret)) return signerFor({ family: "svm", chain: "solana", need: ["signTx"] }, given);', "asks which adapter signs"],
+  ["src/signers/sign.js", 'return { address, looksForStop: true, signTypedData: (data) => sign(adapter, "typed", data, ctx()) };', "the x402 library's EVM signer shape; each signature goes through the adapter, whose operation has the guard"],
+  ["src/signers/sign.js", "signTransactions: (transactions) =>", "the x402 library's signer shape; each signature goes through the adapter, whose operation has the guard"],
+  ["src/x402.js", "return await signer[method](...args);", "inside stopAware, right after its own look (next test)"],
   // `sell` receives: the owner's stop is about this agent's own signatures and spends, and nothing here makes one.
   ["src/cli/sell.js", 'const sold = given.length ? work() : { method: "POST", outputType: "text", mimeType: undefined };', "says how the sold service is called, in the offer"],
   ["src/sell/facilitator.js", 'method: body === undefined ? "GET" : "POST",', "asks the facilitator to check and settle the BUYER's signed payment to this agent; nothing of this agent is signed or spent"],
@@ -121,9 +121,7 @@ const ELSEWHERE = [
   ["src/sell/work.js", 'return { kind: "exec", method: "POST", outputType: "text", mimeType: undefined, run };', "says how the sold command is called"],
   ["src/sell/work.js", '...(method === "POST" ? { body } : {}),', "passes a paid request's body to the owner's own server on this computer (--proxy); no payment header or key goes with it"],
   ["src/sell/work.js", 'return { kind: "proxy", method: "POST", outputType: "text", mimeType: undefined, url, run };', "says how the sold server is called"],
-  ["src/x402.js", "return signer[method](...args);", "inside stopAware, right after its own look (next test)"],
-  ["src/x402.js", 'scheme: scheme ?? new ExactEvmScheme(stopAware(account, "signTypedData", held)),', "wrapped by stopAware"],
-  ["src/x402.js", 'schemeV1: scheme ?? new ExactEvmSchemeV1(stopAware(account, "signTypedData", held)),', "wrapped by stopAware"],
+  ["src/x402.js", 'const evmX402Chain = (key, payer, scheme, windowS = MAX_AUTH_WINDOW_S, held = {}, c = evmChain(key), stable = c.stables[c.defaultStable], stoppable = stopAware(typedDataSigner(payer, () => ({ purpose: "x402_payment_authorization", expect: held.expect, requestId: held.requestId })), "signTypedData", held)) => ({', "the x402 library's EVM signer: wrapped by stopAware, and each signature goes through the adapter, whose operation has the guard"],
   ["src/x402.js", 'const stoppable = stopAware(s, "signTransactions", held);', "wrapped by stopAware"],
   ["src/x402.js", 'if (["PUT", "PATCH", "DELETE"].includes(verb)) return { status: null, chain: chain.name, free: false, unquoted: true, offers: [], refusals: [] };', "only compares the method"],
   ["src/x402.js", 'const withBody = verb === "POST";', "only compares the method"],
@@ -132,37 +130,27 @@ const ELSEWHERE = [
 
 /** The signing and sending names that are imported from a dependency, as they are written: a new one, or a new name for one, is looked at. */
 const IMPORTED = [
-  "src/checkout.js signTransactionMessageWithSigners",
+  "src/base.js signAccountTyped",
+  "src/base.js signEvmTx",
   "src/exchange/jwt.js sign as signBytes",
-  "src/purchase-solana.js signTransaction",
-  "src/referral-names.js sign as edSign",
-  "src/send/solana.js signTransactionMessageWithSigners",
+  "src/perps/signer.js signAccountTyped",
   "src/signers/local.js partiallySignTransaction",
   "src/signers/local.js signBytes",
-  "src/solana.js signTransactionMessageWithSigners",
-  "src/swap/solana.js signTransaction",
   "src/x402.js wrapFetchWithPayment",
 ];
 
-/** The files that may reach a private key. A new one has to be read for signatures, and added here. */
-const KEYS = /\b(?:evmAccount|solanaSecret|evmKey|createKeyPairSignerFromBytes|createKeyPairFromBytes|createKeyPairSignerFromPrivateKeyBytes|privateKeyToAccount|createPrivateKey|mnemonicToAccount)\s*\(/;
+/**
+ * The files that may reach a private key: src/signers/, src/wallet.js (key storage) and the exchange's API key. A new one has to be
+ * read for signatures, and added here. `signingAccount` is the way from a client's account to the one that signs.
+ */
+const KEYS = /\b(?:signingAccount|evmAccount|solanaSecret|evmKey|createKeyPairSignerFromBytes|createKeyPairFromBytes|createKeyPairSignerFromPrivateKeyBytes|privateKeyToAccount|createPrivateKey|mnemonicToAccount)\s*\(/;
 
 const KEY_FILES = [
-  "src/base.js",
-  "src/bitrefill.js",
-  "src/checkout.js",
-  "src/cli/sign.js", // the wallet's address only
   "src/exchange/credentials.js", // the exchange API key from the environment: it signs a request's login token, no transaction
-  "src/perps/setup.js",
-  "src/purchase-solana.js",
-  "src/referral-names.js",
-  "src/send/solana.js",
+  "src/signers/hyperliquid-agent.js", // the perps trading key (kept in perps.json) and the wallet's key, as signers
   "src/signers/local.js",
-  "src/solana.js",
-  "src/swap/solana.js",
+  "src/signers/sign.js", // makes the keys into signers for the local adapter, and derives the Solana address for the seal check
   "src/wallet.js",
-  "src/x402-solana.js",
-  "src/x402.js",
 ];
 
 function files(dir) {
@@ -323,22 +311,23 @@ test("the kit's own functions around a signature are defined once, where the lis
   for (const [name, file] of Object.entries(WRAPPERS)) {
     const defined = SOURCES.flatMap((s) => code(s.text).filter((l) => new RegExp(`\\bfunction\\s+${name}\\b|\\b(?:const|let|var)\\s+${name}\\b|[{,]\\s*\\w+\\s*:\\s*${name}\\s*[,}]`).test(l.s)).map(() => s.file));
     assert.deepEqual(defined, [file], name);
-    assert.ok(GUARDED.some(([f]) => f === file), `${file} has a guarded place`);
+    // Those that sign a Solana transaction or a Hyperliquid action hand it to an adapter, and the guard is in the adapter's operation.
+    const guardedIn = ["signSolanaTx", "signWithAgent", "signAction"].includes(name) ? "src/signers/local.js" : file;
+    assert.ok(GUARDED.some(([f]) => f === guardedIn), `${guardedIn} has a guarded place`);
   }
 });
 
 test("the places that are guarded elsewhere: their guards are still there", () => {
   const text = (f) => SOURCES.find((s) => s.file === f).text;
-  // Nobody outside src/referral-names.js signs with the raw helpers, and in it only makeSigner calls one.
-  for (const s of SOURCES) if (s.file !== "src/referral-names.js") assert.doesNotMatch(s.text, /\bsign(?:Base|Solana)\b/, s.file);
-  assert.equal(code(text("src/referral-names.js")).filter((l) => /\bsign(?:Base|Solana)\s*\(/.test(l.s) && !l.s.startsWith("export ")).length, 1);
+  // The raw message signing helpers are gone: a message is signed through the signer adapter only.
+  for (const s of SOURCES) assert.doesNotMatch(s.text, /\bsign(?:Base|Solana)\b/, s.file);
   // Hyperliquid's /exchange: `send`, which has the guard, is the only caller of `exchange`.
   for (const s of SOURCES) assert.equal(code(s.text).filter((l) => /\.\s*exchange\b/.test(l.s)).length, s.file === "src/perps/hl.js" ? 1 : 0, s.file);
   // x402: every signer that this file gives to the library is wrapped, and the hook that runs before a payment is sent looks again.
   const x402 = code(text("src/x402.js")).map((l) => l.s);
   const aware = x402.findIndex((s) => s.startsWith("const stopAware = "));
-  const signs = x402.indexOf("return signer[method](...args);");
-  assert.ok(aware > 0 && signs > aware && x402.slice(aware, signs).includes("assertNotStopped();"), "stopAware looks before it signs");
+  const signs = x402.indexOf("return await signer[method](...args);");
+  assert.ok(aware > 0 && signs > aware && x402.slice(aware, signs).includes("if (!signer.looksForStop) assertNotStopped();"), "stopAware looks before it signs");
   const schemes = x402.filter((s) => /new (?:Exact\w+Scheme\w*|\w+Scheme)\(/.test(s) && !/stopAware|stoppable/.test(s));
   assert.deepEqual(schemes.filter((s) => /account|signer|\bs\)/.test(s)), [], "a scheme gets a signer that is not wrapped by stopAware");
   const hook = x402.findIndex((s) => s.includes("onAfterPaymentCreation"));

@@ -335,7 +335,8 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          changes nothing in the 24-hour total. Spends still in that total first. At most 20 s
                                          for each spend and 2 minutes in all; it keeps what it found and says how many spends
                                          it did not look at, and whether running it again helps
-  exchange status                        a Coinbase Advanced Trade account, preview (docs/exchange.md): what the key may do, the
+  sign pending                           spends waiting on an outside signer; signs and sends nothing
+  exchange status                       a Coinbase Advanced Trade account, preview (docs/exchange.md): what the key may do, the
                                          limits, and why an order would be refused. The key comes from the environment only
   exchange balances                      balances on the exchange account
   exchange products [--allowed]          its spot markets priced in USD or USDC

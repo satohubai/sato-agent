@@ -102,6 +102,7 @@ export const COMMAND_MODULES = Object.freeze({
   history: LOOKS,
   proof: LOOKS,
   status: LOOKS,
+  "sign pending": LOOKS,
   reconcile: LOWERS,
   job: LOOKS,
   jobs: LOOKS,

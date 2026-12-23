@@ -116,6 +116,7 @@ export const COMMANDS = Object.freeze([
   { name: "holds", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "spends the spending authority holds because their outcome is not known" },
   { name: "holds clear", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["holds"], summary: "stop counting one held spend, with the owner's approval; it proves nothing about the spend" },
   { name: "authority shadow-report", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], writes: "it can cut the shadow log down to its size cap", summary: "how often the spending authority and today's limits agreed" },
+  { name: "sign pending", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "spends waiting on an outside signer; signs and sends nothing" },
   { name: "reconcile", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], verify: ["status"], summary: "look up what became of unfinished spends and record it; signs and sends nothing" },
   { name: "auto add", kind: "owner", dry: "honoured", words: 1, exits: [0, 1, 2, 3, 5], verify: ["auto", "list"], summary: "create a rule that runs a command on a schedule or a condition, with the owner's approval" },
   { name: "auto list", kind: "read", dry: "same", words: null, bare: true, exits: [0, 1, 2, 3], summary: "the automation rules and how each stands" },

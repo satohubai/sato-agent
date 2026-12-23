@@ -242,26 +242,39 @@ test("only the Bitrefill sign-in, the referral name request (v0.3.2) and the one
   const files = readdirSync(src, { recursive: true }).filter((f) => f.endsWith(".js"));
   const signing = files.filter((f) => /signMessage\(|signTypedData\(/.test(readFileSync(join(src, f), "utf8"))).sort();
   const adapters = ["external-evm.js", "external-svm.js", "local.js"].map((f) => join("signers", f));
-  assert.deepEqual(signing, ["base.js", "bitrefill.js", join("perps", "signer.js"), "referral-names.js", ...adapters]);
-  // The signer adapters (src/signers/) sign whatever typed data or message they are handed, the local one with this wallet's key, so
-  // no file outside that folder may load them yet: a command that does has to say here what it can make them sign.
+  assert.deepEqual(signing, adapters);
+  // The signer adapters (src/signers/) sign with this wallet's key, after the purpose check (src/signers/purposes.js). The files
+  // that may load them are these, each only through src/signers/sign.js (a transaction; x402's one typed authorization; reconcile.js
+  // only asks what became of a request; the two perps files get Hyperliquid's keys as signers; cli/sign.js only the Solana key's address) and never by importing the bare `sign`.
   const outside = [...files.map((f) => join(src, f)).filter((f) => !f.startsWith(join(src, "signers"))), ...["bin"].flatMap((d) => readdirSync(join(src, "..", d), { recursive: true }).filter((f) => f.endsWith(".js")).map((f) => join(src, "..", d, f)))];
-  for (const f of outside) assert.doesNotMatch(readFileSync(f, "utf8"), /["'](?:\.{1,2}\/)+(?:src\/)?signers\/|["']\.\/signers\//, f);
+  const LOADS = /["'](?:\.{1,2}\/)+(?:src\/)?signers\/|["']\.\/signers\//;
+  const loading = outside.filter((f) => LOADS.test(readFileSync(f, "utf8")));
+  assert.deepEqual(loading.map((f) => f.slice(src.length)).sort(), ["base.js", "bitrefill.js", "checkout.js", join("cli", "sign.js"), "commerce.js", join("perps", "setup.js"), join("perps", "signer.js"), "reconcile.js", "purchase-solana.js", join("send", "solana.js"), "solana.js", join("swap", "solana.js"), "x402-solana.js", "x402.js", "referral-names.js"].sort());
+  for (const f of loading) {
+    for (const line of readFileSync(f, "utf8").split("\n").filter((l) => LOADS.test(l))) {
+      assert.match(line, /^import \{ [\w, ]+ \} from "[./]+signers\/sign\.js";$/, f);
+      assert.doesNotMatch(line, /\b(?:sign|signerFor)\b(?!\.js)/, f);
+    }
+  }
   // perps/signer.js signs exactly two typed messages, both Hyperliquid's (an L1 action's "Agent" hash, or a user-signed action from
   // its closed list), never a text; what may reach them is the closed list tested in test/perps-signer.test.js.
   const perpsSrc = readFileSync(join(src, "perps", "signer.js"), "utf8");
   assert.doesNotMatch(perpsSrc, /signMessage\(/);
-  assert.deepEqual([...perpsSrc.matchAll(/signTypedData\(([^;]*)\);/g)].map((m) => m[1]), ["l1TypedData(hash, isMainnet)", "userTypedData(type, signed)"]);
-  // base.js signs exactly one typed message: the registry's AgentWalletSet for this wallet (src/passport-onchain.js builds it), never a text.
+  assert.deepEqual([...perpsSrc.matchAll(/signAccountTyped\(\{ signer: account\.signer, account \}, ([^;]*)\);/g)].map((m) => m[1]), ["l1TypedData(hash, isMainnet), ask", "userTypedData(type, signed), ask"]);
+  assert.equal([...perpsSrc.matchAll(/signAccountTyped\(/g)].length, 2);
+  // base.js asks the signer for exactly one typed message: the registry's AgentWalletSet for this wallet (src/passport-onchain.js builds
+  // it), under the purpose that signs nothing else, never a text.
   const baseSrc = readFileSync(join(src, "base.js"), "utf8");
-  assert.doesNotMatch(baseSrc, /signMessage\(/);
-  assert.deepEqual([...baseSrc.matchAll(/signTypedData\(([^;]*)\);/g)].map((m) => m[1]), ["agentWalletTypedData({ chain, agentId: id, newWallet: wallet, owner: wallet, deadline })"]);
+  assert.doesNotMatch(baseSrc, /signMessage\(|signTypedData\(/);
+  assert.equal([...baseSrc.matchAll(/signAccountTyped\(/g)].length, 1);
+  assert.ok(baseSrc.includes("const proof = agentWalletTypedData({ chain, agentId: id, newWallet: wallet, owner: wallet, deadline });"));
+  assert.ok(baseSrc.includes('signAccountTyped({ signer: deps.signer, account: c.account }, proof, { purpose: "erc8004_agent_wallet", expect: { chain, agentId: id } });'));
   // The Sato Passport join (src/passport-join.js) signs only through the referral file's makeSigner: no signing call of its own.
   assert.doesNotMatch(readFileSync(join(src, "passport-join.js"), "utf8"), /signMessage\(|signTypedData\(|privateKeyToAccount|createPrivateKey/);
   // the referral file signs only the fixed referral message, never text passed in from outside the file
   const names = readFileSync(join(src, "referral-names.js"), "utf8");
   assert.doesNotMatch(names, /signTypedData\(/);
-  assert.equal([...names.matchAll(/\.signMessage\(/g)].length, 2, "base signing in signBase and in makeSigner only");
+  assert.doesNotMatch(names, /signMessage\(|privateKeyToAccount|createPrivateKey/, "it signs only through makeSigner, which goes through the signer");
 });
 
 test("buy: Bitrefill's 1800 s authorization window is paid (Polygon, 2026-10-15), with the price and payee still bound", async () => {

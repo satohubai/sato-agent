@@ -28,7 +28,6 @@
 
 import {
   address,
-  createKeyPairSignerFromBytes,
   decompileTransactionMessage,
   fetchAddressesForLookupTables,
   getAddressDecoder,
@@ -41,18 +40,17 @@ import {
   getTransactionDecoder,
   isAddress,
   isSignerRole,
-  signTransaction,
 } from "@solana/kit";
 import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda } from "@solana-program/token";
 import { loadPolicy } from "../policy.js";
 import { release, reserve } from "../ledger.js";
-import { assertJobMinimum } from "../jobs.js";
+import { assertJobMinimum, requestIdFor } from "../jobs.js";
 import { Refused } from "../errors.js";
 import { usdcUnits, unitsToUsd } from "../amount.js";
-import { loadWallet, solanaSecret } from "../wallet.js";
+import { loadWallet } from "../wallet.js";
+import { holdOpen, signSolanaTx, solanaAdapter } from "../signers/sign.js";
 import { userAgent } from "../version.js";
 import { TOKEN_2022_PROGRAM, USDC_MINT, broadcastAndConfirm, expiryCeiling, rpc as defaultRpc } from "../solana.js";
-import { assertNotStopped } from "../stop.js";
 import { isWrappedBtcId, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal } from "../chains.js";
 import { FEE_CEILING_BPS, feeTierRefusals, pairTier } from "./fee-tier.js";
 
@@ -1899,14 +1897,17 @@ export async function executeSolanaSwap(plan, deps = {}) {
   try {
     // The clock may have run while verifying and reserving: look again right before signing.
     await assertPlanFresh(plan, r, d);
-    const signer = d.signer ?? (await createKeyPairSignerFromBytes(solanaSecret()));
-    if (signer.address !== plan.agent) throw new Error("the signing key is not the agent the plan was built for");
+    const adapter = await solanaAdapter({ given: d.adapter, signer: d.signer });
+    if ((await adapter.address()) !== plan.agent) throw new Error("the signing key is not the agent the plan was built for");
     const expires_by_height = await expiryCeiling(r); // our own bound, for `reconcile`; Jupiter's height is a claim
-    assertNotStopped();
     assertJobMinimum(entry, plan.quote.min_out);
-    const tx = await signTransaction([signer.keyPair], decodeTxBase64(plan.swap_transaction));
+    const side = (mint) => (mint === WSOL_MINT ? "SOL" : mint);
+    const expect = { chain: "solana", asset: side(plan.mint_in), amountUnits: plan.amount_in, outputAsset: side(plan.mint_out) }; // verified above against the intent
+    // The adapter looks for the owner's stop right before it signs.
+    const tx = await signSolanaTx(adapter, decodeTxBase64(plan.swap_transaction), { purpose: "solana_swap", requestId: requestIdFor(entry), expect });
     signed = { wire: getBase64EncodedWireTransaction(tx), signature: getSignatureFromTransaction(tx), expires_by_height };
   } catch (err) {
+    if (holdOpen(entry, err)) throw err;
     release(entry, "failed before signing; nothing sent", { error: String(err.message) });
     throw err;
   }

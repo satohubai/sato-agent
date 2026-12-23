@@ -43,27 +43,27 @@ export function createExternalEvmAdapter(wallet, { id = "external-evm", custody,
 
   const ops = {};
   if (canTx) {
-    ops.tx = async (tx) => {
-      assertNotStopped();
+    ops.tx = async (tx, { exempt } = {}) => {
+      if (!exempt) assertNotStopped();
       return client ? client.signTransaction({ ...tx, account, chain: viemChain(tx.chainId) }) : wallet.signTransaction(tx);
     };
   }
   if (canSend) {
     // Naming the chain makes viem check that the wallet is on it before it asks for anything.
-    ops.send = async (tx) => {
-      assertNotStopped();
+    ops.send = async (tx, { exempt } = {}) => {
+      if (!exempt) assertNotStopped();
       return client ? client.sendTransaction({ ...tx, account, chain: viemChain(tx.chainId) }) : wallet.sendTransaction(tx);
     };
   }
   if (canTyped) {
-    ops.typed = async (data) => {
-      assertNotStopped();
+    ops.typed = async (data, { exempt } = {}) => {
+      if (!exempt) assertNotStopped();
       return client ? client.signTypedData({ ...data, account }) : wallet.signTypedData(data);
     };
   }
   if (canMessage) {
-    ops.message = async (message) => {
-      assertNotStopped();
+    ops.message = async (message, { exempt } = {}) => {
+      if (!exempt) assertNotStopped();
       return client ? client.signMessage({ account, message }) : wallet.signMessage({ message });
     };
   }

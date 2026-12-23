@@ -13,6 +13,7 @@
 import { getBase58Decoder } from "@solana/kit";
 import { DamagedFile, PlainError, Refused } from "../errors.js";
 import { clean } from "../text.js";
+import { purposeRefusal } from "./purposes.js";
 import { Rejection, takeRequest, verifyResult } from "./verify.js";
 
 /** The interface's signing methods, by the name each raw operation has. */
@@ -61,7 +62,20 @@ function causes(err) {
   return out;
 }
 
-function fromError(err, kind, timeoutMs) {
+/**
+ * The outcome with the error it came from, kept where no listing or comparison of the outcome sees it, so a command can end with
+ * the very error it would have thrown itself (src/signers/sign.js). Only the kit's own errors, or anything from the kit's own
+ * wallet (`ownErrors`): a third party's error can quote what it was given and is never passed on.
+ */
+const withCause = (outcome, err) => Object.defineProperty(outcome, "cause", { value: err });
+
+function fromError(err, kind, timeoutMs, ownErrors) {
+  const outcome = fromSigner(err, kind, timeoutMs);
+  const mine = ownErrors || err instanceof Refused || err instanceof PlainError || err instanceof DamagedFile;
+  return mine && outcome.status === "refused" ? withCause(outcome, err) : outcome;
+}
+
+function fromSigner(err, kind, timeoutMs) {
   if (err instanceof Refused) return refused(err.refusals?.[0]?.message ?? "refused", "policy");
   if (err instanceof Rejection) return refused(err.message);
   const chain = causes(err);
@@ -140,8 +154,13 @@ export function limitReports(limits) {
  *   status()         optional; "ready" when absent
  *   ops              { tx?, send?, typed?, message?, lookup? }: each is called with a copy of the request, at most once
  *   timeoutMs        for each operation and lookup; null: none
+ *   ownErrors        the kit's own wallet: its errors are the kit's own (see fromError)
+ *   purposes         optional: the only purposes this key signs
+ *
+ * Each operation is called as op(request, { exempt }). `exempt` is set only when the request's purpose allows it
+ * (src/signers/purposes.js): the operation then signs although the owner's stop is on.
  */
-export function createAdapter({ id, family, address, current, chains, custody, approval, limits = () => [], status = () => "ready", ops, timeoutMs = DEFAULT_TIMEOUT_MS, keyStore }) {
+export function createAdapter({ id, family, address, current, chains, custody, approval, limits = () => [], status = () => "ready", ops, timeoutMs = DEFAULT_TIMEOUT_MS, ownErrors = false, keyStore, purposes }) {
   /** Everything that must hold before a signer is asked: the account, the request, the chain. */
   async function prepare(kind, payload) {
     const mine = await address();
@@ -158,16 +177,22 @@ export function createAdapter({ id, family, address, current, chains, custody, a
     try {
       if (!validCtx(ctx)) return refused("the request needs a requestId and an intentDigest");
       if (!ops[kind]) return refused(`this wallet cannot ${CANNOT[kind]}`);
+      if (purposes && !purposes.includes(ctx.purpose)) return refused(`this key signs ${purposes.join(", ")} requests only`);
       asked = await prepare(kind, payload);
     } catch (err) {
-      if (err instanceof Rejection || err instanceof PlainError || err instanceof DamagedFile) return refused(err.message);
+      if (err instanceof PlainError || err instanceof DamagedFile || (ownErrors && !(err instanceof Rejection))) return withCause(refused(err.message), err);
+      if (err instanceof Rejection) return refused(err.message);
       return refused("the request could not be checked, so the wallet was not asked");
     }
+    // The shape is checked on the adapter's own copy, the one that is signed.
+    const wrong = await purposeRefusal({ family, kind, request: asked.request, address: asked.address, ctx });
+    if (wrong) return refused(wrong);
+    const exempt = ctx.exempt;
     let answer;
     try {
-      answer = await within(() => ops[kind](structuredClone(asked.request)), timeoutMs);
+      answer = await within(() => ops[kind](structuredClone(asked.request), { exempt }), timeoutMs);
     } catch (err) {
-      return fromError(err, kind, timeoutMs);
+      return fromError(err, kind, timeoutMs, ownErrors);
     }
     try {
       return await settle(asked, answer);
@@ -191,7 +216,7 @@ export function createAdapter({ id, family, address, current, chains, custody, a
     try {
       if (answer.status !== "signed") return await settle({ family, kind: "send" }, answer);
       const kind = Object.keys(METHODS).find((k) => METHODS[k] === asked?.op);
-      if (!kind || kind === "send") return refused("the wallet has a signature, but it cannot be checked without what was asked for ({ op, payload }); it was not used");
+      if (!kind || kind === "send") return { ...refused("the wallet has a signature, but it cannot be checked without what was asked for ({ op, payload }); it was not used"), signed: true };
       return await settle(await prepare(kind, asked.payload), answer);
     } catch (err) {
       return err instanceof Rejection ? refused(err.message) : unknown(known);
@@ -218,6 +243,8 @@ export function createAdapter({ id, family, address, current, chains, custody, a
       }
     },
     lookup,
+    // False: the wallet cannot be asked what became of a request, and `lookup` says only that.
+    canLookup: Boolean(ops.lookup),
     // Where the kit keeps the key, for a signer whose key the kit keeps.
     ...(keyStore ? { keyStore: async () => keyStore() } : {}),
   };

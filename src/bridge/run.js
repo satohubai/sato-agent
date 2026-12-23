@@ -26,6 +26,7 @@
 import { encodeFunctionData, erc20Abi, getAddress, parseEventLogs, zeroAddress } from "viem";
 import { evaluate, loadPolicy, allowedChains } from "../policy.js";
 import { actions, record, release, reserve, spentLast24h } from "../ledger.js";
+import { requestIdFor } from "../jobs.js";
 import { NeedsApproval, Pending, Refused, afterSigning } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { oraclePrice, PriceUnavailable } from "../price.js";
@@ -811,6 +812,9 @@ async function executeLocked(plan, deps) {
     }
   };
 
+  /** What the signer is told an approval of this bridge is: the token, DlnSource and exactly `units` (0 to take it back). */
+  const approvalSigning = (requestId, units) => ({ signer: deps.signer, requestId, purpose: "evm_approve_exact", expect: { asset: plan.tokenIn.address, spender: DLN_SOURCE, amountUnits: units } });
+
   /** Put an allowance WE granted back to 0. Never throws: the answer says what happened, and so does the ledger row when it can be written. */
   const resetAllowance = async ({ force = false } = {}) => {
     let left = null;
@@ -826,7 +830,7 @@ async function executeLocked(plan, deps) {
         c,
         { ...resetTx, ...(nextNonce !== undefined ? { nonce: nextNonce, gas: RESET_GAS } : {}), ...(resetGas !== undefined ? { gas: resetGas } : {}) },
         (hash) => record({ id: entry.id, allowance: "reset_signed", allowance_tx: hash, allowance_spender: DLN_SOURCE }),
-        { counted: false, chain },
+        { counted: false, chain, ...approvalSigning(requestIdFor(entry, "reset"), 0n) },
       );
       if (r.status !== "success") throw new Error(`the reset reverted: ${explorerOf(r.transactionHash)}`);
       noted({ allowance: "reset", allowance_tx: r.transactionHash, allowance_spender: DLN_SOURCE }); // it landed: 0, whatever the ledger does
@@ -876,7 +880,7 @@ async function executeLocked(plan, deps) {
       r = await signAndSend(c, { ...approveTx0, ...approveGas }, (hash, at) => {
         approveTx = hash;
         record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_tx: hash, ...at });
-      }, { chain });
+      }, { chain, ...approvalSigning(requestIdFor(entry, "approve"), plan.giveAmount) });
     } catch (thrown) {
       r = await sendFailed(entry, thrown, c).catch((err) => {
         if (err instanceof Pending) pendingRow("approve", err);
@@ -900,7 +904,10 @@ async function executeLocked(plan, deps) {
   try {
     const orderTx = { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value };
     const orderGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, orderTx, swapGasLimit({ chain, simulation: { gas_used: plan.simulation.gas_used } }), { deps, what: "bridge order", ...(approvedHere ? { unsigned: "the approval was signed, the bridge order was not" } : {}) }) } : {};
-    receipt = await signAndSend(c, { ...orderTx, ...afterApproval, ...orderGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "order", tx: hash, ...at }), { chain });
+    // What the signer is told: what is bridged and how much, DlnSource, and the native coin the order may carry (the fixed fee,
+    // plus the amount when the chain's own coin is what is bridged).
+    const expect = { asset: plan.tokenIn.native ? "native" : plan.tokenIn.address, amountUnits: plan.giveAmount, recipient: DLN_SOURCE, nativeUnits: plan.fixFee + (plan.tokenIn.native ? plan.giveAmount : 0n) };
+    receipt = await signAndSend(c, { ...orderTx, ...afterApproval, ...orderGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "order", tx: hash, ...at }), { chain, signer: deps.signer, requestId: requestIdFor(entry, "order"), purpose: "evm_bridge", expect });
   } catch (thrown) {
     let err = null;
     try {

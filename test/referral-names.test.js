@@ -78,6 +78,9 @@ test("the signed message: exact lines, joined by \\n, no trailing newline", () =
   assert.throws(() => names.referralMessage({ action: "delete", signer: "S", payout: "P", issuedAt: "x" }), /unknown referral action/);
 });
 
+// What a command declares to the signer for one of these messages (src/signers/purposes.js holds the message to it).
+const declared = (c) => ({ purpose: "referral_name", expect: { action: c.action, name: c.name, payout: c.payout } });
+
 test("golden vectors: the injected test keys give the signers, messages and signatures in test/fixtures byte for byte", async () => {
   assert.equal(names.baseSignerAddress(EVM_KEY), VECTORS.signers.base);
   assert.equal(names.solanaSignerAddress(SOL_SEED), VECTORS.signers.solana);
@@ -90,7 +93,7 @@ test("golden vectors: the injected test keys give the signers, messages and sign
     assert.equal(message, c.message, `${c.id}: message`);
     const signer = names.makeSigner(c.signer_chain, { evmKey: EVM_KEY, solanaSecret: SOL_SEED });
     assert.equal(signer.address, c.signer, `${c.id}: signer`);
-    const signature = await signer.sign(message);
+    const signature = await signer.sign(message, declared(c));
     assert.equal(signature, c.signature, `${c.id}: signature`);
     if (c.signer_chain === "base") {
       assert.match(signature, /^0x[0-9a-f]{130}$/, "0x + 65 bytes");
@@ -121,7 +124,7 @@ test("the Sato Hub app's own vectors (copied from tests/fixtures/referral-name-v
     assert.equal(message, c.message, `${c.label}: message`);
     const signer = names.makeSigner(c.signer_chain, { evmKey: v.evm.private_key, solanaSecret: Uint8Array.from(Buffer.from(v.solana.seed_hex, "hex")) });
     assert.equal(signer.address, c.signer, `${c.label}: signer`);
-    assert.equal(await signer.sign(message), c.signature, `${c.label}: signature`);
+    assert.equal(await signer.sign(message, declared(c)), c.signature, `${c.label}: signature`);
   }
 });
 

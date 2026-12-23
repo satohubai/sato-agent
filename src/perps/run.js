@@ -41,6 +41,7 @@ import { kindRefusal } from "../modules.js";
 import { PERP_MARKET, fold, loadPolicy, perpsRefusals, policyShapeProblems } from "../policy.js";
 import { inspect, pauseRefusal, sealedWallet, snapshot, withLedgerLock } from "../integrity.js";
 import { perpOrders, perpTotals, read, record, recordPerp } from "../ledger.js";
+import { requestIdFor } from "../jobs.js";
 import { verifyHubSignature } from "../hub-signature.js";
 import { MCP_URL } from "../satohub.js";
 import { userAgent, userAgentOverride } from "../version.js";
@@ -537,17 +538,19 @@ async function placeOrder({ hl, signer, user, reserved, network }) {
   };
   recordPerp({ id: reserved.id, status: "signed", nonce, expires_after: expiresAfter });
   const order = { ...reserved, status: "signed", nonce, expires_after: expiresAfter };
-  return sendRecorded({ hl, signer, user, order, action, network }).catch((e) => {
+  // The order is signed under its job id; a close names the market too, since `close-all` sends one order per market in one job.
+  const requestId = requestIdFor(reserved, reserved.reduce_only === true ? `close:${reserved.coin}` : undefined);
+  return sendRecorded({ hl, signer, user, order, action, network, requestId }).catch((e) => {
     throw e instanceof Refused ? e : unknownOutcome(e);
   });
 }
 
 /** The rest of placeOrder: send the order already recorded `signed`, and record what became of it. */
-async function sendRecorded({ hl, signer, user, order, action, network }) {
+async function sendRecorded({ hl, signer, user, order, action, network, requestId }) {
   const { id, nonce, expires_after: expiresAfter } = order;
   let outcome;
   try {
-    const answer = await hl.send({ account: signer.account, role: signer.role, action, nonce, expiresAfter });
+    const answer = await hl.send({ account: signer.account, role: signer.role, action, nonce, expiresAfter, requestId });
     outcome = readOrderAnswer(answer, order);
   } catch (e) {
     if (e instanceof Refused) {
@@ -737,7 +740,7 @@ async function openLocked(req, opts, deps) {
     }
   };
   try {
-    levAnswer = await hl.send({ account: trading, role: "trading", action: { type: "updateLeverage", asset: market.asset, isCross: false, leverage: req.leverage }, nonce: levNonce, expiresAfter: levNonce + PERP_EXPIRES_MS });
+    levAnswer = await hl.send({ account: trading, role: "trading", action: { type: "updateLeverage", asset: market.asset, isCross: false, leverage: req.leverage }, nonce: levNonce, expiresAfter: levNonce + PERP_EXPIRES_MS, requestId: requestIdFor(reserved, "leverage") });
   } catch (e) {
     if (e instanceof Refused) {
       recordPerp({ id: reserved.id, status: "released", reason: `leverage not set: ${e.refusals.map((r) => r.rule).join(",")}` });

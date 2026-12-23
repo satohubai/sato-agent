@@ -6,7 +6,7 @@ same checks, limits, simulation and fee disclosure as the command typed by hand.
 of its own.
 
 A rule runs only while something runs the kit: `sato-agent auto daemon`, or `sato-agent auto run-due` from
-cron ([deploy/README.md](../deploy/README.md)). A machine that is off or asleep runs nothing.
+cron ([deploy/README.md](https://github.com/satohubai/sato-agent/blob/v0.7.0/deploy/README.md)). A machine that is off or asleep runs nothing.
 
 ## Who may do what
 

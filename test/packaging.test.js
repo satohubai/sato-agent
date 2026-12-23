@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { raisesTakeEffect } from "./helpers.js";
@@ -96,6 +96,18 @@ test("no file in the package holds key-shaped text", () => {
     }
   }
   assert.deepEqual(found, []);
+});
+
+test("every relative link in the packed documents points at a file in the package", () => {
+  const paths = new Set(listed.files.map((f) => f.path));
+  const broken = [];
+  for (const doc of paths) {
+    if (!doc.endsWith(".md")) continue;
+    for (const [, to] of readFileSync(join(packed, doc), "utf8").matchAll(/\]\(([^)\s#:]+)(?:#[^)\s]*)?\)/g)) {
+      if (!paths.has(posix.join(posix.dirname(doc), to))) broken.push(`${doc} -> ${to}`);
+    }
+  }
+  assert.deepEqual(broken, []);
 });
 
 test("the package stays under its recorded size", () => {

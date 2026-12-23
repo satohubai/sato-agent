@@ -83,7 +83,9 @@ section "Upgrading to v0.7.0" is the short version.
 - `recommend` ends with exit 1 when Sato Hub's tool says it failed.
 - On Polygon, the address `0x0000000000000000000000000000000000001010` now means the chain's own coin, POL, in `send`, `swap` and
   `token`: priced, counted against the USD limits and sent as a native transfer. It was read as a token with no price.
-- `referral create`, `referral set-payout` and the Bitrefill sign-in sign only with the wallet this folder was made with.
+- `referral create` and `referral set-payout` sign only with the kit's own wallet, and only when this folder's seal names it.
+- The Bitrefill sign-in signs with the wallet in use on the EVM side (`wallet use`: the kit's own unless the owner switched), and a
+  gift card is paid only by the address that signed in.
 - A folder from before v0.6.0 that has a wallet and no limits needs the owner's `repair` once before commands of a module run.
 - `wallet.json` with looser permissions is set back to mode 600 when it is read.
 - The Hyperliquid trading key is now kept where the wallet's keys are. In a `wallet.json` wallet nothing moves (it stays in

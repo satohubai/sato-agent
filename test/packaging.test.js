@@ -17,10 +17,10 @@ const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
 const ONLY_LOCAL = new URL("./stubs/only-local.mjs", import.meta.url).href;
 const RECORD = new URL("./stubs/record-run.mjs", import.meta.url).href;
 
-// The sizes with job ids and automation in (2026-12-22): 920 kB packed, 3.02 MB unpacked, 186 files. Raise a limit on purpose,
-// never by accident.
-const MAX_PACKED = 1_050_000;
-const MAX_UNPACKED = 3_450_000;
+// The sizes with docs/ in the package (2026-12-23): 1.03 MB packed, 3.35 MB unpacked, 220 files. The limits are about 14% over
+// them. Raise a limit on purpose, never by accident.
+const MAX_PACKED = 1_170_000;
+const MAX_UNPACKED = 3_830_000;
 
 const dir = mkdtempSync(join(tmpdir(), "sato-agent-pack-"));
 const HL_STATE = join(dir, "hl.json");
@@ -62,7 +62,7 @@ test("the manifest names what npm needs: name, bin, exports, repository, licence
 
 test("the package holds only what runs and its documents: no test, script, .env or other dev file", () => {
   const paths = listed.files.map((f) => f.path);
-  const top = /^(?:bin\/|src\/|skills\/|(?:package\.json|npm-shrinkwrap\.json|README\.md|BOT\.md|CHANGELOG\.md|LICENSE|TRADEMARKS\.md)$)/;
+  const top = /^(?:bin\/|src\/|skills\/|docs\/[^/]+\.md$|(?:package\.json|npm-shrinkwrap\.json|README\.md|BOT\.md|CHANGELOG\.md|LICENSE|TRADEMARKS\.md)$)/;
   assert.deepEqual(paths.filter((p) => !top.test(p)), []);
   assert.deepEqual(paths.filter((p) => /(^|\/)(tests?|fixtures?|stubs|node_modules)\/|\.test\.[cm]?js$|(^|\/)\.[^/]+|\.(pem|key|p12|tgz|log)$/i.test(p)), []);
   for (const need of ["package.json", "npm-shrinkwrap.json", "README.md", "BOT.md", "CHANGELOG.md", "LICENSE", pkg.bin["sato-agent"], "skills/sato-agent/SKILL.md"]) {

@@ -43,6 +43,7 @@ import { inspect, pauseRefusal, snapshot, withLedgerLock } from "../integrity.js
 import { activeSealedWallet as sealedWallet } from "../wallet-choice.js"; // the Hyperliquid account is the chosen wallet's
 import { perpOrders, perpTotals, read, record, recordPerp } from "../ledger.js";
 import { requestIdFor } from "../jobs.js";
+import { holdPreview, shownTerms } from "../preview.js";
 import { verifyHubSignature } from "../hub-signature.js";
 import { MCP_URL } from "../satohub.js";
 import { userAgent, userAgentOverride } from "../version.js";
@@ -683,6 +684,7 @@ async function openPreview(req, deps) {
   const notes = [];
   if (totals.pending.length) notes.push(`${totals.pending.length} earlier perp order(s) have an unknown outcome and are counted here. A real run asks Hyperliquid about them first, and opens nothing while one stays unknown.`);
   if (local.policy.approval === "ask") notes.push("The owner's approval setting is ask: the real command stops with a code for the owner first.");
+  holdPreview(openTerms({ network, market: local.coin, side: req.side, leverage: req.leverage, size: v.size, limit_px: v.limitPx }), { dryRun: true });
   const p = local.policy;
   return {
     dry_run: true,
@@ -754,7 +756,10 @@ async function openLocked(req, opts, deps) {
   }
 
   // 3. Hyperliquid itself: legalCheck, the market on the main perp DEX, the mid, the fee this wallet approved, the account.
-  const { market, mid, size, approvedTenths, limitPx, notional, ctx } = await openVenueChecks(hl, req, local, totals);
+  const venue = await openVenueChecks(hl, req, local, totals);
+  const { market, mid, size, approvedTenths, notional, ctx } = venue;
+  const limitPx = withinShown(venue.limitPx, req.side === "buy", mid, shownTerms());
+  holdPreview(openTerms({ network, market: coin, side: req.side, leverage: req.leverage, size, limit_px: limitPx }), { dryRun: false });
 
   // 4. The owner's approval, when the owner chose `--approval ask` (every spend, and every perp opening, waits for a yes).
   if (policy.approval === "ask") {
@@ -998,6 +1003,29 @@ function closeOrderFor(p, marketOf, mids, band) {
   return { m, mid, isBuy, size, limitPx };
 }
 
+// What a preview over MCP showed for perp orders (src/preview.js). The limit price is a ceiling for a buy and a floor for a sell.
+const limitBound = (side, px) => (side === "buy" ? { max: { limit_px: px }, min: {} } : { max: {}, min: { limit_px: px } });
+const openTerms = ({ network, market, side, leverage, size, limit_px }) => {
+  const bound = limitBound(side, limit_px);
+  return { eq: { cmd: "perps open", network, market, side, leverage: String(leverage) }, max: { size, ...bound.max }, min: bound.min };
+};
+const itemName = (market, side) => `${market} ${side}`;
+const closeTerms = (network, orders) => ({
+  eq: { cmd: "perps close", network },
+  items: Object.fromEntries(orders.map((o) => {
+    const bound = limitBound(o.side, o.limit_px);
+    return [itemName(o.market, o.side), { max: { size: o.size, ...bound.max }, min: bound.min }];
+  })),
+});
+/** The limit a preview showed is the worst an order takes: after a small move it goes in at that limit, while it can still fill. */
+function withinShown(limitPx, isBuy, mid, shown) {
+  const was = Number(isBuy ? shown?.max?.limit_px : shown?.min?.limit_px);
+  if (!(was > 0)) return limitPx;
+  const worse = isBuy ? Number(limitPx) > was : Number(limitPx) < was;
+  const fills = isBuy ? was >= mid : was <= mid;
+  return worse && fills ? String(was) : limitPx;
+}
+
 /**
  * `perps close --dry-run`: the reduce-only order the real command would send. It signs, sends and saves nothing, loads no
  * key, takes no lock and does not ask about earlier orders (that writes the ledger).
@@ -1031,6 +1059,7 @@ async function closePreview({ market, flagBand }, deps) {
     const notional = round6(Number(o.size) * Math.max(o.mid, Number(o.limitPx)));
     return { market: p.coin, side: o.isBuy ? "buy" : "sell", size: o.size, limit_px: o.limitPx, mid: o.mid, reduce_only: true, notional_usd: notional, builder_fee_usd_estimate: fee.sent ? builderFeeEstimate(notional) : 0 };
   });
+  holdPreview(closeTerms(network, would.filter((w) => !w.why)), { dryRun: true });
   return {
     dry_run: true,
     signed: false,
@@ -1134,8 +1163,16 @@ async function closeLocked({ market, all, flagBand }, deps) {
     if (!canceled.length && !closed.some((c) => c.cloid && c.outcome !== "refused")) throw e;
     closed.push({ market: p.coin, outcome: "not_sent", why: `the ledger could not be written (${clean(e?.message, 200)})` });
   };
+  // Every order is worked out, and held to what a preview over MCP showed (src/preview.js), before the first one is signed.
+  const shown = shownTerms()?.items;
+  const planned = new Map(targets.map((p) => {
+    const o = closeOrderFor(p, marketOf, mids, band);
+    if (!o.why) o.limitPx = withinShown(o.limitPx, o.isBuy, o.mid, shown?.[itemName(p.coin, o.isBuy ? "buy" : "sell")]);
+    return [p, o];
+  }));
+  if (targets.length) holdPreview(closeTerms(network, [...planned].filter(([, o]) => !o.why).map(([p, o]) => ({ market: p.coin, side: o.isBuy ? "buy" : "sell", size: o.size, limit_px: o.limitPx }))), { dryRun: false });
   for (const p of targets) {
-    const { m, mid, isBuy, size, limitPx, why } = closeOrderFor(p, marketOf, mids, band);
+    const { m, mid, isBuy, size, limitPx, why } = planned.get(p);
     if (why) {
       closed.push({ market: p.coin, outcome: "not_sent", why });
       continue;

@@ -20,7 +20,7 @@ import { hideRpc } from "../src/rpc-redact.js";
 import { PRACTICE_BANNER, armPracticeGuard, practiceUnavailable } from "../src/practice/guard.js";
 import { isPractice } from "../src/store.js";
 import { HUB_FLAGS } from "../src/hub/flags.js";
-import { JOB_COMMANDS, jobRefusals, notedSpend, reachedReserve, requestDigest, startJob, validJobId, wroteRow } from "../src/jobs.js";
+import { JOB_COMMANDS, jobRefusals, notedSpend, reachedReserve, requestDigests, startJob, validJobId, wroteRow } from "../src/jobs.js";
 import { AUTO_FLAGS, AUTO_OPTIONS } from "../src/automation/flags.js";
 import { begin, errLine, kindLabel, scrub, scrubWith } from "../src/cli/io.js";
 
@@ -352,7 +352,14 @@ async function main() {
   // A request's headers and body from a file become the same flags before the job takes its digest of them.
   if (flags["header-file"] !== undefined || flags["data-file"] !== undefined) await (await import("../src/request-files.js")).readRequestFiles(flags);
   if (takesJob && !flags["dry-run"]) {
-    job = startJob({ supplied: flags["job-id"], digest: requestDigest(positionals, flags) });
+    // The job is its economic terms, the environment and the wallet, however they were spelled (src/jobs.js).
+    let wallet = null;
+    try {
+      wallet = (await import("../src/wallet-choice.js")).activeSealedWallet();
+    } catch {
+      // a folder that cannot be read is refused by the command itself
+    }
+    job = startJob({ supplied: flags["job-id"], ...requestDigests(positionals, flags, { environment: isPractice() ? "practice" : "real", wallet }) });
     if (job.supplied && (await existingJob())) return;
   }
   return (await load()).main(cmd, positionals.slice(1));
@@ -366,7 +373,7 @@ async function existingJob() {
   const { read } = await import("../src/ledger.js");
   const rows = read().rows.filter((r) => r.job_id === job.id);
   if (!rows.length) return false;
-  if (rows.some((r) => r.job_digest !== job.digest)) throw new Refused(jobRefusals(rows));
+  if (rows.some((r) => !job.accepts.includes(r.job_digest))) throw new Refused(jobRefusals(rows));
   const { allJobs } = await import("../src/cli/jobs.js");
   const found = allJobs().find((j) => j.job_id === job.id);
   process.exitCode = found.state === "settled" ? 0 : ["failed", "refused"].includes(found.state) ? 1 : 4;

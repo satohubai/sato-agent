@@ -30,6 +30,8 @@ const WSOL = "So11111111111111111111111111111111111111112";
 const ETH_FEED = "0x71041dddad3595f9ced3dccfbe3d1f4b0a16bb70";
 const SOL_FEED = (await import("../src/chains.js")).chainlinkFeed("base", "SOL").address.toLowerCase();
 export const ROUTER = load("usdc-to-eth-build").data.routerAddress;
+/** The stand-in's Base swap price: basis points of the recorded quote (null: as recorded), and what it built. */
+export const market = { quoteBps: null, built: [] };
 export const TO = "0x1111111111111111111111111111111111111111";
 export const TO_SOL = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
 
@@ -289,6 +291,13 @@ function swapAnswer(args) {
   const call = decodeFunctionData({ abi: KYBER_ROUTER_ABI, data: build.data.data });
   const execution = JSON.parse(JSON.stringify(call.args[0], (_k, v) => (typeof v === "bigint" ? `n:${v}` : v)), (_k, v) => (typeof v === "string" && v.startsWith("n:") ? BigInt(v.slice(2)) : v));
   execution.desc.dstReceiver = args.taker;
+  // A test moves the price: the quote in basis points of the recorded one, built at the slippage asked for.
+  if (market.quoteBps !== null) {
+    const out = (BigInt(route.data.routeSummary.amountOut) * BigInt(market.quoteBps)) / 10_000n;
+    route.data.routeSummary.amountOut = String(out);
+    execution.desc.minReturnAmount = (out * BigInt(10_000 - args.slippage_bps)) / 10_000n;
+    market.built.push({ slippage_bps: args.slippage_bps, min: execution.desc.minReturnAmount });
+  }
   build.data.data = encodeFunctionData({ abi: KYBER_ROUTER_ABI, functionName: call.functionName, args: [execution] });
   return signed(satoResponseFrom(route, build));
 }

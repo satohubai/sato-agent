@@ -35,7 +35,36 @@ Inside the owner's limits a tool acts without asking again. Outside them it is r
 1. Call the tool with its arguments. `dry_run` is true unless you say otherwise: nothing is signed or sent, and the answer has a `job_id`.
 2. Call it again with the same arguments, `dry_run: false` and that `job_id`.
 
-The same `job_id` never acts twice. A repeat returns the stored outcome with `existing: true`. If the host stops the server or a call times out, ask `job` with the `job_id` before doing anything else.
+A call that already carries the whole instruction needs no preview: give `dry_run: false` and a `job_id` of your own, and it runs in one step, inside the owner's limits.
+
+### What a preview binds
+
+A preview is written to the agent's folder under its `job_id` (`previews/`), so it is still there after the server restarts, and a second server on the same folder sees it. It can be executed for 30 minutes; the answer says until when (`expires_at`). The execute is compared with it before anything is reserved or signed. A better deal passes (a lower price, more received). These are refused, and nothing is signed:
+
+| What changed | Rule |
+|---|---|
+| the arguments given with this `job_id` | `job_conflict` |
+| who is paid (`send`, `pay`, `checkout`, a bridge's recipient) | `payee_changed` |
+| a higher price, amount, fee or size | `price_changed` |
+| less received, or a worse limit price | `price_bound` |
+| the asset, network, product or what is acted on | `job_conflict` |
+| the wallet that would sign | `wallet_changed` |
+| more than 30 minutes have passed | `preview_expired` |
+| the preview is not on record (removed, or made in another folder or mode) | `preview_unknown` |
+
+After a refusal, preview again (the same `job_id` may be used) and execute that.
+
+What each preview holds:
+
+- `send`, `checkout`: the network, asset, recipient and amount. A `checkout` payment request that the merchant's server builds is held to the same payees and no larger amount.
+- `pay`: the URL, method, network, digests of the body and headers, and for a `GET` the recipient and price. A `POST` preview asks nothing, so it holds no price or recipient: `max_price` and the owner's limits do.
+- `swap`: the network, both assets, the amount, the slippage, Sato Hub's fee and the least received. When the price moves between preview and execute, the swap still runs if the transaction can be built to pay no less than the preview showed (quoted again with less slippage, never more), and is refused with `price_bound` before anything is signed if it cannot.
+- `bridge`: both networks, both assets, the amount, the recipient, the fixed fee and what arrives. When the price moves between preview and execute so that less would arrive than the preview showed, the execute is refused with `price_bound` before anything is signed.
+- `giftcard_buy`: the network, product, value and top-up number (as a keyed digest). The price is not known at preview; `max_price` and the limits hold it.
+- `perps_open`, `perps_close`: the market, side, leverage, size and limit price. The order is never sent at a worse limit than the preview showed.
+- `exchange_order`: the portfolio, product, side, limit, size, fee and total.
+
+The job itself is recorded when something is reserved to be signed. The same `job_id` never acts twice: a repeat returns the stored outcome with `existing: true`. A job is its terms, the wallet and practice or real, so the CLI, MCP and Python find the same job however `--practice` or a figure was spelled. If the host stops the server or a call times out, ask `job` with the `job_id` before doing anything else.
 
 What a preview does outside this computer:
 
@@ -48,7 +77,7 @@ What a preview does outside this computer:
 
 ## `max_price`
 
-`pay` and `giftcard_buy` take `max_price`, in dollars: the most this one call may pay. A higher price is refused with the rule `price_over_max` and nothing is signed. It can only narrow what the owner allowed; the owner's limits are checked as well. It is required to execute a `POST` (`max_price_required`), since no preview showed its price. It is not part of the job: you may add or lower it between the preview and the execution. For a gift card the price is checked after the store has made its invoice and before anything is paid; an invoice that is not paid expires.
+`pay` and `giftcard_buy` take `max_price`, in dollars: the most this one call may pay. A higher price is refused with the rule `price_over_max` and nothing is signed. It can only narrow what the owner allowed; the owner's limits are checked as well. It is required to execute a `POST` (`max_price_required`), since no preview showed its price. It is not part of the job's terms. A `max_price` given on the preview still applies when the execute gives none; an execute can add one or lower it, never raise it. For a gift card the price is checked after the store has made its invoice and before anything is paid; an invoice that is not paid expires.
 
 `exchange_cancel` and `auto_pause` have no preview: they act at once and take no `job_id`.
 

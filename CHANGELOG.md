@@ -33,6 +33,9 @@ section "Upgrading to v0.7.0" is the short version.
   24 hours) adds tools that act: each is one command of the kit, with the same limits and checks, and outside the limits it is
   refused with the rule. Asked for a chain that cannot do that action, a tool says why. New dependency:
   `@modelcontextprotocol/sdk` 1.32.3, pinned.
+  A preview (dry run) is kept in the agent's folder and binds its terms for 30 minutes: after a restart or from a second server,
+  an execute with a changed payee, a higher price, a minimum lower than the one shown or another wallet is refused before anything is signed. A better
+  deal passes. A call that carries the whole instruction and your own job id still runs in one step.
 - **`reconcile` over MCP.** The server lists `reconcile` whether or not the action tools are on. It signs and sends nothing.
   `pay --collect` is on the command line only.
 - **Automation, `auto`** (`docs/automation.md`). A rule the owner approves once runs kit commands on a schedule or a condition,
@@ -53,7 +56,8 @@ section "Upgrading to v0.7.0" is the short version.
   data to Ethereum (the L1 data fee), as quoted by the chain at that moment; if it cannot be read, a set cap refuses
   (`docs/chains.md`).
 - **Job ids.** Every spending command has one, and `--job-id` lets you give your own: the same id with the same request does not
-  act again. `job` and `jobs` show them. A further spending authority (`docs/authority.md`) is in the code and **off by default**.
+  act again, however `--practice` or a figure was spelled, from the command line, MCP or Python. A job is recorded once something
+  is reserved to be signed. `job` and `jobs` show them. A further spending authority (`docs/authority.md`) is in the code and **off by default**.
 - **Python and container files** (`python/`, `deploy/`).
 - **More ways to keep a key or sign** (`wallet`, `sign`, `keys migrate`), alerts (`notify`) and an exchange account
   (`exchange`). These are under "Preview" below.

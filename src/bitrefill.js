@@ -25,6 +25,7 @@
 
 import fs from "node:fs";
 import { join } from "node:path";
+import { holdPreview } from "./preview.js";
 import { localHmac } from "./settings.js";
 import { parseSiweMessage } from "viem/siwe";
 import { getAddress } from "viem";
@@ -619,6 +620,9 @@ export async function buyGiftcard({ product, value, refill, approve, dryRun = fa
   if (!slugOk(product)) throw new Error(`"${clean(product, 60)}" is not a Bitrefill product id (use the id from \`giftcard search\`)`);
   if (typeof value !== "string" || !/^\d+(\.\d+)?$/.test(value)) throw new Error("--value must be one of the product's package values, like 25");
   if (refill !== undefined && (badText(refill) || refill.length > 100)) throw new Error("--refill must be one plain line");
+  // What a preview over MCP bound (src/preview.js): the product, the face value, the top-up number (keyed hash) and the chain. No
+  // price: the store sets it in the invoice, where max_price and the limits hold it.
+  holdPreview({ eq: { cmd: "giftcard", chain, product, value, refill: refill ? localHmac(refill) : null, pay_to: BITREFILL_PAY_TO } }, { dryRun });
   if (dryRun && priceOnly) return previewGiftcard({ product, value, chain }, d);
 
   const detail = await productDetail(product, d);

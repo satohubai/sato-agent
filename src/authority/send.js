@@ -84,7 +84,9 @@ export function syncJobs(authority, rows) {
     const line = ledger.get(key);
     if (line?.state === "settled") {
       if (job.state === "reserved") authority.unknown(job.job_id, { reason: "the ledger shows it happened" });
-      authority.settle(job.job_id, { proof: "ledger", provider_ref: line.provider_ref ?? undefined });
+      // Counted from the time of the ledger's reservation, as the ledger counts it: `reconcile` proving an old spend days later
+      // does not count it for another 24 hours.
+      authority.settle(job.job_id, { proof: "ledger", provider_ref: line.provider_ref ?? undefined, settled_at: line.counted_at });
     } else if (line?.state === "failed") {
       authority.fail(job.job_id, { proof: job.state === "reserved" ? "not_sent" : "cannot_settle", reason: "released in the ledger" });
     } else if (job.state === "dispatched" && pidOf(job) !== null && !alive(pidOf(job))) {
@@ -120,7 +122,7 @@ export function peekJobs(rows) {
     {
       jobs: () => Object.values(state.jobs),
       unknown: (id, { reason }) => change(id, { type: "unknown", reason }),
-      settle: (id, { proof, provider_ref }) => change(id, { type: "settled", proof, provider_ref, counted_at: state.jobs[jobKey("local", id)].dispatched_at ?? at }),
+      settle: (id, { proof, provider_ref, settled_at }) => change(id, { type: "settled", proof, provider_ref, counted_at: settled_at ?? state.jobs[jobKey("local", id)].dispatched_at ?? at }),
       fail: (id, { proof, reason }) => change(id, { type: "failed", proof, reason }),
     },
     rows,

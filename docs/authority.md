@@ -1,6 +1,7 @@
 # The spending authority
 
-Code: `src/authority/`. **Off by default.** Today's ledger (`src/ledger.js`) and limits (`src/policy.js`) decide every spend.
+Code: `src/authority/`. **Off by default.** Today's ledger (`src/ledger.js`) and limits (`src/policy.js`) decide every spend. In both, a spend with no
+proven outcome counts against the limits until it is resolved, however old it is.
 `SATO_AGENT_AUTHORITY=on` makes `send`, and only `send`, pass the authority as well. `SATO_AGENT_AUTHORITY=shadow` records what it
 would have answered and changes nothing.
 
@@ -43,7 +44,8 @@ The first run imports the history. It says once, on stderr, how many earlier spe
 
 **Spends it did not record still count.** A spend made with the switch off or in shadow mode, or a payment, swap, bridge or
 purchase (which the ledger alone decides), is in the ledger and not in the authority's record. Before the authority judges a send,
-it writes into its record every ledger spend of the last 24 hours that it does not have (`adopted`): once each, matched by the
+it writes into its record every ledger spend of the last 24 hours, and every unfinished one of any age, that it does not have
+(`adopted`): once each, matched by the
 ledger row and the job id (a job with the same id covers a row only if it takes at least the row's dollars and token units).
 A released one is not written. One with no final ledger line is held: it counts until the ledger shows
 an outcome or the owner clears it, also after 24 hours. Nothing is written from a ledger that refuses the send (changed, cut short
@@ -58,9 +60,10 @@ or unreadable), and `holds clear` adopts nothing from such a ledger either.
 
 Without either it is refused. The standing cap only matters with the switch on.
 
-`holds clear <job-id>` takes the owner's approval code, the same way `unpause` does. It stops the authority counting that spend. It
-does not prove the spend failed, and it changes no ledger line: the ledger goes on counting an unfinished spend for 24 hours, and
-a send that would pass only the authority is still refused.
+`holds` lists every spend counted because its outcome is not known, held by the ledger, the authority or both, with what resolves
+each. `holds clear <job-id>` takes the owner's approval code, the same way `unpause` does. It stops the spend counting in both:
+it writes a `failed` line marked as released by the owner in the ledger, and clears the authority's hold. It does not prove the
+spend failed. A ledger that does not match its seal gets no line, so the spend goes on counting there.
 
 ## In plain words
 
@@ -250,7 +253,7 @@ Where the two are expected to differ:
 
 | Case | Ledger | Authority |
 |---|---|---|
-| A spend sent more than 24 hours ago, never confirmed or ruled out | counts nothing | still counts it |
+| A spend reserved and never sent (the command was killed before signing), more than 24 hours old | still counts it, until `reconcile` or `holds clear` resolves it | counts nothing |
 | A token with no price | $0 against the limits; the owner's yes is asked by the command | refused without a unit cap or that approval. An approval of this send is passed on, in `shadow` as in `on`; a caller that reaches the ledger without the command (the library tests do) has none |
 
 ## Not covered
@@ -261,8 +264,7 @@ Where the two are expected to differ:
   files starts an empty record.
 - A client that signs without `dispatch()`.
 - `pay`, `swap`, `bridge`, purchases and perps: the authority does not decide them. They have job ids from the ledger.
-- A spend older than 24 hours that was made with the switch off and has no final ledger line is not written into the record
-  later; only the first import carries those over. A unit cap counts the record and the ledger's last 24 hours. An unpriced send
+- A unit cap counts the record, the ledger's last 24 hours and its unfinished spends. An unpriced send
   recorded by an earlier version has no units on its ledger line, so it is not counted toward a unit cap.
 - Perps limits, leverage and the prediction of what a swap will actually receive. A swap is signed only when the minimum in the
   transaction is the one on its reservation (`min_received_mismatch`); that check is in the swap path, not in the authority.

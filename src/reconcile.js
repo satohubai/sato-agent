@@ -32,7 +32,7 @@ import { DEFAULT_EVM_CHAIN, evmChain, getChain, isEvm, isKnownChain, labelOf, st
 import { COLLECT_HINT, PlainError, Refused } from "./errors.js";
 import { collectable, dropKept, tidyKept, x402Facts, x402FactsText } from "./x402-unfinished.js";
 import { snapshot, withLedgerLock } from "./integrity.js";
-import { PERP_KIND, PERP_OUTCOMES, PERP_UNRESOLVED, VALUE_KINDS, perpOrders, read, record, recordPerp, release } from "./ledger.js";
+import { PERP_KIND, PERP_UNRESOLVED, SPEND_STATUS, openRows, perpOrders, read, record, recordPerp, release, unfinishedSpends } from "./ledger.js";
 import { hlClient } from "./perps/hl.js";
 import { hyperliquidTime, readOrderStatus } from "./perps/run.js";
 import { chainTransport } from "./rpc.js";
@@ -41,26 +41,10 @@ import { MAX_BLOCKHASH_LIFETIME_BLOCKS, PUBLIC_SOLANA_RPC, heightOf, rpc as sola
 import { LockTimeout, paths, withLock } from "./store.js";
 import { clean, openApprovalNote, settledAllowance } from "./text.js";
 
-// ---------------------------------------------------------------- the one table of statuses
+// ---------------------------------------------------------------- statuses
 
-const row = (finished, unfinished) => Object.freeze({ finished: Object.freeze(finished), unfinished: Object.freeze(unfinished) });
-
-/**
- * For each kind of spend: the ledger statuses after which nothing is left to find out, and those that leave the outcome open.
- * `failed` is the one status that takes a spend back out of the 24-hour total. A status in neither list is unfinished, and is never
- * settled here. For a bridge this is its SOURCE leg only (the money leaving this wallet); bridgeFacts() in src/bridge/run.js has the
- * other legs. A gift card's delivery rows and the gas-only register rows are not spends and are not here: the one of them that is looked
- * up, a registration file, has its own table below.
- */
-export const SPEND_STATUS = Object.freeze({
-  send: row(["confirmed", "failed"], ["submitted", "signed"]),
-  checkout: row(["confirmed", "failed"], ["submitted", "signed"]),
-  order: row(["confirmed", "failed"], ["submitted", "signed"]),
-  swap: row(["confirmed", "failed"], ["submitted", "approval_signed", "approved", "signed"]),
-  bridge: row(["sent", "filled", "cancelled", "failed"], ["submitted", "approval_signed", "approved", "signed", "pending"]),
-  x402: row(["confirmed", "failed"], ["submitted", "signed", "signed_unsettled", "signed_unconfirmed", "signed_not_sent"]),
-  [PERP_KIND]: row([...PERP_OUTCOMES], [...PERP_UNRESOLVED]),
-});
+// Which statuses are unfinished, per kind of spend, is src/ledger.js SPEND_STATUS: the limits count those rows, so it lives there.
+export { SPEND_STATUS, unfinishedSpends };
 
 /**
  * The transaction that writes an agent's registration file (step two of `register`, or a --resume). It moves no money and was never in
@@ -68,7 +52,7 @@ export const SPEND_STATUS = Object.freeze({
  * it, `confirmed`, so their ledgers have none that is open.
  */
 const FILE_KIND = "register_uri";
-const FILE_STATUS = row(["confirmed", "failed"], ["signed"]);
+const FILE_STATUS = Object.freeze({ finished: Object.freeze(["confirmed", "failed"]), unfinished: Object.freeze(["signed"]) });
 const statusOf = (kind) => (kind === FILE_KIND ? FILE_STATUS : SPEND_STATUS[kind]);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -76,37 +60,14 @@ const lc = (s) => String(s).toLowerCase();
 const isHash = (v) => typeof v === "string" && /^0x[0-9a-fA-F]{64}$/.test(v);
 const micro = (v) => Math.round((Number(v) || 0) * 1e6);
 
-/**
- * Every spend whose outcome is open, oldest first: { id, kind, status, chain, usd, unpriced, first_ts, lines, row }. `lines` are its own
- * ledger lines in order, `row` those lines merged.
- */
-export const unfinishedSpends = (ledger = read()) => openRows(ledger, (r) => r.status === "submitted" && VALUE_KINDS.includes(r.kind));
-
 /** The same for the registration files whose transaction was signed and has no known outcome. */
-export const unfinishedFiles = (ledger = read()) => openRows(ledger, (r) => r.status === "signed" && r.kind === FILE_KIND);
+export const unfinishedFiles = (ledger = read()) => openRows(ledger, (r) => r.status === "signed" && r.kind === FILE_KIND, statusOf);
 
-/** The rows whose first line `starts` accepts and whose outcome is open. */
-function openRows(ledger, starts) {
-  const byId = new Map();
-  for (const r of ledger.rows) {
-    if (typeof r?.id !== "string") continue;
-    if (byId.has(r.id)) byId.get(r.id).push(r);
-    else if (starts(r)) byId.set(r.id, [r]);
-  }
-  const out = [];
-  for (const [id, lines] of byId) {
-    if (lines.some((l) => l.status === "failed")) continue; // already out of the total
-    const merged = Object.assign({}, ...lines.map((l) => Object.fromEntries(Object.entries(l).filter(([, v]) => v !== null && v !== undefined))));
-    const { kind } = lines[0];
-    if (statusOf(kind).finished.includes(merged.status)) continue;
-    const unpriced = lines[0].unpriced === true;
-    out.push({ id, kind, status: merged.status, chain: merged.chain ?? null, usd: unpriced ? null : Number(lines[0].usd) || 0, unpriced, first_ts: lines[0].ts, lines, row: merged });
-  }
-  return out;
-}
-
-/** What `status` says about them. `counted_24h_usd` is the part that is still inside the rolling 24-hour total. */
-export function unfinishedSummary(ledger = read(), now = Date.now()) {
+/**
+ * What `status` says about them. `counted_24h_usd` is the part in the total the 24-hour limit counts: all of it, because an
+ * unfinished spend stays counted until it is resolved, however old it is.
+ */
+export function unfinishedSummary(ledger = read()) {
   const open = unfinishedSpends(ledger);
   const sum = (list) => list.reduce((s, o) => s + micro(o.usd), 0) / 1e6;
   const perps = perpOrders(ledger).filter((o) => PERP_UNRESOLVED.includes(o.status)).length;
@@ -114,7 +75,7 @@ export function unfinishedSummary(ledger = read(), now = Date.now()) {
   return {
     count: open.length,
     usd: sum(open),
-    counted_24h_usd: sum(open.filter((o) => now - Date.parse(o.first_ts) < DAY_MS)),
+    counted_24h_usd: sum(open),
     unpriced: open.filter((o) => o.unpriced).length,
     perps,
     registration_files: files,
@@ -591,6 +552,18 @@ export function releaseAtSigner(id) {
 }
 
 /**
+ * `holds clear`, after the owner's approval: stop counting one unfinished spend. It is NOT proof that nothing was sent, and the
+ * line says so. Written under the ledger lock, from a ledger that checks out, only while the spend is still unfinished.
+ */
+export function releaseUnfinished(id) {
+  return withLedgerLock(() => {
+    if (!unfinishedSpends(trusted().ledger).some((x) => x.id === id)) return false;
+    release({ id }, "released by the owner with `holds clear`; it is not proof that nothing was sent", { released_by: "owner" });
+    return true;
+  });
+}
+
+/**
  * The adapter a waiting request was made with: the signer named on the ledger row, holding the address recorded there, whatever
  * is chosen today. null when it cannot be opened or shows another account. `deps.signer(family, chain)`: one handed in by code.
  */
@@ -775,8 +748,9 @@ async function settlePerps(open, wallet, deps) {
 // ---------------------------------------------------------------- the command
 
 /**
- * Look up every unfinished spend and record what is proven, each as soon as it is known: first those still inside the 24-hour total,
- * then the older ones and the registration files, which are in no total, then the perp orders. One spend gets SPEND_MS, a chain whose RPC
+ * Look up every unfinished spend and record what is proven, each as soon as it is known: first those made in the last 24 hours,
+ * then the older spends (counted until resolved) and the registration files (in no total), then the perp orders. One spend gets
+ * SPEND_MS, a chain whose RPC
  * left a question unanswered is not asked again, and the whole run stops after RUN_MS.
  * Slow spends that do answer cannot keep the same others waiting on every run: a sixth of the time is kept for the older ones and a
  * sixth for the perps, when there are any, and each run starts at another spend of a group and goes round (`start`). It asks nothing twice.
@@ -809,9 +783,9 @@ async function lookAll(deps) {
   tidyKept(ledger);
   const { until: end } = run.getStore();
   const kept = (end - clock().now()) * KEPT;
-  const counts = (o) => Date.now() - Date.parse(o.first_ts) < DAY_MS;
+  const isRecent = (o) => Date.now() - Date.parse(o.first_ts) < DAY_MS;
   const open_ = unfinishedSpends(ledger);
-  const [recent, older] = [open_.filter(counts), [...open_.filter((x) => !counts(x)), ...unfinishedFiles(ledger)]];
+  const [recent, older] = [open_.filter(isRecent), [...open_.filter((x) => !isRecent(x)), ...unfinishedFiles(ledger)]];
   const openPerps = perpOrders(ledger).filter((x) => PERP_UNRESOLVED.includes(x.status));
   const forPerps = openPerps.length ? kept : 0;
   const forOlder = older.length ? kept : 0;

@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { findCommand } from "../commands.js";
 import { ledgerLines } from "../integrity.js";
 import { JOB_COMMANDS } from "../jobs.js";
-import { perpOrders } from "../ledger.js";
+import { PERP_UNRESOLVED, perpOrders, unfinishedSpends } from "../ledger.js";
 import { LockTimeout, withLock } from "../store.js";
 import { readStop } from "../stop.js";
 import { getChain, isStableSymbol, oracleChainOf, stablesOf } from "../chains.js";
@@ -124,25 +124,26 @@ function withFee(usd, bps) {
 
 /** How many of this rule's swaps and bridges in the last 24 hours have no fee on their ledger row, so are counted without one. */
 export function spendsWithoutFee(ruleId, now, rows = ledgerLines().rows) {
-  return ledgerUse(rows, ruleId).filter((u) => u.feeMissing && now - u.at < DAY_MS).length;
+  return ledgerUse(rows, ruleId).filter((u) => u.feeMissing && (u.open || now - u.at < DAY_MS)).length;
 }
 
 /**
  * What the ledger shows this rule put to work: its rows carry the job id of the occurrence (`auto:<rule>:<time>[:leg]`). The
- * ledger is chained and sealed, so a cap is counted from it. Returns `[{ id, usd, at, live }]`; `live` is false for a spend
- * that was given back.
+ * ledger is chained and sealed, so a cap is counted from it. Returns `[{ id, usd, at, live, open }]`; `live` is false for a
+ * spend that was given back, and `open` is true while its outcome is not known (src/ledger.js unfinishedSpends).
  */
 function ledgerUse(rows, ruleId) {
   const prefix = `auto:${ruleId}:`;
   const ours = (r) => typeof r?.job_id === "string" && r.job_id.startsWith(prefix);
   const failed = new Set(rows.filter((r) => r?.status === "failed").map((r) => r.id));
+  const unfinished = new Set(unfinishedSpends({ rows }).map((o) => o.id));
   // A swap or bridge row holds Sato Hub's rate beside `usd`, so a past run counts the way the run being checked does.
   const spends = rows
     .filter((r) => ours(r) && r.kind !== "perp" && r.status === "submitted")
     .map((r) => {
       const live = !failed.has(r.id);
       const feeMissing = live && (r.kind === "swap" || r.kind === "bridge") && !Number.isInteger(r.sato_fee_bps);
-      return { id: r.job_id, usd: live ? withFee(Number(r.usd) || 0, r.sato_fee_bps) : 0, at: Date.parse(r.ts), live, feeMissing };
+      return { id: r.job_id, usd: live ? withFee(Number(r.usd) || 0, r.sato_fee_bps) : 0, at: Date.parse(r.ts), live, open: live && unfinished.has(r.id), feeMissing };
     });
   // A closing order only reduces a position. An order the venue never took opened nothing.
   const orders = perpOrders({ rows })
@@ -150,7 +151,7 @@ function ledgerUse(rows, ruleId) {
     .map((o) => {
       const unplaced = ["rejected", "never_placed", "released"].includes(o.status);
       const opened = typeof o.opened_notional_usd === "number" ? o.opened_notional_usd : unplaced ? 0 : Number(o.notional_usd) || 0;
-      return { id: o.job_id, usd: o.reduce_only === true ? 0 : opened, at: Date.parse(o.reserved_at), live: o.status !== "released", unplaced };
+      return { id: o.job_id, usd: o.reduce_only === true ? 0 : opened, at: Date.parse(o.reserved_at), live: o.status !== "released", open: PERP_UNRESOLVED.includes(o.status), unplaced };
     });
   return [...spends, ...orders];
 }
@@ -193,14 +194,15 @@ function onceJobId(rule, rows = ledgerLines().rows) {
 }
 
 /**
- * USD this rule put to work in the last 24 hours, from the ledger. The run log only adds an occurrence the ledger says nothing
- * about (a run that ended before it reserved), so editing the log never lowers the total. `except`: the run being made now.
+ * USD this rule put to work in the last 24 hours, from the ledger, plus its unfinished spends of any age (counted until
+ * resolved, as in the wallet's limits). The run log only adds an occurrence the ledger says nothing about (a run that ended
+ * before it reserved), so editing the log never lowers the total. `except`: the run being made now.
  */
 export function usdInDay(past, ruleId, now, except = null, rows = ledgerLines().rows) {
   const used = ledgerUse(rows, ruleId);
   const known = new Set(used.map((u) => u.id));
   const inDay = (at) => now - at < DAY_MS;
-  const fromLedger = used.filter((u) => u.id !== except && inDay(u.at)).reduce((sum, u) => sum + u.usd, 0);
+  const fromLedger = used.filter((u) => u.id !== except && (u.open || inDay(u.at))).reduce((sum, u) => sum + u.usd, 0);
   return logged(past, ruleId)
     .filter((r) => !known.has(jobOf(r)) && jobOf(r) !== except && inDay(Date.parse(r.at)))
     .reduce((sum, r) => sum + (Number(r.usd) || 0), fromLedger);

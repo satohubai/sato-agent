@@ -124,7 +124,7 @@ export const COMMANDS = Object.freeze([
   { name: "notify flush", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], verify: ["notify", "log"], summary: "send the alerts that are waiting and check balance floors; spends nothing" },
   { name: "job", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "one job: its state, terms, references and what is still open" },
   { name: "jobs", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "the jobs on record, newest first (--open, --limit)" },
-  { name: "holds", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "spends the spending authority holds because their outcome is not known" },
+  { name: "holds", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "spends counted against the limits because their outcome is not known, and what resolves each" },
   { name: "holds clear", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["holds"], summary: "stop counting one held spend, with the owner's approval; it proves nothing about the spend" },
   { name: "authority shadow-report", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], writes: "it can cut the shadow log down to its size cap", summary: "how often the spending authority and today's limits agreed" },
   { name: "sign pending", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "spends waiting on an outside signer; signs and sends nothing" },

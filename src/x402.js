@@ -51,7 +51,7 @@ import { ExactEvmScheme } from "@x402/evm";
 import { EVM_NETWORK_CHAIN_ID_MAP, ExactEvmSchemeV1 } from "@x402/evm/v1";
 import { isAddress } from "viem";
 import { evaluate, loadPolicy } from "./policy.js";
-import { read, record, release, reserve, spentLast24h } from "./ledger.js";
+import { read, record, release, reserve, spentLast24h, spentUsdIn } from "./ledger.js";
 import { requestIdFor } from "./jobs.js";
 import { withLedgerLock } from "./integrity.js";
 import { kindRefusal } from "./modules.js";
@@ -763,9 +763,9 @@ export async function collect(url, { chain, method = "GET", body, headers = {}, 
   const found = paymentFor(ledger, { method, url, body }, now);
   // A payment that only has the same link is refused below, so the limits are not asked about it.
   const row = found && !found.unsure ? found.row : null;
-  // Its own amount is in the 24-hour total while it is less than a day old: it is not counted twice.
+  // Where its own amount is in the 24-hour total (it is, while it is unfinished, however old), it is not counted twice.
   const spent = spentLast24h(now);
-  const own = row && now - Date.parse(row.first_ts) < 24 * 60 * 60 * 1000 ? Number(row.usd) || 0 : 0;
+  const own = row ? spentUsdIn(ledger.rows.filter((r) => r.id === row.id), now) : 0;
   const policy = loadPolicy();
   const refused = row ? evaluate(policy, { usd: row.usd, to: row.to, chain: row.chain, kind: "x402" }, { ...spent, usd: Math.max(0, spent.usd - own) }) : [];
   const outside = kindRefusal(policy, "x402");

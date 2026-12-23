@@ -134,8 +134,8 @@ export function jobsFromRows(rows) {
 const atLeast = (mine, row) => chargedMicro(mine) >= chargedMicro(row) && (row.amount_units === null || (mine.chain === row.chain && mine.asset === row.asset && BigInt(mine.amount_units ?? -1) >= BigInt(row.amount_units)));
 
 /**
- * The ledger's spends of the last 24 hours that `held` (the authority's own jobs) does not have: made with the switch off or in
- * shadow mode, or of a kind the authority does not decide. They come in the shape of imported jobs; one with no final ledger
+ * The ledger's spends of the last 24 hours, and its unfinished ones of any age, that `held` (the authority's own jobs) does not
+ * have: made with the switch off or in shadow mode, or of a kind the authority does not decide. They come in the shape of imported jobs; one with no final ledger
  * line is "held". A released one is not listed. One spend is never listed twice: a job covers the row with its `ledger:<row id>`,
  * or else one row with its job id that takes no more than the job does (a refused job took nothing, so it covers none).
  */
@@ -157,7 +157,8 @@ export function missingJobs(held, rows, now = Date.now()) {
       used.add(id);
       continue;
     }
-    if (!(now - Date.parse(job.created_at) < DAY_MS)) continue;
+    // A settled one older than 24 hours counts in no total. A held one counts whatever its age, so it is written down.
+    if (job.state !== "held" && !(now - Date.parse(job.created_at) < DAY_MS)) continue;
     out.push({ ...job, job_id: validJobId(id) && uses.get(id) === 1 && !own.has(id) ? id : job.job_id });
   }
   return out;

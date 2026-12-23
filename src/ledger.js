@@ -1,5 +1,7 @@
 // The record of every spend and every limit change. Spend over the last 24
 // hours (rolling) is computed from it, so a restart does not reset the limit.
+// A spend with no proven outcome stays in that total whatever its age, until
+// it is resolved (unfinishedSpends below is the one definition of "unresolved").
 //
 // A spend is RESERVED (status "submitted") under the spend lock, before anything
 // is signed. After that it only leaves the total if it provably moved no money:
@@ -87,9 +89,9 @@ export function entries() {
 }
 
 /**
- * USD reserved in the 24 hours before `now`, minus spends that provably never went out. `frozen` lists what stops every spend
- * (a ledger, policy or wallet that does not match its seal) and `paused_until` a pause after a repair or a restore: evaluate()
- * refuses on either.
+ * USD the 24-hour limit counts at `now`: what was reserved in the last 24 hours and every unfinished spend whatever its age, minus
+ * spends that provably never went out or that the owner released. `frozen` lists what stops every spend (a ledger, policy or wallet
+ * that does not match its seal) and `paused_until` a pause after a repair or a restore: evaluate() refuses on either.
  */
 export function spentLast24h(now = Date.now(), ledger) {
   // One read: the totals come from the same lines the seal check looked at (unless the caller hands its own rows).
@@ -97,10 +99,14 @@ export function spentLast24h(now = Date.now(), ledger) {
   return totals(ledger ?? rowsOf(s), now, s);
 }
 
-/** The reservations still counted in the 24 hours before `now`. */
+/**
+ * The reservations the limits count at `now`: every unfinished one, however old, and the others of the last 24 hours. One that
+ * provably moved no money, or that the owner released, has a `failed` line and is in neither.
+ */
 function liveRows(rows, now) {
   const failed = new Set(rows.filter((e) => e.status === "failed").map((e) => e.id));
-  return rows.filter((e) => e.status === "submitted" && now - Date.parse(e.ts) < DAY_MS && !failed.has(e.id));
+  const open = new Set(unfinishedSpends({ rows }).map((o) => o.id));
+  return rows.filter((e) => e.status === "submitted" && !failed.has(e.id) && (open.has(e.id) || now - Date.parse(e.ts) < DAY_MS));
 }
 
 // Summed in whole micro-dollars (USDC's 6 decimals), so ten $0.001 spends are exactly $0.01.
@@ -112,10 +118,12 @@ export const spentUsdIn = (rows, now = Date.now()) => usdOfRows(liveRows(rows, n
 function totals(ledger, now, s) {
   const live = liveRows(ledger.rows, now);
   const usd = usdOfRows(live);
-  // Swaps reserved in the window (same rule: a swap that provably never went out drops out).
+  // Swaps reserved in the window, and unfinished ones (same rule: a swap that provably never went out drops out).
   const swaps = live.filter((e) => e.kind === "swap").length;
+  // The part of the two that is older than 24 hours: in the total only because its outcome is not known.
+  const older = live.filter((e) => !(now - Date.parse(e.ts) < DAY_MS));
   const paused = s.paused_until !== null && now < Date.parse(s.paused_until);
-  return { usd, swaps, unreadable: ledger.bad, frozen: s.problems, paused_until: paused ? s.paused_until : null, pause_cause: paused ? s.pause_cause : null };
+  return { usd, swaps, older_unfinished_usd: usdOfRows(older), older_unfinished_swaps: older.filter((e) => e.kind === "swap").length, unreadable: ledger.bad, frozen: s.problems, paused_until: paused ? s.paused_until : null, pause_cause: paused ? s.pause_cause : null };
 }
 
 /**
@@ -245,6 +253,55 @@ export const PERP_KIND = "perp";
 export const PERP_UNRESOLVED = Object.freeze(["reserved", "signed", "pending"]);
 /** Outcomes after which nothing more happens to the order. */
 export const PERP_OUTCOMES = Object.freeze(["filled", "partially_filled", "resting", "rejected", "canceled", "never_placed", "released"]);
+
+// ---------------------------------------------------------------- unfinished spends (the one definition: the limits, status,
+// reconcile, holds and overview all use it)
+
+const statuses = (finished, unfinished) => Object.freeze({ finished: Object.freeze(finished), unfinished: Object.freeze(unfinished) });
+
+/**
+ * For each kind of spend: the ledger statuses after which nothing is left to find out, and those that leave the outcome open.
+ * `failed` is the one status that takes a spend back out of the 24-hour total at once; an unfinished one stays in it whatever its
+ * age. A status in neither list is unfinished, and is never settled by `reconcile`. For a bridge this is its SOURCE leg only (the
+ * money leaving this wallet); bridgeFacts() in src/bridge/run.js has the other legs. A gift card's delivery rows and the gas-only
+ * register rows are not spends and are not here: the one of them that is looked up, a registration file, has its own table in
+ * src/reconcile.js.
+ */
+export const SPEND_STATUS = Object.freeze({
+  send: statuses(["confirmed", "failed"], ["submitted", "signed"]),
+  checkout: statuses(["confirmed", "failed"], ["submitted", "signed"]),
+  order: statuses(["confirmed", "failed"], ["submitted", "signed"]),
+  swap: statuses(["confirmed", "failed"], ["submitted", "approval_signed", "approved", "signed"]),
+  bridge: statuses(["sent", "filled", "cancelled", "failed"], ["submitted", "approval_signed", "approved", "signed", "pending"]),
+  x402: statuses(["confirmed", "failed"], ["submitted", "signed", "signed_unsettled", "signed_unconfirmed", "signed_not_sent"]),
+  [PERP_KIND]: statuses([...PERP_OUTCOMES], [...PERP_UNRESOLVED]),
+});
+
+/**
+ * Every spend whose outcome is open, oldest first: { id, kind, status, chain, usd, unpriced, first_ts, lines, row }. `lines` are its own
+ * ledger lines in order, `row` those lines merged.
+ */
+export const unfinishedSpends = (ledger = read()) => openRows(ledger, (r) => r.status === "submitted" && VALUE_KINDS.includes(r.kind));
+
+/** The rows whose first line `starts` accepts and whose outcome is open. `statusOf(kind)` gives that kind's entry of the table. */
+export function openRows(ledger, starts, statusOf = (kind) => SPEND_STATUS[kind]) {
+  const byId = new Map();
+  for (const r of ledger.rows) {
+    if (typeof r?.id !== "string") continue;
+    if (byId.has(r.id)) byId.get(r.id).push(r);
+    else if (starts(r)) byId.set(r.id, [r]);
+  }
+  const out = [];
+  for (const [id, lines] of byId) {
+    if (lines.some((l) => l.status === "failed")) continue; // already out of the total
+    const merged = Object.assign({}, ...lines.map((l) => Object.fromEntries(Object.entries(l).filter(([, v]) => v !== null && v !== undefined))));
+    const { kind } = lines[0];
+    if (statusOf(kind).finished.includes(merged.status)) continue;
+    const unpriced = lines[0].unpriced === true;
+    out.push({ id, kind, status: merged.status, chain: merged.chain ?? null, usd: unpriced ? null : Number(lines[0].usd) || 0, unpriced, first_ts: lines[0].ts, lines, row: merged });
+  }
+  return out;
+}
 
 /** One perps line (kind "perp"). */
 export function recordPerp(entry) {

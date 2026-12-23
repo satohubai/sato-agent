@@ -923,7 +923,7 @@ export function evaluate(policy, spend, spent) {
       rule: "max_usd_per_day",
       limit: policy.max_usd_per_day,
       observed: round(s.usd + usd),
-      message: `would bring the last 24 hours to $${round(s.usd + usd)}, over the limit of $${policy.max_usd_per_day} ($${round(s.usd)} already spent)`,
+      message: `would bring the last 24 hours to $${round(s.usd + usd)}, over the limit of $${policy.max_usd_per_day} ($${round(s.usd)} already spent)${s.older_unfinished_usd > 0 ? `; $${round(Math.min(s.older_unfinished_usd, s.usd))} of that is from spends more than 24 hours old whose outcome is not known, which count until resolved (\`sato-agent reconcile\`, or see \`sato-agent holds\`)` : ""}`,
     });
   }
   // A swap pays a pinned router and the output comes back to the agent itself, and a bridge pays a pinned contract and the funds go to
@@ -939,7 +939,7 @@ export function evaluate(policy, spend, spent) {
         out.push({ rule: "max_slippage_bps", limit: policy.max_slippage_bps, observed: slippage_bps, message: `slippage of ${slippage_bps} bps is over the owner's cap of ${policy.max_slippage_bps} bps` });
       }
       if (Number.isInteger(policy.max_trades_per_day) && (s.swaps ?? 0) + 1 > policy.max_trades_per_day) {
-        out.push({ rule: "max_trades_per_day", limit: policy.max_trades_per_day, observed: (s.swaps ?? 0) + 1, message: `would be swap number ${(s.swaps ?? 0) + 1} in the last 24 hours; the owner's cap is ${policy.max_trades_per_day}` });
+        out.push({ rule: "max_trades_per_day", limit: policy.max_trades_per_day, observed: (s.swaps ?? 0) + 1, message: `would be swap number ${(s.swaps ?? 0) + 1} in the last 24 hours; the owner's cap is ${policy.max_trades_per_day}${s.older_unfinished_swaps > 0 ? `. Swaps in that count that are older than 24 hours, with an unknown outcome: ${s.older_unfinished_swaps}. They count until resolved (\`sato-agent holds\`)` : ""}` });
       }
     }
   }

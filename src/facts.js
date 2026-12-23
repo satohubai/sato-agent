@@ -9,3 +9,9 @@ export const REFERRAL_SHARE_PERCENT = 30;
 export const BRIDGE_SOURCES = Object.freeze(["base", "arbitrum", "polygon"]);
 /** The rule of the refusal that asks the owner whether an agent's file links to the saved passport (src/passport.js). */
 export const PASSPORT_UNDECIDED = "passport_undecided";
+/**
+ * The environment of a run that executes (or records) a preview made over MCP (src/preview.js). Set by the MCP server, never by a
+ * caller of a tool; here so that starting the server loads nothing of the preview's own code.
+ */
+export const PREVIEW_ENV = "SATO_AGENT_PREVIEW";
+export const HELD_ENV = "SATO_AGENT_PREVIEW_HELD"; // src/jobs.js refuses a reservation by a run that never compared

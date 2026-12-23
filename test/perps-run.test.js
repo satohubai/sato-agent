@@ -4,11 +4,11 @@
 // Covers every opening refusal of spec §2b, plan verification, account leverage, the unknown-outcome path (orderStatus by cloid,
 // Pending, never a retry), closing with Sato Hub down and limits used up, one action at a time, the ledger lines, the receipt
 // shape, mainnet following HL_MAINNET_ENABLED (on since v0.6.5; never the real network), and the revoke ordering fix.
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1417,14 +1417,17 @@ test("the CLI: a leverage update that was signed is said in text too, and close-
   await perpsOpen(BUY, {}, w.deps);
   await perpsOpen({ market: "ETH", side: "buy", size: "0.02", leverage: "2" }, {}, w.deps);
   const sent = orders(w).length;
-  const mids = () => ({
-    BTC: MIDS.BTC,
-    get ETH() {
-      chmodSync(paths.ledger(), 0o400); // read when ETH's turn comes, after BTC closed
-      return MIDS.ETH;
-    },
+  // The ledger turns read-only when ETH's closing line is about to be written: BTC's order has closed by then. (Every order is worked
+  // out before the first is signed, so reading ETH's price no longer marks ETH's turn.)
+  const append = fs.appendFileSync;
+  const broken = mock.method(fs, "appendFileSync", (file, data, ...rest) => {
+    if (String(data).includes('"coin":"ETH"') && String(data).includes('"reduce_only":true')) chmodSync(paths.ledger(), 0o400);
+    return append.call(fs, file, data, ...rest);
   });
-  const r = await perpsClose({ all: true }, { ...w.deps, hl: { ...w.hl, allMids: async () => mids() } }).finally(() => chmodSync(paths.ledger(), 0o600));
+  const r = await perpsClose({ all: true }, w.deps).finally(() => {
+    broken.mock.restore();
+    chmodSync(paths.ledger(), 0o600);
+  });
   assert.equal(orders(w).length, sent + 1);
   assert.deepEqual(r.closed.map((c) => [c.market, c.outcome]), [["BTC", "filled"], ["ETH", "not_sent"]]);
   assert.match(r.closed[1].why, /ledger could not be written/);

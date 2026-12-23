@@ -4,6 +4,7 @@
 // 3 refused (nothing signed, or nothing more: the message says what already was), 4 signed but unconfirmed (do NOT retry),
 // 5 needs the owner's approval (nothing spent).
 
+import { existsSync } from "node:fs";
 import { format, parseArgs } from "node:util";
 import { NeedsApproval, Pending, PlainError, Refused, UsageError, refusalsOf, textOf } from "../src/errors.js";
 import { findCommand, isDryRun, refusesWhileStopped } from "../src/commands.js";
@@ -18,7 +19,7 @@ import { grantProblem } from "../src/grants.js";
 import { modulesFor } from "../src/modules.js";
 import { hideRpc } from "../src/rpc-redact.js";
 import { PRACTICE_BANNER, armPracticeGuard, practiceUnavailable } from "../src/practice/guard.js";
-import { isPractice } from "../src/store.js";
+import { home, isPractice } from "../src/store.js";
 import { HUB_FLAGS } from "../src/hub/flags.js";
 import { JOB_COMMANDS, jobRefusals, notedSpend, reachedReserve, requestDigests, startJob, validJobId, wroteRow } from "../src/jobs.js";
 import { AUTO_FLAGS, AUTO_OPTIONS } from "../src/automation/flags.js";
@@ -355,7 +356,8 @@ async function main() {
     // The job is its economic terms, the environment and the wallet, however they were spelled (src/jobs.js).
     let wallet = null;
     try {
-      wallet = (await import("../src/wallet-choice.js")).activeSealedWallet();
+      // Asked only where there is a folder: reading the seal takes the ledger's lock, which would make one.
+      if (existsSync(home())) wallet = (await import("../src/wallet-choice.js")).activeSealedWallet();
     } catch {
       // a folder that cannot be read is refused by the command itself
     }

@@ -16,7 +16,7 @@ import { COMMANDS } from "../commands.js";
 import { reasonFor } from "../coverage/chains.js";
 import { Refused, UsageError, refusalsOf, unknownOutcome } from "../errors.js";
 import { grantProblem, moduleState } from "../grants.js";
-import { HELD_ENV, PREVIEW_ENV, digestOf, isPreviewId, newPreviewId, readPreview, startPreview } from "../preview.js";
+import { HELD_ENV, PREVIEW_ENV } from "../facts.js";
 import { USAGE_HINT, machineMode } from "../machine.js";
 import { COMMAND_MODULES, KIT_MODULES, modulesFor } from "../modules.js";
 import { keyMaterial } from "../research/typed.js";
@@ -263,6 +263,8 @@ export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = 
     const { dry_run: dry = true, job_id: given, max_price: maxPrice, ...terms } = input;
     const { plan, jobId } = tool.action;
     if (plan === null) return needsOwner(await run(tool, terms, signal, { spends: true }));
+    // Loaded at the first action call, not when the server starts: it reads the wallet's records (src/preview.js).
+    const { digestOf, isPreviewId, newPreviewId, readPreview, startPreview } = await import("../preview.js");
     const same = digestOf([tool.name, Object.keys(terms).sort().map((k) => [k, terms[k]])]);
     const withFlags = (...flags) => ({ ...tool, fixed: [...tool.fixed, ...flags] });
     // The lowest of the ceilings that apply: this server's own, the preview's and this call's.

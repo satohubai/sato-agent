@@ -54,7 +54,7 @@ export async function main(command, args) {
       const d = prepared.display;
       // A limit or stop order's price bound (src/automation/bound.js): under it, nothing is signed.
       if (flags["min-out"] !== undefined) assertMinOut(d, flags["min-out"]);
-      holdPreview(swapTerms(d), { dryRun: Boolean(flags["dry-run"]) });
+      holdPreview(() => swapTerms(d), { dryRun: Boolean(flags["dry-run"]) });
       // Route labels (Jupiter), token names and the fee sentence (Sato Hub) are outside text: one cleaned line each.
       const shown = swapLines(d).map((l) => clean(l, 1000)).join("\n");
       if (flags["dry-run"]) {
@@ -96,7 +96,7 @@ export async function main(command, args) {
       }
       const { prepared } = ran;
       const d = prepared.display;
-      holdPreview(bridgeTerms(d), { dryRun: Boolean(flags["dry-run"]) });
+      holdPreview(() => bridgeTerms(d), { dryRun: Boolean(flags["dry-run"]) });
       const shown = bridgeLines(d).map((l) => clean(l, 1000)).join("\n");
       if (flags["dry-run"]) {
         const would = d.confirm_reasons?.length ? "\nThis bridge would stop for the owner's approval when run for real (exit 5)." : "";

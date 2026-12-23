@@ -11,6 +11,7 @@ import fs from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { Refused } from "./errors.js";
+import { HELD_ENV, PREVIEW_ENV } from "./facts.js";
 import { localHmac } from "./settings.js";
 import { home, isPractice, writePrivate } from "./store.js";
 import { activeSealedWallet } from "./wallet-choice.js";
@@ -20,9 +21,8 @@ export const PREVIEW_TTL_MS = 30 * 60_000;
 /** How long an expired one is kept, so that it is refused as expired and its id is not taken for a new one. */
 const KEEP_MS = 30 * 24 * 60 * 60_000;
 
-// The environment of the run that executes (or records) a preview. Set by the MCP server, never by a caller of a tool.
-export const PREVIEW_ENV = "SATO_AGENT_PREVIEW";
-export const HELD_ENV = "SATO_AGENT_PREVIEW_HELD"; // src/jobs.js refuses a reservation by a run that never compared
+// The environment of the run that executes (or records) a preview (src/facts.js).
+export { HELD_ENV, PREVIEW_ENV };
 
 export const digestOf = (value) => createHash("sha256").update(JSON.stringify(value ?? null)).digest("hex");
 
@@ -169,11 +169,13 @@ function executing() {
 /**
  * Called by every action command once it knows what it would sign, and before anything is reserved or signed.
  * `actual`: `{ eq, max, min, items }`. In a dry run it is what the preview shows, and is kept; in an execute it is compared with
- * what was kept, and refused (Refused) when it is worse. Does nothing in a run that is neither.
+ * what was kept, and refused (Refused) when it is worse. Does nothing in a run that is neither. `actual` may be a function that
+ * builds the terms: it is called only when there is a preview to hold them to.
  */
-export function holdPreview(actual, { dryRun }) {
+export function holdPreview(terms, { dryRun }) {
   const jobId = process.env[PREVIEW_ENV];
   if (!jobId) return;
+  const actual = typeof terms === "function" ? terms() : terms;
   if (dryRun) {
     const record = readPreview(jobId);
     if (record && !record.unreadable) save({ ...record, terms: actual });

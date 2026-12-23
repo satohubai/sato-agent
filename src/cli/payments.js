@@ -358,8 +358,8 @@ export async function main(command, args) {
         const i = prepared.intent;
         holdPreview(
           req.type === "transfer"
-            ? { eq: { cmd: "solana-pay", to: i.to, asset: i.token, memo: i.memo ?? null, references: i.references }, max: { amount: i.amount } }
-            : { eq: { cmd: "solana-pay-transaction", ...urlTerms("link", i.link), payees: i.payees }, max: { usdc_units: i.usdc_units, lamports: i.lamports } },
+            ? { eq: { cmd: "checkout", kind: "solana-pay-transfer", to: i.to, asset: i.token, memo: i.memo ?? null, references: i.references }, max: { amount: i.amount } }
+            : { eq: { cmd: "checkout", kind: "solana-pay-transaction", ...urlTerms("link", i.link), payees: i.payees }, max: { usdc_units: i.usdc_units, lamports: i.lamports } },
           { dryRun: Boolean(flags["dry-run"]) },
         );
         const check = await beforeSpend({ chain: "solana", intent: prepared.intent, checkArgs: prepared.checkArgs, expectKind: "address", usd: prepared.usd, to: req.type === "transfer" ? req.recipient : undefined, purchase: true, card: prepared.card });

@@ -1,7 +1,7 @@
 // What `help` says about perps, and the constants it says it with. This file imports nothing and can sign nothing.
 
 /**
- * Mainnet writes: on since v0.6.5 (the owner's go, 2026-12-19; docs/perps-mainnet-flip.md). The one switch: false refuses every
+ * Mainnet writes: on since v0.6.5 (the owner's go, 2026-12-19; notes/perps-mainnet-flip.md). The one switch: false refuses every
  * mainnet signature and send (hl_mainnet_disabled), reads are never affected. Testnet is chosen with SATO_AGENT_HL_TESTNET=1.
  */
 export const HL_MAINNET_ENABLED = true;

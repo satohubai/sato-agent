@@ -15,7 +15,7 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 - `--exec` runs without a shell and sees only `PATH`, `LANG`, a temporary `HOME` and the variables named with `--env`.
 - No sales, income or directory listing is promised.
 
-**Packaging.** The kit states Node 20.18 or newer. A normal install prints one engine warning for `commander` 15, a tool inside a Solana dependency that the kit never loads; `npm install --engine-strict` needs Node 22.12 or newer (`docs/solana-kit-upgrade-note.md` in the repository). The changelog is now part of the package.
+**Packaging.** The kit states Node 20.18 or newer. A normal install prints one engine warning for `commander` 15, a tool inside a Solana dependency that the kit never loads; `npm install --engine-strict` needs Node 22.12 or newer (`notes/solana-kit-upgrade-note.md` in the repository). The changelog is now part of the package.
 
 - With `--json`, a command typed wrong also has `ok: false` and `error: { code, message, hint }` at the top of the document; the exit code stays 2 and `sato_agent` is unchanged.
 - A key-shaped value typed behind two dashes is no longer repeated in the "unknown option" sentence.

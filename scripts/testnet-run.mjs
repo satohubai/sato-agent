@@ -249,7 +249,7 @@ const STEPS = {
     await kitRefuses("order builder f=100", T(ord({ b: HL_BUILDER_ADDRESS, f: 100 })));
     await kitRefuses("order other builder", T(ord({ b: main.address, f: 50 })));
     await kitRefuses("updateLeverage cross", T({ type: "updateLeverage", asset: 3, isCross: true, leverage: 2 }));
-    // Since v0.6.5 mainnet is on (docs/perps-mainnet-flip.md): this harness checks the flag and never signs or sends on mainnet.
+    // Since v0.6.5 mainnet is on (notes/perps-mainnet-flip.md): this harness checks the flag and never signs or sends on mainnet.
     await record("HL_MAINNET_ENABLED is on in this build", async () => {
       if (HL_MAINNET_ENABLED !== true) throw new Error("HL_MAINNET_ENABLED is not true in this build");
       return { HL_MAINNET_ENABLED };

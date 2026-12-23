@@ -1514,11 +1514,11 @@ test("docs and copy: every new command in the README with the risk and fee sente
   assert.ok(perps.includes(PERPS_RISK));
   assert.ok(perps.includes(perpFeeSentence()), "the fee sentence, word for word");
   // The network words follow HL_MAINNET_ENABLED: the help is built from it, and the README's testnet-only paragraph must go when
-  // it flips (docs/perps-mainnet-flip.md lists every place).
+  // it flips (notes/perps-mainnet-flip.md lists every place).
   assert.match(PERPS_HELP, HL_MAINNET_ENABLED ? /opt-in; mainnet; testnet with SATO_AGENT_HL_TESTNET=1/ : /opt-in; testnet only in this build/);
   if (HL_MAINNET_ENABLED) assert.doesNotMatch(perps, /testnet only|testnet-only build/i, "README still says testnet only");
   else assert.match(perps, /\*\*This build: testnet only\.\*\* .*`HL_MAINNET_ENABLED = false`/);
-  const flip = read("docs/perps-mainnet-flip.md");
+  const flip = read("notes/perps-mainnet-flip.md");
   for (const f of ["test/perps-signer.test.js", "test/perps-run.test.js", "test/perps-setup.test.js", "test/perps-policy.test.js", "SATO_PERPS_TESTNET", "CHANGELOG.md"]) assert.ok(flip.includes(f), f);
   // Since v0.6.6 a Grok Bot running the kit may use perps at its owner's request (owner ruling 2026-12-19); the flow is pinned
   // in test/perps-setup.test.js ("v0.6.6: a Grok Bot running the kit may use perps ...").

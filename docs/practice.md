@@ -25,7 +25,7 @@ sato-agent report --practice
 - Play money on every chain: 1000 of the chain's default stablecoin, and some of its coin for gas (0.05 ETH, 0.2 BNB, 100 POL,
   1 SOL).
 - Starting limits of $100 per transaction and $500 per 24 hours. Change them with `policy set --practice`, exactly as for real:
-  a raise still waits 24 hours.
+  a raise still waits 24 hours. The one exception is `mcp actions on --practice`, which takes effect at once.
 - Fixed practice prices, not market prices: ETH $2500, BNB $600, POL $0.25, SOL $150, BTC $90000.
 
 Limits, the stop, job ids, approvals and the signer's checks behave as they do for real, so what you learn here carries over.

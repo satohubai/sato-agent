@@ -312,6 +312,32 @@ test("a send that may have gone out is dispatch_unknown and is not repeated; a p
   }
 });
 
+test("a sign-only request an outside wallet never answers is dispatch_unknown, not refused: it may have sent it itself", async () => {
+  const eth = { family: "evm", tx: async () => evmTx() };
+  const sol = { family: "svm", tx: async () => ({ transaction: await svmTransfer(SVM_ADDRESS) }) };
+  const command = (family, run, timeoutMs) => externalCommandAdapter({ family, config: { address: address[family], ops: ["signTx", "signTypedData", "signMessage"], custody: "app", approval: "over-policy", chains: family === "evm" ? ["eip155:8453"] : ["solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"], timeoutMs: 5000 }, run, timeoutMs });
+  const killed = async () => {
+    throw Object.assign(new Error("the signer command failed"), { name: "TimeoutError" });
+  };
+  const expired = () => async () => {
+    throw new Error("Request expired. Please try again.");
+  };
+  for (const { family, tx } of [eth, sol]) {
+    const adapters = {
+      "external-command killed at its limit": command(family, killed),
+      "external-command that never answers": command(family, () => new Promise(() => {}), 20),
+      // WalletConnect signs a transaction only on Solana (on EVM it can only send, which is already held).
+      ...(family === "svm" ? { "walletconnect request expired": walletConnectAdapter({ family, client: walletConnectClient(family, expired, keys(), {}) }) } : {}),
+    };
+    for (const [label, adapter] of Object.entries(adapters)) {
+      const out = await adapter.signTx(await tx(), ctxFor("signTx", family));
+      assert.equal(out.status, "dispatch_unknown", `${family} ${label}: ${JSON.stringify(out)}`);
+    }
+    // A text signature is nothing a wallet can broadcast: no answer there stays a refusal.
+    if (family === "evm") assert.equal((await command(family, killed).signMessage(referral(), ctxFor("signMessage"))).status, "refused");
+  }
+});
+
 test("limits are read back from the provider, and say so when they could not be", async () => {
   const call = (run) => run;
   const read = [

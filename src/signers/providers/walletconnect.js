@@ -73,6 +73,8 @@ function opsFor(client, family, session) {
       return await client.request({ topic, chainId, request: { method, params }, expiry: REQUEST_SECONDS });
     } catch (err) {
       if (declined(err)) return { status: "refused", by: "person", reason: "the request was declined in the wallet" };
+      // The request's own expiry is this wallet's time-out: named as one, so src/signers/adapter.js reads it as one.
+      if (/request expired|timed? ?out/i.test(String(err?.message ?? ""))) throw Object.assign(new Error("the wallet did not answer in time"), { name: "TimeoutError" });
       throw err;
     } finally {
       // The relay connection would otherwise keep the command running after its answer.

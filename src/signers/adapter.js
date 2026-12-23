@@ -70,18 +70,21 @@ function causes(err) {
 const withCause = (outcome, err) => Object.defineProperty(outcome, "cause", { value: err });
 
 function fromError(err, kind, timeoutMs, ownErrors) {
-  const outcome = fromSigner(err, kind, timeoutMs);
+  const outcome = fromSigner(err, kind, timeoutMs, ownErrors);
   const mine = ownErrors || err instanceof Refused || err instanceof PlainError || err instanceof DamagedFile;
   return mine && outcome.status === "refused" ? withCause(outcome, err) : outcome;
 }
 
-function fromSigner(err, kind, timeoutMs) {
+function fromSigner(err, kind, timeoutMs, ownWallet) {
   if (err instanceof Refused) return refused(err.refusals?.[0]?.message ?? "refused", "policy");
   if (err instanceof Rejection) return refused(err.message);
   const chain = causes(err);
   if (chain.some((e) => e.code === 4001 || e.name === "UserRejectedRequestError")) return refused("the request was declined in the wallet", "person");
   if (chain.some((e) => e.name === "ChainMismatchError")) return refused("the wallet is on a different chain; nothing was sent");
   if (kind === "send") return unknown();
+  // A wallet outside the kit that was asked only to sign a transaction may still broadcast it itself: no answer in time says
+  // nothing about what went out, so it is held and never asked again. (A typed or text signature is nothing a wallet can send.)
+  if (kind === "tx" && !ownWallet && (err instanceof TimedOut || chain.some((e) => e.name === "TimeoutError"))) return unknown();
   if (err instanceof TimedOut) return refused(`the wallet did not answer within ${Math.round(timeoutMs / 1000)} s; the kit sent nothing`);
   // The kit's own errors are written for the owner and never hold a key. Anyone else's: the error's name only.
   if (err instanceof PlainError || err instanceof DamagedFile) return refused(err.message);

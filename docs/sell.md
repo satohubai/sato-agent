@@ -177,6 +177,6 @@ x402 version 2. Field names, headers and calls:
 - https://docs.payai.network/x402/facilitators/introduction, and `GET https://facilitator.payai.network/supported`
 - https://docs.payai.network/x402/facilitators/authentication, the Fireblocks and OpenZeppelin pages above
 - USDC's `AuthorizationUsed` and `authorizationState` (EIP-3009: https://eips.ethereum.org/EIPS/eip-3009)
-- npm `@x402/core`, `@x402/evm`, `@x402/svm` 2.28.0 (the kit's own buyer; USDC's EIP-712 domain name and version)
+- npm `@x402/core`, `@x402/evm`, `@x402/svm` 2.29.0 (the kit's own buyer; USDC's EIP-712 domain name and version)
 
 `sell` speaks version 2 only: a version 1 buyer (`X-PAYMENT` header) is answered with the version 2 offer.

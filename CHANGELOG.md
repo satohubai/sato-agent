@@ -52,6 +52,9 @@ section "Upgrading to v0.7.0" is the short version.
 
 ### Changed
 
+- The x402 libraries (`@x402/core`, `evm`, `fetch`, `svm`) move from 2.28.0 to 2.29.0, and `zod` under them from 3.25.76 to
+  4.6.7. An install no longer prints the three "ERESOLVE overriding peer dependency" warnings. The library now rejects a 402
+  answer over 1 MiB, and on Solana a server whose offer does not accept a version 0 transaction is refused before signing.
 - Every signature the kit's wallet keys make now declares a **purpose**. A request with no purpose, or one that does not fit what
   it declares, is refused and nothing is signed (`docs/signers.md`).
 - `backup --reveal` prints the keys only at a terminal, and never under `sato-agent mcp`. For the owner of an agent that has no

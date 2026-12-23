@@ -4,8 +4,8 @@
 
 State of this version: every Solana signature the kit makes goes through an adapter, and so do an EVM send (`send` of the
 native coin or a token, and a stablecoin checkout), the exact approvals a swap or bridge makes (and their reset to
-zero), an EVM swap and a bridge order. The other EVM signatures (purchases, registration, x402, Passport, referral
-names, Bitrefill login) and Hyperliquid still sign with the kit's own wallet as before. There is no
+zero), an EVM swap, a bridge order and a purchase payment. The other EVM signatures (registration, x402, Passport,
+referral names, Bitrefill login) and Hyperliquid still sign with the kit's own wallet as before. There is no
 CLI flag to choose a signer, and the package exports no module, so an outside adapter can only be built by code inside the
 package.
 

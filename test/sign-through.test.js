@@ -14,7 +14,7 @@ const { USDC_MINT, buildUsdcTransfer, unsignedUsdcTransferWire } = await import(
 const { buildSolanaSend } = await import("../src/send/solana.js");
 const { signWithAgent } = await import("../src/purchase-solana.js");
 const { solanaSigner } = await import("../src/x402-solana.js");
-const { DLN, PAYEE, ROUTER, USDC, approveData, goldenClient, kyberData } = await import("./sign-golden-client.js");
+const { DLN, PAYEE, ROUTER, USDC, approveData, goldenClient, kyberData, transferData } = await import("./sign-golden-client.js");
 const { NATIVE_PLACEHOLDER } = await import("../src/chains.js");
 const { signAndSend } = await import("../src/base.js");
 
@@ -101,4 +101,13 @@ test("EVM: a bridge order is the bytes signed before; another contract or anothe
   assert.equal(await broadcast(call, what(DLN, 10n ** 15n)), GOLDEN.bridge);
   await notSigned(call, what(ROUTER, 10n ** 15n), /another contract/);
   await notSigned(call, what(DLN, 10n ** 14n), /native coin/);
+});
+
+test("EVM: a purchase payment is the bytes signed before; more than the total, or a grant, is not signed", async () => {
+  const what = (recipient, maxUnits) => ({ purpose: "purchase_payment", expect: { asset: USDC, maxUnits, recipient } });
+  const call = { to: USDC, data: transferData(PAYEE, 3_000_000n) };
+  assert.equal(await broadcast(call, what(USDC, 3_000_000n)), GOLDEN.purchase);
+  assert.equal(await broadcast({ to: PAYEE, data: "0x1234567800000000000000000000000000000000000000000000000000000000000000aa" }, what(PAYEE, 3_000_000n)), GOLDEN.purchaseCall);
+  await notSigned(call, what(USDC, 2_999_999n), /more than the amount declared/);
+  await notSigned({ to: USDC, data: approveData(PAYEE, 1n) }, what(USDC, 3_000_000n), /grants an allowance/);
 });

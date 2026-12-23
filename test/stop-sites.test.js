@@ -84,7 +84,7 @@ const ELSEWHERE = [
   ["src/bitrefill.js", 'method: "POST",', "given to `pay` (src/x402.js), which has the guards"],
   ["src/checkout.js", 'const p = await merchantFetch(link, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ account: agent }) }, d);', "asks the merchant for a transaction; it gives an address only"],
   ["src/commerce.js", 'const h = await hubFetch(`${d.origin ?? commerceOrigin()}${ORDER_PATH}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product, chain, payer, recipient }) }, d);', "asks for an order's price and its unsigned transaction"],
-  ["src/commerce.js", 'receipt = await (deps.signAndSend ?? signAndSend)(c, { to: check.prepared.to, data: check.prepared.data, gas: orderGasLimit(check.gas_used) }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain: quote.chain });', "the wrapper of src/base.js; `deps` is for the tests"],
+  ["src/commerce.js", 'receipt = await (deps.signAndSend ?? signAndSend)(c, { to: check.prepared.to, data: check.prepared.data, gas: orderGasLimit(check.gas_used) }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain: quote.chain, signer: deps.adapter, requestId: entry.id, purpose: "purchase_payment", expect });', "the wrapper of src/base.js; `deps` is for the tests"],
   ["src/passport-join.js", 'return { chain: chain === "base" ? "evm" : "solana", address: s.address, sign: s.sign };', MADE_BY_MAKE_SIGNER],
   ["src/passport-join.js", "signed.push({ address: s.address, signature: await s.sign(message) });", MADE_BY_MAKE_SIGNER],
   ["src/passport-join.js", "const signature = await signer.sign(message);", MADE_BY_MAKE_SIGNER],

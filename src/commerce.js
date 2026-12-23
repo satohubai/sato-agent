@@ -310,7 +310,9 @@ export async function executeOrder(quote, check, { usd, payer, ...deps }) {
     try {
       // The gas limit is the kit's own simulation's, plus 30%, never more than the simulation's cap: no estimateGas call
       // on a contract someone else chose.
-      receipt = await (deps.signAndSend ?? signAndSend)(c, { to: check.prepared.to, data: check.prepared.data, gas: orderGasLimit(check.gas_used) }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain: quote.chain });
+      // What the signer is told: at most the quoted total of USDC, at the contract or token the order was checked against.
+      const expect = { asset: stableBySymbol(quote.chain, "USDC").address, maxUnits: quote.price.total_base_units, recipient: check.prepared.to };
+      receipt = await (deps.signAndSend ?? signAndSend)(c, { to: check.prepared.to, data: check.prepared.data, gas: orderGasLimit(check.gas_used) }, (hash, at) => record({ id: entry.id, status: "signed", tx: hash, ...at }), { chain: quote.chain, signer: deps.adapter, requestId: entry.id, purpose: "purchase_payment", expect });
     } catch (err) {
       receipt = await sendFailed(entry, err, c);
     }

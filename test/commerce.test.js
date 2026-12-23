@@ -41,7 +41,7 @@ test("the owner's stop, at every moment of paying for an order, on Base and on S
   setPolicy({ chains: "base,solana", perTx: "100", perDay: "1000", purchases: "auto" });
   const quote = (chain, payment) => ({ chain, order_id: "ord_stop", title: "Test item", expires_at: new Date(Date.now() + 600_000).toISOString(), price: { total_base_units: 1_000_000n }, payment });
   const base = async () => {
-    const { c, state } = fakeChain({ address: agentBase });
+    const { c, state } = fakeChain({ address: agentBase, real: true });
     return { run: () => C.executeOrder(quote("base"), { payees: [MERCHANT], prepared: { to: MERCHANT, data: "0x" }, gas_used: 50_000n }, { usd: 1, payer: agentBase, c }), ...counted(c, state) };
   };
   const merchant = (await generateKeyPairSigner()).address;

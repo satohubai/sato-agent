@@ -853,3 +853,9 @@ test("perps close that did not close everything: positions first, then the close
     assert.match(next.message, /positions first.*may be run again.*reduce-only.*closes whatever is open by then: not if the position was opened again on purpose/);
   }
 });
+
+test("help says what exit 3 covers: an earlier step of a swap or bridge may have been signed", () => {
+  const { stdout } = cli(home, ["help"]);
+  assert.match(stdout, /3 refused \(what was asked for was not signed; a swap or a bridge may have signed its token approval first/);
+  assert.doesNotMatch(stdout, /3 refused \(nothing signed\)/);
+});

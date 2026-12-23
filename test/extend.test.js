@@ -85,7 +85,7 @@ function place() {
   const dir = fs.mkdtempSync(join(root, "p-"));
   const p = { dir, kit: join(dir, "kit"), tmp: join(dir, "tmp"), home: join(dir, "home"), work: join(dir, "work"), state: join(dir, "state.json") };
   for (const d of [p.tmp, p.home, p.work]) fs.mkdirSync(d);
-  p.env = { PATH: process.env.PATH, LANG: "en_US.UTF-8", HOME: p.home, TMPDIR: p.tmp, SATO_AGENT_HOME: p.kit, SATO_AGENT_MCP_URL: hubUrl, SATO_AGENT_KEYSTORE: "file", NODE_OPTIONS: PRELOAD, FAKE_STATE: p.state, OTHER_API_KEY: SECRET, ...(cert ? { NODE_EXTRA_CA_CERTS: cert } : {}) };
+  p.env = { PATH: process.env.PATH, LANG: "en_US.UTF-8", HOME: p.home, TMPDIR: p.tmp, SATO_AGENT_HOME: p.kit, SATO_AGENT_MCP_URL: hubUrl, SATO_AGENT_KEYSTORE: "file", NODE_OPTIONS: PRELOAD, FAKE_STATE: p.state, OTHER_API_KEY: SECRET, SATO_AGENT_EXT_LOCAL: "1", ...(cert ? { NODE_EXTRA_CA_CERTS: cert } : {}) };
   p.serve = (tools) => fs.writeFileSync(p.state, JSON.stringify({ tools }));
   places.push(p);
   return p;
@@ -464,6 +464,77 @@ test("the MCP server offers granted tools under ext_ names, wraps their answers 
   const changed = await client.callTool({ name: "ext_fake_lookup", arguments: { q: "eth" } });
   assert.equal(changed.isError, true);
   assert.deepEqual(await names(), TOOLS.map((x) => x.name));
+});
+
+// ---------- local programs are off by default ----------
+
+const PLAIN = /runs with your own access to files and network, and the kit does not isolate it/;
+const OFF = { SATO_AGENT_EXT_LOCAL: "" };
+
+test("without SATO_AGENT_EXT_LOCAL=1 a local program is not added, and nothing is started", async () => {
+  const p = place();
+  for (const env of [OFF, { SATO_AGENT_EXT_LOCAL: "0" }, { SATO_AGENT_EXT_LOCAL: "true" }]) {
+    const r = await kit(p, ["ext", "add", "fake", ...LOCAL, "--tools", "lookup", "--json"], env);
+    assert.equal(r.status, 3, r.stdout + r.stderr);
+    const refusal = JSON.parse(r.stdout).refused[0];
+    assert.equal(refusal.rule, "ext_local_off");
+    assert.match(refusal.message, PLAIN);
+    assert.match(refusal.message, /SATO_AGENT_EXT_LOCAL=1/);
+  }
+  // A program that is not there is not looked for either.
+  assert.equal((await kit(p, ["ext", "add", "x", "--command", "/nonexistent"], OFF)).status, 3);
+  notStarted(p);
+  assert.equal(registry(p), null);
+});
+
+test("an added local program stays listed with the switch off, and is not started, called, reviewed or offered", async (t) => {
+  const p = place();
+  p.serve("v1");
+  await addLocal(p, "fake", "lookup,env_dump");
+  fs.rmSync(`${p.state}.started`);
+  const listed = await kit(p, ["ext", "list", "--json"], OFF);
+  const [row] = JSON.parse(listed.stdout).extensions;
+  assert.deepEqual([row.id, row.state, row.local_programs_enabled], ["fake", "not started: local programs are off", false]);
+  assert.match(row.note, PLAIN);
+  for (const args of [["ext", "list"], ["ext", "show", "fake"]]) {
+    const r = await kit(p, args, OFF);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, PLAIN);
+  }
+  for (const args of [["ext", "call", "fake", "lookup"], ["ext", "review", "fake"], ["ext", "add", "fake", "--tools", "lookup", "--test", "lookup {}"]]) {
+    const r = await kit(p, [...args, "--json"], OFF);
+    assert.equal(r.status, 3, `${args.join(" ")}: ${r.stdout}${r.stderr}`);
+    assert.equal(JSON.parse(r.stdout).refused[0].rule, "ext_local_off");
+  }
+  const client = new Client({ name: "test", version: "0" }, { capabilities: {} });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [BIN, "mcp"], env: { ...p.env, ...OFF }, cwd: p.work }));
+  t.after(() => client.close());
+  assert.deepEqual((await client.listTools()).tools.map((x) => x.name), TOOLS.map((x) => x.name));
+  assert.equal((await client.callTool({ name: "ext_fake_lookup", arguments: {} })).isError, true);
+  notStarted(p);
+  // Narrowing, turning off and removing start nothing, so they keep working.
+  for (const args of [["ext", "add", "fake", "--tools", "lookup"], ["ext", "disable", "fake"], ["ext", "remove", "fake"]]) {
+    const r = await kit(p, args, OFF);
+    assert.equal(r.status, 0, `${args.join(" ")}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, PLAIN);
+  }
+  notStarted(p);
+  assert.equal(registry(p), null);
+});
+
+test("with the switch on, every answer about a local program says what it can reach", async () => {
+  const p = place();
+  const asked = await kit(p, ["ext", "add", "fake", ...LOCAL, "--tools", "lookup"]);
+  assert.match(asked.stderr, PLAIN);
+  const added = await approved(p, ["ext", "add", "fake", ...LOCAL, "--tools", "lookup", "--json"]);
+  assert.match(JSON.parse(added.stdout).note, PLAIN);
+  const ok = await call(p, "fake", "lookup", { q: "x" });
+  assert.match(ok.doc.note, PLAIN);
+  const notGranted = await call(p, "fake", "env_dump");
+  assert.match(notGranted.doc.refused[0].message, PLAIN);
+  for (const args of [["ext", "list"], ["ext", "show", "fake"], ["ext", "call", "fake", "lookup"], ["ext", "review", "fake"], ["ext", "disable", "fake"], ["ext", "remove", "fake"]]) {
+    assert.match((await kit(p, args)).stdout, PLAIN, args.join(" "));
+  }
 });
 
 // ---------- over HTTPS ----------

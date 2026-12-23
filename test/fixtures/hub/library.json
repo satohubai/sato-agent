@@ -60,7 +60,7 @@
   },
   "empty": {
     "onchain_agent_search_resources": { "total": 0, "count": 0, "offset": 0, "has_more": false, "resources": [] },
-    "onchain_agent_get_resource": { "resource": {} },
+    "onchain_agent_get_resource": { "resource": { "slug": "x" } },
     "onchain_agent_search_skills": { "total": 0, "skills": [] },
     "onchain_agent_preflight": { "verdict": "unknown", "rule": "R9", "evidence": [] },
     "onchain_agent_get_deploy_spec": { "slug": "x", "name": "X", "deploy_spec": { "install": [] } },

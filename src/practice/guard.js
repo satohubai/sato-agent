@@ -4,28 +4,20 @@
 // simulated network. Outside a practice folder every request passes through unchanged.
 
 import { Refused } from "../errors.js";
+import { COVERAGE } from "../hub/coverage.js";
 import { isPractice, paths, readJson } from "../store.js";
 
-/** Sato Hub tools that only look something up. No other tool is called from a practice folder. */
-export const HUB_READS = Object.freeze([
-  "onchain_agent_search_resources",
-  "onchain_agent_get_resource",
-  "onchain_agent_search_skills",
-  "onchain_agent_search_agents",
-  "onchain_agent_preflight",
-  "onchain_agent_check_install",
-  "onchain_agent_resolve_token",
-  "onchain_agent_get_contract_facts",
-  "onchain_agent_get_deploy_spec",
-  "onchain_agent_build_plan",
-  "onchain_agent_recommend_stack",
-  "onchain_agent_get_changes",
-  "onchain_agent_find_x402_service",
-  "onchain_agent_get_chain_card",
-  "onchain_agent_get_agent_economy",
-  "onchain_agent_get_trend",
-  "onchain_agent_explain_number",
-]);
+/**
+ * The Sato Hub tools this kit asks, which only look something up: every tool src/hub/coverage.js gives a command of this kit
+ * (that file never gives a write tool one). No other tool is called from a practice folder.
+ */
+export const HUB_READS = Object.freeze(Object.keys(COVERAGE).filter((tool) => COVERAGE[tool].startsWith("kit_command: ")));
+
+/**
+ * The RPC address a library that builds its own Solana client is given in a practice folder. Requests to it are answered by
+ * the simulation inside this process; `.invalid` names no computer, so without that answer it could not be reached at all.
+ */
+export const PRACTICE_SOLANA_RPC = "https://solana.practice.invalid/";
 
 const WRITE_METHOD = /"method"\s*:\s*"(eth_send\w*|send\w*(Transaction|Bundle)\w*)"/i;
 const HUB_DEFAULT = "https://satohub.ai/api/mcp";
@@ -88,6 +80,12 @@ export function armPracticeGuard() {
   const real = globalThis.fetch;
   const guarded = async (input, init) => {
     if (!isPractice()) return real(input, init);
+    if (String(input?.url ?? input) === PRACTICE_SOLANA_RPC) {
+      // The simulated Solana network (src/practice/solana.js). Nothing is sent.
+      const { practiceSolanaAnswer } = await import("./solana.js");
+      const answer = await practiceSolanaAnswer(JSON.parse(await bodyText(input, init)));
+      return new Response(JSON.stringify(answer, (_, v) => (typeof v === "bigint" ? Number(v) : v)), { status: 200, headers: { "content-type": "application/json" } });
+    }
     await assertPracticeRequest(input, init);
     // A redirect would carry the request somewhere this check never saw.
     return real(input, { ...init, redirect: "error" });

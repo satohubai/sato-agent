@@ -71,6 +71,13 @@ Its other reading tools have no command yet.
 | Your own external signing command | Preview: tested with a local script |
 | Coinbase Advanced Trade account (exchange orders, not a wallet) | Preview: tested against a stand-in |
 
+## Extensions
+
+| Kind | State |
+|---|---|
+| Another MCP server over HTTPS (`ext add --url`) | Tests run it against a local stand-in server |
+| A program on this computer (`ext add --command`) | Preview, without isolation: off unless the owner sets `SATO_AGENT_EXT_LOCAL=1`. It runs with your own access to files and network |
+
 ## AI tools and frameworks
 
 The command line prints JSON with `--json`, and `sato-agent mcp` speaks MCP over standard input and output (the tests drive it

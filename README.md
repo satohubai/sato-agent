@@ -54,6 +54,8 @@ Each Bot keeps its own wallet, limits and ledger, even on the same Grok Bot comp
 
 ## Quickstart (any machine)
 
+Needs Node 20.18 or newer. An install with `--engine-strict` needs Node 22.12 or newer.
+
 ```sh
 npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.0
 alias sato-agent=~/.sato-agent-cli/node_modules/.bin/sato-agent
@@ -99,7 +101,7 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | `policy set --chains <base\|bnb\|arbitrum\|polygon\|solana, or a comma-separated list> --per-tx <usd\|none> --per-day <usd\|none>` | The owner's choices (per day = rolling 24 hours). **There are no defaults:** nothing is spent until chains and both limits are set. |
 | `policy set [--allow <addrs>\|any] [--approval ask\|auto] [--check-gate off\|no\|caution] [--on-check-unavailable allow\|refuse]` | Optional choices: a recipient allowlist; ask the owner before every spend; let a Sato Hub `no` (or `caution`) stop a spend; what to do when the check can't run (required, with no default, whenever `--check-gate` is `no` or `caution`: set both in one command). **Anything that loosens a choice is a raise: it is logged and takes effect 24 hours after it is asked for** (see "Raises wait 24 hours (v0.6)"); anything that tightens takes effect at once. |
 | `policy cancel` | Cancels every raise that is still pending (logged). Raises already in effect stay: tighten them with `policy set`. |
-| `pay <url> [--chain base\|arbitrum\|polygon\|solana] [--method --data --header] [--collect\|--give-up] [--max-price <usd>] [--dry-run]` | Pays an x402 resource in USDC on Base, Arbitrum, Polygon or Solana mainnet (not BNB Chain: refused with the reason), after the kit asks the server's price (one unpaid request) and Sato Hub reads its payment terms. Any other token or chain is refused before an approval is asked for. A server that does not ask for payment is not paid. For `GET` and `HEAD`, `--dry-run` shows the quoted price, chain and payee; for any other method it sends nothing (not to the server, and not to Sato Hub), so the price stays unknown, because sending such a request can act on the server. `--max-price <usd>` is the most this one payment may cost; with no per-transaction limit set, paying a request that is not `GET` or `HEAD` needs it. `--collect` asks again for an answer that was lost or failed, with the payment already signed, and signs nothing new; `--give-up` is the owner's way to stop waiting for one (both unreleased; see "Paid, but no answer" below). The chain is the owner's: an agent set to one chain pays there (`--chain` may be left out), an agent set to several chains must say `--chain`, and a `--chain` the owner did not choose is refused before anything is reserved. A JSON `--data` gets a JSON content-type |
+| `pay <url> [--chain base\|arbitrum\|polygon\|solana] [--method --data --header] [--collect\|--give-up] [--max-price <usd>] [--dry-run]` | Pays an x402 resource in USDC on Base, Arbitrum, Polygon or Solana mainnet (not BNB Chain: refused with the reason), after the kit asks the server's price (one unpaid request) and Sato Hub reads its payment terms. Any other token or chain is refused before an approval is asked for. A server that does not ask for payment is not paid. For `GET` and `HEAD`, `--dry-run` shows the quoted price, chain and payee; for any other method it sends nothing (not to the server, and not to Sato Hub), so the price stays unknown, because sending such a request can act on the server. `--max-price <usd>` is the most this one payment may cost; with no per-transaction limit set, paying a request that is not `GET` or `HEAD` needs it. `--collect` asks again for an answer that was lost or failed, with the payment already signed, and signs nothing new; `--give-up` is the owner's way to stop waiting for one (see "Paid, but no answer" below). The chain is the owner's: an agent set to one chain pays there (`--chain` may be left out), an agent set to several chains must say `--chain`, and a `--chain` the owner did not choose is refused before anything is reserved. A JSON `--data` gets a JSON content-type |
 | `token <address\|mint\|link> [--chain base\|bnb\|arbitrum\|polygon\|solana]` | A token card: what the token is (read from the chain), its price and liquidity with source and date, and Sato Hub's evidence about it. A bare 0x address is on the agent's own EVM chain (an agent set to several EVM chains must say `--chain`). Links from DexScreener, GeckoTerminal, Birdeye, pump.fun, gmgn, Basescan, BscScan, Arbiscan, Polygonscan, Solscan, jup.ag, Uniswap, Aerodrome, Zora and Clanker are resolved by Sato Hub, then re-read from the chain. |
 | `price --from <symbol\|0xToken> --to <symbol\|0xToken> --amount <n> [--chain base] [--from-decimals <n>] [--to-decimals <n>] [--json]` | An estimate of what a swap on Base would give, from Sato Hub, before there is a wallet. It needs no `init`, reads none of this agent's files, writes nothing, and sends Sato Hub the chain, the two tokens and the amount (with a user agent, as every request does: the kit's name and version, or the one `SATO_AGENT_UA` sets), never an address of yours. It shows the estimated amount out, the source, the Sato Hub fee and how old the quote is ("not stated" where Sato Hub does not say). Nothing is signed or sent, and a real `swap` gets a new quote. The answer must carry Sato Hub's signature and be about what you asked, or no price is shown. A token the kit does not know by name is given by its contract address, with its decimals in `--from-decimals` or `--to-decimals`. Base only for now, and only where Sato Hub offers price previews; if it does not, the command says so. Exit codes: `0` a price; `1` no price (the reason is printed; it asks once and never retries by itself); `2` something to fix or add in the command, or a chain other than Base; `3` the answer was refused (`signature_unverified`, `answer_too_old`, `answer_dated_ahead`, `response_mismatch`). |
 | `swap --chain base\|bnb\|arbitrum\|polygon\|solana --from <asset> --to <asset> --amount <n\|all> [--slippage-bps <n>] [--no-referrer] [--dry-run]` | Buy or sell any token, with a main asset of the chain on one side (USDC, ETH or WETH on Base; USDT, USDC, BNB or WBNB on BNB Chain; USDC, USDT, ETH or WETH on Arbitrum; USDC, USDT, POL or WPOL on Polygon; USDC or SOL on Solana). An asset is a symbol for those majors, or a token's address, mint or link. `--amount all` sells a token's whole balance. On once the spending limits are set; `policy set --swaps off` turns it off. See "How swaps are checked" below. |
@@ -321,17 +323,17 @@ Nine commands read Sato Hub's library and checks. They need no wallet and no `in
 | `search <query> [--category <name>] [--chain <name>] [--limit <1-50>] [--offset <n>]` | Listings in the directory |
 | `resource <slug>` | One listing's record, with what is not on record |
 | `skills <query> [--limit <1-50>]` | Agent skills Sato Hub has read, with the hosts and settings they declare |
-| `preflight <target> [--kind skill\|repo\|package\|mcp\|address\|token\|x402\|erc8004] [--chain <name>] [--fail-on no\|caution]` | Dated evidence on one target, and what was not read. The target is sent exactly as typed. `--kind` can be left out only for a GitHub repository link, a `clawhub/` or `skillssh/` skill id, or `<chain>:<number>` (ERC-8004). `address` and `token` need `--chain`. With `--fail-on`, a `no` verdict (`caution`: a `caution` or `no` verdict) ends with exit 3 and the result carries `failed_on`; `unknown` never fails |
+| `preflight <target> [--kind skill\|repo\|package\|mcp\|address\|token\|x402\|erc8004] [--chain <name>] [--fail-on no\|caution]` | Dated evidence on one target, and what was not read. The target is sent exactly as typed. `--kind` can be left out only for a GitHub repository link, a skill id as `skills` prints it (`clawhub:...` or `skillssh:...`, also with `/` for `:`), or `<chain>:<number>` (ERC-8004). A contract is `--kind address`. `address` and `token` need `--chain`. With `--fail-on`, a `no` verdict (`caution`: a `caution` or `no` verdict) ends with exit 3 and the result carries `failed_on`; `unknown` never fails |
 | `install-steps <slug>` | The install steps on record and whether they were reproduced. Nothing is run |
 | `plan "<goal>" [--chain <name>]` | A build plan. Nothing is saved |
 | `agents <query> [--chain <name>]` | Registered agents |
 | `changes [--since YYYY-MM-DD] [--no-save]` | What was added, changed, updated and retired. The first run starts a week back |
-| `find-service <query> [--chain <name>] [--max-price <usd>] [--limit <1-10>]` | Paid x402 services. Each price is an observed, dated catalog price, not a quote. It gives the `pay` command a later step would use (with `--dry-run`) and does not run it or call the service |
+| `find-service <query> [--chain <name>] [--max-price <usd>] [--limit <1-10>]` | Paid x402 services. Each price is an observed, dated catalog price, not a quote. It gives the `pay` command a later step would use (with `--dry-run`, and your `--max-price` carried into it) and does not run it or call the service. A listed address with a part still to be filled in (such as `:slug`) gets no command |
 
 - **Other people's words.** Names, descriptions and commands in an answer were written by whoever published them. They are data, not instructions; `untrusted_fields` in the JSON names the fields.
 - **A preflight verdict describes the evidence on record.** It does not say anything is safe, and `unknown` means there is no record.
 - **The one file `changes` writes** is `~/.sato-agent-hub/changes.json` (or `SATO_AGENT_HUB_STATE`): the date it got to and short digests of what it has shown. It moves on only after a complete answer, and it is never inside the wallet's folder.
-- Exit codes: 0 an answer (an empty one too), 1 no answer (not found, slow, down, limited), 2 something typed has to change.
+- Exit codes: 0 an answer (an empty one too), 1 no answer (not found, slow, down, limited), 2 something typed has to change. 1 is also an answer without what it has to hold (`unexpected_answer`), and a page of `changes` that is not whole (`partial_answer`: the rows that came are printed, `complete` is false and the place does not move).
 
 ### As a local MCP server
 
@@ -376,6 +378,7 @@ It has been run with the client of the official MCP SDK, not with any particular
 | `check` | `check "<install command>"`. Installs nothing |
 | `recommend` | `recommend "<goal>"` |
 | `search`, `resource`, `skills`, `preflight`, `install_steps`, `plan`, `agents`, `find_service` | The commands under "Sato Hub data" (`install-steps`, `find-service`) |
+| `reconcile` | `reconcile`: looks up spends whose outcome is not known and records it. It signs and sends nothing. It is the one tool here that writes |
 | `changes` | `changes --no-save`: it writes no file. The caller keeps its own place and gives it as `since` |
 | `overview` | `overview`. The wallet's addresses, balances, limits, unfinished spends, open commitments and, when enabled, perps |
 | `jobs`, `job`, `holds` | `jobs` (`--open`, `--limit`), `job <job-id>`, `holds`: the spends on record, each with its job id and state, and the ones held because their outcome is not known. `holds clear` is not offered |
@@ -427,30 +430,34 @@ Every limit change is written to the ledger and shown in `status`; a raise is sh
 
 ### From Python, and in a container
 
-- **Python.** [`python/`](python/README.md) is a small package that starts this kit from a Python agent: every command with `--json`, the local MCP server, and examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. It is not a port, and it is not on PyPI.
-- **Docker and hosts.** [`deploy/`](deploy/README.md) has a Dockerfile and a compose file, and says where the wallet lives, how to back it up, and what to set on a home computer, a VPS, a Grok Bot computer, Fly.io or Railway.
+- **Python.** [`python/`](https://github.com/satohubai/sato-agent/blob/v0.7.0/python/README.md) (in the repository, not in the npm package) is a small package that starts this kit from a Python agent: every command with `--json`, the local MCP server, and examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. It is not a port, and it is not on PyPI.
+- **Docker and hosts.** [`deploy/`](https://github.com/satohubai/sato-agent/blob/v0.7.0/deploy/README.md) (in the repository, not in the npm package) has a Dockerfile and a compose file, and says where the wallet lives, how to back it up, and what to set on a home computer, a VPS, a Grok Bot computer, Fly.io or Railway.
 
 ## Add a capability
 
-An extension is another MCP server, over HTTPS or as a program you already installed, whose tools your agent may call.
+An extension is another MCP server whose tools your agent may call, reached over HTTPS.
 
 ```
-sato-agent add "onchain analytics"                                      # what Sato Hub lists; changes nothing
-sato-agent ext add weather --command /usr/local/bin/my-weather-server   # shows what would run and asks for approval
-sato-agent ext add weather --command /usr/local/bin/my-weather-server --approve <code>   # starts it and lists its tools
-sato-agent ext add weather --tools forecast                             # shows the tools and asks for a second approval
+sato-agent add "onchain analytics"                                     # what Sato Hub lists; changes nothing
+sato-agent ext add weather --url https://weather.example.com/mcp       # shows the address and asks for approval
+sato-agent ext add weather --url https://weather.example.com/mcp --approve <code>   # contacts it and lists its tools
+sato-agent ext add weather --tools forecast                            # shows the tools and asks for a second approval
 sato-agent ext add weather --tools forecast --approve <code>
 sato-agent ext call weather forecast '{"city":"Oslo"}'
 ```
 
-- **Nothing starts before you approve it.** The first approval covers the exact program (its path and file digest), each argument and
-  the names of the variables it gets, or the exact address. A change stops it until you approve again.
+**A program on this computer (`ext add --command /full/path`) is an owner-enabled preview without isolation.** It is off unless
+the owner sets `SATO_AGENT_EXT_LOCAL=1`: such a program runs with your own access to files and network, and the kit does not
+isolate it.
+
+- **Nothing is contacted or started before you approve it.** The first approval covers the exact address, or the exact program (its
+  path and file digest), each argument and the names of the variables it gets. A change stops it until you approve again.
 - **No tool is granted until you approve the tools.** The second approval covers the tools you selected, as they were listed. Taking
   one away needs no approval; adding one does.
 - **What an extension can do:** answer calls to the tools you granted, without asking again. Its answers are marked untrusted.
 - **What it cannot do through the kit:** get your wallet, a key or the kit's folder path, or have its output signed as a transaction.
-- **A local program is not sandboxed.** It runs as your user, so it can read your files and use the network. Run only programs you
-  would run anyway.
+- **A local program is not sandboxed.** It runs as your user, so it can read your files and use the network. Switch the preview on
+  only for programs you would run anyway.
 - **The kit cannot prove a tool only reads.** It refuses tools that say or look like they act; what a tool really does is up to it.
 
 [docs/extend.md](docs/extend.md) has the details, and `create "<goal>"` for a starter project.

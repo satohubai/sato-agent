@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { PlainError } from "../errors.js";
+import { PlainError, Refused } from "../errors.js";
 import { clean, cleanBody } from "../text.js";
 import { VERSION } from "../version.js";
 import { envValueProblem } from "./screen.js";
@@ -112,6 +112,25 @@ export async function namedEnv(names, env = process.env) {
 /** `text` with the values of the owner's variables taken out, in case a server repeats one. */
 const hidden = (text, values) => values.filter((v) => v.length >= 6).reduce((s, v) => s.split(v).join("[left out]"), text);
 
+// ---------- local programs are off unless the owner switches them on ----------
+
+/** A program on this computer is a preview: it is started only when the owner set this in the kit's environment. */
+export const LOCAL_SWITCH = "SATO_AGENT_EXT_LOCAL";
+/** Said with everything about a local-program extension. */
+export const LOCAL_NOTE = "This extension is a program on this computer: it runs with your own access to files and network, and the kit does not isolate it.";
+export const localAllowed = (env = process.env) => env[LOCAL_SWITCH] === "1";
+
+/** The refusal for a local program while the switch is off. Nothing was started. */
+export const localOff = () =>
+  new Refused([
+    {
+      rule: "ext_local_off",
+      limit: `local-program extensions are off unless ${LOCAL_SWITCH}=1`,
+      observed: "a program on this computer",
+      message: `Local-program extensions are off, so nothing was started or granted. Such a program runs with your own access to files and network, and the kit does not isolate it. The owner can switch this preview on by setting ${LOCAL_SWITCH}=1 in the kit's environment. A server over HTTPS (--url) works without it.`,
+    },
+  ]);
+
 /**
  * Connect, run `fn(client, listed)` and close. `spec`: { kind: "remote", url, allowLocal } or { kind: "local", command, args, env }.
  * `listed` is the server's whole tool list.
@@ -119,6 +138,7 @@ const hidden = (text, values) => values.filter((v) => v.length >= 6).reduce((s, 
 export async function visit(spec, fn, { env = process.env, timeouts = {} } = {}) {
   // Looked at before every start: a local program is started only as it was approved.
   if (spec.kind === "local") {
+    if (!localAllowed(env)) throw localOff();
     const why = launchProblem(spec.command, spec.args);
     if (why) throw new PlainError(`${why}. Nothing was started.`);
     const moved = changedFiles(spec);

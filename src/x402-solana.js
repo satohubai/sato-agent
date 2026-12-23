@@ -33,6 +33,8 @@ import { ExactSvmScheme, resolveTransactionVersion, SOLANA_MAINNET_CAIP2 } from 
 import { ExactSvmSchemeV1 } from "@x402/svm/v1";
 import { MAX_BLOCKHASH_LIFETIME_BLOCKS, rpc as defaultRpc, USDC_MINT } from "./solana.js";
 import { solanaAdapter, solanaPartialSigner } from "./signers/sign.js";
+import { isPractice } from "./store.js";
+import { armPracticeGuard, PRACTICE_SOLANA_RPC } from "./practice/guard.js";
 import { clean } from "./text.js";
 
 export const SOLANA_NETWORK = SOLANA_MAINNET_CAIP2; // solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp
@@ -102,13 +104,22 @@ export function bounded(inner, ms = RPC_TIMEOUT_MS) {
   };
 }
 
+/** The RPC the library builds its transaction with: the simulation in a practice folder, else the owner's or the public one. */
+function libraryRpcUrl(given) {
+  if (!isPractice()) return given;
+  armPracticeGuard(); // the simulation answers from under this guard
+  return PRACTICE_SOLANA_RPC;
+}
+
 export function solanaScheme(signer, { rpcUrl = process.env.SATO_AGENT_SOLANA_RPC || undefined, timeoutMs = RPC_TIMEOUT_MS } = {}) {
-  return bounded(new ExactSvmScheme(signer, rpcUrl ? { rpcUrl } : undefined), timeoutMs);
+  const url = libraryRpcUrl(rpcUrl);
+  return bounded(new ExactSvmScheme(signer, url ? { rpcUrl: url } : undefined), timeoutMs);
 }
 
 /** The same, for x402 v1 servers (network "solana", amount in `maxAmountRequired`). */
 export function solanaSchemeV1(signer, { rpcUrl = process.env.SATO_AGENT_SOLANA_RPC || undefined, timeoutMs = RPC_TIMEOUT_MS } = {}) {
-  return bounded(new ExactSvmSchemeV1(signer, rpcUrl ? { rpcUrl } : undefined), timeoutMs);
+  const url = libraryRpcUrl(rpcUrl);
+  return bounded(new ExactSvmSchemeV1(signer, url ? { rpcUrl: url } : undefined), timeoutMs);
 }
 
 const u64le =(bytes, at) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).readBigUInt64LE(at);

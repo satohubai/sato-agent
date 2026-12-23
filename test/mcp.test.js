@@ -17,7 +17,7 @@ import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv
 import { freshHome } from "./helpers.js";
 
 const { COMMANDS, findCommand } = await import("../src/commands.js");
-const { COMMAND_MODULES, LOOKS, modulesFor } = await import("../src/modules.js");
+const { COMMAND_MODULES, LOOKS, LOWERS, modulesFor } = await import("../src/modules.js");
 const { TOOLS, STATUS_TOOL, WORD } = await import("../src/mcp/tools.js");
 const { commandLine, createInvoker, inputProblem } = await import("../src/mcp/invoke.js");
 const { TEXT_MAX_CHARS, textOf } = await import("../src/mcp/server.js");
@@ -129,6 +129,7 @@ const GOOD = {
   exchange_order_status: [{ id: "no-such-order" }, ["exchange", "order-status", "--json", "--", "no-such-order"], []],
   job: [{ job_id: "job_one" }, ["job", "--json", "--", "job_one"], []],
   jobs: [{ open: true, count: 5 }, ["jobs", "--json", "--open", "--limit=5"], []],
+  reconcile: [{}, ["reconcile", "--json"], []],
   holds: [{}, ["holds", "--json"], []],
   sign_pending: [{}, ["sign", "pending", "--json"], []],
   auto_list: [{}, ["auto", "list", "--json"], []],
@@ -162,7 +163,7 @@ const TEXT_FIELDS = BOUND.flatMap((t) => Object.entries(t.inputSchema.properties
 
 // ---------- the list ----------
 
-test("the list of tools is this one, and each is a read that writes nothing and needs no module the owner can take away", () => {
+test("the list of tools is this one; only reconcile writes, and none needs a module the owner can take away", () => {
   assert.deepEqual(TOOLS.map((t) => [t.name, t.command?.join(" ") ?? null, COMMAND_MODULES[t.command?.join(" ")] ?? null]), [
     ["kit_status", null, null],
     ["mcp_status", null, null],
@@ -198,6 +199,7 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     ["exchange_order_status", "exchange order-status", LOOKS],
     ["job", "job", LOOKS],
     ["jobs", "jobs", LOOKS],
+    ["reconcile", "reconcile", LOWERS],
     ["holds", "holds", LOOKS],
     ["sign_pending", "sign pending", LOOKS],
     ["auto_list", "auto list", LOOKS],
@@ -209,8 +211,10 @@ test("the list of tools is this one, and each is a read that writes nothing and 
     const row = COMMANDS.find((c) => c.name === t.command.join(" "));
     assert.ok(row, `${t.name}: no such command`);
     assert.equal(findCommand(t.command), row, t.name);
-    assert.equal(row.kind, "read", `${t.name}: its command does more than read`);
-    assert.equal(row.dry, "same", `${t.name}: its command is not one that spends nothing with or without --dry-run`);
+    // `reconcile` is the one that writes: its own records, after asking the chain. It signs and sends nothing.
+    assert.equal(t.records, t.name === "reconcile", t.name);
+    assert.equal(row.kind, t.records ? "local" : "read", `${t.name}: its command does more than read`);
+    assert.equal(row.dry, t.records ? "refused" : "same", `${t.name}: its command is not one that spends nothing with or without --dry-run`);
     // `changes` saves its place when typed; the tool is pinned to --no-save, so it writes nothing.
     if (row.name === "changes") assert.deepEqual(t.fixed, ["--no-save"]);
     else assert.deepEqual([row.writes, t.fixed], [undefined, []], `${t.name}: its command can write`);
@@ -278,16 +282,17 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
 
   assert.deepEqual(s.client.getServerVersion(), { name: "sato-agent", title: "Sato Agent", version: VERSION });
   assert.deepEqual(s.client.getServerCapabilities(), { tools: { listChanged: false } });
-  assert.match(s.client.getInstructions(), /None of them signs, spends, approves or changes anything/);
+  assert.match(s.client.getInstructions(), /None of them signs, sends, spends or approves anything\. Only `reconcile` writes/);
 
   const { tools } = await s.client.listTools();
   assert.deepEqual(tools.map((x) => x.name), TOOLS.map((x) => x.name), "with only the research module, every tool is there");
   for (const x of tools) {
     assert.deepEqual(x.inputSchema, JSON.parse(JSON.stringify(toolNamed(x.name).inputSchema)));
-    assert.deepEqual([x.annotations.readOnlyHint, x.annotations.destructiveHint, x.annotations.idempotentHint], [true, false, true], x.name);
+    assert.deepEqual([x.annotations.readOnlyHint, x.annotations.destructiveHint, x.annotations.idempotentHint], [x.name !== "reconcile", false, true], x.name);
   }
 
   for (const [name, [input, line, asked]] of Object.entries(GOOD)) {
+    if (name === "reconcile") continue; // it writes, and reads the wallet file to check the seal: its own test is below
     const [seenRuns, seenAsked] = [s.lines("run").length, s.lines("asked").length];
     const d = await s.call(name, input);
     assert.equal(d.sato_agent.ok, true, `${name}: ${JSON.stringify(d.sato_agent)}`);
@@ -321,6 +326,23 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   assert.deepEqual(s.touched(), [...record, "existsSync extensions.json", "existsSync policy.json", "existsSync practice.json", "existsSync settings.json", "lstatSync stop.json", "readFileSync config.json", "readFileSync exchange-ledger.jsonl", "readFileSync exchange-seal.json", "readFileSync integrity.json", "readFileSync keystore.json", "readFileSync ledger.jsonl", "readFileSync policy.json", "readFileSync signers.json", "existsSync automation-runs.jsonl", "existsSync automation-state.json", "readFileSync automation-run.lock", "readFileSync automation.json"].sort());
   assert.deepEqual(snapshot(home), before, "the folder is as it was");
   assert.deepEqual(s.lines("net").filter((l) => !/^fetch https:\/\/(satohub\.ai|registry\.npmjs\.org|api\.mainnet-beta\.solana\.com|[\w.-]*base[\w.-]*)\//.test(`${l}/`)), []);
+});
+
+test("reconcile is served without the action tools: it runs the command, and a spend with no proof stays counted", async (t) => {
+  const home = freshHome();
+  initWallet();
+  setPolicy({ chains: "base", perTx: "5", perDay: "20" });
+  await reserve(loadPolicy(), { kind: "send", chain: "base", asset: "USDC", usd: 1, to: "0x00000000000000000000000000000000000000bb", job_id: "job_one" });
+  const ledger = () => snapshot(home).find(([f]) => f.endsWith("ledger.jsonl"))[3];
+  const before = ledger();
+  const s = await connect(t, { home, args: ["--read-only"] });
+  const ran = s.lines("run").length;
+  const d = await s.call("reconcile", {});
+  assert.equal(d.sato_agent.ok, true, JSON.stringify(d.sato_agent));
+  assert.equal(d.sato_agent.command, "reconcile");
+  assert.deepEqual(s.lines("run").slice(ran).map((l) => JSON.parse(l)), [["reconcile", "--json"]]);
+  assert.equal(ledger(), before, "nothing the chain did not show is written");
+  await s.client.close();
 });
 
 /** Every file under a folder, with its bytes, its mode and when it changed. */
@@ -551,6 +573,9 @@ test("a failure keeps the kit's code and next step, and shows no private RPC add
   for (const [name, [input]] of Object.entries(GOOD)) {
     // The automation reads ask no network, so none can fail that way.
     if (name.startsWith("auto_")) continue;
+    // With nothing to look up, `reconcile` asks no network either. It reads wallet.json for the seal, which the last check here
+    // is about, so it is not called: it has its own test above.
+    if (name === "reconcile") continue;
     const d = await s.call(name, input);
     // No exchange key is configured here, so these ask nobody and succeed. Their failures are in test/exchange.test.js.
     if (name.startsWith("exchange_")) continue;

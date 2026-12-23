@@ -37,7 +37,7 @@ const toTool = (t) => ({
   title: t.title,
   description: t.description,
   inputSchema: t.inputSchema,
-  annotations: { title: t.title, readOnlyHint: !t.action, destructiveHint: Boolean(t.action && !t.action.lowers), idempotentHint: !t.action || t.action.jobId || t.action.lowers, openWorldHint: t.command !== null },
+  annotations: { title: t.title, readOnlyHint: !t.action && !t.records, destructiveHint: Boolean(t.action && !t.action.lowers), idempotentHint: !t.action || t.action.jobId || t.action.lowers, openWorldHint: t.command !== null },
 });
 
 const toResult = (document) => ({

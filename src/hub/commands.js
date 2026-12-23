@@ -64,7 +64,8 @@ const FAILS_ON = Object.freeze({ no: ["no"], caution: ["caution", "no"] });
 /** Only forms that can be one thing. Anything else (a 0x address, a name, a link) needs --kind. */
 function inferKind(target) {
   if (/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/?$/i.test(target)) return "repo";
-  if (/^(clawhub|skillssh)\/\S+$/.test(target)) return "skill";
+  // `skills` prints `clawhub:<owner>/<name>` and `skillssh:<owner>/<repo>/<name>`; the same with "/" for ":" is taken too.
+  if (/^(clawhub|skillssh)[:/][^/\s]\S*$/.test(target)) return "skill";
   if (/^[a-z][a-z0-9-]*:\d+$/.test(target)) return "erc8004";
   return null;
 }
@@ -82,44 +83,61 @@ function payChain(hit) {
   );
 }
 
-function payRequest(raw) {
+/** A part of a listed address that stands for a value: `/:slug`, `{id}`, `<name>`, a whole `[id]` segment, or those percent-encoded. */
+const TEMPLATE_PART = /(?<=[/=]):[A-Za-z_]\w*|\{[^{}]*\}|<[^<>]*>|%7B.*?%7D|%3C.*?%3E|(?<=\/)\[[A-Za-z_.]+\](?=$|[/?#])/i;
+
+/** The caller's price ceiling in the form `pay --max-price` takes (6 decimals at most, cut off, never rounded up). */
+const payCap = (max) => (max === undefined ? undefined : max.replace(/(\.\d{6})\d+$/, "$1"));
+
+function payRequest(raw, max) {
   const url = typeof raw.url === "string" ? raw.url : "";
   const no = (why) => ({ pay_request: null, pay_unavailable: why });
   if (!/^https:\/\/[^\s\p{Cc}\p{Cf}]+$/u.test(url)) return no("the listed address is not a plain https link");
+  const unfilled = TEMPLATE_PART.exec(url);
+  if (unfilled) return no(`the listed address has a part that must be filled in first (${line(unfilled[0], 40)})`);
   const chain = payChain(raw);
   if (!chain) return no("this kit does not pay x402 on the listed network");
+  const cap = payCap(max);
+  if (cap !== undefined && !(Number(cap) > 0)) return no("your price ceiling is below the smallest amount `pay --max-price` takes");
+  const capped = cap === undefined ? [] : ["--max-price", cap];
   return {
     pay_request: {
       command: "pay",
       url,
       chain,
-      argv: ["pay", url, "--chain", chain, "--dry-run"],
-      line: `sato-agent pay ${shellWord(url)} --chain ${chain} --dry-run`,
+      argv: ["pay", url, "--chain", chain, ...capped, "--dry-run"],
+      line: ["sato-agent", "pay", shellWord(url), "--chain", chain, ...capped, "--dry-run"].join(" "),
       ran: false,
       note: "Not run. With --dry-run, `pay` asks the server for its price and signs nothing. The HTTP method the service expects is not in the catalog.",
     },
   };
 }
 
-function pricedHit(raw, asOf) {
+function pricedHit(raw, asOf, max) {
   const hit = scrubbed(raw);
   const usd = typeof raw.price_usd === "number" && Number.isFinite(raw.price_usd) ? raw.price_usd : null;
   const dated = asOf ? `dated ${day(asOf)}` : "with no date on record";
   return {
     ...hit,
     price: { usd, observed_as_of: asOf ?? null, label: usd === null ? "No price on record." : `Observed catalog price, ${dated}: what the seller listed. Not a quote and not a charge.` },
-    ...payRequest(raw),
+    ...payRequest(raw, max),
   };
 }
 
 // ---------- the commands ----------
 
+const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+/** For `needs`: null when the field is there, else what to call it. */
+const rows = (field) => (body) => (Array.isArray(body[field]) ? null : `list of ${field}`);
+
 /**
- * Each: `input(words, flags)` -> what is sent; `shape(body, sent)` -> { data, freshness?, next? }; `text(data, sent)` -> lines;
+ * Each: `input(words, flags)` -> what is sent; `needs(body)` -> the required field an answer does not have, or null (an answer
+ * without it is an error, never an empty result); `shape(body, sent)` -> { data, freshness?, next? }; `text(data, sent)` -> lines;
  * `untrusted`: the fields of `data` that hold other people's words.
  */
 const COMMANDS = {
   search: {
+    needs: rows("resources"),
     untrusted: ["resources", "relaxed_matches", "suggestions"],
     async input(words, f) {
       const query = await optional(words.length ? words.join(" ") : undefined, "the search", 200);
@@ -141,6 +159,7 @@ const COMMANDS = {
   },
 
   resource: {
+    needs: (body) => (typeof body.resource?.slug === "string" ? null : "listing record"),
     untrusted: ["resource", "claims", "skills", "recent_activity", "agent_docs", "adoption"],
     input: async (words) => ({ slug: await typed(oneWord(words, "listing slug"), "the slug", 120) }),
     shape: (body) => ({ data: scrubbed(body), freshness: defined({ last_activity_at: body.resource?.last_activity_at ?? undefined }) }),
@@ -158,6 +177,7 @@ const COMMANDS = {
   },
 
   skills: {
+    needs: rows("skills"),
     untrusted: ["skills"],
     async input(words, f) {
       return { query: await typed(words.length ? words.join(" ") : undefined, "the search", 120), limit: whole(f.limit, "--limit", 1, 50, 10) };
@@ -179,12 +199,13 @@ const COMMANDS = {
   },
 
   preflight: {
+    needs: (body) => (typeof body.verdict !== "string" || !body.verdict ? "verdict" : rows("evidence")(body)),
     untrusted: ["target", "evidence", "next_steps", "token", "skill", "payment_evidence", "custody"],
     async input(words, f) {
       const target = await typed(oneWord(words, "target"), "the target", 600);
       const kind = f.kind ?? inferKind(target);
       if (!kind) throw usage(`say what the target is with --kind ${KINDS.join("|")}.`);
-      if (!Object.hasOwn(KIND_ARG, kind)) throw usage(`--kind is one of ${KINDS.join(", ")}.`);
+      if (!Object.hasOwn(KIND_ARG, kind)) throw usage(`--kind is one of ${KINDS.join(", ")}.${kind === "contract" ? " For a contract, use --kind address with --chain." : ""}`);
       const chain = await optional(f.chain, "--chain", 40);
       if (chain !== undefined && !TAKES_CHAIN.includes(kind)) throw usage(`--chain is not part of a ${kind} check (it is for ${TAKES_CHAIN.join(", ")}).`);
       if (chain === undefined && NEEDS_CHAIN.includes(kind)) throw usage(`a ${kind} check needs --chain.`);
@@ -210,6 +231,7 @@ const COMMANDS = {
   },
 
   "install-steps": {
+    needs: (body) => (isObject(body.deploy_spec) ? null : "install record (deploy_spec)"),
     untrusted: ["deploy_spec", "name", "trust_warnings", "preflight_summary", "trust_spec", "install_record", "agent_docs", "suggestions"],
     input: async (words) => ({ slug: await typed(oneWord(words, "listing slug"), "the slug", 120) }),
     shape: (body) => ({ data: scrubbed(body), freshness: defined({ checked_at: body.preflight_summary?.checked_at ?? undefined }) }),
@@ -228,6 +250,7 @@ const COMMANDS = {
   },
 
   plan: {
+    needs: rows("stack"),
     untrusted: ["stack", "trust_warnings", "skills", "restatement", "gaps", "starter", "requested_product", "sato_hub_option"],
     async input(words, f) {
       const goal = await typed(words.length ? words.join(" ") : undefined, "the goal", 600);
@@ -252,6 +275,7 @@ const COMMANDS = {
   },
 
   agents: {
+    needs: rows("agents"),
     untrusted: ["agents", "directory_matches"],
     async input(words, f) {
       return defined({ query: await typed(words.length ? words.join(" ") : undefined, "the search", 200), chain: await optional(f.chain, "--chain", 40) });
@@ -272,15 +296,17 @@ const COMMANDS = {
   },
 
   "find-service": {
+    needs: rows("hits"),
     untrusted: ["hits"],
     async input(words, f) {
       const need = await typed(words.length ? words.join(" ") : undefined, "what the service should do", 200);
       const max = f["max-price"];
       if (max !== undefined && !/^\d{1,9}(\.\d{1,9})?$/.test(max)) throw usage("--max-price is a number of US dollars, such as 0.05.");
-      return defined({ need, chain: await optional(f.chain, "--chain", 30), max_price_usd: max === undefined ? undefined : Number(max), limit: whole(f.limit, "--limit", 1, 10, 5) });
+      const sent = defined({ need, chain: await optional(f.chain, "--chain", 30), max_price_usd: max === undefined ? undefined : Number(max), limit: whole(f.limit, "--limit", 1, 10, 5) });
+      return { sent, max };
     },
-    shape: (body) => ({
-      data: { ...scrubbed(body), hits: list(body.hits).map((h) => pricedHit(h, body.evidence_as_of)), paid_requests_made: 0 },
+    shape: (body, asked) => ({
+      data: { ...scrubbed(body), hits: list(body.hits).map((h) => pricedHit(h, body.evidence_as_of, asked.max)), paid_requests_made: 0 },
       freshness: defined({ evidence_as_of: body.evidence_as_of ?? undefined }),
     }),
     text(data) {
@@ -360,6 +386,7 @@ async function changes(words, f, meta, deps) {
     new_counts: Object.fromEntries(LANES.map((l) => [l, rows[l].length])),
     cursor: { asked_since: since, saved: stored, value: stored ? next : saved.cursor },
     notes,
+    complete,
   };
   return { data, freshness: defined({ until: body.until ?? undefined }), next: complete && next !== since ? { since: next } : undefined };
 }
@@ -397,7 +424,10 @@ export async function hub(command, words, flags, deps = {}) {
       const input = await spec.input(words, flags);
       const asked = input.sent ? input : { sent: input };
       failOn = asked.failOn;
-      shaped = spec.shape(await read(command, asked.sent, meta, deps), asked);
+      const body = await read(command, asked.sent, meta, deps);
+      const missing = spec.needs(body);
+      if (missing) throw new HubStop(1, "unexpected_answer", `Sato Hub's answer has no ${missing}, so it is not shown as a result.`);
+      shaped = spec.shape(body, asked);
       text = spec.text(shaped.data, asked);
       untrusted = spec.untrusted;
     }
@@ -409,6 +439,11 @@ export async function hub(command, words, flags, deps = {}) {
     if (failOn && FAILS_ON[failOn].includes(verdict)) {
       const failed = `Exit 3: the verdict is "${verdict}", which --fail-on ${failOn} fails on.`;
       return { exit: 3, reason: `check_${verdict}`, failed, json: { ...json, failed_on: failOn }, lines: [...text, failed, ...tail] };
+    }
+    // A page of changes with a lane unread is not a success: the rows that came are shown, and the run ends non-zero.
+    if (data.complete === false) {
+      const message = data.notes.find((n) => n.startsWith("This batch is not complete"));
+      return { exit: 1, reason: "partial_answer", json: { ...json, ok: false, error: { code: "partial_answer", message } }, lines: [...text, ...tail] };
     }
     return { exit: 0, reason: "ok", json, lines: [...text, ...tail] };
   } catch (err) {

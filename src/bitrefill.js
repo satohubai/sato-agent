@@ -246,7 +246,8 @@ export async function signIn(deps = {}, { fresh = false } = {}) {
     const t = loadSession(address, d.now(), g.key);
     if (t) return t;
   }
-  // Searching, a card's detail and `giftcard status` reach this with no reserve() before it: only the wallet the seal names signs in.
+  // Searching, a card's detail and `giftcard status` reach this with no reserve() before it: nothing signs in unless the seal
+  // names this folder's own wallet. The signature is the wallet in use (login.address above).
   const wrong = walletNotSealed();
   if (wrong.length) throw new Refused(wrong);
   assertNotStopped(); // a saved token above keeps reads working while the kit is stopped; a new signature is refused

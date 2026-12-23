@@ -16,7 +16,8 @@ import { getBase58Decoder } from "@solana/kit";
 import { freshHome } from "./helpers.js";
 
 freshHome();
-const { assertPracticeRequest } = await import("../src/practice/guard.js");
+const { assertPracticeRequest, HUB_READS } = await import("../src/practice/guard.js");
+const { COVERAGE } = await import("../src/hub/coverage.js");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "sato-practice-"));
@@ -88,6 +89,35 @@ test("the request guard refuses every write to a real network and allows only pl
     await assertPracticeRequest("http://127.0.0.1:4000/paid", { method: "GET" });
   } finally {
     delete process.env.SATO_AGENT_PRACTICE;
+  }
+});
+
+test("every Sato Hub tool the kit's source names is on the practice guard's read list, and no write tool is", () => {
+  const src = fileURLToPath(new URL("../src", import.meta.url));
+  const named = new Set();
+  for (const file of readdirSync(src, { recursive: true }).filter((f) => String(f).endsWith(".js"))) {
+    for (const [, tool] of readFileSync(join(src, String(file)), "utf8").matchAll(/["'](onchain_agent_[a-z0-9_]+)["']/g)) named.add(tool);
+  }
+  const writes = Object.keys(COVERAGE).filter((t) => COVERAGE[t] === "excluded: write");
+  const reads = [...named].filter((t) => !writes.includes(t));
+  assert.ok(reads.includes("onchain_agent_get_metrics"), "the search over the source found the tools");
+  assert.deepEqual(reads.filter((t) => !HUB_READS.includes(t)), [], "a read tool the kit calls is missing from the guard");
+  assert.deepEqual(HUB_READS.filter((t) => writes.includes(t)), []);
+});
+
+test("--practice is taken by every research topic", async () => {
+  for (const words of [["market"], ["economy"]]) {
+    // A stand-in Hub that only counts: the command must get past its own flags and ask it.
+    let asked = 0;
+    const hub = createServer((req, res) => ((asked += 1), res.writeHead(500), res.end()));
+    await new Promise((r) => hub.listen(0, "127.0.0.1", r));
+    try {
+      const r = await cli(["research", ...words, "--practice"], { env: { SATO_AGENT_MCP_URL: `http://127.0.0.1:${hub.address().port}/api/mcp` } });
+      assert.notEqual(r.code, 2, r.text);
+      assert.equal(asked, 1, r.text);
+    } finally {
+      hub.close();
+    }
   }
 });
 
@@ -193,6 +223,46 @@ test("a full practice session: send, swap, pay a local seller, perps refused; no
   assert.deepEqual(rows.filter((x) => x.kind === "socket"), [], "no socket to another computer");
   assert.deepEqual(rows.filter((x) => x.kind === "fetch" && !["127.0.0.1", "localhost"].includes(x.host)), [], "no request to another computer");
   assert.deepEqual(rows.filter((x) => /"(eth_send\w*|sendTransaction)"/.test(x.body) || /\/exchange$/.test(x.url)), [], "no write of any kind over HTTP");
+});
+
+test("a Solana x402 seller on this computer is paid in practice mode, in both protocol versions, with no request leaving", async () => {
+  const feePayer = getBase58Decoder().decode(generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).subarray(-32));
+  const mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  const signature = getBase58Decoder().decode(new Uint8Array(64).fill(9));
+  const offer = { scheme: "exact", asset: mint, payTo: SOL_TO, maxTimeoutSeconds: 60, extra: { feePayer } };
+  const taken = [];
+  const seller = createServer((req, res) => {
+    const v1 = req.url.startsWith("/v1");
+    const sent = req.headers[v1 ? "x-payment" : "payment-signature"];
+    if (!sent) {
+      if (v1) {
+        res.writeHead(402, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ x402Version: 1, error: "payment required", accepts: [{ ...offer, network: "solana", maxAmountRequired: "10000", resource: `http://x${req.url}`, description: "", mimeType: "application/json" }] }));
+      }
+      res.writeHead(402, { "PAYMENT-REQUIRED": encodePaymentRequiredHeader({ x402Version: 2, resource: { url: `http://x${req.url}` }, accepts: [{ ...offer, network: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp", amount: "10000" }] }) });
+      return res.end("{}");
+    }
+    taken.push(JSON.parse(Buffer.from(sent, "base64").toString()));
+    res.writeHead(200, { "content-type": "application/json", [v1 ? "X-PAYMENT-RESPONSE" : "PAYMENT-RESPONSE"]: encodePaymentResponseHeader({ success: true, transaction: signature, network: "solana", payer: "practice" }) });
+    res.end(JSON.stringify({ data: "paid on Solana in practice" }));
+  });
+  await new Promise((r) => seller.listen(0, "127.0.0.1", r));
+  try {
+    const before = spied().length;
+    for (const path of ["/v2", "/v1"]) {
+      const r = await cli(["pay", `http://127.0.0.1:${seller.address().port}${path}`, "--chain", "solana", "--practice"]);
+      assert.equal(r.code, 0, `${path}\n${r.text}`);
+      assert.match(r.text, /PRACTICE MODE/);
+      assert.match(r.text, /paid on Solana in practice/);
+    }
+    assert.equal(taken.length, 2);
+    assert.ok(taken.every((p) => typeof p.payload.transaction === "string"), "each seller was given a signed transaction");
+    const rows = spied().slice(before);
+    assert.deepEqual(rows.filter((x) => x.kind === "socket"), []);
+    assert.deepEqual(rows.filter((x) => x.kind === "fetch" && x.host !== "127.0.0.1"), [], "no request to another computer");
+  } finally {
+    seller.close();
+  }
 });
 
 test("practice keeps the owner's limits and the stop", async () => {

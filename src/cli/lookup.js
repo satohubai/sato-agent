@@ -2,7 +2,7 @@
 
 import { checkBuilds, renderReceipts } from "../build-check.js";
 import { chainKeys, isKnownChain, orList } from "../chains.js";
-import { Refused, UsageError } from "../errors.js";
+import { PlainError, Refused, UsageError } from "../errors.js";
 import { evmChainFor } from "../policy.js";
 import { normalizeCluster } from "../receipts.js";
 import { checkInstall, recommend } from "../satohub.js";
@@ -76,7 +76,9 @@ export async function main(command, args) {
       const goal = rest.join(" ");
       if (!goal) throw new UsageError('recommend "<goal>" [--chain <chain>]');
       const r = answered(await recommend(goal, flags.chain));
-      return out(r.text, r.structured ?? { text: r.text });
+      // A recommendation is its slots. An answer without them is not an empty recommendation.
+      if (!Array.isArray(r.structured?.slots)) throw Object.assign(new PlainError("Sato Hub's answer has no list of slots, so it is not shown as a recommendation."), { code: "unexpected_answer" });
+      return out(r.text, r.structured);
     }
   }
 }

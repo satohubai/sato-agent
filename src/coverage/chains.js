@@ -19,7 +19,7 @@ const HUB_SWAPS = "Sato Hub's swap service for this kit covers Base, BNB Chain, 
 /** Why, where the general sentence would say less than is known. */
 const WHY = Object.freeze({
   swap: { ethereum: `${HUB_SWAPS}; Ethereum is not one of them, so the kit does not swap there`, optimism: `${HUB_SWAPS}; Optimism is not one of them, so the kit does not swap there` },
-  x402: { bnb: "there is no general x402 facilitator on BNB Chain, and its stablecoins cannot sign the authorization x402 uses" },
+  x402: { bnb: "BNB Chain's stablecoins do not have the signed-authorization transfer (EIP-3009) that the x402 `exact` payment this kit makes uses" },
   bridge_from: {
     bnb: "deBridge sends BNB Chain orders through a contract this kit does not read yet, so it cannot check them",
     solana: "this kit cannot read deBridge's Solana transactions yet",

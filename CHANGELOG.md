@@ -19,25 +19,33 @@ section "Upgrading to v0.7.0" is the short version.
 - **`pay --collect` and `pay --give-up`.** Ask again for an x402 answer that was lost or failed, without paying twice, or stop
   waiting for it. Payment and delivery are shown as two facts.
 - **Practice mode.** `practice start` makes a separate folder with a throwaway wallet, play money and a simulated network
-  (`docs/practice.md`).
+  (`docs/practice.md`). Payments and chain calls are simulated, including paying an x402 seller on your own computer on
+  Base or on Solana; read-only Sato Hub lookups still go out.
 - **More views.** `overview`, `report` (`docs/report.md`), `chains` (what is on for each chain and why), `fund` (where to send
   money, with a link and a QR code, `docs/fund.md`) and `price` (an estimate of a swap on Base before there is a wallet).
 - **Ethereum and Optimism**, for balances and for sending the coin and the listed stablecoins only. The owner adds them with
   `policy set --chains` (`docs/chains.md`).
 - **`research` and Sato Hub data commands** (`search`, `resource`, `skills`, `preflight`, `install-steps`, `plan`, `agents`,
   `changes`, `find-service`). They need no wallet and sign nothing. An unknown value stays unknown, never 0.
+  An answer without what it has to hold, and a page of `changes` that is not whole, end with exit 1, never as an empty result.
+  `find-service` prints no `pay` command for an address with a part still to be filled in, and carries `--max-price` into the command.
 - **A local MCP server, `sato-agent mcp`** (`docs/mcp.md`). Its tools look things up. `mcp actions on` (the owner's approval, then
   24 hours) adds tools that act: each is one command of the kit, with the same limits and checks, and outside the limits it is
   refused with the rule. Asked for a chain that cannot do that action, a tool says why. New dependency:
   `@modelcontextprotocol/sdk` 1.32.3, pinned.
+- **`reconcile` over MCP.** The server lists `reconcile` whether or not the action tools are on. It signs and sends nothing.
+  `pay --collect` is on the command line only.
 - **Automation, `auto`** (`docs/automation.md`). A rule the owner approves once runs kit commands on a schedule or a condition,
   inside the wallet's limits and its own caps. `swap` also takes `--min-out`.
   A rule that runs once turns itself off after a run that spent, or was cut off; `auto resume` lets it run once more.
   With a dollar cap, a payment carries the cap as `--max-price` and `--amount all` runs for the amount the dry run showed.
 - **Charge for your agent's service, `sell`** (`docs/sell.md`): one command, local server or file behind a price in USDC, over
   x402. You choose the facilitator; there is no default. No sales or income are promised.
-- **Extensions and starter projects**, `add`, `ext` and `create` (`docs/extend.md`). Another MCP server's tools, after the owner
-  approves the program or address and then each tool. A local program runs as your user and is not sandboxed.
+- **Extensions and starter projects**, `add`, `ext` and `create` (`docs/extend.md`). Another MCP server's tools over HTTPS, after
+  the owner approves the address and then each tool.
+- **Local-program extensions are an owner-enabled preview without isolation.** `ext add --command` is off unless the owner sets
+  `SATO_AGENT_EXT_LOCAL=1`: the program runs with your own access to files and network, and the kit does not isolate it. One added
+  with an earlier candidate stays listed and is not started without the variable.
 - **Modules.** `policy set --modules research,trading,payments,identity,automation` limits which parts of the kit an agent has.
   Nothing changes for an owner who chooses nothing. Removing a module takes effect at once; adding one waits 24 hours.
 - **Network fees shown, and an optional cap.** A send's and an EVM swap's dry run show the most the network fee can come to, and
@@ -77,7 +85,9 @@ section "Upgrading to v0.7.0" is the short version.
 - `recommend` ends with exit 1 when Sato Hub's tool says it failed.
 - On Polygon, the address `0x0000000000000000000000000000000000001010` now means the chain's own coin, POL, in `send`, `swap` and
   `token`: priced, counted against the USD limits and sent as a native transfer. It was read as a token with no price.
-- `referral create`, `referral set-payout` and the Bitrefill sign-in sign only with the wallet this folder was made with.
+- `referral create` and `referral set-payout` sign only with the kit's own wallet, and only when this folder's seal names it.
+- The Bitrefill sign-in signs with the wallet in use on the EVM side (`wallet use`: the kit's own unless the owner switched), and a
+  gift card is paid only by the address that signed in.
 - A folder from before v0.6.0 that has a wallet and no limits needs the owner's `repair` once before commands of a module run.
 - `wallet.json` with looser permissions is set back to mode 600 when it is read.
 - The Hyperliquid trading key is now kept where the wallet's keys are. In a `wallet.json` wallet nothing moves (it stays in

@@ -36,9 +36,9 @@ const HUB = {
   onchain_agent_get_chain_card: () => facts.chain_base,
   onchain_agent_get_contract_facts: () => facts.contracts_base,
   onchain_agent_explain_number: () => facts.number_finding,
-  onchain_agent_preflight: () => said("a dated token check"),
+  onchain_agent_preflight: () => ({ ...said("a dated token check"), structuredContent: { said: "a dated token check", verdict: "unknown", rule: "R9", evidence: [] } }),
   onchain_agent_check_install: () => said("what the install does"),
-  onchain_agent_recommend_stack: () => said("a stack"),
+  onchain_agent_recommend_stack: () => ({ ...said("a stack"), structuredContent: { said: "a stack", slots: [] } }),
 };
 
 /** One ERC-20 on Base, with 18 decimals and the name and symbol "TEST". */

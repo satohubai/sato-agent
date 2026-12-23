@@ -100,7 +100,16 @@ async function answer(method, params = []) {
       return s.height;
     case "getEpochInfo":
       return { epoch: 700, slotIndex: 0, slotsInEpoch: 432_000, absoluteSlot: s.height, blockHeight: s.height };
+    case "isBlockhashValid":
+      return value(true);
     case "getAccountInfo": {
+      // The USDC mint itself, as a token library reads it before building a transfer: 82 bytes, 6 decimals, initialized.
+      if (params[0] === usdcMint()) {
+        const mint = Buffer.alloc(82);
+        mint[44] = 6;
+        mint[45] = 1;
+        return value({ ...account(TOKEN_PROGRAM_ADDRESS, 1_461_600, 82), data: [mint.toString("base64"), "base64"] });
+      }
       const owners = await accountOwners(s);
       if (owners[params[0]]) return value(account(TOKEN_PROGRAM_ADDRESS, 2_039_280, 165));
       const lamports = lamportsOf(s, params[0]);
@@ -144,12 +153,14 @@ async function answer(method, params = []) {
   }
 }
 
+/** One JSON-RPC request, answered here. */
+export async function practiceSolanaAnswer(payload) {
+  try {
+    return { jsonrpc: "2.0", id: payload.id, result: await answer(payload.method, payload.params) };
+  } catch (err) {
+    return { jsonrpc: "2.0", id: payload.id, error: { code: typeof err.code === "number" ? err.code : -32000, message: String(err.message) } };
+  }
+}
+
 /** The client src/solana.js hands out in a practice folder. */
-export const practiceSolanaRpc = () =>
-  createSolanaRpcFromTransport(async ({ payload }) => {
-    try {
-      return { jsonrpc: "2.0", id: payload.id, result: await answer(payload.method, payload.params) };
-    } catch (err) {
-      return { jsonrpc: "2.0", id: payload.id, error: { code: typeof err.code === "number" ? err.code : -32000, message: String(err.message) } };
-    }
-  });
+export const practiceSolanaRpc = () => createSolanaRpcFromTransport(async ({ payload }) => practiceSolanaAnswer(payload));

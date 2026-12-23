@@ -103,4 +103,20 @@ export function describeTradingKeys({ check = true } = {}) {
   return out;
 }
 
+/**
+ * The same list worked out from the ledger's `perps` lines, for `overview`, which opens no key file. `key_store_ok` is null:
+ * nothing is checked. A line with no `key_store` is from before this, when the key was in perps.json.
+ */
+export function notedTradingKeys(rows) {
+  const current = new Map();
+  for (const r of rows) {
+    if (r.kind !== "perps") continue;
+    if (r.status === "revoked_locally") current.clear();
+    else if (r.status === "trading_key_retired") current.delete(r.network);
+    else if (r.status === "trading_key_created") current.set(r.network, { network: String(r.network).slice(0, 20), address: String(r.address).slice(0, 80), key_store: r.key_store === "keychain" ? "keychain" : "file", key_store_ok: null });
+    else if (r.status === "trading_key_moved" && current.get(r.network)?.address === r.address) current.get(r.network).key_store = r.key_store === "keychain" ? "keychain" : "file";
+  }
+  return [...current.values()];
+}
+
 export const tradingKeyLine = (k) => `${k.network} ${k.address} key_store: ${k.key_store ?? "unknown"}${k.key_store_ok === false ? " ⛔ cannot be read" : ""}`;

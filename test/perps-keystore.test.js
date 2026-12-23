@@ -52,7 +52,8 @@ const { closeSigner } = await import("../src/perps/run.js");
 const { hlClient } = await import("../src/perps/hl.js");
 const { percentToTenthsBps } = await import("../src/perps/signer.js");
 const { moveTradingKeys, perpsEnable, perpsRevoke, perpsStatus, tradingAccount } = await import("../src/perps/setup.js");
-const { describeTradingKeys } = await import("../src/perps/agent-key.js");
+const { describeTradingKeys, notedTradingKeys } = await import("../src/perps/agent-key.js");
+const { read } = await import("../src/ledger.js");
 
 /** A home with a wallet in `store`, its own empty fake keychain, perps limits chosen, and a fake Hyperliquid. */
 async function folder(store) {
@@ -112,6 +113,7 @@ const assertNowhere = (pk, texts, where) => {
 };
 const cli = (args, env = {}) => spawnSync(process.execPath, ["--import", PRELOAD, BIN, ...args], { env: { ...process.env, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x", SATO_AGENT_BASE_RPC: "http://127.0.0.1:9", SATO_AGENT_SOLANA_RPC: "http://127.0.0.1:9", ...env }, encoding: "utf8" });
 const trading = () => tradingAccount({ network: "testnet" }).address;
+const noted = () => notedTradingKeys(read().rows).map((k) => `${k.network} ${k.address} ${k.key_store}`); // what `overview` shows
 
 test("a new setup of a keychain wallet puts the trading key in the keychain: it signs from there, and no file or output holds it", async () => {
   const f = await folder("keychain");
@@ -147,6 +149,11 @@ test("a file wallet keeps the trading key in perps.json, and says so", async () 
   assert.equal(record().key_store, undefined);
   assert.deepEqual(entries(f), []);
   assert.equal(describeTradingKeys()[0].key_store, "file");
+  assert.deepEqual(noted(), [`testnet ${record().address} file`]);
+  process.env.FAKE_KEYCHAIN_FAIL = "find"; // a `file` wallet's revoke does not depend on a keychain
+  assert.deepEqual((await perpsRevoke({ network: "testnet", hl: f.hl.hl })).problems, []);
+  process.env.FAKE_KEYCHAIN_FAIL = "";
+  assert.deepEqual(noted(), []);
 });
 
 test("a keychain wallet set up before this keeps signing from perps.json, and keys migrate moves the key with no owner step", async () => {
@@ -163,6 +170,7 @@ test("a keychain wallet set up before this keeps signing from perps.json, and ke
   assert.deepEqual(doc.trading_keys, [{ network: "testnet", address: before.address, key_store: "keychain", moved: true }]);
   assert.equal(record().private_key, undefined);
   assert.equal(trading(), before.address);
+  assert.deepEqual(noted(), [`testnet ${before.address} keychain`]);
   assertNowhere(before.private_key, [run.stdout, run.stderr, ...filesOf(process.env.SATO_AGENT_HOME)], "a file or an output");
 
   const back = cli(["keys", "migrate", "--to", "file"]);
@@ -170,6 +178,7 @@ test("a keychain wallet set up before this keeps signing from perps.json, and ke
   assert.match(back.stdout, /trading key \(testnet\)/);
   assert.equal(record().private_key, before.private_key);
   assert.deepEqual(entries(f), []);
+  assert.deepEqual(noted(), [`testnet ${before.address} file`]);
   assertNowhere(before.private_key, [back.stdout, back.stderr], "an output");
 });
 

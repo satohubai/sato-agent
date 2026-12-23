@@ -41,6 +41,13 @@ With `SATO_AGENT_AUTHORITY=on`, inside the ledger's own lock:
 
 The first run imports the history. It says once, on stderr, how many earlier spends have no recorded outcome and are now held.
 
+**Spends it did not record still count.** A spend made with the switch off or in shadow mode, or a payment, swap, bridge or
+purchase (which the ledger alone decides), is in the ledger and not in the authority's record. Before the authority judges a send,
+it writes into its record every ledger spend of the last 24 hours that it does not have (`adopted`): once each, matched by the
+ledger row and the job id. A released one is not written. One with no final ledger line is held: it counts until the ledger shows
+an outcome or the owner clears it, also after 24 hours. Nothing is written from a ledger that refuses the send (changed, cut short
+or unreadable).
+
 **No new approval.** An action the policy allows is not asked about. For a token with no price:
 
 - the owner's yes for that send (the approval code `send --asset` already asks for) is recorded on the job as a one-time exception
@@ -202,7 +209,7 @@ In `<kit home>/authority/` (mode 0700), each file mode 0600:
 - `journal.jsonl` - append-only, one change per line:
   `{"seq":4,"prev":"<SHA-256 of line 3>","type":"reserved","at":"…","key":"…","job":{…}}`. Types: `grant`, `stop`, `resume`,
   `reserved`, `refused`, `dispatched`, `released_at_dispatch`, `progress`, `unknown`, `settled`, `failed`, `hold_cleared`,
-  `imported`. A line is fsynced before the call returns. A torn last line is dropped. Any other break in the chain, or a journal
+  `imported`, `adopted`. A line is fsynced before the call returns. A torn last line is dropped. Any other break in the chain, or a journal
   shorter than the snapshot says, stops the authority (`AuthorityDamaged`).
 - `snapshot.json` - `sato-agent.authority-snapshot/v1`: `{ seq, head, bytes, digest, state }`. A cache, replaced whole. Deleted or
   damaged, it is rebuilt from the journal.
@@ -253,9 +260,9 @@ Where the two are expected to differ:
   files starts an empty record.
 - A client that signs without `dispatch()`.
 - `pay`, `swap`, `bridge`, purchases and perps: the authority does not decide them. They have job ids from the ledger.
-- A unit cap counts what the authority's record holds: the history it imported and the sends it decided. A send made with the
-  switch off after the import is not in it. An unpriced send recorded by an earlier version has no units on its ledger line, so
-  it is not counted toward a unit cap.
+- A spend older than 24 hours that was made with the switch off and has no final ledger line is not written into the record
+  later; only the first import carries those over. A unit cap counts the record and the ledger's last 24 hours. An unpriced send
+  recorded by an earlier version has no units on its ledger line, so it is not counted toward a unit cap.
 - Perps limits, leverage and the prediction of what a swap will actually receive. A swap is signed only when the minimum in the
   transaction is the one on its reservation (`min_received_mismatch`); that check is in the swap path, not in the authority.
 - The last check of the real transaction bytes against the job: that stays with each signer path.

@@ -10,7 +10,7 @@ import { explorerAddress, getChain, isEvm, isKnownChain, labelOf } from "../chai
 import { peekSeal } from "../integrity.js";
 import { activeSealed } from "../wallet-choice.js";
 import { notedStore } from "../keystore/index.js";
-import { describeTradingKeys } from "../perps/agent-key.js";
+import { notedTradingKeys } from "../perps/agent-key.js";
 import { read, spentUsdIn } from "../ledger.js";
 import { hlClient } from "../perps/hl.js";
 import { perpsOrders, perpsPositions } from "../perps/run.js";
@@ -77,7 +77,7 @@ export async function readOverview({ chain = null, now = Date.now() } = {}) {
         }
       : null,
     perps: await perpsView({ policy, wallet, now, read_at, note }),
-    trading_keys: describeTradingKeys({ check: false }), // where each Hyperliquid trading key is kept; never the key
+    trading_keys: ledger ? notedTradingKeys(rows) : null, // where the ledger says each Hyperliquid trading key is kept
     notes,
   };
 }

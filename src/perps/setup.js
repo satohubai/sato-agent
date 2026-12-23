@@ -156,9 +156,18 @@ function retireKey(n, reason, now) {
 /**
  * After the record stopped naming them: the keychain entries of retired trading keys, removed. `keys`: [{ network, address }].
  * Returns the ones whose entry could not be removed. A key kept in the file went with the write of perps.json.
+ * A key the ledger never put in the keychain, in a `file` wallet, is not looked for there (`always`: `keys migrate`, which
+ * also removes what a cut-off run left), and a keychain that cannot be read is not reported for it.
  */
-function eraseEntries(keys) {
-  return keys.filter((k) => k.address && eraseAgentKey(k.network, k.address) === false);
+function eraseEntries(keys, { always = false } = {}) {
+  const recorded = new Set(read().rows.filter((r) => r.kind === "perps" && r.key_store === "keychain").map((r) => `${r.network}:${r.address}`));
+  const inWallet = walletKeyStore() === "keychain";
+  return keys.filter((k) => {
+    if (!k.address) return false;
+    const was = recorded.has(`${k.network}:${k.address}`);
+    if (!was && !inWallet && !always) return false;
+    return eraseAgentKey(k.network, k.address) === false && was;
+  });
 }
 
 /** Every trading key this folder ever made or retired: the record's retired list, and the ledger's creation lines. */
@@ -392,7 +401,7 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
     const kept = storeAgentKey({ network, address, privateKey: pk, store: walletKeyStore() });
     n.agent = { address, ...kept, name: `${HL_AGENT_NAME} valid_until ${validUntil}`, valid_until: validUntil, created_at: iso(now), approved_at: null };
     // Sealed before it is approved: a crash after this leaves a key the next run checks on Hyperliquid, never one approved and lost.
-    writeState(state, { status: "trading_key_created", network, address, valid_until: validUntil }, now);
+    writeState(state, { status: "trading_key_created", network, address, valid_until: validUntil, key_store: kept.key_store ?? "file" }, now);
     const answer = await approveSealedAgent(hl, main, network, now);
     signed.push("the trading key approval");
     if (!venueOk(answer)) throw refuse("hl_refused", `Hyperliquid refused the trading-key approval: ${venueWords(answer)}. The key stays unapproved and is retired on the next \`perps enable\`.`);
@@ -882,7 +891,7 @@ export function moveTradingKeys(to, { at = () => {}, now = Date.now() } = {}) {
   // Old keychain copies: of a key now in the file (also one left by a run that was cut off), and of every retired key.
   const inKeychain = new Set(Object.entries(state.networks).filter(([, n]) => agentKeyStore(n?.agent) === "keychain").map(([network, n]) => `${network}:${n.agent.address}`));
   const stale = everMade(state).concat(out).filter((k) => !inKeychain.has(`${k.network}:${k.address}`));
-  if (eraseEntries(stale).length) notes.push("A keychain entry of a trading key may be left over: it could not be removed. Running the same command again tries once more.");
+  if (eraseEntries(stale, { always: true }).length) notes.push("A keychain entry of a trading key may be left over: it could not be removed. Running the same command again tries once more.");
   // A cut-off rewrite of perps.json can leave a temporary file that holds a key.
   for (const file of fs.readdirSync(home())) if (/^perps\.json\.\d+\.tmp$/.test(file)) fs.rmSync(join(home(), file), { force: true });
   return { trading_keys: out, trading_key_note: notes.length ? notes.join(" ") : null };

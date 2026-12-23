@@ -647,5 +647,5 @@ test("help, README, BOT.md, the skill and the changelog name the commands with a
     assert.match(para, /perps close-all, (?:enable and revoke)[^.]*refuse the flag/, file);
   }
   assert.match(read("skills/sato-agent/SKILL.md"), /`perps close-all`, `enable` and `revoke` refuse the flag/);
-  assert.match(read("CHANGELOG.md"), /^# Changelog\n[\s\S]*?\n## Unreleased\n[\s\S]*?perps open[\s\S]*?\n## v0\.6\.7/);
+  assert.match(read("CHANGELOG.md"), /^# Changelog\n[\s\S]*?\n## v0\.7\.0 [\s\S]*?perps open[\s\S]*?\n## v0\.6\.7/);
 });

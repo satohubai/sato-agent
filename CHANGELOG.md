@@ -2,166 +2,112 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
-## Unreleased
+## v0.7.0 (2026-12-23)
 
-**`perps open` and `perps close` have a dry run.** `--dry-run` reads Hyperliquid and shows the order (side, size, limit price, notional, builder fee, and for an opening what it counts against the perps limits). It signs, sends and saves nothing. `perps close-all`, `enable` and `revoke` still refuse the flag.
+For an agent that works on v0.6.7: its wallet, limits, chains and history are kept, and the new parts that sign or spend stay
+off until the owner turns them on or runs them. Some commands do behave differently: see "Changed" and "Fixed". The README
+section "Upgrading to v0.7.0" is the short version.
 
-**`sell`: charge for a service your agent offers, over x402.** `sell serve` puts one command, one local server or one file behind a price in USDC on Base, Arbitrum, Polygon or Solana; `sell offer` shows the offer; `sell status` shows sales; `sell resolve` looks on the chain when a settlement's outcome is unknown (`docs/sell.md`).
+### New
 
-- **You choose the facilitator** (`--facilitator` or `SATO_AGENT_X402_FACILITATOR`); there is no default. `SATO_AGENT_X402_FACILITATOR_KEY` is sent as `Authorization: Bearer`, for facilitators that take a fixed key.
-- A payment is verified before any work and settled only after the work delivered; the result is sent only when it settled. A used payment is refused.
-- Receiving needs no private key. `stop` ends spending, not selling: stop `sell serve` with Ctrl-C.
-- Requests with no payment, or a refused one, are limited per address and in all (`--max-unpaid-per-minute`).
-- `--exec` runs without a shell and sees only `PATH`, `LANG`, a temporary `HOME` and the variables named with `--env`.
-- No sales, income or directory listing is promised.
+- **Stop and resume.** `stop` ends every new spend from this folder at once, with no approval and no network, also what was already
+  previewed or approved. `resume` ends the stop with the owner's approval. Lookups, `reconcile`, `backup`, `policy set`,
+  `policy cancel` and closing perps positions still work. Older versions of the kit ignore a stop, and something already sent
+  cannot be taken back.
+- **`reconcile`.** Looks up what became of spends that never got an answer, and records what the chain (or Hyperliquid) proves. It
+  only reads. `status` shows how many spends are unfinished, and `bridge status` shows each leg of a bridge.
+- **`pay --collect` and `pay --give-up`.** Ask again for an x402 answer that was lost or failed, without paying twice, or stop
+  waiting for it. Payment and delivery are shown as two facts.
+- **Practice mode.** `practice start` makes a separate folder with a throwaway wallet, play money and a simulated network
+  (`docs/practice.md`).
+- **More views.** `overview`, `report` (`docs/report.md`), `chains` (what is on for each chain and why), `fund` (where to send
+  money, with a link and a QR code, `docs/fund.md`) and `price` (an estimate of a swap on Base before there is a wallet).
+- **Ethereum and Optimism**, for balances and for sending the coin and the listed stablecoins only. The owner adds them with
+  `policy set --chains` (`docs/chains.md`).
+- **`research` and Sato Hub data commands** (`search`, `resource`, `skills`, `preflight`, `install-steps`, `plan`, `agents`,
+  `changes`, `find-service`). They need no wallet and sign nothing. An unknown value stays unknown, never 0.
+- **A local MCP server, `sato-agent mcp`** (`docs/mcp.md`). Its tools look things up. `mcp actions on` (the owner's approval, then
+  24 hours) adds tools that act: each is one command of the kit, with the same limits and checks, and outside the limits it is
+  refused with the rule. Asked for a chain that cannot do that action, a tool says why. New dependency:
+  `@modelcontextprotocol/sdk` 1.32.3, pinned.
+- **Automation, `auto`** (`docs/automation.md`). A rule the owner approves once runs kit commands on a schedule or a condition,
+  inside the wallet's limits and its own caps. `swap` also takes `--min-out`.
+- **Charge for your agent's service, `sell`** (`docs/sell.md`): one command, local server or file behind a price in USDC, over
+  x402. You choose the facilitator; there is no default. No sales or income are promised.
+- **Extensions and starter projects**, `add`, `ext` and `create` (`docs/extend.md`). Another MCP server's tools, after the owner
+  approves the program or address and then each tool. A local program runs as your user and is not sandboxed.
+- **Modules.** `policy set --modules research,trading,payments,identity,automation` limits which parts of the kit an agent has.
+  Nothing changes for an owner who chooses nothing. Removing a module takes effect at once; adding one waits 24 hours.
+- **Job ids.** Every spending command has one, and `--job-id` lets you give your own: the same id with the same request does not
+  act again. `job` and `jobs` show them. A further spending authority (`docs/authority.md`) is in the code and **off by default**.
+- **Python and container files** (`python/`, `deploy/`).
+- **More ways to keep a key or sign** (`wallet`, `sign`, `keys migrate`), alerts (`notify`) and an exchange account
+  (`exchange`). These are under "Preview" below.
 
-**Packaging.** The kit states Node 20.18 or newer. A normal install prints one engine warning for `commander` 15, a tool inside a Solana dependency that the kit never loads; `npm install --engine-strict` needs Node 22.12 or newer (`notes/solana-kit-upgrade-note.md` in the repository). The changelog is now part of the package.
+### Changed
 
-- With `--json`, a command typed wrong also has `ok: false` and `error: { code, message, hint }` at the top of the document; the exit code stays 2 and `sato_agent` is unchanged.
-- A key-shaped value typed behind two dashes is no longer repeated in the "unknown option" sentence.
-- The sentence for `--check-gate` without `--on-check-unavailable` now shows the command to type.
-**Keys: a keychain store, and a backup that shows the agent no key.**
-
-- The wallet's two private keys can be kept in the operating system's keychain (macOS `security`, Linux `secret-tool`) instead of `wallet.json`. This is a preview: it has not yet been run against the real tools on a real machine. `status`, `doctor`, `overview` and a signer's description show `key_store`; `status` and `doctor` show the EVM and Solana addresses, also in `--json`.
-- A new wallet goes in `wallet.json`, as before. The keychain is opt-in (`keys migrate --to keychain`, or `SATO_AGENT_KEYSTORE=keychain` at `init`) and must be unlocked for the agent to sign. An existing wallet is not moved.
-- `backup --to <file>` writes the backup to a new file (mode 600, never inside a git repository) and prints no key. `restore --from <file>` reads it.
-- **Behaviour change:** `backup --reveal` now prints the keys only when its output is a terminal, and never under `sato-agent mcp` (refused, rule `backup_reveal_needs_terminal`). BOT.md no longer has the agent show the keys in chat.
-- With modules chosen, `backup --to` needs `payments`, as `backup --reveal` does.
+- Every signature the kit's wallet keys make now declares a **purpose**. A request with no purpose, or one that does not fit what
+  it declares, is refused and nothing is signed (`docs/signers.md`).
+- `backup --reveal` prints the keys only at a terminal, and never under `sato-agent mcp`. For the owner of an agent that has no
+  terminal, `backup --to <file>` writes the backup to a new file (mode 600, not inside a git repository) without printing a key,
+  and `restore --from <file>` reads it. `backup --reveal --json` is refused. BOT.md no longer has the agent show keys in chat.
+- `perps open` and `perps close` with `--dry-run` now show the order and send nothing (see "Fixed").
+- `pay --dry-run` on a request that is not `GET` or `HEAD` sends nothing, not even to the server.
+- A second `pay` for the same link, method and data is refused (`duplicate_request`) while an earlier payment for it is open, or
+  settled and not delivered.
+- A payment that was signed and sent stays in the 24-hour total until there is proof that it moved no money. Some cases that ended
+  with exit 1 now end with exit 4 (outcome unknown, do not retry). More is checked before signing, so most refusals hold nothing.
+- A command with no dry run refuses `--dry-run`, and commands that act refuse extra words (exit 2, nothing done). This can stop a
+  script that passed one by mistake. `perps close-all --market` is refused.
+- With `--json`, errors also print one JSON document, with `sato_agent` (`result`, `exit_code`, `error`, `next`): read
+  `sato_agent.ok` rather than treating any output as success. `needs_approval.code` is `null` there; run the command without
+  `--json` to get the code. In `perps open --json`, `receipt` is now `sato_hub_report`.
+- `register --resume` asks whether to link the saved Sato Passport when the ledger does not show whose it is
+  (`passport_undecided`), and `--again` now counts with `--resume`. A second `register` transaction that is not confirmed ends
+  with exit 4.
+- `recommend` ends with exit 1 when Sato Hub's tool says it failed.
+- `referral create`, `referral set-payout` and the Bitrefill sign-in sign only with the wallet this folder was made with.
+- A folder from before v0.6.0 that has a wallet and no limits needs the owner's `repair` once before commands of a module run.
 - `wallet.json` with looser permissions is set back to mode 600 when it is read.
-**Automation: `auto`.** A rule the owner approves once runs kit commands on a schedule or a condition (recurring, when, limit, stop, rebalance), inside the wallet's limits and its own caps, with no further approval. See docs/automation.md. `swap` also takes `--min-out`: the swap is refused unless the least it can pay out is at least that.
+- Node 20.18 or newer. A normal install prints one engine warning for a tool inside a dependency that the kit never loads;
+  `npm install --engine-strict` needs Node 22.12 or newer. This changelog is now part of the package.
 
-**`pay --collect`: ask again for an x402 answer that was lost or failed, without paying twice.** The same command with `--collect` sends the payment that is already signed and signs nothing new. It never runs by itself (README, "Paid, but no answer").
+### Fixed
 
-- The payment and the delivery are shown as two facts, in `pay`, `history` and `reconcile`. In `--json` they are `payment` (`not_signed`, `unknown`, `settled`, `not_settled`) with `payment_basis`, and `delivery` (`awaiting`, `delivered`, `failed`, `unknown`, or null when nothing is due). The fields that were there keep their names and meaning.
-- **Behaviour change for existing users:** a second `pay` for the same link, method and data is refused (exit 3, rule `duplicate_request`) while an earlier payment for it is open, or settled and not delivered, or when another run paid for it in the meantime. Before, it signed a second payment. After a delivered answer the same `pay` buys it again, as before.
-- `pay --give-up` lets the owner, with a one-time code, stop waiting for an answer, so that the same thing can be paid for again. An open payment can be given up 30 minutes after it was signed. It keeps counting against the limits as before.
-- When `reconcile` proves that a payment never moved money and no longer can, it says that the request can be paid for again.
-- The kit keeps the signed payment in `x402-unfinished/` (mode 600) until the answer arrives, the payment is proven never to settle, the owner gives up, or 7 days have passed. The request's data and headers are not kept; the ledger has keyed digests, and no command prints them.
-- If `local-hmac.key` is lost or replaced, the kit can no longer tell whether an earlier payment at the same link was for the same request. It then refuses to pay at that link while such a payment is open, or settled and not delivered, and says why (README, "Paid, but no answer").
-- An answer that breaks off halfway is a failed delivery that can be asked for again. Before, it was shown as delivered.
-- If the kit cannot write the signed payment to its folder, it does not send it.
-- Gift cards and orders keep their own delivery checks, and `--collect` refuses them.
+- **In v0.6.5, v0.6.6 and v0.6.7 the perps commands ignored `--dry-run`.** `perps open --dry-run` signed and sent a real order,
+  `perps close` and `close-all` with the flag really closed positions, `perps revoke --dry-run` really revoked, and
+  `perps enable --dry-run` ran its steps (each still behind the owner's code). `perps open` and `close` now preview;
+  `close-all`, `enable` and `revoke` refuse the flag. To check an agent that used it: `perps positions`, `perps orders` and
+  Hyperliquid's own trade history for the wallet.
+- Earlier versions also ignored the flag on `register`, `join`, `passport keep`, `cancel-claim`, `issue-claim` and `prove`,
+  `referral create`, `set-payout`, `offer` and `decline`, `policy set` and `cancel`, `settings set`, `init`, `restore`, `repair`,
+  `unpause` and `backup --reveal`. These now refuse it. A mistyped one (`dry run`, a long dash) stops the command too.
+- **The access key in your own RPC address is no longer printed or saved.** v0.6.7 could repeat the whole address in an error and,
+  for a failed Solana payment, save it in the ledger. If that happened, replace the key at your provider.
+- `pay` no longer writes the request's data and headers into the ledger when the Sato Hub check was skipped or could not run.
+  Lines already there stay: if one held a password or key, replace it.
+- A damaged file in the agent's folder is named, never quoted, and a key that cannot be read is not repeated in the error.
+- A failure after something was sent now says that it may have gone through, names the command that shows it and says not to run it again first. `join`, `referral create` and `referral set-payout` have no command that shows it; their own message says what to do.
+- A Solana Pay transaction request is simulated again just before signing (`checkout_changed` if it now costs more or pays
+  someone else). An answer that breaks off halfway counts as a failed delivery.
+- A swap or bridge that another transaction overtook resets its approval at the right nonce; after a failure the message says
+  what became of the approval.
+- After a perps order, the kit says only that its report to Sato Hub was sent, failed or was not attempted, and after a swap
+  with a referrer it says which of five things happened. Hyperliquid's own time decides that an order was never placed.
 
-**`sato-agent stop`: end every new spend from this folder at once; `sato-agent resume` ends the stop, with the owner's approval.** `stop` needs no approval and no network, and works while paused or frozen and with damaged files (README, "Stopping the kit").
+### Preview (tested only against stand-ins)
 
-- The kit looks for the stop at the start of every command that can sign, right before each signature, and between a signature and sending. Refused with exit 3 and the rule `kit_stopped`. Something signed and then not sent ends with exit 4, and a spend stays counted until `reconcile` finds proof.
-- What was previewed or approved before a stop cannot run after it: `resume` makes every earlier approval code unusable.
-- Still working while stopped: lookups (`order --available` too), `reconcile`, `backup`, `policy set`, `policy cancel`, and closing perps positions (`perps close`, `perps close-all`, `perps revoke`), as while paused or frozen.
-- A wallet removal already waiting on the Sato Passport keeps running out while the kit is stopped. `passport keep` signs, so the owner has to end the stop before it can cancel one; a linked owner can also cancel it on satohub.ai.
-- The stop is kept in `stop.json` and as a sealed ledger line; each one alone is a stop. `unpause`, `repair` and `restore` do not end it, and `resume` ends no pause and no freeze. `status`, `doctor`, `history` and the MCP tool `kit_status` show it; the MCP server cannot stop or resume.
-- **Versions of the kit without `stop` ignore it.** A process on an older version keeps running: end that process. The stop covers one folder on one computer. The kit cannot tell who types a command, and an agent that can write to the folder could remove the stop by hand or use the key without the kit. A transaction that was already sent cannot be taken back.
+These have tests against fakes written by this project. None has been run against the real service or tool it stands for, so
+expect differences.
 
-**Modules: the owner can choose which parts of the kit an agent has.** `policy set --modules <list>` takes `research`, `trading`, `payments`, `identity` and `automation` (README, "Choosing modules"). Research is always on; the `auto` rules belong to automation. **Nothing changes for an agent whose owner chooses nothing.**
-
-- A command outside the choice is refused (exit 3, rule `module_not_enabled`) before a key or the network is touched. The message says which module it needs and gives the owner's command that adds it, with any module that is already waiting, and says that an AI never runs it by itself. `help` and `help --json` list what is there, then what was left out and why.
-- Sending to another address belongs to payments; trading alone does not cover it. `bridge` belongs to trading: it always sends to this agent's own address. Showing the private keys (`backup --reveal`) belongs to payments too.
-- Taking a module away takes effect at once. Adding one is a raise like the others: 24 hours, announced, and `policy cancel` drops it. `unpause` does not bring it forward.
-- What was asked for before a module was taken away cannot be used for it: an approval code stays unused and expires, and a command that is still running reserves nothing more. `register` asks again before each of its two transactions; stopped after the first, it says that the agent is registered and names the `register --resume` command that finishes it. Looking, cancelling, closing a position and `reconcile` work with every choice.
-- The choice is in `policy.json`, under the same seal as the limits. The first choice also leaves a mark in the seal (`modules_chosen` in `integrity.json`) that later writes and `repair` keep. When a choice was made and the file is missing, damaged or changed outside the kit, everything under a module other than research is refused (rule `modules_unreadable`); the message names the file and shows nothing from it. After a `repair` that removed the limits, `policy set` needs `--modules`; where limits are still in force beside a lost choice, only a change that loosens nothing goes without it.
-- `referral create`, `referral set-payout` and the sign-in to Bitrefill (`giftcard search`, `detail`, `buy`, `status`) sign only with the wallet the seal names, and are refused with `wallet_tampered` otherwise. Before, they signed with whatever wallet file was in the folder. Nothing changes where the wallet file is the one the folder was made with, or for a folder from before v0.6 that has a ledger.
-- **For an agent whose owner never chose modules, only when its files are damaged:** where the kit cannot tell whether a choice was made, `modules_unreadable` is the rule shown, and `backup --reveal`, `join`, `referral create` and the other commands under a module wait. That is when the seal is missing or damaged while there is a wallet, and when neither `policy.json` nor the ledger matches the seal: until the owner's `repair`, and after it `policy set` needs `--modules`, and every module except research waits 24 hours. It is also when `policy.json` is there but cannot be opened, until it can be.
-- **Folders from before v0.6, which have no seal:** with limits, nothing changes. With only a wallet (`init`, and never `policy set`), commands under a module now need the owner's `repair` once; spending, `backup --reveal`, `join` and the passport commands that sign already did. `policy set` then works without `--modules`.
-
-**A command loads only its own code.** `help`, `price` and `research` finish without loading the code for the wallet, signing, the ledger, approvals, the limits, swaps or payments. Before, every command loaded all of it. What the commands do and print is unchanged.
-
-**`sato-agent reconcile`: what became of a spend that never got an answer.** When a run is cut off or the network drops, a spend stays unfinished in the ledger. `reconcile` looks each one up and records what the chain (or, for perps, Hyperliquid) proves. It only reads: it signs, sends, retries and cancels nothing, and uses no key. A spend is taken out of the 24-hour total only when the chain proves it can never move money; what cannot be proven is left as it was, with the reason (README, "Unfinished spends"). A run gives each spend at most 20 seconds and stops after 2 minutes; it starts with the spends still in the 24-hour total, keeps a share of the time for older ones and for perp orders, starts each run at another spend, does not ask a chain again that left a question unanswered, and says how many spends it did not look at and whether running it again helps.
-
-**A payment that was signed and sent stays in the 24-hour total until there is proof that it moved no money.** Before, some answers took it out at once: a node's refusal ("nonce too low", "insufficient funds"), a failed Solana preflight, a revert in a block that was not final yet. The payment could still land after that, uncounted.
-
-- **Behaviour change for existing users:** these cases now end with exit 4 (outcome unknown, do not retry) instead of exit 1, unless the kit finds proof within a few seconds, and the message names `sato-agent reconcile`. The spend counts against the limits until then, at most 24 hours as before. README, "When a node refuses a payment, or it fails onchain", says how long each case holds.
-- More is checked before signing, so that most refusals hold nothing: on EVM chains, that the wallet covers the network fee; for a USDC payment on Solana, a Solana Pay transfer and an order, the simulation runs on the unsigned transaction.
-- After a refused EVM swap or bridge that may still land, the token approval made for it is left as it is. The command says so, in text and in `--json`: the token, the amount, the spender, and that the owner can reset it with an `approve(spender, 0)` transaction (no command of this kit does). The ledger row records it (`allowance: "left_open"`). When the approval itself is held, the command says that it may still land and stay open, and when `reconcile` proves such a swap or bridge failed, it says that the approval may still be open; `bridge status` says so too. When such a swap or bridge turns out to have gone through, the row changes to `allowance: "not_checked"`, because nobody has read the approval since. After a revert the approval is set back to 0, as before.
-- If the owner resets such an approval outside the kit, `reconcile` may not be able to prove that the swap or bridge can never land, so it can count toward the limit for the full 24 hours. The message says so.
-- If the ledger cannot be written at the moment a swap or bridge is found replaced, the command still ends with exit 4 (outcome unknown, do not retry) and leaves its approval alone. When it reverted in a block that is not final yet, the command ends with exit 4 too, and says whether the approval was set back to 0 or is still open. `register` says that the registration file is confirmed onchain when only the ledger line failed; before, it said that writing the file failed.
-- `register`: when the first transaction is confirmed but cannot be recorded in the ledger, or the new agent id cannot be read from it, the command says that it is confirmed onchain, with the link and the agent id when it is known, says not to run a plain `register` again, and gives the `--resume` command that finishes it. It stops there and does not start the second transaction. When the ledger cannot be written before the first transaction, the command says that nothing was sent. Before, all of these showed only the raw error. **Behaviour change:** `--again` now counts together with `--resume`. It says that the agent being finished is another one from the same wallet, so its file never gets the saved Sato Passport, and a `--passport` given with it is not saved; before, `--resume` ignored `--again`. No new agent is registered. The `--resume` command that an error prints now carries `--again` for such an agent, and `--chain` when the agent works on more than one chain. When the first transaction of a `register --again` is signed and not confirmed, the message (exit 4) gives that command too. The ledger marks a registration made for another agent, so a later `--resume` without `--again` does not add the saved passport either.
-- **Behaviour change for existing users: `register --resume` asks when the ledger does not show whose the saved Sato Passport is.** With a passport saved, a plain `--resume` of an agent that this computer's ledger does not show to be the wallet's first one is refused (exit 3, rule `passport_undecided`) before anything is signed, sent or saved. The refusal prints two commands: `--passport <saved id>` to include the link, `--passport none` to leave it out. In v0.6.7 an agent the ledger did not know got the saved passport without a question. An agent known to be another one goes without it, and the reason is printed before anything is signed. `--passport none` with an agent the ledger does not know, or known to be another one, no longer drops the saved passport; with the wallet's first agent it does, as before. `register_uri` ledger rows now carry the `passport` in the file, and `passport_only_here` for another agent's.
-- `register`: when the first transaction is confirmed and writing the registration file then fails without anything left open, the command says that the registration is confirmed onchain, with the link, and that the printed `--resume` command finishes it. Before, it said that what was sent may have gone through. The printed command now also names `--image`, `--service` and `--x402-support` when they were given. Exit 1, as before.
-- A Solana Pay transaction request is simulated again just before signing. If it now costs more USDC or SOL than was approved, or pays someone else, it is refused (rule `checkout_changed`) and nothing is signed.
-- When a swap or bridge can never land because another transaction took its nonce, its approval is set back to 0 at the next nonce. Before, the reset reused the taken nonce and a node refused it.
-- A payment that a node refused, or that first looked reverted or replaced, and that is found in a block while the kit looks for proof, is reported as confirmed. Before, the command said it was refused or reverted.
-- When a swap or bridge fails before it is signed, the text output now also says what became of its approval. Before, some errors showed that only in `--json`.
-- Solana: the message for a refused payment says that one RPC can never prove that a payment expired. It names the two RPCs that `reconcile` asks when `SATO_AGENT_SOLANA_RPC` is set to a second provider, and says to set it when it is not.
-- Perps: "never placed" is decided by Hyperliquid's own time, never this computer's clock. An HTTP error in answer to an order is an unknown outcome, not a rejection.
-- On Solana, "not found" counts only when the RPC's list of the wallet's transactions reaches back past the time asked about.
-
-New with `reconcile`:
-
-- `status` shows how many spends are unfinished, their dollar total and the command to run; `--json` has them in `unfinished`.
-- `bridge status` shows the source, destination, cancellation and refund as separate facts (`legs` in `--json`). `history` and `reconcile` show "payment settled" and "service delivered" separately for paid requests.
-- New ledger fields on signed lines, so that a later lookup can prove something: `tx_nonce` (EVM), `expires_by_height` (Solana), `payer_signature` and `agent_pays_fee` (orders and Solana Pay transaction requests), `auth_from`, `auth_nonce`, `auth_valid_before` and `auth_asset` (paid requests on EVM chains). Older ledgers still read.
-
-**`research`: public figures from Sato Hub, with no wallet.** `research market | token | economy | trend | chain | contracts | number | compare` works before `init` and with no home folder: it reads no wallet, limits or ledger, creates no file and signs nothing (README, "Research without a wallet").
-
-- Every figure has the same fields, as text and with `--json`: value, unit, what it measures, source, the date it is for, when it was read, whether it is past its date, and its gaps. An unknown value is `null` and "unknown", never 0; a unit, date or source that Sato Hub does not state is a gap, and the kit does not fill it in.
-- `research compare` puts one stage on two chains side by side. It refuses (exit 3) and names every reason when a reading is missing, past its date or too small a sample, when the unit, day, window or method differs or is not stated, when this computer's clock does not agree with Sato Hub's, or when there is more than one reading for the same thing.
-- Something typed that has the form of a private key or a recovery phrase (64 hex characters in a row, a long base58 or padded base64 key, a list of numbers, 12 or more words) is refused before any request and not repeated, in every word and flag; the name of an option it does not know is not repeated either. Two forms are not caught: a 32-byte key in base58, which is written exactly like a mint, and a base64 key without its `=` padding. A chain, stage or contract name that is too long a word to be one is refused too, which stops most of the second form there. `research token` takes only an address, a mint, either with its chain in front, or a link. A redirect is not followed.
-- Figures are labelled with the chain Sato Hub answered about. An answer is refused when the kit can tell it is about another chain or address than the one asked for. A token's name and symbol are marked as text from whoever deployed it. When `SATO_AGENT_MCP_URL` points at another host, the answer names it.
-- Sato Hub's public key list, which every signed answer is checked against, is now fetched without following a redirect and read up to 64 KB. When it cannot be read, the key pinned in the kit is used, as before.
-- Public wallet records are not available yet: `research wallet` says so and asks nothing.
-
-**`sato-agent mcp`: a local MCP server for looking things up.** An MCP host starts it and speaks to it over standard input and output (README, "As a local MCP server"). Its tools are `price`, the `research` commands, `token`, `check`, `recommend` and `kit_status`. No tool signs, pays, approves, or changes a module or a limit, and none runs a command by its name. It needs no wallet, opens no wallet file and creates no file.
-
-- The owner's modules are read again at every call. None of today's tools depends on a module the owner can remove. A tool that does is refused on the next call after its module is removed, even when the host still lists it.
-- An answer is the command's own `--json` document. A failure is an MCP tool error with the kit's code and next step.
-- New dependency: `@modelcontextprotocol/sdk` 1.32.3, pinned exactly, with the packages it needs. None has an install script, and no other command loads it.
-
-Changed with it, for the command line too:
-
-- `token` no longer opens the wallet file. For a contract that is not one of the kit's known tokens it did, only to read the chain, and it failed with "no wallet yet" when there was none.
-- `recommend` ends with exit 1 when Sato Hub's tool says that it failed. Before, the failure was printed as if it were the answer, with exit 0. `check` now says that Sato Hub could not answer, instead of showing the failure as evidence.
-- The deposit addresses are added to an "insufficient funds" error only for a command that spends. Before, the same words in an answer to a lookup opened the wallet file to show them.
-
-**The wallet's private keys are never in `--json` output.** A host that reads machine-readable output may store and replay it, so `backup` prints the keys only as text, for the owner to read. `backup --reveal --json` is now refused (exit 3, rule `backup_keys_not_in_json`): nothing is shown, nothing is recorded in the ledger, and the refusal carries `command`, the text command to run instead: the absolute path of the kit that is running, then `backup --reveal`, with the folder's `SATO_AGENT_HOME` in front when one is set. `backup --json` gives the two addresses as before, plus `keys_in_json: false`.
-
-- **Behaviour change for existing users:** a script that read the keys from `backup --reveal --json` now gets the refusal (exit 3) instead. `backup --reveal` without `--json` is unchanged: it prints both keys and records the showing, as in v0.6.0.
-- An EVM key in `wallet.json`, or a sealed perps trading key, that viem cannot use is no longer quoted in the error line: viem's own message prints a value at or above the curve order in decimal. The kit now says the key cannot be read (perps: `perps_tampered`), and nothing is signed, as before.
-- **A damaged file in the agent's folder is named, never quoted.** When `wallet.json`, `approvals.json`, `settings.json` or another file the kit keeps could not be read as JSON, the error line was the parser's own, which repeats some of the text around the damage: with `wallet.json`, that could be part of a private key. The kit now prints a fixed sentence, as text and with `--json`: which file it is, to keep it exactly as it is, and what the owner can do. What the kit does with the file is unchanged: it is not read as missing, and no command writes over a damaged wallet, settings or approvals file. The exit code is 1, now also for `settings set`, which called a damaged `settings.json` a usage error (exit 2).
-
-**The access key in your own RPC address is no longer printed or saved.** The path, the query or the password of an address set in `SATO_AGENT_BASE_RPC`, `SATO_AGENT_BNB_RPC`, `SATO_AGENT_ARBITRUM_RPC`, `SATO_AGENT_POLYGON_RPC`, `SATO_AGENT_SOLANA_RPC` or `SATO_AGENT_RECEIPTS_RPC` often holds a key, and an error could repeat the whole address. `balance` did so whenever such an RPC failed; `check`, `token` and the commands that pay did so in some cases, and a failed Solana payment could save it in `ledger.jsonl`. v0.6.7 has this problem. Printed text, `--json` and new ledger lines now show only the host, and a value that is not a valid http or https address is shown as the name of its variable.
-
-- What an earlier version already printed or saved is not changed. If `ledger.jsonl`, a chat or a log holds your RPC address, replace the key at your provider.
-- Everything in the path, the query and the login of the address counts as a possible key, also plain words, except public words such as `base-mainnet`, `v2` or `rpc` and the names of the query's parameters. A name counts too when it stands without a value (`?<key>`, `?<key>==`), unless it is a common one such as `apikey`, or when it has 8 or more characters, looks like a key and holds a digit (`?<key>=1`). The address is recognised whole, cut short, encoded or with more behind it; its path and query also when an RPC repeats them without the host (`Cannot POST [hidden]`).
-- **Not hidden:** a key that is part of the host name, which is still shown; a key made only of lower-case words, or shorter than 8 characters, where it stands alone in a sentence, away from the address, its path and its parameter's name; a key used as a parameter's name with a value behind it, when it has no digit or fewer than 8 characters; and the address of a variable that is no longer set.
-- Another URL on the same host is shown whole, so an owner who approves a paid URL there sees what is paid for. It is reduced to the host when it holds a login or a possible key of your RPC address, so a paid page whose path repeats a word of it is not shown whole. Of a query such as `?api-key=...` the value is hidden (`api-key=[hidden]`), not the parameter's name.
-- Which calls are tried again on another RPC is unchanged.
-
-**`pay` no longer writes the request's data and headers into the ledger when the Sato Hub check was skipped or could not run.** It keeps the command, the link, the method and the price. Before, the `--data` body was kept as it was typed, and `status --json` printed it. Lines already in the ledger stay as they are, because the ledger is sealed, but `status --json` leaves both out. If such a body held a password or a key, it is still in `ledger.jsonl`: replace that password or key.
-
-**With `--json`, every command answers with one document on standard output, errors too.** It has the command's own fields and `sato_agent`: `result`, `exit_code`, `error` and `next`, the one next step (README, "JSON mode"). Without `--json`, output is unchanged, apart from the damaged-file sentence above, the lines for a possible repeat, and the report lines below.
-
-- **Behaviour change for existing users: an error now prints a JSON document on standard output.** Before, a run that failed with exit 1 or 2 left standard output empty. A script that took any output for a success should read `sato_agent.ok`.
-- **Behaviour change for existing users: `needs_approval.code` is now `null` in JSON**, with `code_withheld: true`. Run the same command without `--json` to print the request and its one-time code for the owner.
-- **The document never says "nothing was signed" or "run it again" when the kit cannot know that.** A one-time code that is not found, or was already used, is `unknown` (an earlier run of the same command may have gone through): `next` looks at the history first. A code given too early says to wait and use the same code. A swap, a bridge or a perps command that stops after it signed a first step (a token approval, a leverage update, a builder fee approval) says what was signed, and names an allowance that is still open.
-- After `perps close` or `close-all` with an unknown outcome, `next` is `perps positions`; if the position is still open, the close may be run again (reduce-only), but not if it was opened again on purpose, because the close would close that too. When `perps open` stops after its order may have been sent, `next` is `perps orders`, which asks Hyperliquid by client order id; when the ledger cannot be read, `perps orders` cannot run either, and `next` is `perps positions`. After a gift card that is paid and not delivered, `next` names the chain, so it works for an agent with two gift card chains.
-- Something with the shape of a private key that was typed as an argument is left out of the document and of standard error. A reader that closes standard output early changes neither the run nor its exit code.
-
-**A failure after something may have been sent says so, without `--json` too.** When an order, a payment or a transaction had been sent and a later step failed (the ledger could not be written, for example), the kit printed only that failure and ended with exit 1, so running the command again could open a second position or pay twice. It now adds what this run had signed, that it may have gone through, the command that shows it (`perps orders`, `perps positions`, `perps status`, `passport pending`, `history --since 24h`, `orders` or `bridge status`) and not to run it again before looking. None of those spends; `bridge status` can update the bridge's own row in the ledger, and the kit says so. This holds for every command that can spend or sign, except `join`, `referral create` and `referral set-payout`: no command can show what became of their request, so their own message says what to do. The exit codes are the same, except one of `register` (below).
-
-- A run that stopped before it signed anything does not say this: a planned spend in the ledger is not enough. When the ledger can no longer be read, the kit says "If this run sent anything, it may have gone through."
-- With a ledger that cannot be read, `history`, `orders`, `bridge status`, `perps orders` and `passport pending` cannot show anything either, so they are not named then. `perps open` names `perps positions`; where no command works without the ledger, the text and the document's `next` say to stop and tell the owner.
-- The same goes for a one-time code that was already used or is not found: without `--json` the kit now also says that an earlier run may have gone through, where to look, and not to ask the owner for a new code yet.
-- The message after an unconfirmed `perps close` or `close-all`, and the document's `next`, now say not to run the close again if the position was opened again on purpose.
-- With `--json`, a ledger that could be read when the run started and cannot be at the end now gives `unknown`, not `error`: the kit cannot say what it sent. The exit code is still 1.
-- On Arbitrum, when the node would not estimate the gas of a swap or a bridge order after the token approval was signed, the refusal said "nothing was signed". It now says the approval was signed and the swap (or the bridge order) was not.
-- `register`: the second transaction (the registration file), also when `register --resume` sends it, now has its line in the ledger before it is sent, and is not sent when that line cannot be written. When it is not confirmed, the command ends with exit 4 (before: 1), says so and how to look, and the document says `unknown`. Before, it said that writing the file failed, and to run it again. `reconcile` looks it up and `status` lists it (`unfinished.registration_files`), apart from the spends: it moves no money and counts towards no limit. When every transaction it sent is confirmed and only the ledger line is missing, it says that, not that something may have gone through, and the document says `error`.
-- An HTTP error from Hyperliquid in answer to a signed leverage update, builder fee approval, trading key approval or fee withdrawal is an unknown outcome, as it is for an order.
-- `perps close-all` keeps the results of the markets it closed when the ledger can no longer be written for the next one, which is not sent.
-
-**The report of a perps order says only what it proves.** After `perps open` the kit reports the order to Sato Hub, whose endpoint gives the same empty answer whatever it did with the report. The kit now says the report was sent, that it failed (with the reason), or that none was sent because the plan had no usable route id. It never says Sato Hub recorded it. The order's result comes from Hyperliquid; the report changes neither it, the exit code nor the next step, and a report or an order is never sent again because a report failed.
-
-- **Behaviour change for existing users:** in `perps open --json`, `receipt` is now `sato_hub_report`: `result` is `sent`, `failed` or `not_attempted`, with `reason` and `http_status`. `perp_report` lines in the ledger keep their form.
-- **After a swap with a referrer, the line about the referral says which of five things happened:** Sato Hub took the transaction, it already has another one on file, it did not take it, it is not known, or nothing was sent because the swap had no route id. A redirect is no longer followed, and a redirect or an HTTP 408 counts as not known. "Referral recorded." is gone: taking the transaction is neither a check that it matches the quote nor a payout. In JSON, `referral_settlement` gains `result` (`accepted`, `conflict`, `refused`, `not_known`, `not_attempted`), and `recorded` is `null` when it is not known.
-
-**`--dry-run` on a command that has no dry run is now refused (exit 2). Before, the command ran for real.**
-
-- **What happened.** Every command accepted `--dry-run`, but only some did anything with it. In v0.6.5, v0.6.6 and v0.6.7 the perps commands ignored it: `perps open … --dry-run` signed and sent a real leveraged order, and `perps close --dry-run` and `perps close-all --dry-run` really closed positions. BOT.md told agents to use `--dry-run` whenever the owner wants to see a spend first, without saying that perps had none.
-- **Who was affected.** Agents with perps enabled that ran a perps command with `--dry-run`: `perps open` with `--approval auto` (with `--approval ask` it stopped for the owner's code, and placed the order when run again with that code), and `perps close` and `perps close-all` in either approval mode, because closing never asks for a code. `perps revoke --dry-run` really revoked, in either approval mode: revoking asks for no code (perps off, trading keys retired, Sato Hub's fee approval withdrawn). `perps enable --dry-run` really ran its steps, each still behind the owner's code. To check an agent: `perps positions` shows what is open now, `perps orders` the kit's orders of the last 24 hours, and Hyperliquid's own trade history for the wallet shows everything older (`history` does not list perps).
-- **Other commands that ignored it, in every earlier version that has them:** `register`, `join`, `passport keep`, `cancel-claim`, `issue-claim` and `prove`, `referral create`, `set-payout`, `offer` and `decline`, `policy set` and `cancel`, `settings set`, `init`, `restore`, `repair`, `unpause` and `backup --reveal`. Those that need the owner's code still asked for it.
-- **Now.** These commands refuse the flag before anything is read, sent, saved or signed, and say so. So does `passport pending`, which only reads but signs its request, and the new `reconcile`, which writes what it finds to the ledger. The kit's table of commands (`src/commands.js`) says how each one handles the flag; one without a value refuses. With `--json`, this refusal and the ones below are the usual usage-error document (exit 2).
-- **The commands with a dry run are unchanged:** `send`, `pay`, `swap`, `bridge`, `buy`, `checkout`, `order`, `giftcard buy` (it still signs in to Bitrefill, as documented) and `passport set-wallet`. Read-only commands still ignore the flag, and so do `giftcard search`, `detail` and `status` (they sign in to Bitrefill when there is no valid session) and `bridge status` (it can update its own ledger row); none of them spends.
-- **A mistyped `--dry-run` stops every command that acts too:** `—dry-run` (a chat app joins the two hyphens), `dry run`, `[--dry-run]`, `--dry-run` after a bare `--`, and the same as the value of another option (`--approve —dry-run`). Before, `send`, `swap`, `pay`, `register` and the perps commands ignored those words and ran for real: `perps close-all dry run` closed every position. So does one at the end of a quoted text (`register --name "My agent —dry-run"`): the dash shows it was meant as the flag. A link, a description or a request body that only mentions a dry run is left alone, and so is a name such as "Dry Run".
-- **`perps close-all --market <M>` is refused.** `close-all` closes every position and never read `--market`; `perps close --market <M>` closes one.
-- **Extra words are now refused (exit 2, nothing done); this can stop a script that passed one by mistake.** `send`, `swap`, `register`, every `perps` command, `init`, `restore`, `repair`, `backup --reveal`, `policy set`, `policy cancel` and `settings set` take no extra word, and `pay` takes one link and nothing after it. Before, they dropped what they did not know, so `perps close --market BTC —slippage-bps 10` closed and ignored the slippage it was given. The other commands that act already refused. The message names the word, except where it could be part of an address or a key. A `# comment` after a command is an extra word when it is pasted into a shell that does not treat `#` as a comment, such as zsh on a Mac: the README's examples now have their comments on lines of their own.
+- The operating system keychain as the key store (`keys migrate --to keychain`, or `SATO_AGENT_KEYSTORE=keychain`; macOS
+  `security`, Linux `secret-tool`). A new wallet stays in `wallet.json` unless you choose this.
+- Provider wallets: Coinbase Developer Platform, Privy, Turnkey, WalletConnect and your own external command
+  (`docs/wallets.md`). The kit's own wallet is the default.
+- The Coinbase Advanced Trade connector, `exchange` (`docs/exchange.md`). No request has been sent to Coinbase from this code.
+- The x402 facilitators `sell` talks to.
+- Alert channels: webhook, Telegram and your own command (`docs/alerts.md`).
+- The container files in `deploy/`: the tests read them as text and build no image.
 
 ## v0.6.7 (2026-12-21)
 

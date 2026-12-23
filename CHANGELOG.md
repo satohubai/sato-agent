@@ -19,7 +19,8 @@ section "Upgrading to v0.7.0" is the short version.
 - **`pay --collect` and `pay --give-up`.** Ask again for an x402 answer that was lost or failed, without paying twice, or stop
   waiting for it. Payment and delivery are shown as two facts.
 - **Practice mode.** `practice start` makes a separate folder with a throwaway wallet, play money and a simulated network
-  (`docs/practice.md`).
+  (`docs/practice.md`). Payments and chain calls are simulated, including paying an x402 seller on your own computer on an
+  EVM chain or on Solana; read-only Sato Hub lookups still go out.
 - **More views.** `overview`, `report` (`docs/report.md`), `chains` (what is on for each chain and why), `fund` (where to send
   money, with a link and a QR code, `docs/fund.md`) and `price` (an estimate of a swap on Base before there is a wallet).
 - **Ethereum and Optimism**, for balances and for sending the coin and the listed stablecoins only. The owner adds them with

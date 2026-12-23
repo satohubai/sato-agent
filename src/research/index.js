@@ -171,7 +171,8 @@ export async function research({ words = [], flags = {} } = {}, deps = {}) {
     if (!topic) throw new AskError(name === undefined ? USAGE : `that is not a research topic. ${USAGE}`);
     const t = TOPICS[topic];
     // --dry-run changes nothing here, as for every command that only reads (`dry: "same"` in src/commands.js).
-    const extra = Object.keys(flags).filter((f) => f !== "json" && f !== "dry-run" && flags[f] !== undefined && !t.flags.includes(f));
+    // --practice chooses the folder (bin/sato-agent.js) and changes nothing about what is read, so every topic takes it.
+    const extra = Object.keys(flags).filter((f) => f !== "json" && f !== "dry-run" && f !== "practice" && flags[f] !== undefined && !t.flags.includes(f));
     if (extra.length) throw new AskError(`research ${topic} does not take ${extra.map((f) => `--${f}`).join(", ")}. ${t.usage}`);
     if (rest.length > (t.takes ? 1 : 0)) throw new AskError(t.takes ? `research ${topic} takes ${t.takes}, as one word or in quotes. ${t.usage}` : `research ${topic} takes no words after it. ${t.usage}`);
     if (t.takes && !rest.length) throw new AskError(t.usage);

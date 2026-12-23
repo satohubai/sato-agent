@@ -1,7 +1,8 @@
 # Practice mode
 
 Try the kit before you fund anything. Practice mode gives you a separate folder with a throwaway wallet, play money and a
-simulated network. Nothing is sent to a real network.
+simulated network. Payments and chain calls are simulated: no transaction is sent to a real network and no real money moves.
+Read-only Sato Hub lookups (`search`, `preflight`, `research` and the like) do go out to satohub.ai.
 
 ```
 sato-agent practice start      # make the practice folder
@@ -38,7 +39,7 @@ Limits, the stop, job ids, approvals and the signer's checks behave as they do f
 | --- | --- |
 | `send` on every chain (coin and stablecoins) | perps and exchange orders (nothing simulates the venue) |
 | `swap` on the EVM chains: coin, stablecoins, wrapped BTC, at the fixed practice price | swaps on Solana, and swaps of any other token |
-| `pay` to a server on your own computer (for example a test seller on `127.0.0.1`) | paying a server elsewhere, gift cards, shop orders, checkouts |
+| `pay` to a server on your own computer (for example a test seller on `127.0.0.1`), in USDC (tested with sellers on Base and on Solana) | paying a server elsewhere, gift cards, shop orders, checkouts |
 | `balance`, `status`, `history`, `overview`, `report`, `policy`, `stop` | bridges, registration, Passport, Points, referral names, extensions, selling, backup, restore, outside signers |
 
 A real swap pays Sato Hub's fee. The practice swap takes none, and says so.
@@ -46,7 +47,7 @@ A real swap pays Sato Hub's fee. The practice swap takes none, and says so.
 ## What keeps practice and real apart
 
 - The network is simulated inside the kit. Real RPC addresses are not used, whatever you have set.
-- Every other request is held to a short list: servers on your own computer, and a few read-only Sato Hub lookups. Your practice
+- Every other request is held to a short list: servers on your own computer, and the read-only Sato Hub lookups the kit's commands make. Your practice
   addresses are not sent to Sato Hub, so the recipient check reads "not run in practice mode". If you set the check gate to
   refuse when the check is unavailable, it refuses here too.
 - No alerts are sent for practice activity.

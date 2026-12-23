@@ -230,8 +230,10 @@ in `reserve()`, the authority is asked about the same spend from the same lines,
 
 It reserves nothing and changes nothing. A fault in it is swallowed.
 
-A refusal made before `reserve()` is logged too (`"stage":"before_reserve"`), for every spending command. Purchases and bridges
-are logged at `reserve()`. A perps order that reserves is logged as not compared (`agree: null`): the authority has no perps
+A refusal made before `reserve()` is logged too (`"stage":"before_reserve"`), for every spending command; the authority is asked
+over what the ledger already holds, and for `send` with the switch `on`, over its own record. Rules it does not model (a Sato
+Check gate, a changed price, an approval's bound) show there as disagreements; they refuse in the command whatever it answers.
+Purchases and bridges are logged at `reserve()`. A perps order that reserves is logged as not compared (`agree: null`): the authority has no perps
 limits. `authority shadow-report` counts agreement by command and rule, and cuts the log to its size cap (1 MiB, newest lines
 kept).
 

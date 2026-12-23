@@ -297,7 +297,8 @@ async function shadowEarlyRefusal(err) {
   if (rules.every((r) => r.startsWith("job_"))) return;
   const { shadowRefusal } = await import("../src/authority/shadow.js");
   const point = typed.name.startsWith("perps") ? "perp" : typed.name === "giftcard buy" ? "order" : typed.name;
-  shadowRefusal({ point, spend: notedSpend(), rules });
+  const { read } = await import("../src/ledger.js");
+  shadowRefusal({ point, spend: notedSpend(), rules, rows: read().rows });
 }
 
 /**

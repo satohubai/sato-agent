@@ -124,6 +124,9 @@ export function peekJobs(rows) {
   return Object.values(state.jobs);
 }
 
+/** peekJobs(), or null while the authority has not taken over the history: then it holds nothing to compare with. */
+export const decidingJobs = (rows) => (recordNow().imported ? peekJobs(rows) : null);
+
 /** Take over the kit folder's history, once. Says once how many earlier spends are held. */
 function importOnce(authority) {
   if (authority.state().imported) return [];

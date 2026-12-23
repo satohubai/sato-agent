@@ -256,3 +256,13 @@ test("shadow: a refusal made before the reservation is logged and the command is
   const report = json(await run(home, ["authority", "shadow-report", "--json"], { authority: "shadow" })).shadow_report;
   assert.equal(report.by_command.send.agree, 1, JSON.stringify(report));
 });
+
+test("shadow: a refusal before the reservation is compared over what the 24 hours already hold", async () => {
+  const home = await agent([], { authority: "shadow" });
+  const first = await run(home, send("60", "--json"), { authority: "shadow" });
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  const second = await run(home, send("60", "--json"), { authority: "shadow" });
+  assert.equal(second.status, 3, second.stdout + second.stderr);
+  const report = json(await run(home, ["authority", "shadow-report", "--json"], { authority: "shadow" })).shadow_report;
+  assert.deepEqual([report.by_command.send.agree, report.disagree], [2, 0], JSON.stringify(report));
+});

@@ -14,7 +14,7 @@ import { createKeyPairSignerFromBytes, getTransactionDecoder, getTransactionEnco
 import { NeedsApproval, Pending, Refused } from "../errors.js";
 import { record } from "../ledger.js";
 import { evmAccount, solanaSecret } from "../wallet.js";
-import { createLocalEvmClientAdapter, createLocalSvmAdapter } from "./local.js";
+import { createLocalEvmAdapter, createLocalEvmClientAdapter, createLocalSvmAdapter } from "./local.js";
 import { isRefusal, resolveSigner } from "./select.js";
 
 const METHODS = { tx: "signTx", typed: "signTypedData", message: "signMessage" };
@@ -85,6 +85,21 @@ export async function solanaPartialSigner(adapter, ctx) {
         transactions.map(async (tx) => Object.freeze({ [address]: (await signSolanaTx(adapter, tx, typeof ctx === "function" ? ctx() : ctx, { partial: true })).signatures[address] })),
       ),
   };
+}
+
+/**
+ * The adapter that signs typed data or a message for an EVM account. `given`: an adapter from code. `account` (a viem account):
+ * what the caller already holds; without either, the kit's own wallet.
+ */
+export async function evmAccountAdapter({ given, account } = {}) {
+  if (given) return { adapter: given, address: await given.address() };
+  const own = account ?? evmAccount();
+  return { adapter: createLocalEvmAdapter({ deps: { account: () => own, address: () => own.address } }), address: own.address };
+}
+
+/** An adapter in the shape x402's EVM schemes take as a signer. `ctx` is read at each signature. */
+export function typedDataSigner({ adapter, address }, ctx) {
+  return { address, looksForStop: true, signTypedData: (data) => sign(adapter, "typed", data, ctx()) };
 }
 
 /** A digest of what is asked, so a signer that keeps requests can tell one from another. */

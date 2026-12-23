@@ -222,6 +222,11 @@ function x402Authorization({ request, address, ctx: { expect } }) {
   const value = amount(message.value);
   if (value === null || (exact !== null ? value !== exact : value > max)) return "the authorization is for another amount than the one declared";
   if (evmAddress(message.to) !== evmAddress(expect.recipient)) return "the authorization pays another recipient";
+  // These checks have no clock: the caller says the latest expiry it will accept (now plus the window it asks for).
+  const latest = amount(expect.maxValidBefore);
+  const until = amount(message.validBefore);
+  if (latest === null) return "an x402 payment needs the latest expiry it may carry";
+  if (until === null || until > latest) return "the authorization would stay valid longer than declared";
   return null;
 }
 

@@ -244,7 +244,8 @@ test("only the Bitrefill sign-in, the referral name request (v0.3.2) and the one
   const adapters = ["external-evm.js", "external-svm.js", "local.js"].map((f) => join("signers", f));
   assert.deepEqual(signing, ["base.js", "bitrefill.js", join("perps", "signer.js"), "referral-names.js", ...adapters]);
   // The signer adapters (src/signers/) sign with this wallet's key, after the purpose check (src/signers/purposes.js). The files
-  // that may load them are these, each only for a transaction (src/signers/sign.js; reconcile.js only asks what became of a request) and never for typed data or a message.
+  // that may load them are these, each only through src/signers/sign.js (a transaction; x402's one typed authorization; reconcile.js
+  // only asks what became of a request) and never by importing the bare `sign`.
   const outside = [...files.map((f) => join(src, f)).filter((f) => !f.startsWith(join(src, "signers"))), ...["bin"].flatMap((d) => readdirSync(join(src, "..", d), { recursive: true }).filter((f) => f.endsWith(".js")).map((f) => join(src, "..", d, f)))];
   const LOADS = /["'](?:\.{1,2}\/)+(?:src\/)?signers\/|["']\.\/signers\//;
   const loading = outside.filter((f) => LOADS.test(readFileSync(f, "utf8")));

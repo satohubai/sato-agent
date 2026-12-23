@@ -264,9 +264,11 @@ const authorization = (message = {}, domain = {}) => ({
 });
 
 test("x402_payment_authorization: the declared token, payee and amount, from this wallet", async () => {
-  const expect = { chain: "base", asset: TOKEN, amountUnits: 10n, recipient: WHO };
+  const expect = { chain: "base", asset: TOKEN, amountUnits: 10n, recipient: WHO, maxValidBefore: 1 };
   const typed = (request, e = expect) => evm("x402_payment_authorization", request, e, "typed");
   await taken(typed(authorization()), "as declared");
+  await refused(typed(authorization({ validBefore: "2" })), /valid longer/, "a later expiry");
+  await refused(typed(authorization(), { ...expect, maxValidBefore: undefined }), /latest expiry/, "no expiry declared");
   const bad = {
     payee: authorization({ to: EVIL }),
     more: authorization({ value: "11" }),

@@ -14,7 +14,7 @@ const { USDC_MINT, buildUsdcTransfer, unsignedUsdcTransferWire } = await import(
 const { buildSolanaSend } = await import("../src/send/solana.js");
 const { signWithAgent } = await import("../src/purchase-solana.js");
 const { solanaSigner } = await import("../src/x402-solana.js");
-const { DLN, PAYEE, ROUTER, USDC, approveData, goldenClient, kyberData, transferData } = await import("./sign-golden-client.js");
+const { DLN, KEY, PAYEE, ROUTER, USDC, approveData, goldenClient, kyberData, transferData } = await import("./sign-golden-client.js");
 const { NATIVE_PLACEHOLDER } = await import("../src/chains.js");
 const { signAndSend } = await import("../src/base.js");
 
@@ -110,4 +110,25 @@ test("EVM: a purchase payment is the bytes signed before; more than the total, o
   assert.equal(await broadcast({ to: PAYEE, data: "0x1234567800000000000000000000000000000000000000000000000000000000000000aa" }, what(PAYEE, 3_000_000n)), GOLDEN.purchaseCall);
   await notSigned(call, what(USDC, 2_999_999n), /more than the amount declared/);
   await notSigned({ to: USDC, data: approveData(PAYEE, 1n) }, what(USDC, 3_000_000n), /grants an allowance/);
+});
+
+test("EVM: an x402 authorization is the signature made before; another payee, amount or a later expiry is not signed", async () => {
+  const { privateKeyToAccount } = await import("viem/accounts");
+  const { createLocalEvmAdapter } = await import("../src/signers/local.js");
+  const { sign } = await import("../src/signers/sign.js");
+  const account = privateKeyToAccount(KEY);
+  const adapter = createLocalEvmAdapter({ deps: { account: () => account, address: () => account.address } });
+  const fields = [["from", "address"], ["to", "address"], ["value", "uint256"], ["validAfter", "uint256"], ["validBefore", "uint256"], ["nonce", "bytes32"]].map(([name, type]) => ({ name, type }));
+  const data = {
+    domain: { name: "USD Coin", version: "2", chainId: 8453, verifyingContract: USDC },
+    types: { TransferWithAuthorization: fields },
+    primaryType: "TransferWithAuthorization",
+    message: { from: account.address, to: PAYEE, value: 10_000n, validAfter: 0n, validBefore: 1_800_000_000n, nonce: `0x${"ab".repeat(32)}` },
+  };
+  const expect = { chain: "base", asset: USDC, amountUnits: 10_000n, recipient: PAYEE, maxValidBefore: 1_800_000_000 };
+  const signed = (e) => sign(adapter, "typed", data, { purpose: "x402_payment_authorization", expect: { ...expect, ...e }, requestId: "golden" });
+  assert.equal(await signed({}), GOLDEN.x402);
+  await assert.rejects(signed({ recipient: ROUTER }), /another recipient/);
+  await assert.rejects(signed({ amountUnits: 9_999n }), /another amount/);
+  await assert.rejects(signed({ maxValidBefore: 1_799_999_999 }), /valid longer/);
 });

@@ -107,6 +107,7 @@ const ELSEWHERE = [
   ["src/swap/solana.js", 'built = await jupiter("/swap", { method: "POST", body: bodyFor(quote) }, d);', "asks Jupiter for an unsigned transaction"],
   ["src/signers/sign.js", 'const METHODS = { tx: "signTx", typed: "signTypedData", message: "signMessage" };', "the interface's method names"],
   ["src/signers/sign.js", 'if (given || !(signer || secret)) return signerFor({ family: "svm", chain: "solana", need: ["signTx"] }, given);', "asks which adapter signs"],
+  ["src/signers/sign.js", 'return { address, looksForStop: true, signTypedData: (data) => sign(adapter, "typed", data, ctx()) };', "the x402 library's EVM signer shape; each signature goes through the adapter, whose operation has the guard"],
   ["src/signers/sign.js", "signTransactions: (transactions) =>", "the x402 library's signer shape; each signature goes through the adapter, whose operation has the guard"],
   ["src/x402.js", "return await signer[method](...args);", "inside stopAware, right after its own look (next test)"],
   // `sell` receives: the owner's stop is about this agent's own signatures and spends, and nothing here makes one.
@@ -118,8 +119,7 @@ const ELSEWHERE = [
   ["src/sell/work.js", 'return { kind: "exec", method: "POST", outputType: "text", mimeType: undefined, run };', "says how the sold command is called"],
   ["src/sell/work.js", '...(method === "POST" ? { body } : {}),', "passes a paid request's body to the owner's own server on this computer (--proxy); no payment header or key goes with it"],
   ["src/sell/work.js", 'return { kind: "proxy", method: "POST", outputType: "text", mimeType: undefined, url, run };', "says how the sold server is called"],
-  ["src/x402.js", 'scheme: scheme ?? new ExactEvmScheme(stopAware(account, "signTypedData", held)),', "wrapped by stopAware"],
-  ["src/x402.js", 'schemeV1: scheme ?? new ExactEvmSchemeV1(stopAware(account, "signTypedData", held)),', "wrapped by stopAware"],
+  ["src/x402.js", 'const evmX402Chain = (key, payer, scheme, windowS = MAX_AUTH_WINDOW_S, held = {}, c = evmChain(key), stable = c.stables[c.defaultStable], stoppable = stopAware(typedDataSigner(payer, () => ({ purpose: "x402_payment_authorization", expect: held.expect, requestId: held.requestId })), "signTypedData", held)) => ({', "the x402 library's EVM signer: wrapped by stopAware, and each signature goes through the adapter, whose operation has the guard"],
   ["src/x402.js", 'const stoppable = stopAware(s, "signTransactions", held);', "wrapped by stopAware"],
   ["src/x402.js", 'if (["PUT", "PATCH", "DELETE"].includes(verb)) return { status: null, chain: chain.name, free: false, unquoted: true, offers: [], refusals: [] };', "only compares the method"],
   ["src/x402.js", 'const withBody = verb === "POST";', "only compares the method"],
@@ -147,7 +147,6 @@ const KEY_FILES = [
   "src/signers/local.js",
   "src/signers/sign.js", // makes the Solana key into a signer for the local adapter
   "src/wallet.js",
-  "src/x402.js",
 ];
 
 function files(dir) {

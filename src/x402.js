@@ -55,8 +55,7 @@ import { read, record, release, reserve, spentLast24h } from "./ledger.js";
 import { withLedgerLock } from "./integrity.js";
 import { kindRefusal } from "./modules.js";
 import { Pending, Refused } from "./errors.js";
-import { evmAccount } from "./wallet.js";
-import { SignerAwaiting, SignerUnknown, holdOpen } from "./signers/sign.js";
+import { SignerAwaiting, SignerUnknown, evmAccountAdapter, holdOpen, typedDataSigner } from "./signers/sign.js";
 import { USDC_DECIMALS, unitsToUsd, usdToUnits } from "./amount.js";
 import { chainsWith, evmChain, evmChainKeys, explorerAddress, explorerTx, getChain, isEvm, isKnownChain, labelList, labelOf, stableByAddress } from "./chains.js";
 import { assertNotStopped, assertNotStoppedBeforeSending } from "./stop.js";
@@ -218,17 +217,18 @@ const stopAware = (signer, method, held) => ({
   },
 });
 
-const evmX402Chain = (key, account, scheme, windowS = MAX_AUTH_WINDOW_S, held = {}, c = evmChain(key), stable = c.stables[c.defaultStable]) => ({
+/** `payer`: { adapter, address } (evmAccountAdapter). The adapter holds each authorization to `held.expect`, set from the reservation below. */
+const evmX402Chain = (key, payer, scheme, windowS = MAX_AUTH_WINDOW_S, held = {}, c = evmChain(key), stable = c.stables[c.defaultStable], stoppable = stopAware(typedDataSigner(payer, () => ({ purpose: "x402_payment_authorization", expect: held.expect, requestId: held.requestId })), "signTypedData", held)) => ({
   name: key,
   maxWindowS: windowS,
   decimals: stable.decimals,
   assetSymbol: stable.symbol,
   held,
-  scheme: scheme ?? new ExactEvmScheme(stopAware(account, "signTypedData", held)),
-  schemeV1: scheme ?? new ExactEvmSchemeV1(stopAware(account, "signTypedData", held)),
+  scheme: scheme ?? new ExactEvmScheme(stoppable),
+  schemeV1: scheme ?? new ExactEvmSchemeV1(stoppable),
   v1Network: c.x402.v1Name,
   networkPattern: c.x402.caip2,
-  walletUrl: explorerAddress(key, account.address),
+  walletUrl: explorerAddress(key, payer.address),
   asset: stable.address,
   accepts: acceptsEvmStable(key),
   limit: `${stable.symbol} on ${c.x402.caip2}`,
@@ -249,7 +249,7 @@ const evmX402Chain = (key, account, scheme, windowS = MAX_AUTH_WINDOW_S, held = 
     }
     if (units === null || String(auth?.value) !== units.toString()) problems.push(`the signed authorization is for ${clean(auth?.value ?? "an unknown amount", 40)} atomic units, reserved ${units}`);
     if (typeof auth?.to !== "string" || auth.to.toLowerCase() !== String(req.payTo).toLowerCase()) problems.push("the signed authorization does not pay the recipient that was reserved");
-    if (typeof auth?.from !== "string" || auth.from.toLowerCase() !== account.address.toLowerCase()) problems.push("the signed authorization is not from this wallet");
+    if (typeof auth?.from !== "string" || auth.from.toLowerCase() !== payer.address.toLowerCase()) problems.push("the signed authorization is not from this wallet");
     // What `reconcile` asks the token contract about later (authorizationState): whether this authorization was used, or never can be.
     const info = {
       auth_from: isAddress(auth?.from ?? "") ? auth.from : null,
@@ -365,14 +365,14 @@ function check(policy, raw, chain, version, bound = null) {
 }
 
 /** What `pay` and `quoteX402` both do first: the owner's chain, and a chain object (no network call, nothing signed). */
-async function prepare({ chain: requestedChain, headers, account, signer, scheme, rpc, rpcTimeoutMs, windowS = MAX_AUTH_WINDOW_S }) {
+async function prepare({ chain: requestedChain, headers, account, adapter, signer, scheme, rpc, rpcTimeoutMs, windowS = MAX_AUTH_WINDOW_S }) {
   const policy = loadPolicy();
   const { chain: chainName, refusals } = resolvePayChain(policy, requestedChain);
   // No limits, no chains chosen, or a chain the owner did not choose: nothing reserved, nothing fetched.
   if (refusals.length) throw new Refused(refusals);
   const reserved = Object.keys(headers).filter((k) => RESERVED_HEADERS.includes(k.toLowerCase()));
   if (reserved.length) throw new Error(`header ${reserved.join(", ")} is reserved for the payment exchange`);
-  const chain = isEvm(chainName) ? evmX402Chain(chainName, account ?? evmAccount(), scheme, windowS) : await solanaChain({ signer, scheme, rpc, rpcTimeoutMs });
+  const chain = isEvm(chainName) ? evmX402Chain(chainName, await evmAccountAdapter({ given: adapter, account }), scheme, windowS) : await solanaChain({ signer, scheme, rpc, rpcTimeoutMs });
   return { policy, chain };
 }
 
@@ -401,8 +401,8 @@ const MAX_REFUSALS = 10;
  * (decodePaymentRequiredHeader in @x402/core/http), else a v1 JSON body
  * `{ x402Version: 1, accepts }`. Everything the server sent is cleaned (src/text.js).
  */
-export async function quoteX402(url, { chain: requestedChain, method = "GET", body, headers = {}, account, signer, scheme, rpc, rpcTimeoutMs, fetchImpl = fetch, timeoutMs = 60_000 } = {}) {
-  const { policy, chain } = await prepare({ chain: requestedChain, headers, account, signer, scheme, rpc, rpcTimeoutMs });
+export async function quoteX402(url, { chain: requestedChain, method = "GET", body, headers = {}, account, adapter, signer, scheme, rpc, rpcTimeoutMs, fetchImpl = fetch, timeoutMs = 60_000 } = {}) {
+  const { policy, chain } = await prepare({ chain: requestedChain, headers, account, adapter, signer, scheme, rpc, rpcTimeoutMs });
   // The quote goes out BEFORE the owner approves. A GET is the request itself (safe to
   // repeat). Any other method could DO something, and its body and headers (an API key)
   // are the owner's to release: so the quote asks with the same method, an empty JSON
@@ -477,7 +477,7 @@ export async function quoteX402(url, { chain: requestedChain, method = "GET", bo
  * (Base) and `signer` / `scheme` / `rpc` / `rpcTimeoutMs` (Solana) are for tests;
  * by default they come from the agent's own wallet and SATO_AGENT_SOLANA_RPC.
  */
-export async function pay(url, { chain: requestedChain, method = "GET", body, headers = {}, maxUsd, payTo, account, signer, scheme, rpc, rpcTimeoutMs, fetchImpl = fetch, timeoutMs = 60_000, tag, authWindowS, known } = {}) {
+export async function pay(url, { chain: requestedChain, method = "GET", body, headers = {}, maxUsd, payTo, account, signer, scheme, rpc, rpcTimeoutMs, fetchImpl = fetch, timeoutMs = 60_000, tag, authWindowS, known, adapter } = {}) {
   // `tag`: plain fields a caller adds to the ledger line (a purchase's kind and invoice id). Never a secret.
   const tagFields = tag && typeof tag === "object" ? Object.fromEntries(Object.entries(tag).map(([k, v]) => [k, clean(v, 120)])) : {};
   const bound = boundTerms({ maxUsd, payTo }); // the price (and payee) the owner approved, if one was quoted first
@@ -485,7 +485,7 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
   if (authWindowS !== undefined && !(authWindowS === GIFTCARD_AUTH_WINDOW_S && bound && bound.payTo !== undefined)) {
     throw new Error(`authWindowS ${authWindowS} is only allowed as ${GIFTCARD_AUTH_WINDOW_S}, with the price and the payee bound`);
   }
-  const { policy, chain } = await prepare({ chain: requestedChain, headers, account, signer, scheme, rpc, rpcTimeoutMs, windowS: authWindowS ?? MAX_AUTH_WINDOW_S });
+  const { policy, chain } = await prepare({ chain: requestedChain, headers, account, adapter, signer, scheme, rpc, rpcTimeoutMs, windowS: authWindowS ?? MAX_AUTH_WINDOW_S });
 
   // An earlier payment for this same request is in the way: refused before anything is asked. `reserve` looks again under its locks.
   const request = { method, url, body };
@@ -546,7 +546,9 @@ export async function pay(url, { chain: requestedChain, method = "GET", body, he
       entry = await reserve(loadPolicy(), { ...tagFields, kind: "x402", chain: chain.name, asset: chain.assetSymbol, usd: usdOf(req, chain.decimals), to: req.payTo, url, ...digests }, (ledger) => duplicateRefusals(ledger, request, Date.now(), knownThen));
       units = unitsOf(req);
       // What the signer is told this payment is: from the reservation and the pinned asset, never from the signed payload.
-      chain.held.expect = { chain: chain.name, asset: chain.asset, amountUnits: units, recipient: req.payTo };
+      // The latest expiry: the window the owner's chain allows, with the same margin the check after signing uses.
+      chain.held.expect = { chain: chain.name, asset: chain.asset, amountUnits: units, recipient: req.payTo, maxValidBefore: Math.floor(Date.now() / 1000) + (chain.maxWindowS ?? MAX_AUTH_WINDOW_S) + 30 };
+      chain.held.requestId = entry.id;
     } catch (err) {
       if (err instanceof Refused) {
         seen.push(...err.refusals);

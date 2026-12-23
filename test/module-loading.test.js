@@ -1,5 +1,5 @@
 // What a command loads and reads, recorded while it runs in its own process (test/stubs/record-run.mjs): never worked out from the
-// source text. `help`, `price`, `research` and a command line that is refused at the door finish without the wallet, a signer, the
+// source text. `help`, `version`, `price`, `research` and a command line that is refused at the door finish without the wallet, a signer, the
 // ledger, an approval, the limits, or any code that swaps, sends or pays, and touch none of this agent's files (`help` looks up which
 // modules the owner chose; test/modules.test.js has the runs with a choice).
 
@@ -37,7 +37,9 @@ const LIGHT = [
   [["help"], 0],
   [["help", "--json"], 0],
   [[], 0],
-  [["--version"], 2],
+  [["--version"], 0],
+  [["-v", "--json"], 0],
+  [["version"], 0],
   [["no-such-option", "--nope"], 2],
   [["swap", "extra", "words"], 2],
   [["price", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "5"], null],

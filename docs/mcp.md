@@ -1,6 +1,7 @@
 # The kit as an MCP server
 
-`sato-agent mcp` gives an AI host (an MCP client) tools for this agent's folder.
+`sato-agent mcp` gives an AI host (an MCP client) tools for this agent's folder. When the host closes the server's input, requests it
+had already sent are still answered, for up to 10 seconds, and then the server ends. A stop signal ends it at once.
 
 ## Reading is always on
 

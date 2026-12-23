@@ -20,6 +20,8 @@ export const TEXT_MAX_CHARS = 20_000;
  * SDK's transport closes, and the server ends as it does when the client leaves.
  */
 const MAX_MESSAGE_BYTES = 1024 * 1024;
+/** How long a client that closed its input is still waited on: the requests it had sent are answered, within this long. */
+export const CLOSE_GRACE_MS = 10_000;
 
 export function textOf(document) {
   const { sato_agent: head, ...fields } = document;
@@ -56,9 +58,41 @@ export function buildServer(options = {}) {
   return { server, invoker };
 }
 
-/** Serves until the client leaves or the process is told to stop. Then every command still running is killed, except one that may sign. */
+/**
+ * The requests read from `transport` and not answered yet. Called before `connect`, which keeps the `onmessage` set here and runs it first.
+ * Returns a function that resolves once there are none. A cancelled request gets no answer, so it is not waited for.
+ */
+function unanswered(transport) {
+  const open = new Set();
+  let idle = null;
+  const settle = (id) => {
+    open.delete(id);
+    if (!open.size) idle?.();
+  };
+  transport.onmessage = ({ method, id, params }) => {
+    if (method === "notifications/cancelled") settle(params?.requestId);
+    else if (method !== undefined && id !== undefined) open.add(id);
+  };
+  const send = transport.send.bind(transport);
+  transport.send = async (message) => {
+    await send(message);
+    if (message.method === undefined) settle(message.id); // an answer, written
+  };
+  return () =>
+    new Promise((resolve) => {
+      if (!open.size) return resolve();
+      idle = resolve;
+    });
+}
+
+/**
+ * Serves until the client leaves or the process is told to stop. A client that closes its input is first answered what it had asked,
+ * for at most CLOSE_GRACE_MS. Then every command still running is killed, except one that may sign.
+ */
 export async function serve({ stdin = process.stdin, stdout = process.stdout, ...options } = {}) {
   const { server, invoker } = buildServer(options);
+  const transport = new StdioServerTransport(stdin, stdout, { maxBufferSize: MAX_MESSAGE_BYTES });
+  const idle = unanswered(transport);
 
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
   const leave = () => void server.close().catch(() => {});
@@ -66,14 +100,21 @@ export async function serve({ stdin = process.stdin, stdout = process.stdout, ..
     server.onclose = resolve;
   });
   // The SDK's transport does not watch for the end of its input: without this the process would outlive its client.
-  stdin.once("end", leave);
-  stdin.once("close", leave);
+  let grace = null;
+  const inputClosed = () => {
+    if (grace) return;
+    grace = setTimeout(leave, CLOSE_GRACE_MS);
+    void idle().then(leave);
+  };
+  stdin.once("end", inputClosed);
+  stdin.once("close", inputClosed);
   stdout.on("error", leave);
   for (const s of signals) process.on(s, leave);
   process.on("exit", () => invoker.stop());
 
-  await server.connect(new StdioServerTransport(stdin, stdout, { maxBufferSize: MAX_MESSAGE_BYTES }));
+  await server.connect(transport);
   await ended;
+  clearTimeout(grace);
   invoker.stop();
   for (const s of signals) process.off(s, leave);
   stdin.unref?.();

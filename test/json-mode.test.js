@@ -194,6 +194,7 @@ const CASES = {
   "perps positions": { run: ["perps", "positions"], exit: 1, bad: ["perps", "positions", "--nope"] },
   doctor: { run: ["doctor"], exit: 0, bad: ["doctor", "--nope"] },
   help: { run: ["help"], exit: 0, bad: ["help", "--nope"] },
+  version: { run: ["version"], exit: 0, bad: ["version", "--nope"] },
   overview: { run: ["overview"], exit: 0, bad: ["overview", "--nope"] },
   report: { run: ["report"], exit: 0, bad: ["report", "--nope"] },
   chains: { run: ["chains"], exit: 0, bad: ["chains", "--nope"] },

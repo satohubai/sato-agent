@@ -169,6 +169,7 @@ export const COMMAND_MODULES = Object.freeze({
   "practice status": LOOKS,
   "practice reset": UPKEEP,
   "practice stop": LOWERS,
+  version: LOOKS,
   help: LOOKS,
 });
 

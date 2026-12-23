@@ -412,6 +412,7 @@ const READS = {
   holds: [],
   "authority shadow-report": [],
   help: [],
+  version: [],
   "wallet list": [],
   address: [],
   balance: [],

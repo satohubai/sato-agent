@@ -26,13 +26,13 @@ import { begin, errLine, kindLabel, scrub, scrubWith } from "../src/cli/io.js";
 
 /**
  * Where each command lives. A file is loaded only when one of its commands runs, and nothing imported above reaches the wallet, a
- * signer, the ledger, an approval or a chain: `help`, `price` and `research` finish without any of them (test/module-loading.test.js
+ * signer, the ledger, an approval or a chain: `help`, `version`, `price` and `research` finish without any of them (test/module-loading.test.js
  * records the files a run loads and the paths it reads).
  */
 /** The "Sato Hub data" commands: reads of the library. */
 const HUB_WORDS = ["search", "resource", "skills", "preflight", "install-steps", "plan", "agents", "changes", "find-service"];
 const LOADERS = [
-  [["help", "price", "research", "chains"], () => import("../src/cli/light.js")],
+  [["help", "version", "price", "research", "chains"], () => import("../src/cli/light.js")],
   [["token", "check", "recommend"], () => import("../src/cli/lookup.js")],
   [HUB_WORDS, () => import("../src/cli/hub.js")],
   [["mcp"], () => import("../src/cli/mcp.js")],
@@ -76,6 +76,7 @@ try {
     tokens: true,
     options: {
       json: { type: "boolean" },
+      version: { type: "boolean", short: "v" },
       // The practice folder (docs/practice.md): a throwaway wallet, play money and a simulated network.
       practice: { type: "boolean" },
       chain: { type: "string" },
@@ -242,6 +243,11 @@ function outliveReader() {
   for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
 }
 
+// `--version` and `-v` on their own are the `version` command. Beside another command they are refused, never ignored.
+if (flags.version) {
+  if (!positionals.length) positionals = ["version"];
+  else if (positionals[0] !== "version") usageExit("--version stands alone: `sato-agent --version`", undefined, "unsupported_flag");
+}
 // Refused here, before a file is read or a request made (src/dry-run.js): --dry-run on a command with no dry run, a word nobody reads,
 // and --market on `perps close-all`.
 const [cmd = "help"] = positionals;
@@ -331,7 +337,7 @@ if (machine) {
 begin({ flags, machine });
 
 async function main() {
-  if (practiceRun && !["help", "price", "research", "practice", "chains"].includes(cmd)) {
+  if (practiceRun && !["help", "version", "price", "research", "practice", "chains"].includes(cmd)) {
     // Said on every run. On stderr for a command whose output ends in something that is copied or piped.
     // On stderr for `mcp` too: its stdout carries the protocol.
     if (!machine) (endsInData || cmd === "mcp" ? errLine : console.log)(PRACTICE_BANNER);
@@ -458,7 +464,7 @@ async function alerts(error = null) {
  * a command that was turned away before it ran.
  */
 async function sayAlertSettingsChanged(error = null) {
-  if (!typed || notGranted || error instanceof UsageError || ["help", "price", "research", "chains", "mcp"].includes(cmd)) return;
+  if (!typed || notGranted || error instanceof UsageError || ["help", "version", "price", "research", "chains", "mcp"].includes(cmd)) return;
   try {
     const { loadConfig } = await import("../src/notify/config.js");
     if (loadConfig().tampered) process.stderr.write("sato-agent: the alert settings (notify/config.json) were changed outside the kit. Nothing is sent to the destinations saved in them until the owner approves them again (`sato-agent notify status`).\n");

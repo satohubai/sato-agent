@@ -139,7 +139,7 @@ export function purchases(actions, rows) {
   for (const a of actions) {
     const card = a.kind === "x402" && a.purchase === "giftcard";
     if (!card && a.kind !== "order") continue;
-    const payment = card ? x402Facts(a).payment : a.status === "confirmed" ? "settled" : a.status === "failed" ? "not_settled" : "unknown";
+    const payment = card ? x402Facts(a).payment : a.status === "confirmed" ? "settled" : a.status === "failed" && !(a.released_with === "holds clear" && a.reconciled !== true) ? "not_settled" : "unknown";
     const note = card ? notes.get(a.invoice_id) : null;
     const delivery = note === "delivered" || note === "failed" ? note : null;
     const state = delivery ?? (payment === "settled" ? "paid" : payment === "not_settled" || payment === "not_signed" ? "not_paid" : "payment_unknown");

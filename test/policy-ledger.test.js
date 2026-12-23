@@ -66,15 +66,18 @@ test("every limit change is logged, and a raise is flagged", () => {
   assert.equal(changes.at(-1).status, "raised");
 });
 
-test("spend over a rolling 24 h: submitted counts, provably-unsent drops out, older does not count", () => {
+test("spend over a rolling 24 h: submitted counts, provably-unsent drops out, older does not count unless its outcome is unknown", () => {
   const before = spentLast24h().usd;
   const a = record({ status: "submitted", kind: "send", usd: 4 });
-  record({ status: "submitted", kind: "x402", usd: 0.25 });
+  const open = record({ status: "submitted", kind: "x402", usd: 0.25 });
   const b = record({ status: "submitted", kind: "send", usd: 7 });
   release(b, "simulation failed");
   record({ id: a.id, status: "confirmed", tx: "0x1" });
   assert.equal(spentLast24h().usd - before, 4.25);
-  assert.equal(spentLast24h(Date.now() + 25 * 3600 * 1000).usd, 0, "a day later it has rolled off");
+  const later = Date.now() + 25 * 3600 * 1000;
+  assert.equal(spentLast24h(later).usd, 0.25, "a day later the confirmed spend has rolled off; the one with no outcome still counts");
+  record({ id: open.id, status: "confirmed", tx: "0x2" });
+  assert.equal(spentLast24h(later).usd, 0, "once proven, it counts only in the 24 hours after its own time");
 });
 
 test("reserve is atomic across processes: three concurrent $1 spends under a $1 limit, one wins", async () => {

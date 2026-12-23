@@ -355,7 +355,7 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
   reconcile                              looks up what became of each unfinished spend (a run that was cut off, a dropped
                                          connection) and records what the chain proves. It reads only: it signs, sends,
                                          retries and cancels nothing. What it cannot prove it leaves as it was, which
-                                         changes nothing in the 24-hour total. Spends still in that total first. At most 20 s
+                                         stays counted against the limits. Spends of the last 24 hours first. At most 20 s
                                          for each spend and 2 minutes in all; it keeps what it found and says how many spends
                                          it did not look at, and whether running it again helps
   sign pending                           spends waiting on an outside signer; signs and sends nothing
@@ -387,8 +387,9 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          id: give your own with --job-id <id>, and the same request under it is never sent twice
                                          (another request under it is refused). It is made for you when you give none
   jobs [--open] [--limit n]              the jobs on record, newest first
-  holds | holds clear <job-id>           spends the spending authority holds because their outcome is not known; clearing one
-                                         takes the owner's approval and does not prove the spend failed
+  holds | holds clear <job-id>           spends counted against the limits because their outcome is not known; clearing one
+                                         takes the owner's approval, stops it counting and does not prove the spend failed.
+                                         A signed x402 payment can be cleared only once it can no longer be used
   authority shadow-report                how often the spending authority (SATO_AGENT_AUTHORITY=shadow) and today's limits agreed
   auto add <recurring|when|limit|stop|rebalance> ... [--name <n>] [--dry-run]
                                          a rule the owner approves once; it then runs kit commands on a schedule or a

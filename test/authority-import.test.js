@@ -80,19 +80,18 @@ function compare(seed, { openOld }) {
   const old = spentLast24h(now);
   const oldMicro = Math.round(old.usd * 1e6);
   const ours = authority.spent();
-  assert.equal(ours.usd_micro, oldMicro + heldOld, `seed ${seed}: taken`);
+  // The ledger's total has the old unresolved spends too, so the two are the same number.
+  assert.equal(ours.usd_micro, oldMicro, `seed ${seed}: taken`);
   assert.equal(ours.held_micro, heldOld, `seed ${seed}: held`);
-  assert.equal(ours.remaining_usd, left(cap, oldMicro + heldOld), `seed ${seed}: left`);
-  assert.equal(ours.swaps >= old.swaps, true, `seed ${seed}: swaps`);
-  if (!heldOld) assert.equal(ours.swaps, old.swaps, `seed ${seed}: swaps`);
+  assert.equal(ours.remaining_usd, left(cap, oldMicro), `seed ${seed}: left`);
+  assert.equal(ours.swaps, old.swaps, `seed ${seed}: swaps`);
 
-  // The same next spend gets the same answer, unless an old unresolved one is what stands in the way.
+  // The same next spend gets the same answer.
   const usd = Math.round(random(seed + 7)() * cap * 1e6) / 1e6 + 0.000001;
   const spend = { kind: "send", chain: "base", usd, to: "0xabc" };
   const oldSays = evaluate(loadPolicy(), spend, old).length === 0;
   const newSays = authority.reserve({ client: "cli", terms: { operation: "send", chain: "base", usd, payee: "0xabc" } }).decision === "allow";
-  if (!heldOld) assert.equal(newSays, oldSays, `seed ${seed}: next spend of ${usd}`);
-  else assert.ok(oldSays || !newSays, `seed ${seed}: the authority is never looser than the ledger`);
+  assert.equal(newSays, oldSays, `seed ${seed}: next spend of ${usd}`);
   return heldOld;
 }
 
@@ -100,7 +99,7 @@ test("40 generated histories: what is left matches the ledger's own arithmetic",
   for (let seed = 1; seed <= 40; seed++) assert.equal(compare(seed, { openOld: false }), 0);
 });
 
-test("40 histories with old unresolved spends: the difference is exactly what the ledger forgot", () => {
+test("40 histories with old unresolved spends: the ledger and the authority count them alike", () => {
   let cases = 0;
   for (let seed = 1001; seed <= 1040; seed++) if (compare(seed, { openOld: true })) cases += 1;
   assert.ok(cases >= 10, `only ${cases} histories had an old unresolved spend`);

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
@@ -148,7 +148,7 @@ test("on: two processes, 60 and 60 under 100 a day: one sends, the other is refu
   assert.equal(sent.length, before + 1);
 });
 
-test("on: killed after submission and before recording: held, not sent again; a cleared hold does not open the ledger's limit", async () => {
+test("on: killed after submission and before recording: held, not sent again; the owner's cleared hold stops counting in both", async () => {
   const home = await agent();
   const before = sent.length;
   onSend = () => last.kill("SIGKILL");
@@ -169,12 +169,16 @@ test("on: killed after submission and before recording: held, not sent again; a 
   const cleared = await run(home, ["holds", "clear", "c-1", "--approve", code]);
   assert.equal(cleared.status, 0, cleared.stderr);
   assert.deepEqual(json(await run(home, ["holds", "--json"])).holds, []);
-  // The ledger still counts the $60 for 24 hours: the stricter of the two answers wins.
-  const next = await run(home, send("60", "--job-id", "c-2", "--json"));
-  assert.equal(next.status, 3, next.stdout + next.stderr);
+  // The owner released it, in the ledger too: the same job id is still not sent again, a new one has the room.
+  rmSync(join(home, "base-nonce.lock"), { force: true }); // the killed run's lock, which goes stale after 2 minutes
+  const same = await run(home, send("60", "--job-id", "c-1", "--json"));
+  assert.notEqual(same.status, 0, same.stdout + same.stderr);
   assert.equal(sent.length, before + 1);
+  const next = await run(home, send("60", "--job-id", "c-2", "--json"));
+  assert.equal(next.status, 0, next.stdout + next.stderr);
+  assert.equal(sent.length, before + 2);
   const report = json(await run(home, ["authority", "shadow-report", "--json"])).shadow_report;
-  assert.equal(report.disagree, 1, JSON.stringify(report));
+  assert.equal(report.disagree, 0, JSON.stringify(report));
 });
 
 test("a send made with the switch off keeps its job id when the authority takes over the history", async () => {

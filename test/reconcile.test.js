@@ -821,7 +821,7 @@ test("ledgers from older versions still read, and a confirmed or failed row is n
   closeAll();
 });
 
-test("the summary: count, dollars, the part in the 24-hour total, no-price rows and perps apart", () => {
+test("the summary: count, dollars, the part in the 24-hour total (all of it, however old), no-price rows and perps apart", () => {
   closeAll();
   assert.equal(unfinishedSummary().count, 0);
   assert.equal(unfinishedLine(unfinishedSummary()), null);
@@ -830,8 +830,8 @@ test("the summary: count, dollars, the part in the 24-hour total, no-price rows 
   const row = (id, more) => ({ id, kind: "send", status: "submitted", chain: "base", ...more });
   const ledger = { bad: [], rows: [row("a", { usd: 0.1, ts: ts(1) }), row("b", { usd: 0.2, ts: ts(30) }), row("c", { usd: 0, unpriced: true, ts: ts(1) }), row("d", { usd: 9, ts: ts(1) }), { id: "d", status: "confirmed", ts: ts(1) }] };
   const u = unfinishedSummary(ledger);
-  assert.deepEqual([u.count, u.usd, u.counted_24h_usd, u.unpriced, u.perps, u.run], [3, 0.3, 0.1, 1, 0, ["reconcile"]]);
-  assert.equal(unfinishedLine(u), "not finished: 3 unfinished spends, $0.3 in all ($0.1 of it in the 24-hour total), 1 with no price. Their outcome is not known: run `sato-agent reconcile` to look it up (it signs and sends nothing)");
+  assert.deepEqual([u.count, u.usd, u.counted_24h_usd, u.unpriced, u.perps, u.run], [3, 0.3, 0.3, 1, 0, ["reconcile"]]);
+  assert.equal(unfinishedLine(u), "not finished: 3 unfinished spends, $0.3 in all ($0.3 of it in the 24-hour total), 1 with no price. Their outcome is not known: run `sato-agent reconcile` to look it up (it signs and sends nothing)");
 });
 
 test("it needs no key, and has nothing to sign or send with", async () => {

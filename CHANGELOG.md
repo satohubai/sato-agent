@@ -76,7 +76,14 @@ section "Upgrading to v0.7.0" is the short version.
 - `pay --dry-run` on a request that is not `GET` or `HEAD` sends nothing, not even to the server.
 - A second `pay` for the same link, method and data is refused (`duplicate_request`) while an earlier payment for it is open, or
   settled and not delivered.
-- A payment that was signed and sent stays in the 24-hour total until there is proof that it moved no money. Some cases that ended
+- A spend with no proven outcome stays in the 24-hour total (and in the swap count), however old it is, until `reconcile` proves
+  what became of it or the owner releases it; in 0.6.x it left the total after 24 hours. `status`, `holds`, `overview` and an
+  automation rule's daily cap count it the same way. `holds` lists these spends with what resolves each, and `holds clear` now
+  stops one counting in the ledger too, except a signed x402 payment that can still be used (refused until it cannot be).
+  `reconcile` goes on looking up what was released, and counts it again if it went through. Unfinished rows left by earlier
+  versions count again after the upgrade: run `reconcile`.
+- A payment that was signed and sent stays in the 24-hour total until there is proof that it moved no money, or the owner
+  releases it. (Proof that it went through lets it leave the total 24 hours after it was made.) Some cases that ended
   with exit 1 now end with exit 4 (outcome unknown, do not retry). More is checked before signing, so most refusals hold nothing.
 - A command with no dry run refuses `--dry-run`, and commands that act refuse extra words (exit 2, nothing done). This can stop a
   script that passed one by mistake. `perps close-all --market` is refused.

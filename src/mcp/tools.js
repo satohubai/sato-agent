@@ -323,7 +323,7 @@ export const TOOLS = Object.freeze([
   }),
   tool("holds", "holds", {
     title: "Held spends",
-    description: "Spends the spending authority holds because their outcome is not known, with their age and amount. It only looks: a hold is cleared by the owner alone, on the command line.",
+    description: "Spends counted against the limits because their outcome is not known, with their age, amount and what resolves each. It only looks: a hold is cleared by the owner alone, on the command line.",
   }),
   tool("sign_pending", "sign pending", {
     title: "Waiting at a signer",

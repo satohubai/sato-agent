@@ -139,7 +139,7 @@ sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzyba
 | `chains` / `fund` | What is on for each chain and why ([docs/chains.md](docs/chains.md)); where to send money to this agent ([docs/fund.md](docs/fund.md)) |
 | `sell serve\|offer\|status\|resolve` | Charge for a service your agent offers, over x402 (preview: [docs/sell.md](docs/sell.md)) |
 | `auto add\|list\|show\|next\|runs\|pause\|resume\|set\|remove\|run-due\|daemon` | Rules the owner approves once ([docs/automation.md](docs/automation.md)) |
-| `job` / `jobs` / `holds` / `authority shadow-report` | What became of a spending command by its job id, and the spending authority, which is off by default ([docs/authority.md](docs/authority.md)) |
+| `job` / `jobs` / `holds` / `authority shadow-report` | What became of a spending command by its job id; `holds` lists the spends counted because their outcome is not known and what resolves each; the spending authority, which is off by default ([docs/authority.md](docs/authority.md)) |
 | `wallet list\|use\|pair\|unpair` / `sign pending\|release` | Which wallet signs: the kit's own, or one you already have (preview: [docs/wallets.md](docs/wallets.md), [docs/signers.md](docs/signers.md)) |
 | `exchange status\|balances\|products\|quote\|order\|orders\|cancel\|...` | Spot limit orders on your own exchange account (preview: [docs/exchange.md](docs/exchange.md)) |
 | `notify status\|set\|test\|events\|...` | Alerts about what an unattended agent did (preview: [docs/alerts.md](docs/alerts.md)) |
@@ -683,19 +683,21 @@ sato-agent bridge status                                                        
 
 ## Unfinished spends
 
-The kit writes a spend to its ledger before it sends it. If the run is cut off or the network drops, nobody knows whether the money moved. The spend counts in the 24-hour total like any other, and `status` lists it as not finished. `reconcile` looks up what happened:
+The kit writes a spend to its ledger before it sends it. If the run is cut off or the network drops, nobody knows whether the money moved. Such a spend stays in the 24-hour total until it is resolved, however old it is; `status` lists it as not finished and `holds` says what resolves each one. `reconcile` looks up what happened:
 
-- **It went through:** settled, recorded as confirmed. This changes nothing in the 24-hour total.
+- **It went through:** settled, recorded as confirmed. It then counts once, for the 24 hours after it was made.
 - **It can never go through:** resolved, recorded as failed, and taken out of the 24-hour total. This needs proof from the chain: the transaction failed in a final block; another final transaction of this wallet used its nonce; on Solana, it is past its last valid block and two different RPCs with enough history have no record of it; or, for a paid request, the token contract says the authorization was never used and a final block is past its expiry. For a perp order, Hyperliquid's own order status decides.
-- **Anything else:** left unfinished, with the reason. This changes nothing in the 24-hour total. No answer, an error, or one provider's "not found" is not proof.
+- **Anything else:** left unfinished, with the reason. It stays counted. No answer, an error, or one provider's "not found" is not proof.
+- **No proof can be had:** the spend keeps counting. The owner can run `holds clear <job-id>` with an approval code; that stops it counting and is not proof that nothing was sent. If it can still go through, it can take your money on top of what is spent in the room this frees. `reconcile` goes on looking it up, and if it finds that it went through, it counts again from the time it was made.
+- **A signed x402 payment that can still be used:** `holds clear` refuses it (`payment_still_redeemable`), with the time it can be cleared from: 30 minutes after it was signed, or its own expiry when that is later. Until then use `reconcile`, or `pay --collect`.
 
 The transaction that writes an agent's registration file (the second one of `register`, or the one of `register --resume`) is looked up in the same way. It moves no money and is in no total, so `status` and `reconcile` count it apart from the spends. While its outcome is not known, do not run `register` again: run `reconcile`, and use `register --resume <agent id>` when that shows it did not go through.
 
-A run takes at most about 2 minutes, and at most 20 seconds for one spend. It starts with the spends still in the 24-hour total, and keeps a sixth of the time for older ones (and registration files) and a sixth for perp orders when there are any. Each run starts at another spend, so slow ones cannot keep the same others waiting every time. A chain whose RPC does not answer is not asked again in the same run. What it found is saved, and it says how many spends it did not look at, why, and whether running it again helps.
+A run takes at most about 2 minutes, and at most 20 seconds for one spend. It starts with the spends of the last 24 hours, and keeps a sixth of the time for older ones (and registration files) and a sixth for perp orders when there are any. Each run starts at another spend, so slow ones cannot keep the same others waiting every time. A chain whose RPC does not answer is not asked again in the same run. What it found is saved, and it says how many spends it did not look at, why, and whether running it again helps.
 
 ### When a node refuses a payment, or it fails onchain
 
-Once a signed payment has been handed to a node, nothing but the proof above takes it out of the 24-hour total. A refusal ("nonce too low", "insufficient funds", a failed preflight) is not proof: the node has the signed transaction and can still pass it on. So the command ends with exit 4 (outcome unknown, do not retry), and the spend stays counted until `reconcile` finds proof or it is 24 hours old.
+Once a signed payment has been handed to a node, it takes the proof above, or the owner's `holds clear`, to take it out of the 24-hour total. A refusal ("nonce too low", "insufficient funds", a failed preflight) is not proof: the node has the signed transaction and can still pass it on. So the command ends with exit 4 (outcome unknown, do not retry), and the spend stays counted until `reconcile` finds proof or the owner clears it with `holds clear`.
 
 Most ordinary refusals never get that far. The kit simulates a payment on Solana, an order or a swap before it signs, and on EVM chains it also checks that the wallet can cover the network fee. A payment that fails there was never signed and is given back at once. (On Base and Arbitrum, the part of the fee that pays for data on Ethereum is not in that check.)
 
@@ -704,7 +706,7 @@ After signing, the kit looks for proof for a few seconds before it gives up:
 - **EVM, refused by the node:** it looks for about 6 seconds in case the payment landed all the same. Otherwise the spend is held until another transaction of this wallet with the same nonce, one in this ledger, is final.
 - **EVM, reverted:** held until the block is final. Where the chain is within seconds of that, the command waits up to about 12 seconds; otherwise run `reconcile` later. An approval the kit made for the payment is set back to 0 either way. After a refusal it is left alone, because the payment may still need it (see "An approval that is still open" below).
 - **Solana, failed onchain:** held until the failure is final. The command waits up to about 24 seconds for that.
-- **Solana, refused by the RPC after signing:** held until the transaction has expired and two different RPCs have no record of it. With just the public RPC that cannot be proven, and the spend counts for its full 24 hours: set `SATO_AGENT_SOLANA_RPC`. The message says so.
+- **Solana, refused by the RPC after signing:** held until the transaction has expired and two different RPCs have no record of it. With just the public RPC that cannot be proven, and the spend stays counted until there is proof or the owner clears it: set `SATO_AGENT_SOLANA_RPC`. The message says so.
 - **Perps:** an order Hyperliquid does not know is not recorded as never placed until it has expired by Hyperliquid's own time, not this computer's.
 
 If the chain answers in that time that the payment went through after all, the command reports it as confirmed, like any other.

@@ -151,3 +151,27 @@ test("Passport join and action, and a referral name request: the signatures made
     await assert.rejects(s.sign(message), /names no purpose/);
   }
 });
+
+test("ERC-8004: register, setAgentURI and both payment-wallet proofs are the bytes signed before; another registry, agent or chain is not signed", async () => {
+  const { encodeFunctionData } = await import("viem");
+  const { privateKeyToAccount } = await import("viem/accounts");
+  const { IDENTITY_REGISTRY, identityRegistryAbi } = await import("../src/base.js");
+  const { agentWalletTypedData } = await import("../src/passport-onchain.js");
+  const { signAccountTyped } = await import("../src/signers/sign.js");
+  const call = (functionName, args) => ({ to: IDENTITY_REGISTRY, data: encodeFunctionData({ abi: identityRegistryAbi, functionName, args }) });
+  const step = (recipient) => ({ purpose: "erc8004_register", expect: { recipient }, counted: false });
+  assert.equal(await broadcast(call("register", ["data:x"]), step(IDENTITY_REGISTRY)), GOLDEN.register);
+  assert.equal(await broadcast(call("setAgentURI", [5n, "data:y"]), step(IDENTITY_REGISTRY)), GOLDEN.setAgentUri);
+  await notSigned(call("register", ["data:x"]), step(PAYEE), /another contract/);
+  await notSigned({ to: IDENTITY_REGISTRY, data: transferData(PAYEE, 1n) }, step(IDENTITY_REGISTRY), /only the registry/);
+
+  const account = privateKeyToAccount(KEY);
+  const proof = (chain, deadline) => agentWalletTypedData({ chain, agentId: 5n, newWallet: account.address, owner: account.address, deadline });
+  const signed = (data, expect) => signAccountTyped({ account }, data, { purpose: "erc8004_agent_wallet", expect: { chain: "base", agentId: 5n, ...expect }, requestId: "golden" });
+  assert.equal(await signed(proof("base", 1_800_000_000n)), GOLDEN.agentWalletTyped);
+  assert.equal(await signed(proof("base", 2_000_000_000n)), GOLDEN.agentWallet);
+  await assert.rejects(signed(proof("base", 1_800_000_000n), { agentId: 6n }), /another agent/);
+  await assert.rejects(signed(proof("arbitrum", 1_800_000_000n)), /another chain/);
+  const elsewhere = proof("base", 1_800_000_000n);
+  await assert.rejects(signed({ ...elsewhere, domain: { ...elsewhere.domain, verifyingContract: PAYEE } }), /another contract/);
+});

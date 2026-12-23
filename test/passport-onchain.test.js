@@ -26,6 +26,7 @@ const { setPolicy } = await import("../src/policy.js");
 const { actions, entries } = await import("../src/ledger.js");
 const { PlainError } = await import("../src/errors.js");
 const { IDENTITY_REGISTRY, identityRegistryAbi, registerAgent, setAgentWallet } = await import("../src/base.js");
+const { filled, realSign } = await import("./evm-fake-sign.js");
 
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const ID = "sato:agt:exmpexmpexmp";
@@ -133,11 +134,9 @@ function registerClient(me, { chain = "base", agentId = 99046n } = {}) {
       wallet: {
         async prepareTransactionRequest(req) {
           state.sent.push(req);
-          return { ...req, nonce: req.nonce ?? 7 };
+          return { ...req, ...filled(req), nonce: req.nonce ?? 7 };
         },
-        async signTransaction(p) {
-          return `0x${String(p.nonce).padStart(8, "0")}${keccak256(p.data).slice(2)}`;
-        },
+        signTransaction: realSign,
       },
       pub: {
         async simulateContract(args) {
@@ -332,11 +331,10 @@ function chainClient({ owner = acct.address, agentWallet = ZERO, balance = 10n *
       async prepareTransactionRequest(req) {
         state.events.push("prepare");
         state.prepared.push(req);
-        return { ...req, nonce: 7 };
+        return { ...req, ...filled(req), nonce: 7 };
       },
-      async signTransaction(p) {
-        return `0x${String(p.nonce).padStart(8, "0")}${keccak256(p.data).slice(2)}`;
-      },
+      // This client's account is the test key above, so it signs.
+      signTransaction: ({ account: _account, chain, ...tx }) => acct.signTransaction(tx, { serializer: chain?.serializers?.transaction }),
     },
     pub: {
       async readContract({ functionName }) {
@@ -407,7 +405,8 @@ test("setAgentWallet: read-only checks, then the owner's approval, then the sign
   const order = [];
   const r = await setAgentWallet({ agentId: "4242" }, c, { deadline: DEADLINE, authorize: async () => order.push([...state.events]) });
   assert.deepEqual(order[0], ["read:ownerOf", "read:getAgentWallet", "balance"], "the approval is asked for only after every read-only check passed, and before anything is signed");
-  assert.deepEqual(state.events, ["read:ownerOf", "read:getAgentWallet", "balance", "sign", "call", "prepare"]);
+  // The last "balance" is the fee check every transaction gets once it is prepared, before it is signed.
+  assert.deepEqual(state.events, ["read:ownerOf", "read:getAgentWallet", "balance", "sign", "call", "prepare", "balance"]);
   assert.equal(state.prepared.length, 1, "one transaction");
   assert.equal(state.prepared[0].to, IDENTITY_REGISTRY);
   assert.equal(state.prepared[0].data, PINNED_CALLDATA, "the calldata is the pinned one");

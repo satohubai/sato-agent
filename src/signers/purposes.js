@@ -235,7 +235,9 @@ function agentWalletProof({ request, address, ctx: { expect } }) {
   if (lower(request.message.newWallet) !== lower(address)) return "the proof names another wallet than the signer";
   if (amount(expect.agentId) === null) return DECLARE;
   if (amount(request.message.agentId) !== amount(expect.agentId)) return "the proof is for another agent";
-  return onChain({ chainId: Number(request.domain.chainId) }, expect) ? "the proof is for another chain" : null;
+  if (onChain({ chainId: Number(request.domain.chainId) }, expect)) return "the proof is for another chain";
+  const registry = evmAddress(getChain(expect.chain).erc8004Registry);
+  return registry && evmAddress(request.domain.verifyingContract) === registry ? null : "the proof is for another contract than the chain's registry";
 }
 
 /** ApproveAgent and ApproveBuilderFee: the address they name (and the rate) are the declared ones, on the declared network. */

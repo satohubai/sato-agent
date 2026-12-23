@@ -127,6 +127,15 @@ export function messageSigner(chain, keys = {}) {
   return { address: account.address.toLowerCase(), sign: (message, ctx) => sign(adapter, "message", message, { ...ctx, counted: false }) };
 }
 
+/**
+ * One typed message for the account a command holds (`account`, a viem account), or for `signer` handed in by code. It moves no
+ * money, so it is not counted.
+ */
+export async function signAccountTyped({ signer, account }, data, ctx) {
+  const { adapter } = await evmAccountAdapter({ given: signer, account });
+  return sign(adapter, "typed", data, { ...ctx, counted: false });
+}
+
 /** An adapter in the shape x402's EVM schemes take as a signer. `ctx` is read at each signature. */
 export function typedDataSigner({ adapter, address }, ctx) {
   return { address, looksForStop: true, signTypedData: (data) => sign(adapter, "typed", data, ctx()) };

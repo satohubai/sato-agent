@@ -43,7 +43,6 @@ const ADAPTER = "if (!exempt) assertNotStopped();";
 const GUARDED = [
   ["src/base.js", "signedTx = await c.wallet.signTransaction(prepared);", TRANSACTION],
   ["src/base.js", "await c.pub.sendRawTransaction({ serializedTransaction: signedTx });", "assertNotStoppedBeforeSending(`transaction ${h}`, { tx: h, explorer: explorer(chain, h), counted });"],
-  ["src/base.js", "const signature = await c.account.signTypedData(agentWalletTypedData({ chain, agentId: id, newWallet: wallet, owner: wallet, deadline }));", TRANSACTION],
   ["src/bitrefill.js", "const signature = await account.signMessage({ message });", TRANSACTION],
   ["src/bitrefill.js", 'const second = await request(d, "POST", "/x402/connect", { body: {}, siwx: header });', 'assertNotStoppedBeforeSending("The sign-in message for Bitrefill", { counted: false });'],
   ["src/passport-join.js", 'method: "POST",', 'if (!whileStopped) assertNotStoppedBeforeSending("The passport message for Sato Hub", { counted: false });'],
@@ -72,7 +71,9 @@ const GUARDED = [
 const HUB_ASK = "a question to Sato Hub: nothing signed goes with it";
 const MADE_BY_MAKE_SIGNER = "the signer comes from makeSigner (src/referral-names.js), whose `sign` goes through the signer adapter, whose operation has the guard";
 const ELSEWHERE = [
+  ["src/base.js", 'const signature = await signAccountTyped({ signer: deps.signer, account: c.account }, proof, { purpose: "erc8004_agent_wallet", expect: { chain, agentId: id } });', "through the signer, whose operation has the guard"],
   ["src/base.js", "if (purpose) signedTx = await signEvmTx(c, prepared, { signer, chainId: viem.id, purpose, expect: { chain, ...expect }, requestId, counted });", "through the signer, whose operation has the guard"],
+  ["src/signers/sign.js", "export async function signAccountTyped({ signer, account }, data, ctx) {", "hands typed data to the adapter for a given account or signer, whose operation has the guard"],
   ["src/signers/sign.js", "export async function signEvmTx(c, prepared, { signer, chainId, ...ctx }) {", "hands the plain fields of a prepared transaction to an adapter, whose operation has the guard"],
   ["src/signers/adapter.js", 'export const METHODS = Object.freeze({ tx: "signTx", send: "sendTx", typed: "signTypedData", message: "signMessage" });', "the interface's method names; each adapter's own operation has the guard"],
   ["src/signers/external-evm.js", 'const [canTx, canSend, canTyped, canMessage] = ["signTransaction", "sendTransaction", "signTypedData", "signMessage"].map((n) => typeof wallet[n] === "function");', "only asks which methods the wallet has"],
@@ -128,6 +129,7 @@ const ELSEWHERE = [
 
 /** The signing and sending names that are imported from a dependency, as they are written: a new one, or a new name for one, is looked at. */
 const IMPORTED = [
+  "src/base.js signAccountTyped",
   "src/base.js signEvmTx",
   "src/exchange/jwt.js sign as signBytes",
   "src/signers/local.js partiallySignTransaction",

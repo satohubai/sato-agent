@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { AccountRole, address, appendTransactionMessageInstructions, compileTransaction, createNoopSigner, createTransactionMessage, getTransactionEncoder, pipe, setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash } from "@solana/kit";
 import { TOKEN_PROGRAM_ADDRESS, findAssociatedTokenPda, getCloseAccountInstruction, getCreateAssociatedTokenIdempotentInstruction, getApproveInstruction, getSetAuthorityInstruction, getTransferCheckedInstruction, getTransferInstruction } from "@solana-program/token";
 import { encodeFunctionData, parseAbi } from "viem";
-import { NATIVE_PLACEHOLDER } from "../src/chains.js";
+import { NATIVE_PLACEHOLDER, getChain } from "../src/chains.js";
 import { PURPOSES, purposeRefusal } from "../src/signers/purposes.js";
 import { KYBER_ROUTER_ABI } from "../src/swap/kyber-abi.js";
 
@@ -283,11 +283,12 @@ test("x402_payment_authorization: the declared token, payee and amount, from thi
 });
 
 test("erc8004_agent_wallet: the proof names this wallet and the declared agent", async () => {
-  const proof = (message = {}) => ({ primaryType: "AgentWalletSet", types: {}, domain: { name: "ERC8004IdentityRegistry", chainId: 8453 }, message: { agentId: 4n, newWallet: EVM_ME, ...message } });
+  const proof = (message = {}, verifyingContract = getChain("base").erc8004Registry) => ({ primaryType: "AgentWalletSet", types: {}, domain: { name: "ERC8004IdentityRegistry", chainId: 8453, verifyingContract }, message: { agentId: 4n, newWallet: EVM_ME, ...message } });
   const typed = (request) => evm("erc8004_agent_wallet", request, { chain: "base", agentId: 4n }, "typed");
   await taken(typed(proof()), "as declared");
   await refused(typed(proof({ agentId: 5n })), /another agent/, "agent");
   await refused(typed(proof({ newWallet: EVIL })), /another wallet/, "wallet");
+  await refused(typed(proof({}, EVIL)), /another contract/, "registry");
   await refused(typed({ ...proof(), primaryType: "Permit" }), /only the ERC-8004/, "type");
 });
 

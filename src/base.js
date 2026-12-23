@@ -26,7 +26,7 @@ import { chainTransport } from "./rpc.js";
 import { CHAINS_USAGE, allowedChains, evmChainFor, loadPolicy } from "./policy.js";
 import { entries, record, release, reserve } from "./ledger.js";
 import { Pending, PlainError, Refused, afterSigning, unknownOutcome } from "./errors.js";
-import { holdOpen, signEvmTx } from "./signers/sign.js";
+import { SignerAwaiting, SignerUnknown, holdOpen, signAccountTyped, signEvmTx } from "./signers/sign.js";
 import { requireModules } from "./grants.js";
 import { passportNotes, passportUrl, resolveForRegister, savePassport, savedPassport, undecidedPassport, withPassportService } from "./passport.js";
 import { AGENT_WALLET_DEADLINE_S, PASSPORT_METADATA_KEY, agentWalletTypedData, builderCodeFromEnv, passportMetadata, registryPassportAbi, setAgentWalletData, withBuilderSuffix } from "./passport-onchain.js";
@@ -450,6 +450,8 @@ function resumeArgs({ id, passport, name, description, image, services, x402Supp
 const REGISTER_STEP2_TRIES = 6;
 /** Registering reserves nothing in the ledger, so each signature asks for the owner's choice itself (src/grants.js). */
 const REGISTERS = [{ name: "register", module: "identity" }];
+/** What a registry transaction tells the signer: the registry and no other contract. `deps.signer`: an adapter handed in by code. */
+const registryStep = (deps, registry) => ({ signer: deps.signer, purpose: "erc8004_register", expect: { recipient: registry } });
 
 /**
  * Register this agent in the ERC-8004 IdentityRegistry on an EVM chain. Two transactions:
@@ -537,7 +539,7 @@ export async function registerAgent({ name, description, image, services = [], x
           throw new Error(`the registration was not sent: it could not be recorded in this computer's ledger first (${err.shortMessage || err.message}). Nothing was sent, so no agent was registered and no gas was spent.`);
         }
       },
-      { counted: false, chain, needs: REGISTERS },
+      { counted: false, chain, needs: REGISTERS, ...registryStep(deps, registry) },
     ).catch((err) => {
       // Signed and not confirmed: the new id is not known here, so say now how it is finished if it did land, when a plain --resume would not do.
       if (err instanceof Pending && (pp.another || savedPassport())) err.message += `\nIf it did go through, that link shows the new agent id. Then finish with: ${finishWith("<agent id>")}`;
@@ -604,10 +606,12 @@ export async function registerAgent({ name, description, image, services = [], x
               throw err;
             }
           },
-          { counted: false, chain, needs: REGISTERS },
+          { counted: false, chain, needs: REGISTERS, requestId: uri.id, ...registryStep(deps, registry) },
         );
         break;
       } catch (err) {
+        // Waiting or unknown at an outside signer: there is no transaction to look up, and it is not asked again.
+        if (err instanceof SignerAwaiting || err instanceof SignerUnknown) throw err;
         // Sent, and refused or replaced: the chain may already say what became of it. A receipt that says success goes on like any other.
         if (err instanceof Pending && err.details.sent !== false) {
           r2 = await sendFailed(uri, err, c).catch((e) => {
@@ -661,6 +665,11 @@ export async function registerAgent({ name, description, image, services = [], x
       throw afterSigning(e, { step: "the transaction that writes the registration file", rest: "It is confirmed onchain.", verify: ["history", "--since", "24h"], confirmed: known });
     }
     const finish = finishWith(agentId);
+    // The outside signer still has step two: the kit sent nothing, and cannot say that the signer will not.
+    if (err instanceof SignerAwaiting || err instanceof SignerUnknown) {
+      err.message = `registered as agent ${agentId}; the transaction that writes its registration file is still with the signer: ${err.message}\nOnly once the signer shows that it did not sign or send it, finish with: ${finish}`;
+      throw err;
+    }
     // The owner took identity away after step one. Stopping loses nothing: the agent is onchain and in the ledger, and a --resume writes its file.
     if (err instanceof Refused) {
       if (!r1) throw err; // a --resume that signed nothing
@@ -719,7 +728,7 @@ export async function registerAgent({ name, description, image, services = [], x
  * Read-only checks first, and nothing signed until they pass: the agent is this wallet's (ownerOf), its payment wallet is not already this
  * wallet (then nothing is sent), and the wallet holds some of the chain's coin for gas. Then `deps.authorize()` (the owner's approval, when
  * the owner chose "ask"; it throws to stop), then the signature, a simulation of the exact calldata, and the transaction.
- * `dryRun` stops after the checks. deps: authorize, expectedWallet (the address derived from the key, refused if the client signs as another), deadline (seconds, for the tests), env.
+ * `dryRun` stops after the checks. deps: authorize, expectedWallet (the address derived from the key, refused if the client signs as another), deadline (seconds, for the tests), env, signer (an adapter from code, for both signatures).
  * Returns { already: true, ... } when nothing needed doing, { dry_run: true, ... } for a dry run, else { tx, explorer, ... }.
  */
 export async function setAgentWallet({ agentId, chain = DEFAULT_EVM_CHAIN, dryRun = false }, c = clients(undefined, chain), deps = {}) {
@@ -761,8 +770,9 @@ export async function setAgentWallet({ agentId, chain = DEFAULT_EVM_CHAIN, dryRu
   const deadline = deps.deadline !== undefined ? BigInt(deps.deadline) : BigInt(nowS) + BigInt(AGENT_WALLET_DEADLINE_S);
   const needs = [{ name: "passport set-wallet", module: "identity" }];
   await requireModules(needs);
-  assertNotStopped();
-  const signature = await c.account.signTypedData(agentWalletTypedData({ chain, agentId: id, newWallet: wallet, owner: wallet, deadline }));
+  // The signer looks at the owner's stop itself just before it signs.
+  const proof = agentWalletTypedData({ chain, agentId: id, newWallet: wallet, owner: wallet, deadline });
+  const signature = await signAccountTyped({ signer: deps.signer, account: c.account }, proof, { purpose: "erc8004_agent_wallet", expect: { chain, agentId: id } });
   const data = setAgentWalletData({ chain, agentId: id, newWallet: wallet, deadline, signature }, env);
   try {
     await c.pub.call({ account: c.account, to: registry, data });
@@ -770,7 +780,7 @@ export async function setAgentWallet({ agentId, chain = DEFAULT_EVM_CHAIN, dryRu
     throw new PlainError(`the registry would refuse this (${err.shortMessage || err.message}). The signed message was shown to the RPC node for this simulation; no transaction was signed or sent.`);
   }
   const ledgerId = randomUUID();
-  const receipt = await signAndSend(c, { to: registry, data }, (hash) => record({ id: ledgerId, kind: "set_agent_wallet", status: "signed", chain, usd: 0, agent_id: id.toString(), tx: hash }), { counted: false, chain, needs }).catch((err) => {
+  const receipt = await signAndSend(c, { to: registry, data }, (hash) => record({ id: ledgerId, kind: "set_agent_wallet", status: "signed", chain, usd: 0, agent_id: id.toString(), tx: hash }), { counted: false, chain, needs, requestId: ledgerId, ...registryStep(deps, registry) }).catch((err) => {
     if (!(err instanceof Refused)) throw err;
     // Stopped, or identity taken away, between the two signatures. The RPC node has seen the message (the simulation above); it runs out by itself.
     throw afterSigning(err, { step: "the message that names this wallet as the agent's payment wallet", rest: "No transaction was signed.", note: `That message was shown to the RPC node for a simulation; no transaction was sent. The registry takes that message for at most ${Math.round(AGENT_WALLET_DEADLINE_S / 60)} minutes.` });

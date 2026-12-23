@@ -242,7 +242,7 @@ test("only the Bitrefill sign-in, the referral name request (v0.3.2) and the one
   const files = readdirSync(src, { recursive: true }).filter((f) => f.endsWith(".js"));
   const signing = files.filter((f) => /signMessage\(|signTypedData\(/.test(readFileSync(join(src, f), "utf8"))).sort();
   const adapters = ["external-evm.js", "external-svm.js", "local.js"].map((f) => join("signers", f));
-  assert.deepEqual(signing, ["base.js", "bitrefill.js", join("perps", "signer.js"), ...adapters]);
+  assert.deepEqual(signing, ["bitrefill.js", join("perps", "signer.js"), ...adapters]);
   // The signer adapters (src/signers/) sign with this wallet's key, after the purpose check (src/signers/purposes.js). The files
   // that may load them are these, each only through src/signers/sign.js (a transaction; x402's one typed authorization; reconcile.js
   // only asks what became of a request) and never by importing the bare `sign`.
@@ -261,10 +261,13 @@ test("only the Bitrefill sign-in, the referral name request (v0.3.2) and the one
   const perpsSrc = readFileSync(join(src, "perps", "signer.js"), "utf8");
   assert.doesNotMatch(perpsSrc, /signMessage\(/);
   assert.deepEqual([...perpsSrc.matchAll(/signTypedData\(([^;]*)\);/g)].map((m) => m[1]), ["l1TypedData(hash, isMainnet)", "userTypedData(type, signed)"]);
-  // base.js signs exactly one typed message: the registry's AgentWalletSet for this wallet (src/passport-onchain.js builds it), never a text.
+  // base.js asks the signer for exactly one typed message: the registry's AgentWalletSet for this wallet (src/passport-onchain.js builds
+  // it), under the purpose that signs nothing else, never a text.
   const baseSrc = readFileSync(join(src, "base.js"), "utf8");
-  assert.doesNotMatch(baseSrc, /signMessage\(/);
-  assert.deepEqual([...baseSrc.matchAll(/signTypedData\(([^;]*)\);/g)].map((m) => m[1]), ["agentWalletTypedData({ chain, agentId: id, newWallet: wallet, owner: wallet, deadline })"]);
+  assert.doesNotMatch(baseSrc, /signMessage\(|signTypedData\(/);
+  assert.equal([...baseSrc.matchAll(/signAccountTyped\(/g)].length, 1);
+  assert.ok(baseSrc.includes("const proof = agentWalletTypedData({ chain, agentId: id, newWallet: wallet, owner: wallet, deadline });"));
+  assert.ok(baseSrc.includes('signAccountTyped({ signer: deps.signer, account: c.account }, proof, { purpose: "erc8004_agent_wallet", expect: { chain, agentId: id } });'));
   // The Sato Passport join (src/passport-join.js) signs only through the referral file's makeSigner: no signing call of its own.
   assert.doesNotMatch(readFileSync(join(src, "passport-join.js"), "utf8"), /signMessage\(|signTypedData\(|privateKeyToAccount|createPrivateKey/);
   // the referral file signs only the fixed referral message, never text passed in from outside the file

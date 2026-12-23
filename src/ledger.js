@@ -20,7 +20,8 @@ import { evaluate, fold } from "./policy.js";
 import { Refused } from "./errors.js";
 import { kindRefusal } from "./modules.js";
 import { stopRefusals } from "./stop.js";
-import { DEFAULT_EVM_CHAIN, explorerTx, isKnownChain } from "./chains.js";
+import { DEFAULT_EVM_CHAIN, explorerTx, getChain, isKnownChain } from "./chains.js";
+import { chosenSigner } from "./wallet-choice.js";
 import { appendRow, lastLedgerRepair, ledgerLines, snapshot, withLedgerLock } from "./integrity.js";
 import { currentJob, jobFields, jobRefusals, noteReserve, noteRow } from "./jobs.js";
 import { appendShadow } from "./authority/shadow-log.js";
@@ -124,6 +125,12 @@ function totals(ledger, now, s) {
  */
 export async function reserve(policy, spend, also = null) {
   let seen = null; // what the decision below read, kept for shadow mode only (src/authority/shadow.js)
+  // Which wallet pays. A wallet other than the kit's own is asked what it can do BEFORE anything is reserved; a changed choice
+  // file refuses every spend. The limits and this ledger stay the folder's own, whichever wallet signs.
+  const family = isKnownChain(spend.chain) && getChain(spend.chain).kind !== "evm" ? "svm" : "evm";
+  const choice = chosenSigner(family);
+  if (choice.problem) throw new Refused([{ rule: "wallet_choice_changed", limit: null, observed: null, message: choice.problem }]);
+  const outside = choice.id === "local" ? null : await (await import("./signers/sign.js")).walletGate(spend);
   const judged = withLock(async () =>
     withLedgerLock(() => {
       // Everything the decision rests on is read once, under the ledger lock, and checked against the seal: the 24-hour total and
@@ -155,7 +162,10 @@ export async function reserve(policy, spend, also = null) {
       for (const r of theirs?.refusals ?? []) if (!refusals.some((x) => x.rule === r.rule)) refusals.push(r);
       if (refusals.length) throw new Refused(refusals);
       // A library caller has no job of its own: its row carries the authority's job id, so the two stay one job.
-      const row = record({ status: "submitted", ...spend, ...(theirs ? { job_id: theirs.job_id } : {}), ...jobFields() });
+      // Every row says which signer and which address spent.
+      const ownAddress = s.wallet?.[family === "svm" ? "solana" : "evm"];
+      const by = outside ?? { signer: "local", ...(ownAddress ? { signer_address: ownAddress } : {}) };
+      const row = record({ status: "submitted", ...spend, ...by, ...(theirs ? { job_id: theirs.job_id } : {}), ...jobFields() });
       noteRow(row.id);
       if (theirs) trackSend(row.id, theirs.job_id);
       return row;

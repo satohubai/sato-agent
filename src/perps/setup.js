@@ -32,7 +32,8 @@ import { HL_AGENT_MAX_VALID_MS, HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_
 import { HL_AGENT_NAME, PERPS_HELP, PERPS_NETWORK_TEXT, REVOKE_STANDIN_MS } from "./terms.js";
 import { commitPerps, inspect, perpsFile, sealedWallet, sha256 } from "../integrity.js";
 import { PERPS_SET_COMMAND, fold, loadPolicy, perpsOn, perpsRefusals, setPolicy } from "../policy.js";
-import { hyperliquidAgentSigner, hyperliquidMainSigner, newTradingKey, tradingKeyAddress } from "../signers/sign.js";
+import { hyperliquidAgentSigner, hyperliquidMainSigner, newTradingKey, outsideEvmAccount, tradingKeyAddress, walletGate } from "../signers/sign.js";
+import { activeSealedWallet, otherWalletChosen } from "../wallet-choice.js";
 import { loadWallet } from "../wallet.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { NeedsApproval, PlainError, Refused, afterSigning, unknownOutcome } from "../errors.js";
@@ -148,6 +149,10 @@ function newKey(state) {
  * revoke, and by `perps close` / `close-all` when there is no usable trading key (the signer lets it sign closes only).
  */
 export function mainAccount() {
+  // Another wallet chosen for EVM: it signs the two approvals (typed data), and the kit's own key is not loaded. The trading key
+  // stays the kit's own agent key whichever wallet this is.
+  const outside = outsideEvmAccount();
+  if (outside) return outside;
   const sealed = sealedWallet();
   let acct;
   try {
@@ -276,6 +281,8 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
   // stop setup, which spends nothing (like `join` and `passport prove`); opening a position respects it.
   const frozen = inspect({ now }).problems;
   if (frozen.length) throw new Refused(frozen);
+  // A chosen wallet that cannot sign typed data is refused here, before anything is asked, stored or sent.
+  if (otherWalletChosen("evm")) await walletGate({ need: ["signTypedData"] });
   const main = mainAccount();
   let { state } = readState();
   // Every perps limit chosen by the owner (counting values still waiting their 24 hours): no defaults.
@@ -467,7 +474,7 @@ export async function perpsStatus({ network = perpsNetwork(), hl = null, now = D
   const onNow = perpsRefusals(policy, { now }).length === 0;
   const asked = perpsRefusals(policy, { now, requested: true }).length === 0;
   const pending = policy?.pending ? Object.keys(policy.pending).filter((k) => k.startsWith("perp")).map((k) => ({ part: k, effective_at: policy.pending[k]?.effective_at ?? null })) : [];
-  const wallet = sealedWallet()?.evm ?? null;
+  const wallet = activeSealedWallet()?.evm ?? null;
   let legal = { status: setUp ? "not read (no sealed wallet)" : "not read (perps not set up)" };
   let fee = null;
   if (wallet && setUp) {

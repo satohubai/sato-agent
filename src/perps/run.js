@@ -39,7 +39,8 @@ import { HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_TENTHS_BPS, HL_
 import { PERPS_LOCK_WAIT_MS, PERPS_RISK, feeRevokedLocally, jurisdictionFor, mainAccount, perpFeeSentence, perpsNetwork, readLegalCheck, tradingAccount } from "./setup.js";
 import { kindRefusal } from "../modules.js";
 import { PERP_MARKET, fold, loadPolicy, perpsRefusals, policyShapeProblems } from "../policy.js";
-import { inspect, pauseRefusal, sealedWallet, snapshot, withLedgerLock } from "../integrity.js";
+import { inspect, pauseRefusal, snapshot, withLedgerLock } from "../integrity.js";
+import { activeSealedWallet as sealedWallet } from "../wallet-choice.js"; // the Hyperliquid account is the chosen wallet's
 import { perpOrders, perpTotals, read, record, recordPerp } from "../ledger.js";
 import { requestIdFor } from "../jobs.js";
 import { verifyHubSignature } from "../hub-signature.js";

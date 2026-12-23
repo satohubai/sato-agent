@@ -34,7 +34,7 @@ import { AGENT_WALLET_DEADLINE_S, PASSPORT_METADATA_KEY, agentWalletTypedData, b
 import { assertNotStoppedBeforeSending } from "./stop.js";
 import { withLock } from "./store.js";
 import { clean, shellWord } from "./text.js";
-import { loadWallet } from "./wallet.js";
+import { activeAddress } from "./wallet.js";
 
 // Kept under their v0.3 names for callers and tests pinned to Base; the values live in src/chains.js.
 export const USDC_BASE = evmChain("base").stables.USDC.address;
@@ -78,7 +78,7 @@ export const reader = (chain = DEFAULT_EVM_CHAIN) => ({ account: null, chainKey:
  * The wallet's balances on a chain: { address, <native symbol lower case>: "…", <stable symbol lower case>: "…" … }.
  * On Base that is { address, eth, usdc }, the shape v0.3 printed.
  */
-export async function balances(addr = loadWallet().evm.address, chain = DEFAULT_EVM_CHAIN) {
+export async function balances(addr = activeAddress("evm"), chain = DEFAULT_EVM_CHAIN) {
   const c = evmChain(chain);
   const pub = createPublicClient({ chain: c.viem, transport: transport(chain) });
   const stables = Object.values(c.stables);

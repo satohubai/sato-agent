@@ -14,7 +14,7 @@ import { describeStore, PREVIEW } from "../keystore/index.js";
 import { backupTarget, writeBackupFile } from "../keystore/backup-file.js";
 import { home, paths, readJson, withLock } from "../store.js";
 import { clean } from "../text.js";
-import { addresses, backupKeys, initWallet, moveKeys, restoreWallet, walletExists } from "../wallet.js";
+import { ownAddresses as addresses, backupKeys, initWallet, moveKeys, restoreWallet, walletExists } from "../wallet.js";
 import { flags, out } from "./io.js";
 import { pendingLines, policyText, raiseAnnouncement, unpauseCard } from "./policy-text.js";
 import { authorizeOwner, backupRevealCommand, walletRefusals } from "./sign.js";

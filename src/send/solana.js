@@ -36,7 +36,7 @@ import { release, reserve } from "../ledger.js";
 import { requestIdFor } from "../jobs.js";
 import { PriceUnavailable, oraclePrice } from "../price.js";
 import { unitsToText, unitsToUsd } from "../amount.js";
-import { loadWallet } from "../wallet.js";
+import { activeAddress } from "../wallet.js";
 import { holdOpen, signSolanaTx, solanaAdapter } from "../signers/sign.js";
 import { isWrappedBtcId, otherStableByMint, otherStablesOf, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal } from "../chains.js";
 import { TOKEN_2022_PROGRAM, USDC_MINT, broadcastAndConfirm, explorer, heightOf, rpc as defaultRpc } from "../solana.js";
@@ -258,7 +258,7 @@ export async function planSolanaSend({ to, amount, asset: rawAsset }, deps = {})
   const r = deps.rpc ?? defaultRpc();
   if (!isAddress(to)) throw new Error(`not a Solana address: ${to}`);
   // A plan needs the wallet's ADDRESS only. The key is not touched until `executeSolanaSend`.
-  const me = deps.agent ?? loadWallet().solana.address;
+  const me = deps.agent ?? activeAddress("svm");
   const asset = await resolveSolanaAsset(rawAsset, r);
   const native = asset.kind === "native";
   const all = /^all$/i.test(String(amount));

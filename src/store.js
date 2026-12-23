@@ -43,6 +43,8 @@ export const paths = {
   stop: () => join(home(), "stop.json"),
   // The extensions the owner added (src/extend/, 0600, sealed).
   extensions: () => join(home(), "extensions.json"),
+  // Which wallet signs and the address the owner approved for it (src/wallet-choice.js, sealed).
+  signers: () => join(home(), "signers.json"),
   lock: (name = "spend") => join(home(), `${name}.lock`),
 };
 

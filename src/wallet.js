@@ -17,6 +17,7 @@ import { PlainError } from "./errors.js";
 import { PAUSE_MS, SEALED_WALLET_VERSION, commitWallet, expectedWallet, inspect, sameWallet, sealedWallet, withLedgerLock } from "./integrity.js";
 import { accountFor, keychainKeys, keysIn, KeystoreError, markStore, packKeys, storeForNewWallet, storeOf, STORES } from "./keystore/index.js";
 import * as keychain from "./keystore/keychain.js";
+import { outsideAddress } from "./wallet-choice.js";
 
 const b58 = getBase58Decoder(); // bytes -> base58 string
 const fromB58 = getBase58Encoder(); // base58 string -> bytes
@@ -117,9 +118,25 @@ function ownerOnly(file) {
   }
 }
 
-export function addresses(w = loadWallet()) {
+/** This folder's own wallet, whichever wallet is chosen: init, backup, restore, and the local adapter. */
+export function ownAddresses(w = loadWallet()) {
   return { base: w.evm.address, solana: w.solana.address };
 }
+
+/**
+ * The addresses that hold and spend the agent's money: per family, the chosen wallet's approved address, else this folder's own.
+ * The one helper for balances, receiving and quoting. The kit's wallet file is not opened when both families are another wallet.
+ */
+export function addresses(w) {
+  if (w) return ownAddresses(w);
+  const evm = outsideAddress("evm");
+  const svm = outsideAddress("svm");
+  const own = evm && svm ? null : ownAddresses();
+  return { base: evm ?? own.base, solana: svm ?? own.solana };
+}
+
+/** One family's active address ("evm" or "svm"). */
+export const activeAddress = (family) => outsideAddress(family) ?? ownAddresses()[family === "svm" ? "solana" : "base"];
 
 /**
  * The wallet's address on a chain, given by its key: every EVM chain uses the one 0x key, kept under `addresses().base`

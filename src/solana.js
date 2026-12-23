@@ -35,7 +35,7 @@ import { record, release, reserve } from "./ledger.js";
 import { requestIdFor } from "./jobs.js";
 import { Pending, Refused } from "./errors.js";
 import { usdcUnits, unitsToUsd } from "./amount.js";
-import { loadWallet } from "./wallet.js";
+import { activeAddress } from "./wallet.js";
 import { assertNotStoppedBeforeSending } from "./stop.js";
 import { holdOpen, signSolanaTx, solanaAdapter } from "./signers/sign.js";
 import { userAgent } from "./version.js";
@@ -97,7 +97,7 @@ export async function expiryCeiling(r, timeoutMs = 5_000) {
   }
 }
 
-export async function balances(owner = loadWallet().solana.address, r = rpc()) {
+export async function balances(owner = activeAddress("svm"), r = rpc()) {
   const [lamports, accounts] = await Promise.all([
     withTimeout(r.getBalance(address(owner)).send()),
     withTimeout(r.getTokenAccountsByOwner(address(owner), { mint: address(USDC_MINT) }, { encoding: "jsonParsed" }).send()),
@@ -167,7 +167,7 @@ export async function dryRunSendUsdc({ to, amount }, r = rpc()) {
   await assertWalletRecipient(to, r);
   const { value: blockhash } = await withTimeout(r.getLatestBlockhash({ commitment: "confirmed" }).send());
   // Unsigned: a dry run never lets a signed transaction leave the machine.
-  const wire = await unsignedUsdcTransferWire({ owner: loadWallet().solana.address, to, units, blockhash });
+  const wire = await unsignedUsdcTransferWire({ owner: activeAddress("svm"), to, units, blockhash });
   const sim = await withTimeout(r.simulateTransaction(wire, { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" }).send());
   if (sim.value.err) throw new Error(`simulation failed: ${JSON.stringify(sim.value.err, (_k, v) => (typeof v === "bigint" ? v.toString() : v))}`);
   return { dry_run: true, chain: "solana", usd: unitsToUsd(units), to, simulated: true };
@@ -185,7 +185,7 @@ export async function sendUsdc({ to, amount, checkout }, r = rpc(), opts = {}) {
   try {
     const { value: blockhash } = await withTimeout(r.getLatestBlockhash({ commitment: "confirmed" }).send());
     // Simulated BEFORE it is signed: the RPC sees the same transaction without a signature, so one that fails here can never land.
-    const wire = await unsignedUsdcTransferWire({ owner: loadWallet().solana.address, to, units, blockhash });
+    const wire = await unsignedUsdcTransferWire({ owner: activeAddress("svm"), to, units, blockhash });
     const sim = await withTimeout(r.simulateTransaction(wire, { encoding: "base64", sigVerify: false, commitment: "confirmed" }).send());
     if (sim.value.err) throw new Error(`simulation failed: ${JSON.stringify(sim.value.err, (_k, v) => (typeof v === "bigint" ? v.toString() : v))}`);
     built = await buildUsdcTransfer({ adapter: opts.signer, requestId: requestIdFor(entry), to, units, blockhash });

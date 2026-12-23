@@ -47,7 +47,7 @@ import { release, reserve } from "../ledger.js";
 import { assertJobMinimum, requestIdFor } from "../jobs.js";
 import { Refused } from "../errors.js";
 import { usdcUnits, unitsToUsd } from "../amount.js";
-import { loadWallet } from "../wallet.js";
+import { activeAddress } from "../wallet.js";
 import { holdOpen, signSolanaTx, solanaAdapter } from "../signers/sign.js";
 import { userAgent } from "../version.js";
 import { TOKEN_2022_PROGRAM, USDC_MINT, broadcastAndConfirm, expiryCeiling, rpc as defaultRpc } from "../solana.js";
@@ -908,7 +908,7 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
   const d = withDefaults(deps);
   const { a, b, units, slip } = await parseIntent({ from, to, amount, slippageBps }, d);
   const tail = a.major ? (b.major ? null : b) : a;
-  const agent = d.agent ?? loadWallet().solana.address;
+  const agent = d.agent ?? activeAddress("svm");
   address(agent);
 
   const feeBps = d.satoFeeBps;

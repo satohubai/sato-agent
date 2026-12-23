@@ -8,6 +8,7 @@ import { formatUnits, isAddress } from "viem";
 import { roundUsd } from "../amount.js";
 import { explorerAddress, getChain, isEvm, isKnownChain, labelOf } from "../chains.js";
 import { peekSeal } from "../integrity.js";
+import { activeSealed } from "../wallet-choice.js";
 import { notedStore } from "../keystore/index.js";
 import { read, spentUsdIn } from "../ledger.js";
 import { hlClient } from "../perps/hl.js";
@@ -40,7 +41,7 @@ export async function readOverview({ chain = null, now = Date.now() } = {}) {
     policyRead = false;
     note("the limits (policy.json)", reasonOf(err));
   }
-  const wallet = seal?.wallet ?? null;
+  const wallet = activeSealed(seal?.wallet); // a chosen wallet's approved address (signers.json) in the seal's place
   if (!wallet) note("addresses and balances", "no seal in this folder names a wallet: there is no wallet yet, or the folder is from an older version (run `sato-agent status` once)");
 
   const actions = actionsOf(rows);

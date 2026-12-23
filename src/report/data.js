@@ -9,6 +9,7 @@ import { getChain, isKnownChain } from "../chains.js";
 import { str } from "../exchange/amounts.js";
 import { CLOSED, dayUse, exchangePaths, ordersFrom, readExchangeLedger, settingsFrom } from "../exchange/ledger.js";
 import { peekSeal } from "../integrity.js";
+import { activeSealed } from "../wallet-choice.js";
 import { PERP_KIND, perpOrders, read } from "../ledger.js";
 import { SPEND_KINDS, originOnly, txLink } from "../notify/events.js";
 import { readOutbox } from "../notify/outbox.js";
@@ -251,7 +252,7 @@ export async function readReport({ since = 0, now = Date.now(), balances = true,
   return {
     generated_at: new Date(now).toISOString(),
     since: since ? new Date(since).toISOString() : null,
-    wallet: seal?.wallet ? { evm: seal.wallet.evm, solana: seal.wallet.solana } : null,
+    wallet: activeSealed(seal?.wallet),
     balances: view
       ? {
           read_at: view.read_at,

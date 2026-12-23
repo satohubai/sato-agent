@@ -13,7 +13,8 @@ import { allowedChains, loadPolicy } from "../policy.js";
 import { storeOf } from "../keystore/index.js";
 import { assertNotStopped } from "../stop.js";
 import { paths, readJson } from "../store.js";
-import { addresses, evmAccount, solanaSecret, walletExists } from "../wallet.js";
+import { ownAddresses as addresses, evmAccount, solanaSecret, walletExists } from "../wallet.js";
+import { outsideAddress } from "../wallet-choice.js";
 import { createAdapter } from "./adapter.js";
 
 /**
@@ -82,14 +83,22 @@ const SIGNING = new WeakMap();
  * The account a viem client is made with (src/base.js clients): the wallet's address, with signing methods that refuse. The adapters
  * here find the account that signs (`signingAccount`), so what holds a client holds no key. `account`: one handed in by code.
  */
-export function clientAccount(account = evmAccount()) {
+export function clientAccount(account) {
   const refuse = async () => {
     throw new Error("nothing signs with a client's account: a signature goes through the signer adapter (src/signers/)");
   };
-  const shown = toAccount({ address: account.address, signMessage: refuse, signTransaction: refuse, signTypedData: refuse });
-  SIGNING.set(shown, account);
+  // Another wallet chosen for EVM: the client carries its approved address and the kit's key is not loaded.
+  const outside = account ? null : outsideAddress("evm");
+  const own = outside ? null : (account ?? evmAccount());
+  const shown = toAccount({ address: outside ?? own.address, signMessage: refuse, signTransaction: refuse, signTypedData: refuse });
+  if (own) SIGNING.set(shown, own);
+  else OUTSIDE.add(shown);
   return shown;
 }
+
+const OUTSIDE = new WeakSet();
+/** True for a client account that stands for another wallet than the kit's own: no local adapter signs for it. */
+export const isOutsideAccount = (account) => OUTSIDE.has(account);
 
 /** The account that signs for `account`: itself, unless it is one `clientAccount` made. */
 export const signingAccount = (account) => SIGNING.get(account) ?? account;

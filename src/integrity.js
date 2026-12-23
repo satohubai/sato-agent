@@ -15,6 +15,9 @@
 //                   servers the owner approved): a hand edit there stops every extension (extensions_tampered), not spending.
 //                   With an automation rule, it holds `automation_sha256`, the SHA-256 of automation.json (the owner's rules): a hand
 //                   edit there stops every rule, not spending by command.
+//                   Once the owner chose a wallet (`wallet use`), it holds `signers_sha256`, the SHA-256 of signers.json (which
+//                   signer signs, and the address approved for it): a file that does not match stops EVERY signature, until
+//                   the owner chooses again with `wallet use`.
 //
 // If anything is missing, cut short, out of order or does not match, every spend is refused (ledger_tampered, policy_tampered,
 // wallet_tampered, wallet_missing) until the owner asks for `sato-agent repair`. Deleting a file never unlocks spending: a wallet
@@ -628,6 +631,38 @@ export function commitAutomation(text, row) {
 }
 
 /**
+ * Write signers.json (the wallet the owner chose per family), record `row` and seal the new digest as `signers_sha256`: one step
+ * under the ledger lock, like commitAutomation. A folder with no readable seal takes no choice.
+ */
+export function commitSigners(text, row) {
+  return withLedgerLock(() => {
+    const integ = readJsonOr(paths.integrity());
+    if (!integ || integ === UNREADABLE) throw new PlainError("This folder has no readable seal (integrity.json), so a wallet choice cannot be saved here. Run `sato-agent init` first. Nothing was changed.");
+    writePrivate(paths.signers(), text, { atomic: true });
+    appendRow(row);
+    const now = readJsonOr(paths.integrity());
+    if (now && now !== UNREADABLE) writeSeal({ ...strip(now), signers_sha256: sha256(text) });
+    return row;
+  });
+}
+
+/**
+ * signers.json as the kit last wrote it: `{ text, problem }`, like notifyFile. Read without the lock first (`overview` takes none)
+ * and again under it only when the two do not match, so a write in progress is never mistaken for tampering.
+ */
+export function signersFile() {
+  const look = () => {
+    const text = readText(paths.signers());
+    const integ = readJsonOr(paths.integrity());
+    const want = integ && integ !== UNREADABLE ? (integ.signers_sha256 ?? null) : null;
+    const have = text === null ? null : sha256(text);
+    return { text, problem: have === want ? null : text === null ? "is missing" : want === null ? "appeared outside the kit" : "was changed outside the kit" };
+  };
+  const first = look();
+  return first.problem === null ? first : withLedgerLock(look);
+}
+
+/**
  * perps.json as the kit last wrote it: `{ text, problem }`. `text` is the file's bytes (null when there is none); `problem` is a
  * `perps_tampered` refusal when the file does not match the seal's `perps_sha256` (edited, swapped, deleted, or there with no digest
  * sealed), else null. Read under the ledger lock, so a write in progress is never mistaken for tampering. It stops perps only.
@@ -808,7 +843,9 @@ export function repair({ now = Date.now() } = {}) {
       const extensions = integ && integ !== UNREADABLE && typeof integ.extensions_sha256 === "string" ? { extensions_sha256: integ.extensions_sha256 } : {};
       // The automation rules' digest likewise (without one, no rule runs until `auto remove all`).
       const automation = integ && integ !== UNREADABLE && typeof integ.automation_sha256 === "string" ? { automation_sha256: integ.automation_sha256 } : {};
-      writeSeal({ wallet: sealWallet, policy_sha256: policy, ledger: { lines: before.raw.length + 1, head: sha256(text) }, ...perps, ...notify, ...extensions, ...automation, ...mark });
+      // And the wallet choice's: a repair never accepts a changed choice (`wallet use` makes a new one).
+      const signers = integ && integ !== UNREADABLE && typeof integ.signers_sha256 === "string" ? { signers_sha256: integ.signers_sha256 } : {};
+      writeSeal({ wallet: sealWallet, policy_sha256: policy, ledger: { lines: before.raw.length + 1, head: sha256(text) }, ...perps, ...notify, ...extensions, ...automation, ...signers, ...mark });
     } else {
       // The ledger matches (or is a pre-chain one, sealed by this write): an ordinary line, then the seal's wallet and digest.
       appendRow(row);

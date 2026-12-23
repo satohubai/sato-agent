@@ -321,6 +321,10 @@ async function main() {
     job = startJob({ supplied: flags["job-id"], digest: requestDigest(positionals, flags) });
     if (job.supplied && (await existingJob())) return;
   }
+  // A wallet named by the environment (only before any `wallet use`) is asked for its address once, so balances and quotes use it.
+  if (!READS_NOTHING.includes(cmd) && (process.env.SATO_AGENT_SIGNER || process.env.SATO_AGENT_SIGNER_EVM || process.env.SATO_AGENT_SIGNER_SVM)) {
+    await (await import("../src/signers/sign.js")).prepareNamedWallet();
+  }
   return (await load()).main(cmd, positionals.slice(1));
 }
 

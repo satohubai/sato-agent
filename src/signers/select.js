@@ -27,8 +27,12 @@ const no = (reason, missing = []) => ({ ...refused(reason), missing });
  *   chain    a chain key or CAIP-2 id
  *   need     which of signTx, sendTx, signTypedData, signMessage the job needs
  *   config   { adapters: { evm, svm } } to use signers of your own (programmatic only), or { signer } to name one
- *            ("local", or an id in src/signers/providers/index.js). The name defaults to SATO_AGENT_SIGNER_EVM / _SVM, then
- *            SATO_AGENT_SIGNER, then the owner's `wallet use` choice, then "local" (src/signers/choice.js)
+ *            ("local", or an id in src/signers/providers/index.js). The name defaults to the owner's `wallet use` choice,
+ *            which the environment cannot override; before any was saved, SATO_AGENT_SIGNER_EVM / _SVM or
+ *            SATO_AGENT_SIGNER; then "local" (src/wallet-choice.js)
+ *
+ * A saved choice carries the address the owner approved: an adapter that shows any other one is refused, here and again before
+ * every signature.
  */
 export async function resolveSigner({ family, chain, need = [] } = {}, config = {}) {
   const on = chain === undefined ? null : chainOf(chain);
@@ -40,15 +44,24 @@ export async function resolveSigner({ family, chain, need = [] } = {}, config = 
   if (unknown.length) return no(`there is no signer capability "${String(unknown[0]).slice(0, 40)}"`, unknown);
 
   let adapter;
+  let approved = null;
+  let fromEnvironment = false;
   if (config.adapters) {
     adapter = config.adapters[fam];
     if (!adapter) return no(`no ${fam} signer was supplied; the kit's own wallet is not used in its place`, ["signer"]);
   } else {
-    let name;
-    try {
-      name = config.signer ?? (await import("./choice.js")).chosenSigner(fam).id;
-    } catch {
-      return no("which signer the owner chose cannot be read (settings.json); no other signer is used in its place", ["signer"]);
+    let name = config.signer;
+    if (!name) {
+      let choice;
+      try {
+        choice = (await import("../wallet-choice.js")).chosenSigner(fam);
+      } catch {
+        return no("which wallet the owner chose cannot be read (signers.json); no other signer is used in its place", ["signer"]);
+      }
+      if (choice.problem) return no(choice.problem, ["signer"]);
+      name = choice.id;
+      approved = choice.address;
+      fromEnvironment = choice.from === "environment";
     }
     if (name === "local") {
       const local = await import("./local.js"); // here, not at the top: a caller with its own signers never loads the kit's wallet
@@ -73,5 +86,35 @@ export async function resolveSigner({ family, chain, need = [] } = {}, config = 
   if (on && !can.chains.includes(on.caip2)) return no(`the ${adapter.id} signer is not set up for ${on.key}`, ["chain"]);
   const missing = need.filter((n) => can[n] !== true);
   if (missing.length) return no(`the ${adapter.id} signer lacks: ${missing.join(", ")}`, missing);
-  return adapter;
+  if (!approved && !fromEnvironment) return adapter;
+  let shown;
+  try {
+    shown = await adapter.address();
+  } catch {
+    return no(`the ${adapter.id} signer could not be asked for its address`, ["signer"]);
+  }
+  if (approved && !sameAddress(fam, shown, approved)) return no(changedAddress(adapter.id, fam, shown, approved), ["address"]);
+  if (fromEnvironment) (await import("../wallet-choice.js")).rememberAddress(fam, adapter.id, shown);
+  return approved ? boundTo(adapter, fam, approved) : adapter;
+}
+
+// An EVM address is the same in either letter case; a Solana address is not.
+const sameAddress = (family, a, b) => (family === "evm" ? String(a).toLowerCase() === String(b).toLowerCase() : String(a) === String(b));
+
+const changedAddress = (id, family, shown, approved) =>
+  `the ${id} signer now shows ${String(shown).slice(0, 60)}, and the owner approved ${approved}. Nothing is signed with another account: run \`wallet use ${id} ${family === "svm" ? "solana" : "evm"}\` again, with the owner's approval`;
+
+/** `adapter` that asks for its address before every signature and refuses any other than the approved one. */
+function boundTo(adapter, family, approved) {
+  const held = (sign) => async (payload, ctx) => {
+    let shown;
+    try {
+      shown = await adapter.address();
+    } catch {
+      return refused(`the ${adapter.id} signer could not be asked for its address; nothing was signed`, adapter.id);
+    }
+    if (!sameAddress(family, shown, approved)) return refused(changedAddress(adapter.id, family, shown, approved), adapter.id);
+    return sign(payload, ctx);
+  };
+  return { ...adapter, ...Object.fromEntries(NEEDS.map((name) => [name, held(adapter[name])])) };
 }

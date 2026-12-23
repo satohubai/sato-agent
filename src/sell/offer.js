@@ -6,7 +6,7 @@ import { isAddress } from "viem";
 import { stableUnits } from "../amount.js";
 import { chainsWith, getChain, isEvm, labelOf, orList } from "../chains.js";
 import { UsageError } from "../errors.js";
-import { sealedWallet } from "../integrity.js";
+import { activeSealedWallet as sealedWallet } from "../wallet-choice.js"; // the chosen wallet's address is the default payee
 
 export const SELL_CHAINS = Object.freeze(chainsWith("x402"));
 /** How long a buyer's authorization is asked to live. The kit's own buyer signs none longer than 300 s. */

@@ -3,7 +3,7 @@
 // this computer whatever is chosen.
 
 import { PlainError, UsageError } from "../errors.js";
-import { chosenSigner, storedSigner, storeSigner } from "../signers/choice.js";
+import { chosenSigner, storeSigner } from "../wallet-choice.js";
 import { describeSigner } from "../signers/describe.js";
 import { openProvider, providerIds, PROVIDERS } from "../signers/providers/index.js";
 import { pair, unpair, walletConnectSession } from "../signers/providers/walletconnect.js";
@@ -11,9 +11,8 @@ import { isRefusal } from "../signers/select.js";
 import { flags, out } from "./io.js";
 import { authorizeOwner } from "./sign.js";
 
-/** Set to true when the spending commands sign through src/signers/select.js. Until then a choice is saved and they do not use it. */
-export const COMMANDS_USE_CHOICE = false;
-const NOT_YET = "In this version the spending commands still sign with the kit's own wallet; this choice is saved for the signer interface.";
+/** The spending commands sign with the chosen wallet. */
+export const COMMANDS_USE_CHOICE = true;
 
 const USAGE = "wallet list | wallet use <local|id> <evm|solana> | wallet pair <evm|solana> | wallet unpair";
 const NAME = { evm: "EVM", svm: "Solana" };
@@ -52,12 +51,22 @@ async function list() {
   for (const family of ["evm", "svm"]) for (const id of ["local", ...providerIds()]) signers.push(await look(id, family));
   const label = (id) => (id === "local" ? "The kit's own wallet on this computer" : PROVIDERS[id].label);
   const lines = signers.map((s) => {
-    const mark = chosen[s.family === "evm" ? "evm" : "solana"].id === s.id ? "*" : " ";
+    const chosenHere = chosen[s.family === "evm" ? "evm" : "solana"];
+    const mark = chosenHere.id === s.id ? "*" : " ";
     const what = s.set_up ? `${s.address} (${s.status}, approval: ${s.approval})` : `not set up: ${s.note ?? s.status}`;
     return `${mark} ${NAME[s.family].padEnd(6)} ${s.id.padEnd(16)} ${what}\n           ${label(s.id)}`;
   });
-  const note = COMMANDS_USE_CHOICE ? null : NOT_YET;
-  return out([...lines, "", "* chosen. `wallet use <id> <evm|solana>` changes it, with the owner's approval.", ...(note ? [note] : [])].join("\n"), { chosen, signers, commands_use_choice: COMMANDS_USE_CHOICE });
+  const problem = chosen.evm.problem ?? null;
+  // A chosen signer that now shows another address than the approved one signs nothing until it is approved again.
+  const moved = signers.filter((s) => {
+    const c = chosen[s.family === "evm" ? "evm" : "solana"];
+    return c.id === s.id && c.address && s.set_up && String(s.address).toLowerCase() !== c.address.toLowerCase();
+  });
+  const warnings = [
+    ...(problem ? [problem] : []),
+    ...moved.map((s) => `${s.id} (${NAME[s.family]}) now shows another address than the owner approved, so it signs nothing: run \`wallet use ${s.id} ${s.family === "evm" ? "evm" : "solana"}\` again.`),
+  ];
+  return out([...lines, "", "* chosen. `wallet use <id> <evm|solana>` changes it, with the owner's approval.", ...warnings].join("\n"), { chosen, signers, problem, commands_use_choice: COMMANDS_USE_CHOICE });
 }
 
 async function use(id, word) {
@@ -68,19 +77,20 @@ async function use(id, word) {
   if (row && !row.set_up) throw new PlainError(`${id} is not ready to be chosen: ${row.note ?? row.status}`);
   const address = row?.address ?? null;
   const fields = { family, signer: id, address, commands_use_choice: COMMANDS_USE_CHOICE };
-  const override = chosenSigner(family).from === "environment" ? " The environment names a signer (SATO_AGENT_SIGNER…), and that wins over this choice." : "";
-  const note = `${override}${COMMANDS_USE_CHOICE ? "" : ` ${NOT_YET}`}`;
-  if ((storedSigner(family) ?? "local") === id) return out(`${NAME[family]} signer is already ${id}.${note}`, { ...fields, changed: false });
+  const now = chosenSigner(family);
+  if (!now.problem && now.id === id && (now.address ?? null) === address) return out(`${NAME[family]} signer is already ${id}.`, { ...fields, changed: false });
   const card = [
     `Use a different signer for ${NAME[family]}:`,
-    `  from  ${storedSigner(family) ?? "local"}`,
+    `  from  ${now.id ?? "unknown"}${now.address ? ` (${now.address})` : ""}`,
     `  to    ${id}${address ? ` (${address})` : " (the kit's own wallet on this computer)"}`,
     ...(row?.approval === "per-tx" ? ["  Each request will wait for you on your device."] : []),
-    "The kit's own wallet and its key stay on this computer.",
+    ...(now.problem ? [`  ${now.problem} The other family goes back to the kit's own wallet unless it is chosen again.`] : []),
+    ...(family === "evm" ? ["If Hyperliquid perps are set up, run `perps revoke` BEFORE this change: its approvals stay on the old account."] : []),
+    "Balances, limits and receiving follow this address from now. The kit's own wallet and its key stay on this computer.",
   ].join("\n");
   await authorizeOwner({ cmd: "wallet use", family, signer: id, address: address ?? "local" }, card);
-  storeSigner(family, id);
-  return out(`${NAME[family]} signer is now ${id}${address ? ` (${address})` : ""}.${note}`, { ...fields, changed: true });
+  storeSigner(family, id, address);
+  return out(`${NAME[family]} signer is now ${id}${address ? ` (${address})` : ""}.`, { ...fields, changed: true });
 }
 
 async function pairWallet(word) {

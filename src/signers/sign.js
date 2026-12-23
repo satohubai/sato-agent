@@ -16,8 +16,11 @@ import { NeedsApproval, Pending, Refused } from "../errors.js";
 import { record } from "../ledger.js";
 import { clean } from "../text.js";
 import { evmAccount, solanaSecret } from "../wallet.js";
+import { chosenSigner, otherWalletChosen, outsideAddress } from "../wallet-choice.js";
+import { getChain } from "../chains.js";
 import { describeSigner } from "./describe.js";
-import { createLocalEvmAdapter, createLocalEvmClientAdapter, createLocalSvmAdapter, signingAccount } from "./local.js";
+import { createLocalEvmAdapter, createLocalEvmClientAdapter, createLocalSvmAdapter, isOutsideAccount, signingAccount } from "./local.js";
+import { providerIds } from "./providers/index.js";
 import { isRefusal, resolveSigner } from "./select.js";
 
 const METHODS = { tx: "signTx", typed: "signTypedData", message: "signMessage" };
@@ -62,10 +65,14 @@ export const signerRefused = (message) => new Refused([{ rule: "signer_refused",
  * null where it did not look.
  */
 export async function describeSigners({ evm = null, svm = null, keyStore = null, status = null } = {}) {
-  const name = process.env.SATO_AGENT_SIGNER?.trim() || "local";
   const one = async (family, make, address) => {
-    // A name this version does not know: every signing command refuses, so nothing is said of the kit's own wallet.
-    if (name !== "local") return { id: clean(name, 40), family, address: null, status: "unavailable", custody: null, key_store: null, approval: null, can: null, chains: null, limits: null };
+    const choice = chosenSigner(family);
+    // Another wallet is chosen (or the choice file was changed): it is not asked here, and nothing is said of the kit's own
+    // wallet. A name this version does not know, and a changed file, are "unavailable": every signing command refuses.
+    if (choice.id !== "local") {
+      const known = choice.id !== null && providerIds().includes(choice.id);
+      return { id: choice.id === null ? "changed" : clean(choice.id, 40), family, address: choice.address, status: known ? "not checked" : "unavailable", custody: null, key_store: null, approval: null, can: null, chains: null, limits: null };
+    }
     const adapter = make({ deps: { address: () => address } });
     const shown = await describeSigner({ ...adapter, keyStore: async () => keyStore });
     // Without each limit's readAt: these limits are read as the command runs, and two readings of the same folder say the same.
@@ -76,14 +83,58 @@ export async function describeSigners({ evm = null, svm = null, keyStore = null,
 
 /**
  * The adapter for one job. `given`: an adapter handed in by code (tests, or a program using the kit); there is no flag for it.
- * Without it: resolveSigner's choice, which in this version is the kit's own wallet.
+ * Without it: resolveSigner's choice, the wallet the owner chose (the kit's own unless they chose another).
  */
 export async function signerFor({ family, chain, need }, given) {
   const got = await resolveSigner({ family, chain, need }, given ? { adapters: { [family]: given } } : {});
   if (!isRefusal(got)) return got;
-  // The kit's own wallet that cannot be used says why in the words it always has.
-  if (!given) (family === "svm" ? solanaSecret : evmAccount)();
+  // The kit's own wallet that cannot be used says why in the words it always has. With another wallet chosen its key is not loaded.
+  if (!given && !otherWalletChosen(family)) (family === "svm" ? solanaSecret : evmAccount)();
   throw signerRefused(got.reason);
+}
+
+/** Ask a signer the environment names for its address (resolveSigner keeps it). One that cannot answer is said where it is used. */
+export async function prepareNamedWallet() {
+  for (const family of ["evm", "svm"]) if (chosenSigner(family).from === "environment") await resolveSigner({ family }).catch(() => {});
+}
+
+const WHAT = { signTx: "sign a transaction", sendTx: "send a transaction", signTypedData: "sign typed data", signMessage: "sign a message", chain: "work on that chain" };
+
+/**
+ * For src/ledger.js, before a reservation, when the chosen wallet is not the kit's own: it must be there, hold the approved
+ * address, know the chain and be able to sign what this spend needs. { signer, signer_address } for the ledger row, else Refused.
+ * `chain` may be left out with `need` (Hyperliquid's approvals).
+ */
+export async function walletGate({ chain, kind, need: asked }) {
+  const family = chain !== undefined && getChain(chain).kind !== "evm" ? "svm" : "evm";
+  const need = asked ?? (kind === "x402" && family === "evm" ? ["signTypedData"] : ["signTx"]);
+  const got = await resolveSigner({ family, chain, need });
+  if (isRefusal(got)) {
+    const cannot = (got.missing ?? []).map((m) => WHAT[m]).filter(Boolean);
+    throw signerRefused(`this wallet cannot do this${cannot.length ? ` (it cannot ${cannot.join(", ")})` : ""}: ${got.reason}. Nothing was reserved or signed, and the kit's own wallet is not used in its place.`);
+  }
+  return { signer: got.id, signer_address: await got.address() };
+}
+
+/**
+ * The chosen EVM wallet as a command holds an account ({ address, signer }), for Hyperliquid's approvals; null when the kit's
+ * own wallet is chosen. The wallet is opened only when something is signed.
+ */
+export function outsideEvmAccount() {
+  const choice = chosenSigner("evm");
+  if (choice.problem) throw signerRefused(choice.problem);
+  if (choice.id === "local") return null;
+  const address = outsideAddress("evm");
+  const signer = {
+    id: choice.id,
+    family: "evm",
+    address: async () => address,
+    signTypedData: async (data, ctx) => {
+      const got = await resolveSigner({ family: "evm", need: ["signTypedData"] });
+      return isRefusal(got) ? got : got.signTypedData(data, ctx);
+    },
+  };
+  return { address, signer };
 }
 
 /** For asking what became of a waiting request (src/reconcile.js): the adapter's name and its `lookup`, and nothing that signs. */
@@ -122,8 +173,13 @@ export async function solanaPartialSigner(adapter, ctx) {
  * The adapter that signs typed data or a message for an EVM account. `given`: an adapter from code. `account` (a viem account):
  * what the caller already holds; without either, the kit's own wallet.
  */
-export async function evmAccountAdapter({ given, account } = {}) {
+export async function evmAccountAdapter({ given, account, need = ["signTypedData"] } = {}) {
   if (given) return { adapter: given, address: await given.address() };
+  // No account of the caller's own, or a client's stand-in for another wallet: the chosen wallet signs, and no local key is loaded.
+  if ((!account || isOutsideAccount(account)) && otherWalletChosen("evm")) {
+    const adapter = await signerFor({ family: "evm", need });
+    return { adapter, address: await adapter.address() };
+  }
   const own = signingAccount(account ?? evmAccount());
   return { adapter: createLocalEvmAdapter({ deps: { account: () => own, address: () => own.address } }), address: own.address };
 }
@@ -171,7 +227,7 @@ export async function signAccountTyped({ signer, account }, data, ctx) {
  * `signer` as evmAccountAdapter takes them. It moves no money, so it is not counted.
  */
 export async function accountMessageSigner({ signer, account } = {}) {
-  const { adapter, address } = await evmAccountAdapter({ given: signer, account });
+  const { adapter, address } = await evmAccountAdapter({ given: signer, account, need: ["signMessage"] });
   return { address, sign: (message, ctx) => sign(adapter, "message", message, { ...ctx, counted: false }) };
 }
 
@@ -214,7 +270,8 @@ export async function sign(adapter, kind, payload, { requestId, counted = true, 
 export async function signEvmTx(c, prepared, { signer, chainId, ...ctx }) {
   const request = { chainId: prepared.chainId ?? chainId };
   for (const k of ["type", "to", "data", "value", "nonce", "gas", "gasPrice", "maxFeePerGas", "maxPriorityFeePerGas", "accessList"]) if (prepared[k] !== undefined && prepared[k] !== null) request[k] = prepared[k];
-  return sign(signer ?? createLocalEvmClientAdapter(c), "tx", request, ctx);
+  const adapter = signer ?? (otherWalletChosen("evm") ? await signerFor({ family: "evm", chain: c.chainKey, need: ["signTx"] }) : createLocalEvmClientAdapter(c));
+  return sign(adapter, "tx", request, ctx);
 }
 
 /** An adapter's signed Solana transaction from unsigned wire bytes: { bytes, decoded }. */

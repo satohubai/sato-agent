@@ -216,13 +216,13 @@ test("Solana: a rebuilt plan that is off-market, or has no fresh price, is never
 
 test("Solana: --min-out is checked again on a rebuilt quote, before anything is signed", async () => {
   const plan = (outLamports) => ({ agent: "A", from: "USDC", to: "SOL", amount_in: "11000000", quote: { out_amount: String(outLamports), min_out: String(Math.floor(outLamports * 0.99)) }, disclosure: ["line"] });
-  const attempt = async (rebuiltOut, enforced) => {
+  const attempt = async (rebuiltOut, enforced, minOut = "0.098") => {
     let built = 0;
     let signed = 0;
     const p = await prepareSwap(
       { chain: "solana", from: "USDC", to: "SOL", amount: "11" },
       {
-        minOut: "0.098",
+        minOut,
         oraclePrice: solPrice(110),
         callTool: async () => ({ structured: satoSol() }),
         verifySignature: async () => ({ ok: true }),
@@ -243,6 +243,17 @@ test("Solana: --min-out is checked again on a rebuilt quote, before anything is 
   // the quote says enough, but the rebuilt transaction would accept less
   assert.deepEqual(await attempt(99_500_000, "97000000"), { refused: ["price_bound"], signed: 0 });
   assert.deepEqual(await attempt(99_500_000), { refused: [], signed: 1 });
+  // A very small minimum read back as text is "1e-7": it is a number like any other, not a usage error.
+  assert.deepEqual(await attempt(99_500_000, undefined, "1e-7"), { refused: [], signed: 1 });
+});
+
+test("a minimum written in exponent form is held to, digit for digit", async () => {
+  const { assertMinOut } = await import("../src/automation/bound.js");
+  const out = (minimum) => ({ buy: { asset: "TOKEN", minimum, minimum_in_transaction: null } });
+  assertMinOut(out("0.0000001"), "1e-7");
+  assertMinOut(out("1e-7"), "0.0000001");
+  assertMinOut(out("0.00000015"), "1.5e-7");
+  assert.throws(() => assertMinOut(out("0.000000149"), "1.5e-7"), (e) => e.refusals?.[0]?.rule === "price_bound" && e.refusals[0].limit === "0.00000015");
 });
 
 test("Solana: the transaction is held to the owner's slippage and Sato's disclosed fee, not the plan's own", async () => {

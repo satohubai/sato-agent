@@ -800,8 +800,9 @@ async function prepareSolana(sized, deps) {
       asset: sized.to,
       ...(sized.toAsset.kind === "token" ? { address: sized.toAsset.id } : {}),
       quoted: String(outNum),
-      minimum: String(Number(plan.quote.min_out) / 10 ** outDecimals),
-      minimum_in_transaction: verification.jupiter?.enforced_min_out ? String(Number(verification.jupiter.enforced_min_out) / 10 ** outDecimals) : null,
+      // Plain decimals, never "1e-7": these figures are read back as the bound an execute is held to.
+      minimum: sol.formatUnits(plan.quote.min_out, outDecimals),
+      minimum_in_transaction: verification.jupiter?.enforced_min_out ? sol.formatUnits(verification.jupiter.enforced_min_out, outDecimals) : null,
       slippage_bps: plan.quote.slippage_bps ?? sized.slippageBps,
     },
     slippage: sized.slippage,
@@ -839,7 +840,7 @@ async function prepareSolana(sized, deps) {
         const decimals = solDecimals(plan, "out", sized);
         // `--min-out` holds for the quote that is signed, not only for the one first shown.
         if (deps.minOut !== undefined) {
-          const whole = (units) => (units === null || units === undefined ? null : String(Number(units) / 10 ** decimals));
+          const whole = (units) => (units === null || units === undefined ? null : sol.formatUnits(units, decimals));
           assertMinOut({ buy: { asset: sized.to, minimum: whole(plan.quote.min_out), minimum_in_transaction: whole(verified?.jupiter?.enforced_min_out) } }, deps.minOut);
         }
         let usdNow = held;
@@ -868,7 +869,7 @@ async function prepareSolana(sized, deps) {
         }
         const result = await (deps.executeSolanaSwap ?? sol.executeSolanaSwap)(plan, { ...(deps.solDeps ?? {}), usdNotional: usdNow, intent: intentFor(plan) });
         // The owner saw the first quote; say plainly that this one replaced it.
-        return { ...withReceived(result), rebuilt: { quoted: String(Number(plan.quote.out_amount) / 10 ** decimals), minimum: String(Number(plan.quote.min_out) / 10 ** decimals), note: "the first quote expired before signing; the kit rebuilt it and checked it again" } };
+        return { ...withReceived(result), rebuilt: { quoted: sol.formatUnits(plan.quote.out_amount, decimals), minimum: sol.formatUnits(plan.quote.min_out, decimals), note:"the first quote expired before signing; the kit rebuilt it and checked it again" } };
       }
     },
   };

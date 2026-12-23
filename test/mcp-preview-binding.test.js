@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -95,6 +95,39 @@ test("pay: a payee or a price that changed after the preview is refused before a
   const signed = f.signed().length;
   assert.equal((await s.call("pay", go(dry, PAY))).existing, true);
   assert.equal(f.signed().length, signed);
+});
+
+test("pay: a request priced in the preview and free at execute passes, and nothing is signed or spent", async (t) => {
+  const f = await ready(t);
+  const s = await connect(t);
+  const dry = ok(await s.call("pay", PAY), "preview");
+  f.seller({ free: true });
+  const signed = f.signed().length;
+  const spends = f.spends().length;
+  const d = ok(await s.call("pay", go(dry, PAY)), "free now");
+  assert.equal(d.free, true, shown(d));
+  assert.equal(f.signed().length, signed, "nothing was signed");
+  assert.equal(f.spends().length, spends, "nothing was spent");
+});
+
+test("pay: the preview record keeps the address and a digest, never the query of the URL", async (t) => {
+  const f = await ready(t);
+  const s = await connect(t);
+  const keyed = { ...PAY, url: `${PAY.url}?api_key=not-a-real-key-123` };
+  const dry = ok(await s.call("pay", keyed), "preview");
+  const folderOfPreviews = join(f.home, "previews");
+  const kept = readdirSync(folderOfPreviews).map((n) => readFileSync(join(folderOfPreviews, n), "utf8")).join("\n");
+  assert.doesNotMatch(kept, /api_key|not-a-real-key/);
+  const terms = JSON.parse(kept).terms.eq;
+  assert.equal(terms.url, PAY.url);
+  assert.equal(terms.url_digest, createHash("sha256").update(JSON.stringify(keyed.url)).digest("hex"));
+  ok(await s.call("pay", go(dry, keyed)), "the same URL executes");
+
+  const { urlTerms } = await import("../src/preview.js");
+  const [a, b] = [urlTerms("link", "https://shop.test/pay?key=one"), urlTerms("link", "https://shop.test/pay?key=two")];
+  assert.equal(a.link, "https://shop.test/pay");
+  assert.equal(b.link, a.link);
+  assert.notEqual(b.link_digest, a.link_digest, "another query is still another request");
 });
 
 test("pay: a max_price given on the preview applies to the execute that gives none", async (t) => {

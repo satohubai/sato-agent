@@ -573,8 +573,7 @@ test("a failure keeps the kit's code and next step, and shows no private RPC add
   for (const [name, [input]] of Object.entries(GOOD)) {
     // The automation reads ask no network, so none can fail that way.
     if (name.startsWith("auto_")) continue;
-    // With nothing to look up, `reconcile` asks no network either. It reads wallet.json for the seal, which the last check here
-    // is about, so it is not called: it has its own test above.
+    // `reconcile` reads wallet.json for the seal, which the check after this loop is about, so it is called at the end.
     if (name === "reconcile") continue;
     const d = await s.call(name, input);
     // No exchange key is configured here, so these ask nobody and succeed. Their failures are in test/exchange.test.js.
@@ -612,6 +611,16 @@ test("a failure keeps the kit's code and next step, and shows no private RPC add
     assert.doesNotMatch(JSON.stringify(d), /Deposit address|0x[0-9a-fA-F]{40}/, name);
   }
   assert.ok(!s.touched().some((l) => l !== "existsSync wallet.json" && l.includes("wallet.json")), s.touched().join(", "));
+
+  // With a signed spend to look up, `reconcile` asks the same dead node.
+  const { record } = await import("../src/ledger.js");
+  const { id } = record({ kind: "send", status: "submitted", chain: "base", asset: "USDC", usd: 1, to: "0x00000000000000000000000000000000000000bb" });
+  record({ id, status: "signed", tx: `0x${"cd".repeat(32)}`, tx_nonce: 1 });
+  fs.writeFileSync(s.world, JSON.stringify({ down: true }));
+  const d = await s.call("reconcile", {});
+  assert.equal(d.sato_agent.command, "reconcile");
+  assert.match(JSON.stringify(d.spends), /Base could not be asked/, "it did ask, and the node did not answer");
+  assert.ok(!JSON.stringify(d).includes(part), "reconcile");
   assert.ok(!s.stderr().includes(part) && !s.stderr().includes(key));
 });
 

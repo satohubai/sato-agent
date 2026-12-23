@@ -14,7 +14,7 @@ import { evaluate, loadPolicy } from "../policy.js";
 import { purchaseChain } from "../purchase.js";
 import { authorityMode, noteSendTerms, standingCapCovers } from "../authority/send.js";
 import { noteSpend } from "../jobs.js";
-import { digestOf, holdPreview } from "../preview.js";
+import { digestOf, holdPreview, urlTerms } from "../preview.js";
 import { approvalBound, executeSend, isAll, planSend, sendFields, sendIntent, sendLines, verifyBound } from "../send/index.js";
 import * as solana from "../solana.js";
 import { clean, cleanBody } from "../text.js";
@@ -213,8 +213,8 @@ export async function main(command, args) {
       // only takes another chain or asset is refused before anyone is asked.
       const quote = await quoteX402(url, { chain: payChain, method, body: flags.data, headers });
       // What a preview over MCP showed, or what this execute of one would now pay (src/preview.js). The body and headers are digests.
-      const asked = { cmd: "pay", chain: payChain, url, method, body: digestOf(flags.data ?? null), headers: digestOf(headers) };
-      if (quote.free) holdPreview({ eq: asked, max: { usd: 0 } }, { dryRun: Boolean(flags["dry-run"]) });
+      const asked = { cmd: "pay", chain: payChain, ...urlTerms("url", url), method, body: digestOf(flags.data ?? null), headers: digestOf(headers) };
+      if (quote.free) holdPreview({ eq: asked, max: { usd: 0 }, free: true }, { dryRun: Boolean(flags["dry-run"]) });
       if (quote.free) {
         // Nothing was asked for, so there is nothing to approve, reserve or pay.
         if (flags.json) return out("", { free: true, signed: false, settled: false, status: quote.status, chain: payChain, usd: 0, content_type: quote.content_type, body: cleanBody(quote.body) });
@@ -359,7 +359,7 @@ export async function main(command, args) {
         holdPreview(
           req.type === "transfer"
             ? { eq: { cmd: "solana-pay", to: i.to, asset: i.token, memo: i.memo ?? null, references: i.references }, max: { amount: i.amount } }
-            : { eq: { cmd: "solana-pay-transaction", link: i.link, payees: i.payees }, max: { usdc_units: i.usdc_units, lamports: i.lamports } },
+            : { eq: { cmd: "solana-pay-transaction", ...urlTerms("link", i.link), payees: i.payees }, max: { usdc_units: i.usdc_units, lamports: i.lamports } },
           { dryRun: Boolean(flags["dry-run"]) },
         );
         const check = await beforeSpend({ chain: "solana", intent: prepared.intent, checkArgs: prepared.checkArgs, expectKind: "address", usd: prepared.usd, to: req.type === "transfer" ? req.recipient : undefined, purchase: true, card: prepared.card });

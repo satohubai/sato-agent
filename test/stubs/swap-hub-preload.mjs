@@ -25,6 +25,7 @@ async function seller(url, headers, method) {
   const terms = process.env.SATO_TEST_SELLER_TERMS;
   const offer = OFFERS[path] && { ...OFFERS[path], ...(terms && existsSync(terms) ? JSON.parse(readFileSync(terms, "utf8")) : {}) };
   if (!offer) return new Response("no", { status: 404 });
+  if (offer.free) return new Response("free goods", { status: 200, headers: { "content-type": "text/plain" } }); // no longer asks for payment
   const unpaid = !headers.has("payment-signature") && !headers.has("x-payment");
   if (process.env.SATO_TEST_SELLER_LOG) appendFileSync(process.env.SATO_TEST_SELLER_LOG, `${unpaid ? "unpaid" : "paid"} ${method} ${path}\n`);
   if (!unpaid && process.env.SATO_TEST_SELLER_HOLD) while (existsSync(process.env.SATO_TEST_SELLER_HOLD)) await new Promise((r) => setTimeout(r, 50));

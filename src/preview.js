@@ -5,7 +5,7 @@
 // passes. A changed payee, a higher price, a lower minimum, another wallet or an expired preview is refused. One file per job id, so
 // a restart and a second server on the same folder see the same previews, and no count pushes one out.
 //
-// The record holds terms only: no key, no header value, no request body (those two are digests).
+// The record holds terms only: no key, no header value, no request body and no URL query (those are digests).
 
 import fs from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
@@ -25,6 +25,21 @@ export const PREVIEW_ENV = "SATO_AGENT_PREVIEW";
 export const HELD_ENV = "SATO_AGENT_PREVIEW_HELD"; // src/jobs.js refuses a reservation by a run that never compared
 
 export const digestOf = (value) => createHash("sha256").update(JSON.stringify(value ?? null)).digest("hex");
+
+/**
+ * A URL as a record keeps it: its address, without the query (which can carry an API key), as `jobs` shows it (src/cli/jobs.js),
+ * and a digest of the whole URL for the comparison.
+ */
+export function urlTerms(field, url) {
+  let shown = null;
+  try {
+    const u = new URL(url);
+    shown = `${u.origin}${u.pathname}`;
+  } catch {
+    // not a URL: only its digest is kept
+  }
+  return { [field]: shown, [`${field}_digest`]: digestOf(url) };
+}
 
 // A preview's own job id says that a preview made it: the last six digits are a digest of the ten before. It proves nothing and
 // protects nothing; it is how an id with no record left is refused instead of being taken for the caller's own new id.
@@ -108,8 +123,12 @@ function beyond(actual, bound, sign) {
 }
 
 const PAYEE_FIELDS = ["to", "pay_to", "recipient", "payees"];
+// What only a payment has. A run that pays and signs nothing (`free`: the server no longer asks for payment) has neither, and is a
+// better deal than the preview, not another payee.
+const PAID_ONLY = ["pay_to", "network"];
 function compare(shown, actual) {
   for (const [field, was] of Object.entries(shown.eq ?? {})) {
+    if (actual.free && PAID_ONLY.includes(field)) continue;
     const is = actual.eq?.[field];
     if (JSON.stringify(same(was)) === JSON.stringify(same(is))) continue;
     if (PAYEE_FIELDS.includes(field)) refuse("payee_changed", `the payee is no longer the one in the preview (${text(was)}).`, text(was), text(is));

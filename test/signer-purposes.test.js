@@ -255,6 +255,8 @@ test("purchase_payment on an EVM chain: at most the total, or the checked contra
   await refused(evm("purchase_payment", base({ to: EVIL, data: call("swap", 1n) }), contract), /another contract/, "another contract");
   await refused(evm("purchase_payment", base({ to: WHO, data: call("transferFrom", EVM_ME, EVIL, 1n) }), contract), /allowance/, "transferFrom");
   await refused(evm("purchase_payment", good, { chain: "base", asset: TOKEN, recipient: TOKEN }), /does not say/, "no total");
+  // A "merchant contract" that is really another token: a plain transfer on it would take that token, in any amount.
+  await refused(evm("purchase_payment", base({ to: WHO, data: call("transfer", EVIL, 10n ** 30n) }), contract), /another token/, "transfer on another token");
 });
 
 const AUTH = ["from", "to", "value", "validAfter", "validBefore", "nonce"].map((name) => ({ name, type: "x" }));

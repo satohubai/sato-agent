@@ -203,6 +203,8 @@ function evmPurchase({ request, ctx: { expect } }) {
   if (GRANTS.includes(selector(request.data))) return "this transaction grants an allowance, which only an exact approval step may do";
   if (to === evmAddress(expect.asset)) return tokenTransfer(request, expect, { units: max, exact: false });
   if (selector(request.data) === TRANSFER_FROM) return "this transaction moves tokens on someone's allowance, which a purchase never does";
+  // A plain transfer on any other contract than the payment's token would move another token, by an amount nothing here bounds.
+  if (selector(request.data) === TRANSFER) return "this transaction transfers another token than the one the purchase is paid in";
   return valueOf(request) === 0n ? null : "a purchase sends no native coin";
 }
 

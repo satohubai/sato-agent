@@ -17,9 +17,10 @@ const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
 const ONLY_LOCAL = new URL("./stubs/only-local.mjs", import.meta.url).href;
 const RECORD = new URL("./stubs/record-run.mjs", import.meta.url).href;
 
-// The sizes when this was written (2026-12-22): 703 kB packed, 2.34 MB unpacked, 98 files. Raise a limit on purpose, never by accident.
-const MAX_PACKED = 900_000;
-const MAX_UNPACKED = 3_000_000;
+// The sizes with job ids and automation in (2026-12-22): 920 kB packed, 3.02 MB unpacked, 186 files. Raise a limit on purpose,
+// never by accident.
+const MAX_PACKED = 1_050_000;
+const MAX_UNPACKED = 3_450_000;
 
 const dir = mkdtempSync(join(tmpdir(), "sato-agent-pack-"));
 const HL_STATE = join(dir, "hl.json");

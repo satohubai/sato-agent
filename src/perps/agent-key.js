@@ -1,0 +1,106 @@
+// Where the Hyperliquid trading (agent) key is kept: the store the wallet's own keys are in (src/keystore/).
+//   file      in the sealed perps.json (mode 600), as `private_key`
+//   keychain  one entry in the operating system's keychain; perps.json then holds `key_store: "keychain"` and the entry's name
+// The record in perps.json says which, so a key is only ever read from there: a folder set up before this keeps its key in the
+// file, and signs from it, until `keys migrate` moves it. Nothing here returns a key in a message or a report.
+
+import fs from "node:fs";
+import { privateKeyToAccount } from "viem/accounts";
+import { accountFor, KeystoreError, storeOf } from "../keystore/index.js";
+import * as keychain from "../keystore/keychain.js";
+import { paths, readJson } from "../store.js";
+
+export const agentAccount = (network, address) => `perps-${network}:${accountFor(address)}`;
+
+/** The store of one perps.json `agent` record, or null when it names no key (a stand-in, or nothing). */
+export const agentKeyStore = (record) => (record?.key_store === "keychain" ? "keychain" : typeof record?.private_key === "string" ? "file" : null);
+
+/** The store the wallet of this folder uses, so the one a new trading key goes in. */
+export function walletKeyStore() {
+  const w = readJson(paths.wallet());
+  return w ? storeOf(w) : "file";
+}
+
+const addressOf = (privateKey) => {
+  try {
+    return privateKeyToAccount(privateKey).address.toLowerCase();
+  } catch {
+    return null; // viem's message can quote the value it was given
+  }
+};
+
+/** The private key of a record, or null when its keychain entry is not there. Throws KeystoreError when the keychain cannot be read. */
+export function readAgentKey(record) {
+  if (agentKeyStore(record) !== "keychain") return record?.private_key ?? null;
+  let value;
+  try {
+    value = keychain.get(String(record.keychain_item));
+  } catch (err) {
+    if (err instanceof KeystoreError) throw new KeystoreError(`The Hyperliquid trading key is kept in the keychain. ${err.message} Nothing was signed. Unlock the keychain for this session. Tell the owner.`);
+    throw err;
+  }
+  return value === null ? null : Buffer.from(value, "base64").toString("utf8");
+}
+
+/** The fields a record holds for this key in `store`. In the keychain the key is written, read back and checked first. */
+export function storeAgentKey({ network, address, privateKey, store }) {
+  if (store !== "keychain") return { private_key: privateKey };
+  const keychain_item = agentAccount(network, address);
+  keychain.put(keychain_item, Buffer.from(privateKey).toString("base64"));
+  const back = readAgentKey({ key_store: "keychain", keychain_item });
+  if (!back || addressOf(back) !== address.toLowerCase()) throw new KeystoreError("The keychain did not give the trading key back as it was. The key was not saved.");
+  return { key_store: "keychain", keychain_item };
+}
+
+/** Is `privateKey` the key of `address`? */
+export const isKeyOf = (privateKey, address) => typeof privateKey === "string" && addressOf(privateKey) === String(address).toLowerCase();
+
+/**
+ * Remove this folder's keychain entry for one trading key: true removed, false it could not be, null there was none to remove.
+ * The name is worked out here, never taken from a record, so a copied folder or an edited file removes nothing of another's.
+ */
+export function eraseAgentKey(network, address) {
+  if (!keychain.keychainTool()) return null;
+  const account = agentAccount(network, address);
+  try {
+    if (keychain.get(account) === null) return null;
+    keychain.remove(account);
+    return true;
+  } catch (err) {
+    if (err instanceof KeystoreError) return false;
+    throw err;
+  }
+}
+
+/**
+ * For `doctor`, `status` and `overview`: one `{ network, address, key_store, key_store_ok }` per trading key perps.json names,
+ * [] when there is none, null when the file cannot be read. It takes no lock and writes nothing, and no key leaves it.
+ * `check: false` opens no keychain (key_store_ok is then null for a key kept there).
+ */
+export function describeTradingKeys({ check = true } = {}) {
+  let state;
+  try {
+    state = JSON.parse(fs.readFileSync(paths.perps(), "utf8"));
+  } catch (err) {
+    return err.code === "ENOENT" ? [] : null;
+  }
+  const out = [];
+  for (const [network, n] of Object.entries(state?.networks ?? {})) {
+    const a = n?.agent;
+    if (!a || a.tombstone) continue;
+    const key_store = agentKeyStore(a);
+    let key_store_ok = key_store === "file" ? true : null;
+    if (key_store === "keychain" && check) {
+      try {
+        key_store_ok = isKeyOf(readAgentKey(a), a.address);
+      } catch (err) {
+        if (!(err instanceof KeystoreError)) throw err;
+        key_store_ok = false;
+      }
+    }
+    out.push({ network: String(network).slice(0, 20), address: String(a.address).slice(0, 80), key_store, key_store_ok });
+  }
+  return out;
+}
+
+export const tradingKeyLine = (k) => `${k.network} ${k.address} key_store: ${k.key_store ?? "unknown"}${k.key_store_ok === false ? " ⛔ cannot be read" : ""}`;

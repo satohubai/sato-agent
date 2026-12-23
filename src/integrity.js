@@ -600,7 +600,7 @@ export function commitWallet(addresses, row) {
 }
 
 /**
- * Write (or, with `text` null, remove) perps.json (the Hyperliquid trading key, the jurisdiction confirmation and the builder-fee
+ * Write (or, with `text` null, remove) perps.json (the Hyperliquid trading key or its keychain entry's name, the jurisdiction confirmation and the builder-fee
  * approval), record `row` and seal the new digest as `perps_sha256`: one step under the ledger lock, like commitPolicy. A folder with
  * no readable seal takes no perps file: perps need a sealed wallet first.
  */
@@ -680,7 +680,7 @@ export function perpsFile() {
     const detail = text === null ? "is missing" : want === null ? "appeared outside the kit" : "was changed outside the kit";
     return {
       text,
-      problem: { rule: "perps_tampered", limit: null, observed: detail, message: `perps are stopped: the perps file (perps.json) ${detail}. It holds the Hyperliquid trading key and the owner's perps choices, and changes only through \`perps enable\` and \`perps revoke\`. Tell the owner. Only the owner can ask for \`sato-agent perps revoke\`, which retires every trading key; then \`perps enable\` starts again.` },
+      problem: { rule: "perps_tampered", limit: null, observed: detail, message: `perps are stopped: the perps file (perps.json) ${detail}. It holds the Hyperliquid trading key (or the name of its keychain entry) and the owner's perps choices, and changes only through \`perps enable\` and \`perps revoke\`. Tell the owner. Only the owner can ask for \`sato-agent perps revoke\`, which retires every trading key; then \`perps enable\` starts again.` },
     };
   });
 }

@@ -1,7 +1,7 @@
 // The two keys that sign on Hyperliquid, as src/perps/signer.js takes them: { address, signer }, where `signer` is an adapter.
 //
-//   the trading key   a Hyperliquid "agent" key the owner approves with `perps enable`. It is made here and stored exactly as before:
-//                     src/perps/setup.js seals it in perps.json and hands the stored value back. Its adapter signs one purpose,
+//   the trading key   a Hyperliquid "agent" key the owner approves with `perps enable`. It is made here; src/perps/agent-key.js
+//                     keeps it in the wallet's key store and hands the stored value back. Its adapter signs one purpose,
 //                     `hyperliquid_action` (orders, cancels, leverage), and nothing else.
 //   the main key      the wallet's own EVM key, for the two approvals, a revoke, and closes when there is no trading key.
 //

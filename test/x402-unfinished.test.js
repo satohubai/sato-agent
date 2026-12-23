@@ -42,6 +42,7 @@ const at = (url) => got.get(url) ?? got.set(url, { paid: [], unpaid: 0, requests
 /** What the server does with the n-th paid request for a path (the last one repeats). */
 const plays = new Map();
 let gate = null; // holds an unpaid request back (two runs at once)
+let onHang = null; // told when a paid request has arrived that will get no answer
 
 const offer = (path, amount = "10000") =>
   path.startsWith("/v1/")
@@ -57,7 +58,7 @@ const play = {
   ok: (res, path) => res.writeHead(200, { "content-type": "application/json", ...receipt(path) }).end('{"data":"the goods"}'),
   okNoReceipt: (res) => res.writeHead(200).end("the goods"),
   reset: (res) => res.socket.destroy(),
-  hang: () => {},
+  hang: () => onHang?.(), // no answer, ever
   rejected: (res, path) => ask(res, path),
   dearer: (res, path) => ask(res, path, "20000"),
   status: (code, withReceipt) => (res, path) => res.writeHead(code, withReceipt ? receipt(path) : {}).end("broken"),
@@ -65,8 +66,7 @@ const play = {
   unreadable: (res) => res.writeHead(200, { "PAYMENT-RESPONSE": "%%%not base64%%%" }).end("an answer"),
   cut: (res, path) => {
     res.writeHead(200, { "content-length": "1000", ...receipt(path) });
-    res.write("the first half");
-    setTimeout(() => res.socket.destroy(), 30);
+    res.write("the first half", () => res.socket.destroy()); // once the half has left
   },
   redirect: (to) => (res) => res.writeHead(302, { location: to }).end(),
 };
@@ -133,14 +133,22 @@ test("each way a service can fail: one signature, one reservation, two separate 
   for (const version of ["", "/v1"]) {
     for (const [i, [name, does, thrown, status, payment, delivery]] of cases.entries()) {
       if (version && name === "a receipt nobody can read") continue; // the same reader, one header name
-      await t.test(`${version || "/v2"}: ${name}`, async () => {
+      await t.test(`${version || "/v2"}: ${name}`, async (sub) => {
         const path = `${version}/fail-${i}`;
         plays.set(path, [does]);
         const url = `${origin}${path}`;
         const [total, signatures] = [micro(), signedLines()];
+        if (does === play.hang) {
+          // The time limit `pay` sets comes up when the service has the payment: not by the clock, which a busy machine can run out
+          // while the payment is still being signed.
+          const limit = new AbortController();
+          const real = AbortSignal.timeout;
+          sub.mock.method(AbortSignal, "timeout", (ms) => (ms === 400 ? limit.signal : real.call(AbortSignal, ms)));
+          onHang = () => limit.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+        }
         let r;
         try {
-          r = await pay(url, { timeoutMs: does === play.hang ? 400 : 10_000 });
+          r = await pay(url, { timeoutMs: does === play.hang ? 400 : 60_000 });
           assert.equal(thrown, null, "it returned");
           assert.equal(r.status, status);
           assert.equal(r.settled, payment === "settled");

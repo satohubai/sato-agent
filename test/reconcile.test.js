@@ -137,6 +137,42 @@ function sol({ status = null, height = EXPIRES + 1000, first = 0, genesis = SOLA
 }
 const two = (a, b = a) => ({ solana: () => [{ name: "one.example", r: sol(a) }, { name: "two.example", r: sol(b) }] });
 
+/**
+ * A clock the test moves, for `deps.clock`: a run's and each spend's time limits are counted on it, so which spends were looked at
+ * does not depend on how busy this machine is. Nothing else moves it: a stub that answers at once takes no time.
+ */
+function fakeClock() {
+  const start = 1_800_000_000_000;
+  let now = start;
+  const timers = new Set();
+  const earliest = () => [...timers].sort((a, b) => a.at - b.at)[0];
+  /** `ms` go by: every time limit that comes up on the way is acted on, at its own time. */
+  const pass = (ms) => {
+    const to = now + ms;
+    for (let next = earliest(); next && next.at <= to; next = earliest()) {
+      timers.delete(next);
+      now = next.at;
+      next.fn();
+    }
+    now = to;
+  };
+  /** Nobody will answer: time goes by until the kit gives the question up. A kit that set no limit leaves the test unfinished. */
+  const stall = () => void setImmediate(() => earliest() && pass(earliest().at - now));
+  return {
+    now: () => now,
+    setTimeout: (fn, ms) => {
+      const timer = { at: now + ms, fn };
+      timers.add(timer);
+      return timer;
+    },
+    clearTimeout: (timer) => void timers.delete(timer),
+    pass,
+    stall,
+    never: () => (stall(), new Promise(() => {})),
+    elapsed: () => now - start,
+  };
+}
+
 // ---------------------------------------------------------------- the table
 
 test("the status table covers every kind of spend, and every status the source writes for one", () => {
@@ -562,10 +598,10 @@ test("a run has a time limit: oldest first, what was decided is saved, and the r
   const ids = [a, b, c].map((tx, i) => open("send", [{ status: "signed", tx, tx_nonce: 90 + i }]));
   const done = evm({ [a]: { status: "success" }, [b]: { status: "success" }, [c]: { status: "success" } })("base");
   const asked = [];
-  const slow = { start: () => 0, evm: () => ({ ...done, getTransactionReceipt: (q) => (asked.push(q.hash), q.hash === b ? new Promise(() => {}) : done.getTransactionReceipt(q)) }) };
-  const t0 = Date.now();
-  const res = await reconcile({ ...slow, runMs: 150 });
-  assert.ok(Date.now() - t0 < 5_000, "it stops at the limit, not at the RPC's");
+  const slow = (clock = fakeClock()) => ({ clock, start: () => 0, evm: () => ({ ...done, getTransactionReceipt: (q) => (asked.push(q.hash), q.hash === b ? clock.never() : done.getTransactionReceipt(q)) }) });
+  const clock = fakeClock();
+  const res = await reconcile({ ...slow(clock), runMs: 150 });
+  assert.equal(clock.elapsed(), 150, "it stops at the limit, not at the RPC's");
   assert.deepEqual(asked, [a, b], "oldest first; the last one is not asked about");
   assert.deepEqual(res.spends.map((s) => [s.id, s.status, s.looked_at]), [[ids[0], "confirmed", true], [ids[1], null, false], [ids[2], null, false]]);
   assert.deepEqual([res.checked, res.resolved, res.settled, res.not_looked_at, res.unfinished.count], [1, 1, 1, 2, 2]);
@@ -574,7 +610,7 @@ test("a run has a time limit: oldest first, what was decided is saved, and the r
   assert.ok(reconcileLines(res).includes("2 were not looked at: the run stopped at its time limit. Run `sato-agent reconcile` again. Each run starts at another spend, so a later one can reach the rest."));
   assert.deepEqual([reconcileNext(res).by, reconcileNext(res).action, reconcileNext(res).args], ["agent", "reconcile", null], "running it again gets further");
   // Out of time before the first one was decided: running it again at once could go round in circles, so no step is named.
-  const none = await reconcile({ ...slow, runMs: 0 });
+  const none = await reconcile({ ...slow(), runMs: 0 });
   assert.deepEqual([none.checked, none.resolved, none.not_looked_at], [0, 0, 2]);
   assert.equal(reconcileNext(none), null);
   const rest = await reconcile({ evm: () => done });
@@ -584,8 +620,10 @@ test("a run has a time limit: oldest first, what was decided is saved, and the r
   recordPerp({ id: order, status: "signed", expires_after: 1 });
   const late = await reconcile({ hl: () => assert.fail("no time left"), runMs: 0 });
   assert.deepEqual([late.spends.map((s) => s.id), late.not_looked_at, late.checked], [[order], 1, 0]);
-  const stuck = await reconcile({ hl: () => ({ clearinghouseState: async () => ({ time: T0 }), orderStatus: () => new Promise(() => {}) }), runMs: 100 });
+  const venue = fakeClock();
+  const stuck = await reconcile({ clock: venue, hl: () => ({ clearinghouseState: async () => ({ time: T0 }), orderStatus: () => venue.never() }), runMs: 100 });
   assert.equal(stuck.not_looked_at, 1, "a venue that never answers");
+  assert.equal(venue.elapsed(), 100, "given up when the run's time was up");
   assert.ok(RUN_MS >= 60_000 && RUN_MS <= 300_000);
   recordPerp({ id: order, status: "never_placed" });
 });
@@ -604,14 +642,14 @@ test("a short page of the wallet's transactions is not the whole list: the payme
 
 test("one slow spend does not take the time of the others, and a chain that does not answer is asked once", async () => {
   closeAll();
-  const never = () => new Promise(() => {});
+  const clock = fakeClock();
+  const never = () => clock.never();
   const line = () => [{ status: "signed", tx: hash(), tx_nonce: 200 + n }];
   const [stuck, second, elsewhere] = [open("send", line()), open("send", line()), open("send", line(), { chain: "polygon" })];
   const asked = [];
-  const deps = { spendMs: 120, start: () => 0, evm: (chain) => ({ ...evm({ [entries().find((e) => e.id === elsewhere && e.tx).tx]: { status: "success" } })(chain), ...(chain === "base" ? { getChainId: never, getTransactionReceipt: never } : {}), asked: asked.push(chain) }) };
-  const t0 = Date.now();
+  const deps = { clock, spendMs: 120, start: () => 0, evm: (chain) => ({ ...evm({ [entries().find((e) => e.id === elsewhere && e.tx).tx]: { status: "success" } })(chain), ...(chain === "base" ? { getChainId: never, getTransactionReceipt: never } : {}), asked: asked.push(chain) }) };
   const res = await reconcile(deps);
-  assert.ok(Date.now() - t0 < 5_000);
+  assert.equal(clock.elapsed(), 120, "one spend's share went on the silent chain, and nothing else waited");
   assert.equal(only(res, elsewhere).status, "confirmed", "another chain is still looked at");
   assert.match(only(res, stuck).reason, /took more than 20 s, so it was given up to leave time for the others/);
   assert.deepEqual([only(res, stuck).looked_at, only(res, second).looked_at, only(res, second).skipped], [true, false, "Base"]);
@@ -624,13 +662,14 @@ test("one slow spend does not take the time of the others, and a chain that does
   assert.equal(reconcileNext(res), null, "no step that would not help");
   // An RPC that is slow but answers is not skipped.
   const slow = evm({})("base");
-  const late = await reconcile({ spendMs: 400, evm: () => ({ ...slow, getTransactionReceipt: () => new Promise((_, no) => setTimeout(() => no(notFound()), 20)) }) });
+  const answering = fakeClock();
+  const late = await reconcile({ clock: answering, spendMs: 400, evm: () => ({ ...slow, getTransactionReceipt: async () => (answering.pass(20), Promise.reject(notFound())) }) });
   assert.deepEqual(late.spends.map((s) => s.looked_at), [true, true]);
   closeAll();
   // Hyperliquid too.
   const orders = [perp(), perp()];
   for (const id of orders) recordPerp({ id, status: "signed", expires_after: 1 });
-  const p = await reconcile({ spendMs: 120, start: () => 1, hl: () => ({ clearinghouseState: never, orderStatus: never }) });
+  const p = await reconcile({ clock, spendMs: 120, start: () => 1, hl: () => ({ clearinghouseState: never, orderStatus: never }) });
   assert.deepEqual(p.spends.map((s) => [s.id, s.looked_at]), [[orders[0], false], [orders[1], true]], "it started at the second one, and lists them in order");
   assert.match(reconcileLines(p).join("\n"), /1 was not looked at: Hyperliquid mainnet did not answer/);
   for (const id of orders) recordPerp({ id, status: "never_placed" });
@@ -645,7 +684,9 @@ test("spends still in the 24-hour total are looked at first, the oldest first in
   // The run stops on the third one: the two that count were looked at. It settled nothing, and says that another run may not either.
   let looked = 0;
   const c = evm({})("base");
-  const cut = await reconcile({ runMs: 200, start: () => 0, evm:() => (++looked > 2 ? { ...c, getTransactionReceipt: () => new Promise(() => {}) } : c) });
+  const clock = fakeClock();
+  const cut = await reconcile({ clock, runMs: 200, start: () => 0, evm: () => (++looked > 2 ? { ...c, getTransactionReceipt: () => clock.never() } : c) });
+  assert.equal(clock.elapsed(), 200);
   assert.deepEqual(cut.spends.map((s) => s.looked_at), [true, true, false, false]);
   assert.ok(reconcileLines(cut).includes("2 were not looked at: the run stopped at its time limit. It settled nothing, so running it again at once can end the same way; try later. Each run starts at another spend, so a later one can reach the rest."));
   assert.equal(reconcileNext(cut), null);
@@ -656,7 +697,7 @@ test("a slow \"not found\" is an answer: the chain is not taken for silent, and 
   closeAll();
   const ids = [410, 411].map((nonce) => open("send", [{ status: "signed", tx: hash(), tx_nonce: nonce }]));
   const base = evm({})("base");
-  const late = (err) => ({ spendMs: 1_000, start: () => 0, evm: () => ({ ...base, getTransactionReceipt: () => new Promise((_, no) => setTimeout(() => no(err()), 300)) }) }); // silent = 250 ms here
+  const late = (err, clock = fakeClock()) => ({ clock, spendMs: 1_000, start: () => 0, evm: () => ({ ...base, getTransactionReceipt: async () => (clock.pass(300), Promise.reject(err())) }) }); // silent = 250 ms here
   const res = await reconcile(late(notFound));
   assert.deepEqual(ids.map((id) => only(res, id).looked_at), [true, true]);
   assert.match(only(res, ids[0]).reason, /has no receipt/);
@@ -672,11 +713,13 @@ test("slow spends that do answer never keep the older ones and the perps from be
   const ids = Array.from({ length: 11 }, (_, i) => open("send", [{ status: "signed", tx: hash(), tx_nonce: 421 + i }]));
   const order = perp();
   recordPerp({ id: order, status: "signed", expires_after: 1 });
-  const after = (fn) => async (q) => (await new Promise((r) => setTimeout(r, 100)), fn(q));
   const base = evm({})("base");
   // At least three questions a spend, 100 ms each: the eleven that count need more than the whole run.
-  const slow = { spendMs: 1_200, evm: () => ({ ...base, getChainId: after(base.getChainId), getTransactionReceipt: after(base.getTransactionReceipt), getBlock: after(base.getBlock) }) };
-  const res = await reconcile({ ...slow, runMs: 3_000, start: () => 0, hl: () => ({ clearinghouseState: async () => ({ time: T0 }), orderStatus: async () => null }) });
+  const slow = (clock = fakeClock()) => {
+    const after = (fn) => async (q) => (clock.pass(100), fn(q));
+    return { clock, spendMs: 1_200, evm: () => ({ ...base, getChainId: after(base.getChainId), getTransactionReceipt: after(base.getTransactionReceipt), getBlock: after(base.getBlock) }) };
+  };
+  const res = await reconcile({ ...slow(), runMs: 3_000, start: () => 0, hl: () => ({ clearinghouseState: async () => ({ time: T0 }), orderStatus: async () => null }) });
   assert.deepEqual([only(res, old).looked_at, only(res, order).looked_at], [true, true], "each group has a share of the time");
   const seen = ids.map((id) => only(res, id).looked_at);
   assert.ok(seen[0] && !seen.at(-1), "the run did stop before the last one");
@@ -689,7 +732,7 @@ test("slow spends that do answer never keep the older ones and the perps from be
   const { random } = Math;
   Math.random = () => 0.999;
   try {
-    const next = await reconcile({ ...slow, runMs: 500 });
+    const next = await reconcile({ ...slow(), runMs: 500 });
     assert.deepEqual([only(next, ids.at(-1)).looked_at, only(next, ids[0]).looked_at, only(next, ids[5]).looked_at], [true, false, false]);
     assert.ok(reconcileLines(next).some((l) => /Each run starts at another spend, so a later one can reach the rest\.$/.test(l)));
   } finally {
@@ -726,21 +769,23 @@ test("no request of the kit's own EVM client outlives the spend it is for", asyn
   open("send", [{ status: "signed", tx: hash(), tx_nonce: 400 }]);
   const was = globalThis.fetch;
   const signals = [];
+  const clock = fakeClock();
   globalThis.fetch = (url, init) =>
     new Promise((_, no) => {
       const signal = init?.signal ?? url?.signal;
       signals.push(signal);
       signal?.addEventListener("abort", () => no(signal.reason));
+      clock.stall(); // no answer: the run's time goes by
     });
   try {
-    const t0 = Date.now();
-    const res = await reconcile({ runMs: 300 });
+    // Longer than one endpoint's own limit (6 s), so nothing but the end of the spend can break the request off this soon.
+    const res = await reconcile({ clock, runMs: 10_000 });
+    assert.equal(clock.elapsed(), 10_000, "the run gave up at its own limit");
     assert.equal(res.not_looked_at, 1);
     await new Promise((r) => setTimeout(r, 50));
     assert.ok(signals.length > 0);
     const asked = signals.length;
     assert.ok(signals.every((s) => s?.aborted), "every request was broken off");
-    assert.ok(Date.now() - t0 < 2_000);
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(signals.length, asked, "and none was started afterwards");
   } finally {

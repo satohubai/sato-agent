@@ -1152,7 +1152,8 @@ test("revoke sets perps_off BEFORE it waits for the perps lock (a slow enable or
   let offWhileHeld;
   await withLock(async () => {
     revoking = perpsRevoke({ network: "testnet", hl: w.hl });
-    await new Promise((r) => setTimeout(r, 300));
+    // Waited for, not slept on: a revoke that set this only after the lock could not set it while the lock is held here.
+    for (const end = Date.now() + 10_000; !loadPolicy({ unverified: true }).perps_off && Date.now() < end; ) await new Promise((r) => setTimeout(r, 10));
     offWhileHeld = loadPolicy({ unverified: true }).perps_off;
     assert.equal(w.exchange.length, 0, "nothing on Hyperliquid while the lock is held");
   }, { name: "perps" });
@@ -1201,12 +1202,12 @@ test("the perps lock times out: revoke says perps are off but keys and fee are n
 const CLAIMS_RECORDED = /\brecorded\b|\bsaved\b|\baccepted\b|\breceived\b|\bconfirmed\b|receipt/i;
 
 /** A Sato Hub on this computer that does one thing with a report, so that the kit's real `fetch` is what is tested. */
-async function reportHub(mode) {
+async function reportHub(mode, onHang) {
   const hits = [];
   const server = createServer((req, res) => {
     hits.push(`${req.method} ${req.url}`);
     req.resume();
-    if (mode === "hang") return;
+    if (mode === "hang") return void onHang();
     if (mode === "drop") return void req.socket.destroy();
     if (mode === "redirect") return void res.writeHead(307, { location: "/elsewhere" }).end();
     res.writeHead(mode).end();
@@ -1216,7 +1217,12 @@ async function reportHub(mode) {
   return { hits, close: () => (server.closeAllConnections(), new Promise((done) => server.close(done))), post: (url, init) => fetch(`${base}${new URL(url).pathname}`, init) };
 }
 
-test("the report to Sato Hub: 204, 4xx, 5xx, a timeout, a dropped connection and a redirect never change the order, the exit or the next step", async () => {
+test("the report to Sato Hub: 204, 4xx, 5xx, a timeout, a dropped connection and a redirect never change the order, the exit or the next step", async (t) => {
+  // The report's time limit is set to 150 ms for the hanging hub only, and comes up when that hub has the report: not by the clock,
+  // which a busy machine can run out first. Every other hub answers within the kit's own limit.
+  let limit;
+  const real = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms) => (ms === 150 ? limit.signal : real.call(AbortSignal, ms)));
   const CASES = [
     [204, { result: "sent", http_status: 204 }],
     [400, { result: "failed", reason: "http_400", http_status: 400 }],
@@ -1232,9 +1238,10 @@ test("the report to Sato Hub: 204, 4xx, 5xx, a timeout, a dropped connection and
       const label = `order ${orderMode}, report ${mode}`;
       const { w } = await ready();
       w.orderMode = orderMode;
-      const hub = await reportHub(mode);
+      limit = new AbortController();
+      const hub = await reportHub(mode, () => limit.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")));
       const fetchImpl = (url, init) => (new URL(url).pathname === "/api/route/receipt" ? hub.post(url, init) : w.hubFetch(url, init));
-      const got = await perpsOpen(BUY, {}, { ...w.deps, fetchImpl, receiptTimeoutMs: 150 }).catch((e) => e);
+      const got = await perpsOpen(BUY, {}, { ...w.deps, fetchImpl, ...(mode === "hang" ? { receiptTimeoutMs: 150 } : {}) }).catch((e) => e);
       await hub.close();
       assert.equal(got instanceof Pending, orderMode === "unknown", `${label}: ${got}`);
       const r = got instanceof Error ? got.result : got;

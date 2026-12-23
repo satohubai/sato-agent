@@ -34,6 +34,7 @@ let endpoint;
 let root;
 let mode = "ok";
 let answer = null;
+let onUnanswered = null; // told when a request has arrived that will get no answer
 const asked = [];
 
 before(async () => {
@@ -44,7 +45,7 @@ before(async () => {
     req.on("end", () => {
       const { method, params } = JSON.parse(body);
       asked.push({ method, name: params.name, args: params.arguments, ua: req.headers["user-agent"] });
-      if (mode === "timeout") return; // never answers
+      if (mode === "timeout") return onUnanswered?.(); // never answers
       if (mode === "404" || mode === "429") {
         res.writeHead(Number(mode), mode === "429" ? { "retry-after": "7" } : {});
         return res.end("no");
@@ -102,8 +103,15 @@ for (const name of Object.keys(RUNS)) {
   });
 
   for (const [kind, reason] of [["404", "not_found"], ["429", "rate_limited"], ["malformed", "unexpected_answer"], ["timeout", "timeout"]]) {
-    test(`${name}: ${kind}`, async () => {
+    test(`${name}: ${kind}`, async (t) => {
       mode = kind;
+      if (kind === "timeout") {
+        // The client's time limit comes up when Sato Hub has the request: not by the clock, which a busy machine can run out first.
+        const limit = new AbortController();
+        const real = AbortSignal.timeout;
+        t.mock.method(AbortSignal, "timeout", (ms) => (ms === 150 ? limit.signal : real.call(AbortSignal, ms)));
+        onUnanswered = () => limit.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      }
       const r = await run(name, kind === "timeout" ? { timeoutMs: 150 } : {});
       assert.deepEqual([r.exit, r.reason, r.json.ok, r.json.data ?? null], [1, reason, false, null], r.lines.join("\n"));
       assert.equal(r.json.error.code, reason);

@@ -184,11 +184,14 @@ const ENDPOINT_MS = 6_000;
 const OUT_OF_TIME = "the run's time limit came before it was looked up";
 const TOO_SLOW = `looking it up took more than ${SPEND_MS / 1000} s, so it was given up to leave time for the others`;
 /**
- * What the code below runs in. The run: { until, hung, spendMs }: when it stops, and who left a question unanswered. Inside one spend
- * also { signal, who }: `signal` breaks off whatever is still being asked once the spend is done with, and `who` is being asked.
+ * What the code below runs in. The run: { until, hung, spendMs, clock }: when it stops, and who left a question unanswered. Inside one
+ * spend also { signal, who }: `signal` breaks off whatever is still being asked once the spend is done with, and `who` is being asked.
  */
 const run = new AsyncLocalStorage();
-const timeLeft = () => (run.getStore()?.until ?? Infinity) - Date.now();
+/** The clock the time limits above are read from and counted on. Only a test gives a run another one (`deps.clock`). */
+const REAL_CLOCK = Object.freeze({ now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (t) => clearTimeout(t) });
+const clock = () => run.getStore()?.clock ?? REAL_CLOCK;
+const timeLeft = () => (run.getStore()?.until ?? Infinity) - clock().now();
 const asking = (who, fn) => run.run({ ...run.getStore(), who }, fn);
 const isHung = (who) => run.getStore()?.hung?.has(who) ?? false;
 /**
@@ -202,24 +205,25 @@ const bounded = (ask) =>
     const { hung, who, spendMs = SPEND_MS } = run.getStore() ?? {};
     const ms = Math.min(CALL_MS, timeLeft());
     if (ms <= 0) return reject(new Error("the time limit was reached"));
-    const from = Date.now();
+    const time = clock();
+    const from = time.now();
     const unanswered = (err) => {
-      if (who && Date.now() - from >= Math.min(HUNG_MS, spendMs / 4) && !SAYS_NONE.test(err?.name ?? "")) hung?.add(who);
+      if (who && time.now() - from >= Math.min(HUNG_MS, spendMs / 4) && !SAYS_NONE.test(err?.name ?? "")) hung?.add(who);
       reject(err);
     };
     const stop = new AbortController();
-    const t = setTimeout(() => (unanswered(new Error(`no answer in ${Math.ceil(ms / 1000)} s`)), stop.abort()), ms);
-    new Promise((res) => res(ask(stop.signal))).then(resolve, unanswered).finally(() => clearTimeout(t));
+    const t = time.setTimeout(() => (unanswered(new Error(`no answer in ${Math.ceil(ms / 1000)} s`)), stop.abort()), ms);
+    new Promise((res) => res(ask(stop.signal))).then(resolve, unanswered).finally(() => time.clearTimeout(t));
   });
 /** Look one spend up within its own share of the run. Nothing it asked is left running afterwards: that would keep the process alive. */
 async function oneSpend(fn) {
   const at = run.getStore();
   const spendMs = at.spendMs ?? SPEND_MS;
   const stop = new AbortController();
-  const mine = { ...at, until: Math.min(at.until, Date.now() + spendMs), signal: stop.signal };
+  const mine = { ...at, until: Math.min(at.until, clock().now() + spendMs), signal: stop.signal };
   try {
     const v = await run.run(mine, fn);
-    return { v, cut: Date.now() >= mine.until };
+    return { v, cut: clock().now() >= mine.until };
   } finally {
     stop.abort();
   }
@@ -697,9 +701,12 @@ async function settlePerps(open, wallet, deps) {
  * `spends` has one entry per spend, the oldest first in each group, with `status` (what was written, or null when it is still open) and a
  * plain `reason`; `unfinished` is unfinishedSummary() after.
  * deps (tests): evm(chain) a public client, solana() a list of { name, r }, hl(network), perpsWaitMs, runMs, spendMs, start(n) the place
- * of the spend to start at, of n.
+ * of the spend to start at, of n, clock { now, setTimeout, clearTimeout } what runMs and spendMs are counted on.
  */
-export const reconcile = (deps = {}) => run.run({ until: Date.now() + (deps.runMs ?? RUN_MS), hung: new Set(), spendMs: deps.spendMs ?? SPEND_MS }, () => lookAll(deps));
+export const reconcile = (deps = {}) => {
+  const time = deps.clock ?? REAL_CLOCK;
+  return run.run({ until: time.now() + (deps.runMs ?? RUN_MS), hung: new Set(), spendMs: deps.spendMs ?? SPEND_MS, clock: time }, () => lookAll(deps));
+};
 
 /** The part of a run kept for the older spends, and as much for the perps: 20 s of the 2 minutes each, one slow spend. */
 const KEPT = 1 / 6;
@@ -717,7 +724,7 @@ async function lookAll(deps) {
   const { ledger, wallet } = trusted();
   tidyKept(ledger);
   const { until: end } = run.getStore();
-  const kept = (end - Date.now()) * KEPT;
+  const kept = (end - clock().now()) * KEPT;
   const counts = (o) => Date.now() - Date.parse(o.first_ts) < DAY_MS;
   const open_ = unfinishedSpends(ledger);
   const [recent, older] = [open_.filter(counts), [...open_.filter((x) => !counts(x)), ...unfinishedFiles(ledger)]];

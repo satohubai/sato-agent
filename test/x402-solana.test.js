@@ -462,21 +462,37 @@ test("a node that cannot confirm the blockhash after signing: not sent, stays co
   reset();
 });
 
-test("a node that never answers the blockhash check after signing: ends as Pending (not sent, counted), never hangs", async () => {
+/**
+ * The kit's RPC time limit (`rpcTimeoutMs`, 300 here) comes up when the node has a question it will never answer, not by the clock:
+ * on a busy machine 300 ms can run out while the healthy questions before it are still being answered. A kit that set no limit
+ * leaves the test unfinished, and `timeout` fails it.
+ */
+function rpcLimitComesUpAtTheHang(t) {
+  const real = globalThis.setTimeout;
+  const limits = [];
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    if (ms !== 300) return real(fn, ms, ...args);
+    limits.push(fn);
+    return real(() => {}, 0); // a real handle, for the kit's `unref` and `clearTimeout`
+  });
+  rpcHook = (method) => method === rpcHang && real(() => limits.splice(0).forEach((fn) => fn()), 0);
+}
+
+test("a node that never answers the blockhash check after signing: ends as Pending (not sent, counted), never hangs", { timeout: 60_000 }, async (t) => {
   rpcHang = "getBlockHeight";
+  rpcLimitComesUpAtTheHang(t);
   const n = payments.length;
   const before = spent();
-  const t0 = Date.now();
   await assert.rejects(pay(`${origin}/a`, { chain: "solana", rpcTimeoutMs: 300 }), (e) => e instanceof Pending && e.details.sent === false && /timed out/.test(e.message));
-  assert.ok(Date.now() - t0 < 10_000, "bounded");
   assert.equal(payments.length, n, "nothing sent");
   assert.equal(micro(spent()), micro(before) + 10_000, "signed: stays counted");
   assert.equal(rows().at(-1).status, "signed_not_sent");
   reset();
 });
 
-test("a node that never answers while the transaction is built: aborts before anything is signed, released, never hangs", async () => {
+test("a node that never answers while the transaction is built: aborts before anything is signed, released, never hangs", { timeout: 60_000 }, async (t) => {
   rpcHang = "getLatestBlockhash";
+  rpcLimitComesUpAtTheHang(t);
   const n = payments.length;
   const before = spent();
   await assert.rejects(pay(`${origin}/a`, { chain: "solana", rpcTimeoutMs: 300 }), (e) => !(e instanceof Pending) && /timed out/.test(e.message));

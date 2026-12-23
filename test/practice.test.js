@@ -91,6 +91,25 @@ test("the request guard refuses every write to a real network and allows only pl
   }
 });
 
+test("a practice folder turns the MCP action tools on at once, after the same approval; a real folder waits 24 hours", async () => {
+  for (const practice of [true, false]) {
+    const folder = join(scratch, practice ? "actions-practice" : "actions-real");
+    const flag = practice ? ["--practice"] : [];
+    assert.equal((await cli([...(practice ? ["practice", "start"] : ["init"])], { folder })).code, 0);
+    let r = await cli(["policy", "set", "--chains", "base", "--per-tx", "1", "--per-day", "2", "--approval", "auto", "--check-gate", "off", ...flag], { folder });
+    if (r.code === 5) r = await cli(["policy", "set", "--chains", "base", "--per-tx", "1", "--per-day", "2", "--approval", "auto", "--check-gate", "off", "--approve", /--approve ([0-9a-f]{8})/.exec(r.stderr)[1], ...flag], { folder });
+    assert.equal(r.code, 0, r.text);
+    r = await cli(["mcp", "actions", "on", ...flag], { folder });
+    assert.equal(r.code, 5, r.text);
+    assert.equal(r.text.includes("at once in a practice folder"), practice, r.text);
+    r = await cli(["mcp", "actions", "on", "--approve", /--approve ([0-9a-f]{8})/.exec(r.stderr)[1], "--json", ...flag], { folder });
+    assert.equal(r.code, 0, r.text);
+    const state = JSON.parse(r.stdout);
+    assert.equal(state.on ?? state.actions?.on, practice, r.stdout);
+    assert.equal(Boolean(state.waiting_until ?? state.actions?.waiting_until), !practice, r.stdout);
+  }
+});
+
 test("a full practice session: send, swap, pay a local seller, perps refused; nothing leaves this computer", async () => {
   let r = await cli(["practice", "start"]);
   assert.equal(r.code, 0, r.text);

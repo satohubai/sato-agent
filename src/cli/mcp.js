@@ -3,6 +3,7 @@
 
 import { PlainError, UsageError } from "../errors.js";
 import { RAISE_DELAY_MS } from "../facts.js";
+import { isPractice } from "../store.js";
 import { flags, out } from "./io.js";
 
 const USAGE = "mcp [--read-only] | mcp actions [on|off] [--approve <code>]";
@@ -43,7 +44,7 @@ async function actions(word) {
   await authorizeOwner({ cmd: "mcp actions", value: "on" }, [
     "Turn on the MCP action tools: an AI connected to `sato-agent mcp` can then send, swap, bridge, pay, buy and trade through this kit.",
     "Your limits, chosen modules, approval choices and checks apply as on the command line. Inside them it acts without asking you.",
-    `It takes effect ${hours} hours after this approval. \`sato-agent mcp actions off\` ends it at once.`,
+    `It takes effect ${isPractice() ? "at once in a practice folder" : `${hours} hours after this approval`}. \`sato-agent mcp actions off\` ends it at once.`,
   ]);
   await set("on");
   const s = actionsState(loadPolicy);

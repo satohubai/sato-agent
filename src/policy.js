@@ -19,13 +19,13 @@
 import { isAddress as isEvmAddress } from "viem";
 import { isAddress as isSolanaAddress } from "@solana/kit";
 import { randomUUID } from "node:crypto";
-import { paths, readJson } from "./store.js";
+import { isPractice, paths, readJson } from "./store.js";
 import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChainKeys, hasFeature, isEvm, labelList, labelOf, orList, pipeList } from "./chains.js";
 import { PlainError, Refused } from "./errors.js";
 import { capabilityOfFeature, reasonFor } from "./coverage/chains.js";
 import { RAISE_DELAY_MS } from "./facts.js";
 import { KIT_MODULES, modulesOf, parseModules, speaksOfModules, validModules } from "./modules.js";
-import { PAUSE_ENDED, appendRow, commitPolicy, folderHasHistory, lastLedgerRepair, lastRecordedPolicy, pauseRefusal, policyFileText, sha256, snapshot, withLedgerLock } from "./integrity.js";
+import { PAUSE_ENDED, appendRow, commitPolicy, folderHasHistory, lastLedgerRepair, lastRecordedPolicy, pauseRefusal, policyFileText, sealedWallet, sha256, snapshot, withLedgerLock } from "./integrity.js";
 
 export { Refused } from "./errors.js";
 
@@ -638,6 +638,9 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
     if (part.key === "purchases" && next.purchase_approval === cmp.purchase_approval) loosened.add("approval");
     else loosened.add(part.key);
   }
+  // In a practice folder nothing is real, so turning the MCP action tools on there does not wait. Both marks are needed: the folder
+  // says practice and so does the wallet sealed into it, so a real folder run with --practice keeps the wait.
+  if (loosened.has("mcp_actions") && isPractice() && sealedWallet()?.practice === true) loosened.delete("mcp_actions");
   if (fromNothing) raises.unshift(FROM_NOTHING_RAISE);
   else if (!stored && recorded) raises.unshift("policy file was missing; compared with the last recorded policy");
   const touched = new Set(PARTS.filter((x) => x.opts.some((o) => opts[o] !== undefined)).map((x) => x.key));

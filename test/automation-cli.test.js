@@ -104,6 +104,19 @@ test("widening needs the owner and then waits 24 hours; a stop in between drops 
   assert.deepEqual([rules()[0].caps.max_runs, rules()[0].pending], [50, null], "the raise queued before the stop is gone");
 });
 
+test("a `when` rule runs once by default; --once and --repeat are both accepted, and never together", async () => {
+  const when = ["auto", "add", "when", "--do", "status", "--price", "ETH", "--above", "2000", "--dry-run"];
+  for (const [extra, repeat] of [[[], false], [["--once"], false], [["--repeat"], true]]) {
+    const r = await json(...when, ...extra);
+    assert.deepEqual([r.status, r.doc.rule.repeat], [0, repeat], extra.join(" "));
+  }
+  const both = await cli(...when, "--once", "--repeat");
+  assert.equal(both.status, 2, both.stdout);
+  assert.match(both.stderr, /opposite/);
+  const scheduled = await cli(...send, "--once", "--dry-run");
+  assert.equal(scheduled.status, 2, scheduled.stdout);
+});
+
 test("a limit order killed after `started` never spends again by itself; `auto resume` lets it fire once more", async () => {
   const rule = keep("raaaaaaa9", "limit", { chain: "base", from: "USDC", to: "ETH", amount: "5", "max-price": "3000" });
   const at = Date.parse(rule.created_at) + 500;

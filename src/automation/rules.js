@@ -45,9 +45,9 @@ const NEVER = ["skip-check", "header", "collect", "give-up", "dry-run-child"];
 const CONDITION_FLAGS = ["price", "balance", "changes", "slug", "above", "below"];
 const BY_TYPE = {
   recurring: ["schedule", "missed"],
-  when: [...CONDITION_FLAGS, "cooldown", "repeat"],
-  limit: ["max-price", "min-price"],
-  stop: ["trigger", "max-price", "min-price"],
+  when: [...CONDITION_FLAGS, "cooldown", "repeat", "once"],
+  limit: ["max-price", "min-price", "once"],
+  stop: ["trigger", "max-price", "min-price", "once"],
   rebalance: ["schedule", "missed", "weights", "drift", "max-swaps", "keep-gas"],
 };
 const TYPE_FLAGS = [...new Set(Object.values(BY_TYPE).flat())];
@@ -254,6 +254,8 @@ export function buildRule(type, flags) {
     def.missed = flags.missed ?? "skip";
     if (!MISSED.includes(def.missed)) throw need("--missed is skip or run_one");
   } else {
+    // Once is the default; `--once` says it out loud.
+    if (flags.once && flags.repeat) throw need("--once and --repeat say opposite things: give one, or neither (then it runs once)");
     def.repeat = Boolean(flags.repeat) && type === "when";
     def.cooldown_ms = flags.cooldown === undefined ? DEFAULT_COOLDOWN_MS : duration(flags.cooldown, "--cooldown");
   }

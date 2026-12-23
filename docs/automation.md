@@ -53,8 +53,9 @@ sato-agent auto add when --changes --do recommend
 ```
 
 The condition is `--price <asset>` or `--balance <asset>` with `--above` or `--below`, or `--changes` (Sato
-Hub's listings changed; `--slug` narrows it). `--once` fires one time. `--repeat` (the default) waits
-`--cooldown` (1h unless you say) between firings. Price conditions use a Chainlink feed read from the chain,
+Hub's listings changed; `--slug` narrows it). A `when` rule runs once unless you give `--repeat`; `--once`
+says the default out loud, and giving both is refused. A repeating rule waits `--cooldown` (1h unless you
+say) between firings. `limit` and `stop` orders always run once. Price conditions use a Chainlink feed read from the chain,
 never a venue's own quote; an asset with no such feed is refused when you add the rule. A read that fails is
 "not known" and starts nothing.
 

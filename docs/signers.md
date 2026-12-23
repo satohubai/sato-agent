@@ -7,8 +7,9 @@ native coin or a token, and a stablecoin checkout), the exact approvals a swap o
 zero), an EVM swap, a bridge order, a purchase payment and an x402 payment authorization (which includes a gift card
 payment), on either chain the Sato Passport join and single-wallet actions and the referral name requests, and the
 ERC-8004 registration, registration-file and payment-wallet transactions with the set-wallet proof (each transaction is
-held to the chain's registry address, the proof to the declared agent, this wallet and that registry). The other
-EVM signatures (Bitrefill login) and Hyperliquid still sign with the kit's own wallet as before. There is no
+held to the chain's registry address, the proof to the declared agent, this wallet and that registry), and the Bitrefill
+sign-in (held to Bitrefill's host, this wallet's address and one URI line on that host). Hyperliquid still signs with the
+kit's own keys as before. There is no
 CLI flag to choose a signer, and the package exports no module, so an outside adapter can only be built by code inside the
 package.
 

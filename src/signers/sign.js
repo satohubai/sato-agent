@@ -136,6 +136,15 @@ export async function signAccountTyped({ signer, account }, data, ctx) {
   return sign(adapter, "typed", data, { ...ctx, counted: false });
 }
 
+/**
+ * For a command's own text sign-in: the address that will sign, and `sign(message, ctx)` through that adapter. `account` and
+ * `signer` as evmAccountAdapter takes them. It moves no money, so it is not counted.
+ */
+export async function accountMessageSigner({ signer, account } = {}) {
+  const { adapter, address } = await evmAccountAdapter({ given: signer, account });
+  return { address, sign: (message, ctx) => sign(adapter, "message", message, { ...ctx, counted: false }) };
+}
+
 /** An adapter in the shape x402's EVM schemes take as a signer. `ctx` is read at each signature. */
 export function typedDataSigner({ adapter, address }, ctx) {
   return { address, looksForStop: true, signTypedData: (data) => sign(adapter, "typed", data, ctx()) };

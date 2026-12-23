@@ -175,3 +175,17 @@ test("ERC-8004: register, setAgentURI and both payment-wallet proofs are the byt
   const elsewhere = proof("base", 1_800_000_000n);
   await assert.rejects(signed({ ...elsewhere, domain: { ...elsewhere.domain, verifyingContract: PAYEE } }), /another contract/);
 });
+
+test("Bitrefill's sign-in is the bytes signed before; another host, address or a second URI line is not signed", async () => {
+  const { privateKeyToAccount } = await import("viem/accounts");
+  const { accountMessageSigner } = await import("../src/signers/sign.js");
+  const account = privateKeyToAccount(KEY);
+  const login = await accountMessageSigner({ account });
+  const message = (host = "api.bitrefill.com", address = account.address, extra = []) =>
+    [`${host} wants you to sign in with your Ethereum account:`, address, "", ...extra, `URI: https://${host}`, "Version: 1", "Chain ID: 8453", "Nonce: abc12345", "Issued At: 2026-12-01T00:00:00.000Z"].join("\n");
+  const signed = (text) => login.sign(text, { purpose: "bitrefill_login", expect: { recipient: "api.bitrefill.com" } });
+  assert.equal(await signed(message()), GOLDEN.bitrefill);
+  await assert.rejects(signed(message("example.com")), /only a sign-in for api\.bitrefill\.com/);
+  await assert.rejects(signed(message("api.bitrefill.com", PAYEE)), /another address/);
+  await assert.rejects(signed(message("api.bitrefill.com", account.address, ["URI: https://api.bitrefill.com"])), /URI is elsewhere/);
+});

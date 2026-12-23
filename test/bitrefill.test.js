@@ -242,14 +242,14 @@ test("only the Bitrefill sign-in, the referral name request (v0.3.2) and the one
   const files = readdirSync(src, { recursive: true }).filter((f) => f.endsWith(".js"));
   const signing = files.filter((f) => /signMessage\(|signTypedData\(/.test(readFileSync(join(src, f), "utf8"))).sort();
   const adapters = ["external-evm.js", "external-svm.js", "local.js"].map((f) => join("signers", f));
-  assert.deepEqual(signing, ["bitrefill.js", join("perps", "signer.js"), ...adapters]);
+  assert.deepEqual(signing, [join("perps", "signer.js"), ...adapters]);
   // The signer adapters (src/signers/) sign with this wallet's key, after the purpose check (src/signers/purposes.js). The files
   // that may load them are these, each only through src/signers/sign.js (a transaction; x402's one typed authorization; reconcile.js
   // only asks what became of a request) and never by importing the bare `sign`.
   const outside = [...files.map((f) => join(src, f)).filter((f) => !f.startsWith(join(src, "signers"))), ...["bin"].flatMap((d) => readdirSync(join(src, "..", d), { recursive: true }).filter((f) => f.endsWith(".js")).map((f) => join(src, "..", d, f)))];
   const LOADS = /["'](?:\.{1,2}\/)+(?:src\/)?signers\/|["']\.\/signers\//;
   const loading = outside.filter((f) => LOADS.test(readFileSync(f, "utf8")));
-  assert.deepEqual(loading.map((f) => f.slice(src.length)).sort(), ["base.js", "checkout.js", "commerce.js", "reconcile.js", "purchase-solana.js", join("send", "solana.js"), "solana.js", join("swap", "solana.js"), "x402-solana.js", "x402.js", "referral-names.js"].sort());
+  assert.deepEqual(loading.map((f) => f.slice(src.length)).sort(), ["base.js", "bitrefill.js", "checkout.js", "commerce.js", "reconcile.js", "purchase-solana.js", join("send", "solana.js"), "solana.js", join("swap", "solana.js"), "x402-solana.js", "x402.js", "referral-names.js"].sort());
   for (const f of loading) {
     for (const line of readFileSync(f, "utf8").split("\n").filter((l) => LOADS.test(l))) {
       assert.match(line, /^import \{ [\w, ]+ \} from "[./]+signers\/sign\.js";$/, f);

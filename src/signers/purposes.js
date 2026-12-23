@@ -309,7 +309,8 @@ function bitrefillLogin({ request, address, ctx: { expect } }) {
   const lines = request.split("\n");
   if (lines[0] !== `${BITREFILL_HOST} wants you to sign in with your Ethereum account:`) return `only a sign-in for ${BITREFILL_HOST} is signed here`;
   if (lower(lines[1]) !== lower(address)) return "the sign-in message is for another address";
-  const uri = lines.find((l) => l.startsWith("URI: "))?.slice(5);
+  const uris = lines.filter((l) => l.startsWith("URI: ")); // one only: a statement line cannot stand in for the URI
+  const uri = uris.length === 1 ? uris[0].slice(5) : undefined;
   if (uri !== `https://${BITREFILL_HOST}` && !uri?.startsWith(`https://${BITREFILL_HOST}/`)) return "the sign-in message's URI is elsewhere";
   return null;
 }

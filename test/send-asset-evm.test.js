@@ -87,7 +87,23 @@ const run = async (req, w, extra = {}) => {
 };
 const lastRow = () => actions().filter((a) => a.kind === "send").at(-1);
 
-test("the owner's stop, at every moment of a send of the native coin and of a token (Base, Polygon)", async () => {
+// SATO_AGENT_AUTHORITY=on holds a token with no price to a limit in its own units (or the owner's approval of that one send).
+const AUTHORITY_ON = process.env.SATO_AGENT_AUTHORITY === "on";
+const capPepe = (t, chains) => {
+  setPolicy({ unitCaps: chains.map((c) => `${c}:${PEPE}:none:${"1".padEnd(34, "0")}`) });
+  t.after(() => setPolicy({ unitCaps: ["none"] }));
+};
+/** Under `on`: the send is first refused `no_price` with nothing sent, then the owner's standing cap is set for the rest of the test. */
+async function capUnpriced(t, chains, attempt, w) {
+  if (!AUTHORITY_ON) return;
+  const before = w.state.sent.length;
+  assert.equal(await rule(attempt()), "no_price");
+  assert.equal(w.state.sent.length, before, "nothing was sent");
+  capPepe(t, chains);
+}
+
+test("the owner's stop, at every moment of a send of the native coin and of a token (Base, Polygon)", async (t) => {
+  if (AUTHORITY_ON) capPepe(t, ["polygon"]);
   const { signedFirst, sweep, stoppedThenResumed, counted } = await import("./stop-helpers.js");
   const cases = [
     { req: { amount: "0.001", asset: "ETH" }, w: {}, sim: { native: true, units: wei(0.001) } },
@@ -101,8 +117,11 @@ test("the owner's stop, at every moment of a send of the native coin and of a to
       return { run: () => send.executeSend(plan, deps), ...counted(w.c, w.state) };
     };
     const { list, runs } = await sweep(world_);
-    assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"], JSON.stringify(req));
-    assert.match(runs[2].err.message, /was signed, and the kit was stopped before it was sent\. It was not sent\./);
+    // Under `on` the authority is one more place the stop is read: after the signature and before anything leaves.
+    const expected = AUTHORITY_ON ? ["refused 0/0", "refused 0/0", "refused 0/0", "refused 1/0", "pending 1/0", "ok 1/1"] : ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"];
+    assert.deepEqual(list, expected, JSON.stringify(req));
+    if (AUTHORITY_ON) assert.equal(runs[3].counted, 0, "signed, then refused at dispatch: nothing left the process, so nothing stays counted");
+    assert.match(runs.at(-2).err.message, /was signed, and the kit was stopped before it was sent\. It was not sent\./);
     await stoppedThenResumed(world_);
     await signedFirst(world_);
   }
@@ -232,7 +251,7 @@ test("WETH is a token with a price: Chainlink ETH/USD, 18 decimals", async () =>
 
 // ------------------------------------------------------------------ any other token: no price, still sent
 
-test("an ordinary token by address: read from the chain, shown with symbol AND short address, counts $0, recorded unpriced, never quoted", async () => {
+test("an ordinary token by address: read from the chain, shown with symbol AND short address, counts $0, recorded unpriced, never quoted", async (t) => {
   const w = world({ tokens: { [PEPE]: { balance: 5_000_000n * 10n ** 18n, symbol: "PEPE", name: "Pepe" } } });
   const units = 1000n * 10n ** 18n;
   const { plan, deps } = await run({ amount: "1000", asset: PEPE }, w, { simulate: simulation({ units }) });
@@ -242,6 +261,7 @@ test("an ordinary token by address: read from the chain, shown with symbol AND s
   assert.ok(lines.includes("  Not counted against your USD limits (no price)."));
   assert.ok(lines.includes("  No Sato Hub fee; network gas only."));
   const before = spentLast24h().usd;
+  await capUnpriced(t, ["base"], () => send.executeSend(plan, deps), w);
   const r = await send.executeSend(plan, deps);
   assert.match(r.tx, /^0x/);
   const row = lastRow();
@@ -250,10 +270,11 @@ test("an ordinary token by address: read from the chain, shown with symbol AND s
   assert.equal(spentLast24h().usd, before, "it counts $0 against the 24 hours");
 });
 
-test("an unpriced token follows the normal limits: the chain and the allowlist still apply, the dollar caps never refuse it, and no approval is forced", async () => {
+test("an unpriced token follows the normal limits: the chain and the allowlist still apply, the dollar caps never refuse it, and no approval is forced", async (t) => {
   const w = world({ tokens: { [PEPE]: { balance: 5_000_000n * 10n ** 18n, symbol: "PEPE" } } });
   const { plan, deps } = await run({ amount: "4000000", asset: PEPE }, w, { simulate: simulation({ units: 4_000_000n * 10n ** 18n }) });
   assert.equal(plan.unpriced, true);
+  await capUnpriced(t, ["base"], () => send.executeSend(plan, deps), w);
   await send.executeSend(plan, deps); // far more than any dollar cap could say; $0 against them
   setPolicy({ allowRecipients: ["0x2222222222222222222222222222222222222222"] });
   try {
@@ -306,7 +327,7 @@ test("token amounts: all is the whole balance, more than the balance and more de
 
 // ------------------------------------------------------------------ limits across kinds, and the broadcast rules
 
-test("the USD limits count stables, native coins and tokens together, in dollars", async () => {
+test("the USD limits count stables, native coins and tokens together, in dollars", async (t) => {
   const used = spentLast24h().usd;
   setPolicy({ perTx: "5", perDay: String(Number((used + 9).toFixed(6))) });
   try {
@@ -320,6 +341,7 @@ test("the USD limits count stables, native coins and tokens together, in dollars
     await assert.rejects(go({ amount: "12", asset: "POL" }, simulation({ native: true, units: wei(12) })), (e) => e.refusals?.[0]?.rule === "max_usd_per_tx" && e.refusals[0].observed === 6, "12 POL at $0.50 is $6, over the $5 per-transaction cap");
     await go({ amount: "8", asset: "POL" }, simulation({ native: true, units: wei(8) })); // $4
     assert.equal(spentLast24h().usd - used, 7);
+    await capUnpriced(t, ["polygon"], () => go({ amount: "99999", asset: PEPE }, simulation({ units: 99_999n * 10n ** 18n })), w);
     await go({ amount: "99999", asset: PEPE }, simulation({ units: 99_999n * 10n ** 18n })); // no price: $0
     assert.equal(spentLast24h().usd - used, 7, "the token counted nothing");
     // $2 more would be $9: allowed exactly; one more cent is over the day
@@ -512,9 +534,14 @@ test("a token whose transfer returns false is refused; an empty return and a tru
 
 // ------------------------------------------------------------------ no Sato Hub fee
 
-test("a send is one plain transfer to the recipient: no transaction, call or log goes to the Sato fee address", async () => {
+test("a send is one plain transfer to the recipient: no transaction, call or log goes to the Sato fee address", async (t) => {
   const usdc = evmChain("base").stables.USDC.address;
   const w = world({ tokens: { [usdc]: { balance: 100n * 10n ** 6n }, [PEPE]: { balance: 10n ** 24n, symbol: "PEPE" } } });
+  const pepeAlone = async () => {
+    const { plan, deps } = await run({ amount: "5", asset: PEPE }, w, { simulate: simulation({ units: 5n * 10n ** 18n }) });
+    return send.executeSend(plan, deps);
+  };
+  await capUnpriced(t, ["base"], pepeAlone, w);
   for (const req of [{ amount: "0.001", asset: "ETH" }, { amount: "1", asset: "USDC" }, { amount: "5", asset: PEPE }]) {
     const sim = simulation({ native: req.asset === "ETH", units: req.asset === "ETH" ? wei(0.001) : req.asset === "USDC" ? 1_000_000n : 5n * 10n ** 18n });
     const { plan, deps } = await run(req, w, { simulate: sim });

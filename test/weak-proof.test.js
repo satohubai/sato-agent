@@ -342,7 +342,9 @@ test("the owner's stop, at every moment of a direct USDC payment on Solana", asy
     return { run: () => solPay(s), sent: () => s.sent.length };
   };
   const { list } = await sweep(world, { usd: 3 });
-  assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"]);
+  // Under SATO_AGENT_AUTHORITY=on the authority is two more places the stop is read, both before anything leaves.
+  const expected = process.env.SATO_AGENT_AUTHORITY === "on" ? ["refused 0/0", "refused 0/0", "refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"] : ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"];
+  assert.deepEqual(list, expected);
   await stoppedThenResumed(world);
   await signedFirst(world);
 });

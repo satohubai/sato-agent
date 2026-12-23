@@ -108,6 +108,18 @@ function decode(plan) {
 const plan = (req, w, extra = {}) => send.planSend({ chain: "solana", to: TO, ...req }, { rpc: w.rpc, oraclePrice: oracle(), ...extra });
 const confirm = { confirm: { sleep: async () => {}, pollMs: 0 } };
 
+// SATO_AGENT_AUTHORITY=on holds a token with no price to a limit in its own units (or the owner's approval of that one send).
+const AUTHORITY_ON = process.env.SATO_AGENT_AUTHORITY === "on";
+/** Under `on`: a send in its own world is first refused `no_price` with nothing sent, then the owner's standing cap is set for the rest of the test. */
+async function capUnpriced(t, mint, req, w) {
+  if (!AUTHORITY_ON) return;
+  const p = await plan(req, w);
+  assert.equal(await rule(send.executeSend(p, { rpc: w.rpc, ...confirm })), "no_price");
+  assert.equal(w.calls.filter(([n]) => n === "send").length, 0, "nothing was sent");
+  setPolicy({ unitCaps: [`solana:${mint}:none:1000000000000000000`] });
+  t.after(() => setPolicy({ unitCaps: ["none"] }));
+}
+
 test("the owner's stop, at every moment of a send of SOL and of USDC on Solana", async () => {
   const { signedFirst, sweep, stoppedThenResumed } = await import("./stop-helpers.js");
   const usdc = await tokenAccount(USDC_MINT, 50_000_000n);
@@ -118,7 +130,9 @@ test("the owner's stop, at every moment of a send of SOL and of USDC on Solana",
       return { run: () => send.executeSend(p, { rpc: w.rpc, ...confirm }), sent: () => w.calls.filter(([n]) => n === "send").length };
     };
     const { list } = await sweep(world, { usd: req.asset ? 75 : 5 });
-    assert.deepEqual(list, ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"], JSON.stringify(req));
+    // Under `on` the authority is two more places the stop is read, both before anything leaves.
+    const expected = AUTHORITY_ON ? ["refused 0/0", "refused 0/0", "refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"] : ["refused 0/0", "refused 0/0", "pending 1/0", "ok 1/1"];
+    assert.deepEqual(list, expected, JSON.stringify(req));
     await stoppedThenResumed(world);
     await signedFirst(world);
   }
@@ -179,8 +193,10 @@ test("USDC (the default asset): 1:1; the recipient's token account is created on
   assert.equal(await rule(plan({ amount: "1" }, poor)), "not_enough_sol");
 });
 
-test("any SPL mint: read from the chain, shown by its short mint, counts $0 and is recorded unpriced; all sends the balance; never quoted", async () => {
-  const w = chain({ held: [await tokenAccount(MINT, 123_456_789n)], accounts: { [MINT]: mintAccount({ decimals: 6 }) } });
+test("any SPL mint: read from the chain, shown by its short mint, counts $0 and is recorded unpriced; all sends the balance; never quoted", async (t) => {
+  const make = async () => chain({ held: [await tokenAccount(MINT, 123_456_789n)], accounts: { [MINT]: mintAccount({ decimals: 6 }) } });
+  await capUnpriced(t, MINT, { amount: "all", asset: MINT }, await make());
+  const w = await make();
   const p = await plan({ amount: "all", asset: MINT }, w);
   assert.deepEqual([p.asset.kind, p.asset.label, p.amountText, p.usd, p.unpriced], ["token", "DezX…B263", "123.456789", null, true]);
   const lines = send.sendLines(p);
@@ -264,9 +280,11 @@ test("Token-2022 with a transfer fee: the fee is worked out for this amount (the
   assert.equal(transferFeeOn(10n, 0, 1_000n), 0n);
 });
 
-test("Token-2022 with a permanent delegate and a transfer hook: both are SHOWN and bound in the intent, not forced to an approval; the hook's accounts ride along", async () => {
+test("Token-2022 with a permanent delegate and a transfer hook: both are SHOWN and bound in the intent, not forced to an approval; the hook's accounts ride along", async (t) => {
   const mint = mintAccount({ program: TOKEN_2022_PROGRAM, decimals: 9, freeze: true, ext: [permanentDelegate, transferHook] });
-  const w = chain({ held: [await tokenAccount(MINT_2022, 5_000_000_000n, TOKEN_2022_PROGRAM)], accounts: { [MINT_2022]: mint } });
+  const make = async () => chain({ held: [await tokenAccount(MINT_2022, 5_000_000_000n, TOKEN_2022_PROGRAM)], accounts: { [MINT_2022]: mint } });
+  await capUnpriced(t, MINT_2022, { amount: "1", asset: MINT_2022 }, await make());
+  const w = await make();
   const p = await plan({ amount: "1", asset: MINT_2022 }, w);
   const said = p.notes.join("\n");
   assert.match(said, /permanent delegate .*the issuer can move or burn this token in any wallet/);
@@ -377,12 +395,13 @@ const messageWithoutBlockhash = (wire) => {
   return { rest: JSON.parse(JSON.stringify(rest, (_k, v) => (typeof v === "bigint" ? v.toString() : v instanceof Uint8Array ? Array.from(v) : v))), lifetimeToken };
 };
 
-test("the transaction broadcast after the approval is the one that was simulated, byte for byte except the blockhash: SOL, USDC with a new token account, Token-2022 with a fee", async () => {
+test("the transaction broadcast after the approval is the one that was simulated, byte for byte except the blockhash: SOL, USDC with a new token account, Token-2022 with a fee", async (t) => {
   const cases = [
     ["SOL", { amount: "0.25", asset: "SOL" }, () => chain({ lamports: 2_000_000_000n, accounts: { [TO]: { owner: SYSTEM, lamports: 1_000_000n, data: ["", "base64"] } } })],
     ["USDC + new account", { amount: "3" }, async () => chain({ held: [await tokenAccount(USDC_MINT, 50_000_000n)] })],
     ["Token-2022 fee", { amount: "2", asset: MINT_2022 }, async () => chain({ held: [await tokenAccount(MINT_2022, 10_000_000n, TOKEN_2022_PROGRAM)], accounts: { [MINT_2022]: mintAccount({ program: TOKEN_2022_PROGRAM, decimals: 6, ext: [feeConfig({ olderBps: 100, newerBps: 100 }), transferHook] }) } })],
   ];
+  await capUnpriced(t, MINT_2022, cases[2][1], await cases[2][2]());
   for (const [name, req, make] of cases) {
     const w = await make();
     const later = (await generateKeyPairSigner()).address; // the blockhash execute fetches is another one

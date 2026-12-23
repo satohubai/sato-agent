@@ -1,7 +1,7 @@
 // Test only, for a spawned CLI (test/outside-world.js): the throwaway Sato Hub key is added to the pinned set, its JWKS is
 // served from SATO_TEST_HUB, Jupiter is answered by the test's own local server, x402.test is a seller that asks for a payment
 // and takes it, and nothing else outside 127.0.0.1 is reached.
-import { appendFileSync, existsSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { register } from "node:module";
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { bitrefillWorld } from "../bitrefill-world.js";
@@ -21,7 +21,9 @@ const OFFERS = {
 /** SATO_TEST_SELLER_LOG: one line per request to the seller. SATO_TEST_SELLER_HOLD: a paid answer waits while that file is there. */
 async function seller(url, headers, method) {
   const path = new URL(url).pathname;
-  const offer = OFFERS[path];
+  // SATO_TEST_SELLER_TERMS: a file whose fields (amount, payTo) replace the offer's, so a test can change what the seller asks.
+  const terms = process.env.SATO_TEST_SELLER_TERMS;
+  const offer = OFFERS[path] && { ...OFFERS[path], ...(terms && existsSync(terms) ? JSON.parse(readFileSync(terms, "utf8")) : {}) };
   if (!offer) return new Response("no", { status: 404 });
   const unpaid = !headers.has("payment-signature") && !headers.has("x-payment");
   if (process.env.SATO_TEST_SELLER_LOG) appendFileSync(process.env.SATO_TEST_SELLER_LOG, `${unpaid ? "unpaid" : "paid"} ${method} ${path}\n`);

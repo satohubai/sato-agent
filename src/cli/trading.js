@@ -9,10 +9,28 @@ import { swapOffer } from "../referral-names.js";
 import { reportSettlement, settlementLine } from "../swap/referral.js";
 import { runSwap, swapLines } from "../swap/run.js";
 import { assertMinOut } from "../automation/bound.js";
+import { holdPreview, shownTerms } from "../preview.js";
 import { isPractice } from "../store.js";
 import { clean } from "../text.js";
 import { flags, out, say } from "./io.js";
 import { CHAIN_ALL, CHAIN_BRIDGE_FROM, CHAIN_SWAP } from "./usage.js";
+
+const higher = (a, b) => (a === undefined || (b !== undefined && b !== null && Number(b) > Number(a)) ? (b ?? undefined) : a);
+
+// What a preview over MCP showed and an execute may not worsen (src/preview.js).
+const swapTerms = (d) => {
+  const floors = [d.buy.minimum, d.buy.minimum_in_transaction].filter((x) => x !== null && x !== undefined);
+  return {
+    eq: { cmd: "swap", chain: d.chain, sell: d.sell.address ?? d.sell.asset, buy: d.buy.address ?? d.buy.asset },
+    max: { amount: d.sell.amount, slippage_bps: d.buy.slippage_bps ?? null, sato_fee_bps: d.sato_fee?.bps ?? null },
+    min: { received: floors.length ? floors.reduce((a, b) => (Number(b) < Number(a) ? b : a)) : null },
+  };
+};
+const bridgeTerms = (d) => ({
+  eq: { cmd: "bridge", chain: d.chain, chain_out: d.chain_out, send: d.send.asset, receive: d.arrives.asset, recipient: d.recipient.address },
+  max: { amount: d.send.amount, fix_fee: d.fix_fee?.amount ?? null, sato_fee_bps: d.sato_fee?.bps ?? null },
+  min: { received: d.arrives.amount },
+});
 
 export async function main(command, args) {
   const rest = args;
@@ -28,13 +46,16 @@ export async function main(command, args) {
         slippageBps = Number(flags["slippage-bps"]);
       }
       const req = { chain, from: flags.from, to: flags.to, amount: flags.amount, slippageBps };
+      // The least this swap may pay out: `--min-out`, and what a preview over MCP showed (src/preview.js), whichever is higher.
+      const floor = higher(flags["min-out"], shownTerms()?.min?.received);
       // Sized and checked against the owner's choices and an independent price (where one exists); the owner's approval where it is due
       // (before the quote in ask mode, and for a reason known up front; after the quote for a reason only the quote shows); then the
       // quote, the chain module's verification and its simulation. Nothing is signed in here. (src/swap/run.js has the order.)
-      const { prepared } = await runSwap(req, { approve: flags.approve, dryRun: Boolean(flags["dry-run"]), skipCheck: Boolean(flags["skip-check"]) }, { ...(flags["no-referrer"] ? { referrer: null } : {}), ...(flags["min-out"] !== undefined ? { minOut: flags["min-out"] } : {}) });
+      const { prepared } = await runSwap(req, { approve: flags.approve, dryRun: Boolean(flags["dry-run"]), skipCheck: Boolean(flags["skip-check"]) }, { ...(flags["no-referrer"] ? { referrer: null } : {}), ...(floor !== undefined ? { minOut: floor } : {}) });
       const d = prepared.display;
       // A limit or stop order's price bound (src/automation/bound.js): under it, nothing is signed.
       if (flags["min-out"] !== undefined) assertMinOut(d, flags["min-out"]);
+      holdPreview(swapTerms(d), { dryRun: Boolean(flags["dry-run"]) });
       // Route labels (Jupiter), token names and the fee sentence (Sato Hub) are outside text: one cleaned line each.
       const shown = swapLines(d).map((l) => clean(l, 1000)).join("\n");
       if (flags["dry-run"]) {
@@ -76,6 +97,7 @@ export async function main(command, args) {
       }
       const { prepared } = ran;
       const d = prepared.display;
+      holdPreview(bridgeTerms(d), { dryRun: Boolean(flags["dry-run"]) });
       const shown = bridgeLines(d).map((l) => clean(l, 1000)).join("\n");
       if (flags["dry-run"]) {
         const would = d.confirm_reasons?.length ? "\nThis bridge would stop for the owner's approval when run for real (exit 5)." : "";

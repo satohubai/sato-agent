@@ -3,6 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { Pending, Refused } from "../errors.js";
+import { holdPreview } from "../preview.js";
 import { clean } from "../text.js";
 import { dec, divDown, floorTo, max, mulUp, str } from "./amounts.js";
 import { ExchangeError } from "./client.js";
@@ -205,6 +206,11 @@ export function placeOrder(api, { jobId, input, portfolio, dryRun = false }) {
     if (use.total + counted > dec(limits.per_day_usd)) refuse("exchange_per_day", `With what was filled in 24 hours and what open orders set aside ($${str(use.total)}), this order goes over the exchange limit for 24 hours.`, { limit: limits.per_day_usd, observed: str(use.total + counted) });
     const day = { limit_usd: limits.per_day_usd, used_usd: str(use.total) };
     const order = { client_order_id: cid, product_id: plan.terms.product, side: plan.terms.side, order_configuration: plan.order_configuration };
+    // What a preview over MCP showed (src/preview.js): the same order on the same portfolio, and no higher fee or total.
+    holdPreview(
+      { eq: { cmd: "exchange order", portfolio, product: plan.terms.product, side: plan.terms.side, limit: plan.terms.limit_price, size: plan.base_size }, max: { fee_usd: plan.fee_usd, counted_usd: plan.counted_usd } },
+      { dryRun },
+    );
     if (dryRun) return { dryRun: true, plan, request: order, day };
 
     appendExchange({ kind: "order", job_id: jobId, client_order_id: cid, terms: plan.terms, base_size: plan.base_size, ref_price: plan.ref_price, fee_usd: plan.fee_usd, counted_usd: plan.counted_usd, status: "reserved" });

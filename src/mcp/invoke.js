@@ -16,7 +16,7 @@ import { COMMANDS } from "../commands.js";
 import { reasonFor } from "../coverage/chains.js";
 import { Refused, UsageError, refusalsOf, unknownOutcome } from "../errors.js";
 import { grantProblem, moduleState } from "../grants.js";
-import { newJobId } from "../jobs.js";
+import { HELD_ENV, PREVIEW_ENV, digestOf, isPreviewId, newPreviewId, readPreview, startPreview } from "../preview.js";
 import { USAGE_HINT, machineMode } from "../machine.js";
 import { COMMAND_MODULES, KIT_MODULES, modulesFor } from "../modules.js";
 import { keyMaterial } from "../research/typed.js";
@@ -204,9 +204,6 @@ const UNFINISHED ="Whether anything was signed or sent is not known. Do NOT do i
 export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = false, entry = ENTRY, timeoutMs = null, maxBytes = MAX_ANSWER_BYTES, maxRuns = MAX_RUNS } = {}) {
   const running = new Set();
   let stopped = false;
-  /** job_id -> the terms its dry run showed, in this server's lifetime. The kit's own job record is what binds an id once it acts. */
-  const planned = new Map();
-
   /** The one rule for "is this tool there now", read from the owner's files each time: what is listed, described and run all go by it. */
   const problemOf = async (tool) => {
     if (tool.action && (readOnly || !(await actionsOn()))) return actionsRefusal(readOnly);
@@ -232,7 +229,7 @@ export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = 
       const limit = timeoutMs ?? tool.timeoutMs;
       let cancelled = false;
       let timer = null;
-      const child = execFile(process.execPath, [entry, ...commandLine(tool, input)], { timeout: spends ? 0 : limit, killSignal: "SIGKILL", maxBuffer: spends ? MAX_ANSWER_BYTES * 4 : maxBytes, windowsHide: true, env: { ...process.env, SATO_AGENT_MCP: "1", ...env } }, (err, stdout) => {
+      const child = execFile(process.execPath, [entry, ...commandLine(tool, input)], { timeout: spends ? 0 : limit, killSignal: "SIGKILL", maxBuffer: spends ? MAX_ANSWER_BYTES * 4 : maxBytes, windowsHide: true, env: { ...process.env, SATO_AGENT_MCP: "1", [PREVIEW_ENV]: "", [HELD_ENV]: "", ...env } }, (err, stdout) => {
         running.delete(run_);
         clearTimeout(timer);
         signal?.removeEventListener("abort", run_.kill);
@@ -266,25 +263,32 @@ export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = 
     const { dry_run: dry = true, job_id: given, max_price: maxPrice, ...terms } = input;
     const { plan, jobId } = tool.action;
     if (plan === null) return needsOwner(await run(tool, terms, signal, { spends: true }));
-    const env = maxPrice === undefined ? {} : { SATO_AGENT_MAX_PRICE_USD: maxPrice };
-    const same = JSON.stringify([tool.name, Object.keys(terms).sort().map((k) => [k, terms[k]])]);
+    const same = digestOf([tool.name, Object.keys(terms).sort().map((k) => [k, terms[k]])]);
     const withFlags = (...flags) => ({ ...tool, fixed: [...tool.fixed, ...flags] });
+    // The lowest of the ceilings that apply: this server's own, the preview's and this call's.
+    const capEnv = (...caps) => {
+      const set = [process.env.SATO_AGENT_MAX_PRICE_USD, ...caps].filter((c) => c !== undefined && c !== null);
+      return set.length ? { SATO_AGENT_MAX_PRICE_USD: set.reduce((a, b) => (Number(b) < Number(a) ? b : a)) } : {};
+    };
     if (!dry) {
       if (given === undefined) return wrongInput(tool, "`job_id` is needed when `dry_run` is false. Call with `dry_run` true first, or give your own job_id. Nothing ran");
-      if (planned.has(given) && planned.get(given) !== same) return refused(tool, new Refused([{ rule: "job_conflict", limit: null, observed: given, message: "this job_id was shown for other terms. Nothing ran. Make a new dry run for the new terms." }]));
-      if (unpriced(tool, terms) && maxPrice === undefined) return refused(tool, new Refused([{ rule: "max_price_required", limit: null, observed: null, message: "the price of a POST is not known before it is sent, so `max_price` is needed with `dry_run` false: the most this call may pay, in dollars. Nothing ran." }]));
+      // A preview is a file under its job id (src/preview.js): it outlives this server, and another server on the folder reads it.
+      const shown = readPreview(given);
+      if (shown && !shown.unreadable && shown.input !== same) return refused(tool, new Refused([{ rule: "job_conflict", limit: null, observed: given, message: "this job_id was shown for other terms. Nothing ran. Make a new dry run for the new terms." }]));
+      const cap = shown?.max_price ?? maxPrice;
+      if (unpriced(tool, terms) && cap === undefined) return refused(tool, new Refused([{ rule: "max_price_required", limit: null, observed: null, message: "the price of a POST is not known before it is sent, so `max_price` is needed with `dry_run` false: the most this call may pay, in dollars. Nothing ran." }]));
+      // The run compares what it would sign with the preview before it reserves. An id a preview made with no record left is
+      // refused there; a job already on record is given back first.
+      const env = { ...capEnv(shown?.max_price, maxPrice), ...(shown || isPreviewId(given) ? { [PREVIEW_ENV]: given } : {}) };
       const done = await run(jobId ? withFlags(`--job-id=${given}`) : tool, terms, signal, { spends: true, env });
       return { ...needsOwner(done), mcp: { dry_run: false, job_id: given } };
     }
-    const id = given ?? newJobId();
-    const planFor = (note) => {
-      if (planned.size >= 1000) planned.delete(planned.keys().next().value);
-      planned.set(id, same);
-      return { dry_run: true, job_id: id, request: terms, note, to_do_it: `Call \`${tool.name}\` with the same arguments, dry_run: false and this job_id${unpriced(tool, terms) ? ", and max_price" : ""}.` };
-    };
+    const id = given ?? newPreviewId();
+    const expiresAt = startPreview({ jobId: id, tool: tool.name, input: same, maxPrice, terms: !unpriced(tool, terms) });
+    const planFor = (note) => ({ dry_run: true, job_id: id, expires_at: expiresAt, request: terms, note, to_do_it: `Call \`${tool.name}\` with the same arguments, dry_run: false and this job_id${unpriced(tool, terms) && maxPrice === undefined ? ", and max_price" : ""}, before expires_at. It is refused if the terms have become worse than these.` });
     // Nothing is run for it: even an empty POST is a request the server may act on.
     if (unpriced(tool, terms)) return { ...noRequest(tool), mcp: planFor("Nothing was signed or sent, and no request was made: the price is unknown until you execute. The owner's limits are checked against it then, before anything is paid.") };
-    const document = await run(withFlags("--dry-run", ...(tool.command.join(" ") === "exchange order" ? [`--job-id=${id}`] : [])), terms, signal, { env });
+    const document = await run(withFlags("--dry-run", ...(tool.command.join(" ") === "exchange order" ? [`--job-id=${id}`] : [])), terms, signal, { env: { ...capEnv(maxPrice), [PREVIEW_ENV]: id } });
     if (!document.sato_agent.ok) return needsOwner(document);
     return { ...document, mcp: planFor(dryNote(tool)) };
   }

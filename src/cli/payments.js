@@ -14,6 +14,7 @@ import { evaluate, loadPolicy } from "../policy.js";
 import { purchaseChain } from "../purchase.js";
 import { authorityMode, noteSendTerms, standingCapCovers } from "../authority/send.js";
 import { noteSpend } from "../jobs.js";
+import { digestOf, holdPreview } from "../preview.js";
 import { approvalBound, executeSend, isAll, planSend, sendFields, sendIntent, sendLines, verifyBound } from "../send/index.js";
 import * as solana from "../solana.js";
 import { clean, cleanBody } from "../text.js";
@@ -80,6 +81,9 @@ function runCap() {
   return Number.isFinite(cap) ? cap : null;
 }
 
+// What a preview over MCP showed for a transfer (src/preview.js): who is paid, in what, and no more than that much.
+const sendTerms = (cmd, chain, to, asset, units) => ({ eq: { cmd, chain, to, asset }, max: { units: String(units) } });
+
 export async function main(command, args) {
   const rest = args;
   switch (command) {
@@ -114,6 +118,7 @@ export async function main(command, args) {
         // With the spending authority deciding (SATO_AGENT_AUTHORITY=on), a standing cap in the token's own units is that yes.
         const needsYes = policy?.approval === "ask" || (plan.unpriced && !(authorityMode() === "on" && standingCapCovers(policy, plan, read().rows)));
         noteSendTerms({ amount_units: plan.units.toString(), decimals: plan.asset.decimals });
+        holdPreview(sendTerms("send", chain, plan.to, plan.asset.address ?? plan.asset.mint ?? plan.asset.label, plan.units), { dryRun: Boolean(flags["dry-run"]) });
         if (flags["dry-run"]) {
           say(lines.join("\n"));
           const would = needsYes && plan.unpriced && policy?.approval !== "ask" ? " Run for real, it will stop for the owner's yes (exit 5): a token with no price always does." : "";
@@ -139,6 +144,7 @@ export async function main(command, args) {
       const checkArgs = { address: flags.to, chain: getChain(chain).hubName, from: addressFor(chain, a) };
       const stable = defaultStable(chain);
       const usd = unitsToUsd(usdcUnits(flags.amount, stable.decimals, stable.symbol), stable.decimals); // refuses malformed amounts before anything else
+      holdPreview(sendTerms("send", chain, flags.to, stable.address ?? stable.mint ?? stable.symbol, usdcUnits(flags.amount, stable.decimals, stable.symbol)), { dryRun: Boolean(flags["dry-run"]) });
       const check = await beforeSpend({
         chain,
         intent: { cmd: "send", chain, to: flags.to, amount: flags.amount },
@@ -206,6 +212,9 @@ export async function main(command, args) {
       // signed. The owner is then asked about a real price and payee, and a server that
       // only takes another chain or asset is refused before anyone is asked.
       const quote = await quoteX402(url, { chain: payChain, method, body: flags.data, headers });
+      // What a preview over MCP showed, or what this execute of one would now pay (src/preview.js). The body and headers are digests.
+      const asked = { cmd: "pay", chain: payChain, url, method, body: digestOf(flags.data ?? null), headers: digestOf(headers) };
+      if (quote.free) holdPreview({ eq: asked, max: { usd: 0 } }, { dryRun: Boolean(flags["dry-run"]) });
       if (quote.free) {
         // Nothing was asked for, so there is nothing to approve, reserve or pay.
         if (flags.json) return out("", { free: true, signed: false, settled: false, status: quote.status, chain: payChain, usd: 0, content_type: quote.content_type, body: cleanBody(quote.body) });
@@ -217,6 +226,8 @@ export async function main(command, args) {
       // request goes out only after approval; the price is then the server's, capped by
       // the per-transaction limit or --max-price, the lower of the two (the approval says so).
       const chosen = quote.unquoted ? null : quote.offers[0]; // cheapest first
+      // Before the owner is asked and before anything is signed. `pay` below is then held to this quote's price and payee.
+      holdPreview(chosen ? { eq: { ...asked, pay_to: chosen.pay_to, network: chosen.network }, max: { usd: chosen.usd } } : { eq: asked }, { dryRun: Boolean(flags["dry-run"]) });
       // An unknown price needs a cap: with neither it could be anything.
       if (!chosen && perTx === null && cap === null) {
         throw new Refused([{ rule: "price_unknown_no_limit", limit: "a per-transaction limit", observed: null, message: "the server did not state its price before the real request, and there is no per-transaction limit to cap it; nothing was sent or paid. The owner can set one with `policy set --per-tx <usd>`." }]);
@@ -296,6 +307,7 @@ export async function main(command, args) {
         const usd = unitsToUsd(usdcUnits(flags.amount, stable.decimals, stable.symbol), stable.decimals); // refuses a malformed amount
         const a = addresses();
         const card = [`Deposit payment: pay exactly ${flags.amount} ${stable.symbol} on ${labelOf(chain)} to ${flags.to}. Only this exact amount, on this network, is matched to the order.`];
+        holdPreview(sendTerms("deposit", chain, flags.to, stable.address ?? stable.mint ?? stable.symbol, usdcUnits(flags.amount, stable.decimals, stable.symbol)), { dryRun: Boolean(flags["dry-run"]) });
         const check = await beforeSpend({
           chain,
           intent: { cmd: "checkout", kind: "deposit", chain, to: flags.to, amount: flags.amount },
@@ -326,6 +338,7 @@ export async function main(command, args) {
         const stable = req.symbol ? stableBySymbol(chain, req.symbol) : defaultStable(chain);
         const a = addresses();
         const card = [`Payment link: pay exactly ${req.amount} ${stable.symbol} on ${labelOf(chain)} to ${req.to} (the amount written in the link).`];
+        holdPreview(sendTerms("eip681", chain, req.to, stable.address, req.units), { dryRun: Boolean(flags["dry-run"]) });
         // The approval binds WHICH token as well as how much: on BNB Chain 10 USDC and 10 USDT are different payments, and a code given
         // for one must not pay the other. The token is named by its contract address (a symbol is a label), with the chain.
         const check = await beforeSpend({ chain, intent: { cmd: "checkout", kind, chain, token: stable.address, asset: stable.symbol, to: req.to, amount: req.amount }, checkArgs: { address: req.to, chain: getChain(chain).hubName, from: addressFor(chain, a) }, expectKind: "address", usd: unitsToUsd(req.units, stable.decimals), to: req.to, purchase: true, card });
@@ -341,6 +354,14 @@ export async function main(command, args) {
         purchaseChain("solana");
         const req = parseSolanaPay(input);
         const prepared = req.type === "transfer" ? await prepareSolanaPayTransfer(req) : await prepareSolanaPayTransaction(req.link);
+        // A transaction request is built by the merchant's server each time: its payees and what it takes are held to the preview.
+        const i = prepared.intent;
+        holdPreview(
+          req.type === "transfer"
+            ? { eq: { cmd: "solana-pay", to: i.to, asset: i.token, memo: i.memo ?? null, references: i.references }, max: { amount: i.amount } }
+            : { eq: { cmd: "solana-pay-transaction", link: i.link, payees: i.payees }, max: { usdc_units: i.usdc_units, lamports: i.lamports } },
+          { dryRun: Boolean(flags["dry-run"]) },
+        );
         const check = await beforeSpend({ chain: "solana", intent: prepared.intent, checkArgs: prepared.checkArgs, expectKind: "address", usd: prepared.usd, to: req.type === "transfer" ? req.recipient : undefined, purchase: true, card: prepared.card });
         if (flags["dry-run"]) {
           const d = await prepared.dryRun();

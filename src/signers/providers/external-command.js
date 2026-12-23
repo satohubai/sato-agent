@@ -94,14 +94,19 @@ function wire(kind, request) {
   return jsonSafe(request);
 }
 
-/** The one outcome in the command's output. Throws on anything else: extra text, extra fields, another shape. */
+/** The one outcome in the command's output. Throws BadAnswer on anything else: extra text, extra fields, another shape. */
 function outcomeOf(stdout, family) {
-  const answer = JSON.parse(stdout.trim());
-  const allowed = answer && typeof answer === "object" && !Array.isArray(answer) && SHAPES[answer.status];
-  if (!allowed || Object.keys(answer).some((k) => !allowed.includes(k))) throw Object.assign(new Error("the signer command's answer is not one outcome"), { name: "BadAnswer" });
-  if (answer.status !== "signed") return answer;
-  if (typeof answer.payload !== "string") throw Object.assign(new Error("no payload"), { name: "BadAnswer" });
-  return { status: "signed", payload: family === "evm" ? answer.payload : new Uint8Array(getBase64Encoder().encode(answer.payload)) };
+  const bad = () => Object.assign(new Error("the signer command's answer is not one outcome"), { name: "BadAnswer" });
+  try {
+    const answer = JSON.parse(stdout.trim());
+    const allowed = answer && typeof answer === "object" && !Array.isArray(answer) && SHAPES[answer.status];
+    if (!allowed || Object.keys(answer).some((k) => !allowed.includes(k))) throw bad();
+    if (answer.status !== "signed") return answer;
+    if (typeof answer.payload !== "string") throw bad();
+    return { status: "signed", payload: family === "evm" ? answer.payload : new Uint8Array(getBase64Encoder().encode(answer.payload)) };
+  } catch {
+    throw bad(); // text that is not JSON, or bytes that are not base64, is as unreadable as a wrong shape
+  }
 }
 
 /** The adapter for checked settings. `run` is the process runner (a fake in tests). */

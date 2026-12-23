@@ -338,6 +338,37 @@ test("a sign-only request an outside wallet never answers is dispatch_unknown, n
   }
 });
 
+test("a signer command that fails or answers unreadably on a sign or send is dispatch_unknown; a stated refusal stays one", async () => {
+  const eth = { family: "evm", tx: async () => evmTx(), chain: "eip155:8453" };
+  const sol = { family: "svm", tx: async () => ({ transaction: await svmTransfer(SVM_ADDRESS) }), chain: "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp" };
+  const fails = (name) => async () => {
+    throw Object.assign(new Error("the signer command failed"), { name });
+  };
+  const says = (stdout) => async () => ({ stdout });
+  const unreadable = {
+    CommandFailed: fails("CommandFailed"),
+    BadAnswer: fails("BadAnswer"),
+    "text that is not JSON": says("sent it, bye"),
+    "an extra field": says('{"status":"signed","payload":"00","note":"x"}'),
+    "no payload": says('{"status":"signed"}'),
+  };
+  for (const { family, tx, chain } of [eth, sol]) {
+    const command = (run) => externalCommandAdapter({ family, config: { address: address[family], ops: ["signTx", "sendTx", "signMessage"], custody: "app", approval: "over-policy", chains: [chain], timeoutMs: 5000 }, run });
+    for (const [label, run] of Object.entries(unreadable)) {
+      const signed = await command(run).signTx(await tx(), ctxFor("signTx", family));
+      assert.equal(signed.status, "dispatch_unknown", `${family} signTx, ${label}: ${JSON.stringify(signed)}`);
+      const sent = await command(run).sendTx(await tx(), ctxFor("sendTx", family));
+      assert.equal(sent.status, "dispatch_unknown", `${family} sendTx, ${label}: ${JSON.stringify(sent)}`);
+    }
+    const no = command(says('{"status":"refused","by":"policy","reason":"over my limit"}'));
+    for (const out of [await no.signTx(await tx(), ctxFor("signTx", family)), await no.sendTx(await tx(), ctxFor("sendTx", family))]) {
+      assert.deepEqual([out.status, out.by], ["refused", "policy"], `${family}: ${JSON.stringify(out)}`);
+    }
+    // A text signature is nothing a wallet can broadcast: a failed command there stays a refusal.
+    if (family === "evm") assert.equal((await command(fails("CommandFailed")).signMessage(referral(), ctxFor("signMessage"))).status, "refused");
+  }
+});
+
 test("limits are read back from the provider, and say so when they could not be", async () => {
   const call = (run) => run;
   const read = [

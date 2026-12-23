@@ -86,7 +86,8 @@ policy at that moment: the provider applies it, the kit does not check how.
   A transaction the provider sends by itself cannot be checked beforehand: only the account and the chain are.
 - If a send's answer is lost, the result is `dispatch_unknown`. It is not sent again: look first.
 - A request to only sign a transaction that gets no answer in time is `dispatch_unknown` too: your wallet may still send it
-  itself, so it stays counted and is not asked again.
+  itself, so it stays counted and is not asked again. The same goes for a signer command that fails after it started or
+  answers with something the kit cannot read. A refusal the wallet states stays a refusal.
 
 ## Coinbase Developer Platform (`coinbase-cdp`)
 

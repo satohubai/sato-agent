@@ -110,8 +110,8 @@ expect differences.
   nothing is paid.
 - A `pay` automation rule's approval card gives the size and digest of the body and link query it does not show, and
   `auto show <id>` prints them in full (not over MCP).
-- An outside wallet that does not answer a request to sign a transaction in time now counts as unknown (held, not retried),
-  not as refused.
+- An outside wallet that does not answer a request to sign a transaction in time, or a signer command that fails or answers
+  unreadably, now counts as unknown (held, not retried), not as refused.
 - The Coinbase Advanced Trade connector, `exchange` (`docs/exchange.md`). No request has been sent to Coinbase from this code.
   Its limits apply only to the portfolio you approved them for.
 - The x402 facilitators `sell` talks to.

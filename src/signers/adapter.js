@@ -43,6 +43,8 @@ const isOutcome = (v) => v !== null && typeof v === "object" && OUTCOMES.include
 const validCtx = (ctx) => typeof ctx?.requestId === "string" && ctx.requestId !== "" && typeof ctx?.intentDigest === "string" && ctx.intentDigest !== "";
 
 class TimedOut extends Error {}
+/** Names of the errors that leave open what an outside wallet did (src/signers/providers/). */
+const SAYS_NOTHING = ["TimeoutError", "CommandFailed", "BadAnswer"];
 
 /** `run`'s answer, or TimedOut after `ms`. `ms` null: no limit (a key on this machine). */
 function within(run, ms) {
@@ -82,9 +84,11 @@ function fromSigner(err, kind, timeoutMs, ownWallet) {
   if (chain.some((e) => e.code === 4001 || e.name === "UserRejectedRequestError")) return refused("the request was declined in the wallet", "person");
   if (chain.some((e) => e.name === "ChainMismatchError")) return refused("the wallet is on a different chain; nothing was sent");
   if (kind === "send") return unknown();
-  // A wallet outside the kit that was asked only to sign a transaction may still broadcast it itself: no answer in time says
-  // nothing about what went out, so it is held and never asked again. (A typed or text signature is nothing a wallet can send.)
-  if (kind === "tx" && !ownWallet && (err instanceof TimedOut || chain.some((e) => e.name === "TimeoutError"))) return unknown();
+  // A wallet outside the kit that was asked only to sign a transaction may still broadcast it itself: no answer in time, a
+  // signer command that failed or an answer that cannot be read says nothing about what went out, so it is held and never
+  // asked again. A refusal the signer states is an answer, not an error, and stays one. (A typed or text signature is nothing
+  // a wallet can send.)
+  if (kind === "tx" && !ownWallet && (err instanceof TimedOut || chain.some((e) => SAYS_NOTHING.includes(e.name)))) return unknown();
   if (err instanceof TimedOut) return refused(`the wallet did not answer within ${Math.round(timeoutMs / 1000)} s; the kit sent nothing`);
   // The kit's own errors are written for the owner and never hold a key. Anyone else's: the error's name only.
   if (err instanceof PlainError || err instanceof DamagedFile) return refused(err.message);
@@ -201,7 +205,7 @@ export function createAdapter({ id, family, address, current, chains, custody, a
     try {
       return await settle(asked, answer);
     } catch {
-      return kind === "send" ? unknown() : refused("what came back could not be read; the kit sent nothing");
+      return kind === "send" || (kind === "tx" && !ownErrors) ? unknown() : refused("what came back could not be read; the kit sent nothing");
     }
   }
 

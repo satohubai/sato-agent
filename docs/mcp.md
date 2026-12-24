@@ -89,6 +89,8 @@ Reads work, and `send`, swaps on EVM chains and `pay` to a server on this comput
 
 ## What is never offered
 
-No tool approves anything, takes an approval code, raises a limit, changes a setting, a module or the wallet, shows, backs up or restores a key, or turns actions on. Wallet addresses are shown. Private keys, recovery phrases and API secrets are not part of any tool's answer.
+No tool approves anything, takes an approval code, raises a limit, widens what the agent may do, changes a module or the wallet, resumes a paused rule, shows, backs up or restores a key, or turns actions on. Wallet addresses are shown. Private keys, recovery phrases and API secrets are not part of any tool's answer.
+
+Two things a tool can do that are worth knowing. With actions on, `auto_pause` pauses a rule: it only lowers what is at risk, and only the owner resumes it. `reconcile` records what a spend's own proof shows: it never frees room without proof. Releasing a spend that has no proof (`holds clear`) is an owner command with its own approval and is not a tool.
 
 That is what makes an MCP-only connection the setup where an agent cannot change its own limits: see `docs/restricted-setup.md`.

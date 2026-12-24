@@ -351,7 +351,7 @@ While they are on, the server also lists `send`, `swap`, `bridge`, `pay`, `check
 - A spending tool is called twice: as it is (`dry_run` is true by default), which shows the plan and a `job_id`; then with `dry_run: false` and that `job_id`. The same id with the same terms never acts twice; with other terms it is refused (`job_conflict`).
 - The first call of `perps_open` and `perps_close` shows the order and sends nothing. `exchange_cancel` and `auto_pause` only lower what can happen, so they act at once and need no `job_id`.
 - The `giftcard_buy` dry run does not sign in to Bitrefill and makes no invoice (unlike `giftcard buy --dry-run` on the command line).
-- No tool approves anything, takes an approval code, raises a limit, changes a setting, a module or the wallet choice, or touches a backup or a hold. Where the owner's approval mode asks first, the answer says so and nothing is sent.
+- No tool approves anything, takes an approval code, raises a limit, widens what the agent may do, changes a module or the wallet choice, resumes a paused rule, or touches a backup or a hold. Where the owner's approval mode asks first, the answer says so and nothing is sent.
 - A call that may sign is not ended when the host cancels it or leaves. If it has not answered after 5 minutes, the answer says the outcome is not known: look it up with `job` before doing it again.
 - `--read-only` serves no action tool, whatever the owner chose.
 

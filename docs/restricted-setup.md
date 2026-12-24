@@ -28,7 +28,7 @@ Give the agent the kit's tools, and nothing else on the machine that holds the w
 
 1. **Keep the wallet folder with you.** Run the kit as a user, or in a container, that the agent's own process cannot enter. `deploy/README.md` has a container setup with the wallet in its own volume.
 2. **Set the limits yourself, in your own terminal.** `policy set`, `mcp actions on`, `wallet use`, backups and restores are owner commands. Run them where the agent has no shell.
-3. **Connect the agent through `sato-agent mcp` only.** The MCP server has no tool that approves anything, takes an approval code, raises a limit, changes a setting, a module or the wallet, or shows a key (`docs/mcp.md`, "What is never offered"). An agent that reaches the kit only this way can spend inside your limits and cannot move them.
+3. **Connect the agent through `sato-agent mcp` only.** The MCP server has no tool that approves anything, takes an approval code, raises a limit, widens what the agent may do, changes a module or the wallet, resumes a paused rule, or shows a key (`docs/mcp.md`, "What is never offered"). An agent that reaches the kit only this way can spend inside your limits and cannot move them.
 4. **Give the agent no shell on that machine or in that container**, and no file access to the wallet folder. An agent framework that can run commands needs to run them somewhere else.
 5. **Turn on alerts** for `raise_scheduled`, so a raise you did not ask for reaches you inside its 24 hours. `policy cancel` ends it.
 

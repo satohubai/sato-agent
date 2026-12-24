@@ -1,5 +1,5 @@
 {
-  "about": "Answers of Sato Hub's own GET /api/swap/preview handler (onchain-agent-app ec3ba8c9, lib/swap/previewHandler.ts), captured with stubbed venues and a throwaway signing key made for this file. No venue was asked and no price here is real. For no_quote_left_out and no_quote_none_asked the router's list of venues was edited before the handler shaped it, and for preview_old_when_answered the handler's clock was. Only the public half of the key is kept.",
+  "about": "Answers of Sato Hub's own GET /api/swap/preview handler (Sato Hub app (private), commit ec3ba8c9, lib/swap/previewHandler.ts), captured with stubbed venues and a throwaway signing key made for this file. No venue was asked and no price here is real. For no_quote_left_out and no_quote_none_asked the router's list of venues was edited before the handler shaped it, and for preview_old_when_answered the handler's clock was. Only the public half of the key is kept.",
   "jwks": {
     "keys": [
       {

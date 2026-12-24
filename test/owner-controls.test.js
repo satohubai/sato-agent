@@ -35,7 +35,7 @@ let webUrl;
 let x402Url; // a seller that answers 402
 let lastHeaders = null;
 
-// Real Preflight precedence (onchain-agent-app lib/mcp/tools.ts): one target per call.
+// Real Preflight precedence (Sato Hub app (private), lib/mcp/tools.ts): one target per call.
 const ORDER = ["repo", "package", "endpoint", "agent", "token", "skill", "x402", "address"];
 
 function run(args, extraEnv = {}) {

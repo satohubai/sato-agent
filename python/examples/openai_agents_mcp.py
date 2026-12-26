@@ -3,7 +3,8 @@
     pip install openai-agents
     python openai_agents_mcp.py "What could I use to build a research agent on Base?"
 
-Only lookups are passed to the model. The server has no tool that signs or spends.
+Only lookups are passed to the model. The server's action tools are off until the owner turns them
+on (``sato-agent mcp actions on``), and this example does not pass them on either way.
 It offers no ``status`` command: ``kit_status`` is its own, and shows no address, balance or history.
 """
 

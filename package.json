@@ -1,7 +1,7 @@
 {
   "name": "sato-agent",
   "version": "0.7.1",
-  "description": "Turn a Grok Bot (or any always-on machine) into an onchain agent: its own wallet on Base, BNB Chain, Arbitrum, Polygon and Solana, swaps, x402 payments, ERC-8004 identity, and spending limits the owner sets. By Sato Hub.",
+  "description": "The onchain agent kit from Sato Hub: a wallet, swaps, perps, x402 payments and purchases for any AI agent, inside limits its owner sets.",
   "type": "module",
   "bin": {
     "sato-agent": "bin/sato-agent.js"

@@ -75,7 +75,8 @@ The kit pauses spending for 24 hours in a new folder, because it cannot see what
 
 ## The local MCP server
 
-`sato-agent mcp` offers lookups only. It has no tool that signs or spends. Build the image first, then
+`sato-agent mcp` offers read tools by default. Its action tools can spend, and they are off until the
+owner turns them on with `sato-agent mcp actions on` (see [docs/mcp.md](../docs/mcp.md)). Build the image first, then
 give your MCP host this command (with the full path to the file):
 
 ```json
@@ -156,7 +157,7 @@ away.
 **A VPS.** The same steps. No port has to be opened for the kit. Whoever controls the server, including
 its provider, can read the volume, so hold only what you are ready to have on that server.
 
-**A Grok Bot computer.** The Bot computer is already on. Follow "Quickstart (Grok Bot)" in the main
+**A Grok Bot computer.** The Bot computer is already on. Follow "On a Grok Bot" in the main
 README, which needs no Docker. If you use Docker there, first check that `docker --version` works. Every
 Bot in your account shares that one computer, so every one of them can read the wallet file.
 

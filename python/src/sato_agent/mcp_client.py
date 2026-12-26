@@ -1,4 +1,4 @@
-"""A client for ``sato-agent mcp``, the kit's local read-only MCP server, over standard input and output.
+"""A client for ``sato-agent mcp``, the kit's local MCP server, over standard input and output.
 
 Needs the official ``mcp`` package, an optional extra of this one (``[mcp]``). It works with
 versions 1 and 2 of that SDK.
@@ -52,7 +52,8 @@ class SatoAgentMCP:
             answer = await kit.call_tool("recommend", {"goal": "a research agent on Base"})
 
     ``call_tool`` returns the same JSON document as the command line and raises the same exceptions.
-    The server offers lookups only: it has no tool that signs, spends or changes a limit.
+    The server offers read tools by default. Its action tools can spend, and they are off until the
+    owner turns them on with ``sato-agent mcp actions on``; no tool raises a limit.
     """
 
     def __init__(

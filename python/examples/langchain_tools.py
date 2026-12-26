@@ -1,11 +1,12 @@
-"""LangChain and LangGraph tools from ``sato-agent mcp``, the kit's local read-only MCP server.
+"""LangChain and LangGraph tools from ``sato-agent mcp``, the kit's local MCP server.
 
     pip install langchain-mcp-adapters
     tools = await sato_tools()
     agent = create_agent("<model>", tools)      # from langchain.agents
     # or bind them to any LangGraph node: ToolNode(tools)
 
-Only lookups are passed to the model. The server has no tool that signs or spends.
+Only lookups are passed to the model. The server's action tools are off until the owner turns them
+on (``sato-agent mcp actions on``), and this example does not pass them on either way.
 It offers no ``status`` command: ``kit_status`` is its own, and shows no address, balance or history.
 The plain ``status`` command is in ``plain_tools.py``.
 """

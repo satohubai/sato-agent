@@ -1,6 +1,6 @@
 ---
 name: sato-agent
-description: Turn this Grok Bot into an onchain agent with its own wallet on Base, BNB Chain, Arbitrum, Polygon or Solana, spending limits the owner sets, buying or selling any token by contract address or link, buying gift cards, eSIMs and top-ups, Amazon US orders (once Sato Hub switches them on) and shop payment requests (Solana Pay, USDC links) with the price shown first, x402 payments, USDC sends, ERC-8004 identity, perps on Hyperliquid when the owner asks for them, and Sato Hub checks before it spends. An optional referral name (from the person who shared this bot) gives them 30% of Sato Hub's swap fee on this agent's swaps, at no cost to the owner. Use when the owner wants an onchain agent, a crypto wallet for this bot, to buy or sell a token, to buy a gift card or something on Amazon with crypto, to pay a payment request, to pay for an API with x402, to send the chain's coin, USDC or any token, to trade perps on Hyperliquid, or to see the agent's proof of activity.
+description: Turn this AI agent (a Grok Bot or any agent that can run commands) into an onchain agent with its own wallet on Base, BNB Chain, Arbitrum, Polygon or Solana, spending limits the owner sets, buying or selling any token by contract address or link, buying gift cards, eSIMs and top-ups, Amazon US orders (once Sato Hub switches them on) and shop payment requests (Solana Pay, USDC links) with the price shown first, x402 payments, USDC sends, ERC-8004 identity, perps on Hyperliquid when the owner asks for them, and Sato Hub checks before it spends. An optional referral name (from the person who shared this kit) gives them 30% of Sato Hub's swap fee on this agent's swaps, at no cost to the owner. Use when the owner wants an onchain agent, a crypto wallet for this agent, to buy or sell a token, to buy a gift card or something on Amazon with crypto, to pay a payment request, to pay for an API with x402, to send the chain's coin, USDC or any token, to trade perps on Hyperliquid, or to see the agent's proof of activity.
 when-to-use: "make you an onchain agent", "set up your wallet", "buy me a gift card", "order this from Amazon", "pay this Solana Pay request", "pay for this with x402", "send the chain's coin, USDC or any token", "show your proof", "open a perp on Hyperliquid", "sato agent"
 user-invocable: true
 metadata:
@@ -10,7 +10,7 @@ metadata:
 
 # Sato Agent
 
-Follow the full setup in BOT.md, exactly and one step at a time:
+Follow the full setup in BOT.md, exactly and one step at a time (on a machine that is not a Grok Bot, start from the README Quickstart):
 https://github.com/satohubai/sato-agent/blob/main/BOT.md
 
 Ask the owner for a NAME (for example `bot`, `base`, `bnb`, `arbitrum`, `polygon` or `solana`) and a CHAIN (`base`, `bnb`, `arbitrum`, `polygon`, `solana`, or `several`) first, if they haven't given them. The bots: Sato Bot (several chains, the owner chooses which), Sato Base Bot, Sato BNB Bot, Sato Arbitrum Bot, Sato Polygon Bot, Sato Solana Bot. As Sato Bot, follow BOT.md's "If you work on several chains": set every chosen chain with `policy set --chains`, say the limits cover all chains together, pass `--chain` on every command, ask when a request doesn't show its chain, and move money between chains only with `bridge` (below), when the owner asks.

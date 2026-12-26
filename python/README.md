@@ -9,7 +9,7 @@ signature stay in the kit, so they work the same way from Python as from a termi
 1. Install the kit (Node 20.18 or newer), as the main README says:
 
    ```sh
-   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.0
+   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.1
    ```
 
 2. Install this package from the `python/` folder of the repository. It is not on PyPI.

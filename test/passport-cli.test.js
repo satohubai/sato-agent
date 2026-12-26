@@ -197,6 +197,6 @@ test("v0.6.2: help lists passport pending, keep and cancel-claim and says who ca
   assert.match(h, /passport keep \[--wallet <address>\] \[--passport <id>\] \[--chain base\|solana\] \[--approve <code>\]/);
   assert.match(h, /passport cancel-claim \[--passport <id>\] \[--chain base\|solana\] \[--approve <code>\]/);
   assert.match(h, /the linked owner's removal only the owner cancels \(on satohub\.ai\)/);
-  assert.match(h, /sato-agent 0\.7\.0:/);
-  assert.equal(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version, "0.7.0");
+  assert.match(h, /sato-agent 0\.7\.1:/);
+  assert.equal(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version, "0.7.1");
 });

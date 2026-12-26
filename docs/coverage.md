@@ -1,6 +1,6 @@
 # What the kit covers
 
-As of 2026-12-23, version 0.7.0. "Yes" means the kit has the code for it and tests run it against stand-ins on the test
+As of 2026-12-26, version 0.7.1. "Yes" means the kit has the code for it and tests run it against stand-ins on the test
 computer. It does not say that a given service, network or host was used. `test/coverage-doc.test.js` holds the two generated
 tables below to the code.
 

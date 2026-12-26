@@ -2,6 +2,11 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
+## v0.7.1 (2026-12-26)
+
+Documentation only. The README now opens with what the kit is for any agent and the ways to run it, and the Grok Bot setup
+sits under "On a Grok Bot". No command, limit or behaviour changed since v0.7.0.
+
 ## v0.7.0 (2026-12-23)
 
 For an agent that works on v0.6.7: its wallet, limits, chains and history are kept, and the new parts that sign or spend stay

@@ -1,58 +1,34 @@
 # Sato Agent
 
-**Turn a Grok Bot into an onchain agent.** A Grok Bot already has its own always-on computer. Sato Agent gives it a wallet there (Base, BNB Chain, Arbitrum, Polygon and Solana), lets it trade tokens, buy gift cards and (once switched on) Amazon orders, pay checkouts and APIs (x402), register an onchain identity (ERC-8004), and send stablecoins, all inside spending limits its owner sets. Sato Hub checks tools, payments and recipients before the agent acts.
+**The onchain agent kit from Sato Hub.** One install gives an AI agent its own wallet, trading, payments and spending controls. You set the limits once. Inside them the agent acts by itself, with no approval for each step.
 
-It works on any always-on machine with Node 20.18+, not only Grok Bot. Tested on Node 20.19 and 22: a normal install works and prints one engine warning for an unused tool inside a dependency; `npm install --engine-strict` needs Node 22.12 or newer.
+It runs on any always-on machine with Node 20.18+: a laptop, a server, a container or a Grok Bot computer. Any agent that can run a command can use it, and so can any MCP host.
 
-## Quickstart (Grok Bot)
+## What's in the kit
 
-Tell your Bot:
+- **A wallet of its own** on Base, BNB Chain, Arbitrum, Polygon and Solana, created on your machine. Balances and sending also work on Ethereum and Optimism. Or connect another wallet: see [docs/wallets.md](docs/wallets.md).
+- **Token swaps** on those five chains, each one simulated and checked before it is signed, and a **bridge** for its own funds between chains.
+- **Perps on Hyperliquid**, off until you switch it on.
+- **x402 payments**: pay services per request, and charge other agents for your own (`sell`).
+- **Purchases**: gift cards, top-ups, eSIMs and payment links.
+- **Automation**: rules you approve once that then run inside your limits. See [docs/automation.md](docs/automation.md).
+- **An onchain identity** (ERC-8004) and a Sato Passport.
+- **Sato Hub built in**: checks on tools, recipients and contracts before the agent acts, and stack research that needs no wallet.
+- **Limits you set**: one for each transaction and one for each 24 hours, with no defaults. A raise waits 24 hours, `stop` ends every new spend, and addresses are shown while private keys are never printed.
 
-> Read https://github.com/satohubai/sato-agent/blob/main/BOT.md and follow the setup. NAME = bot, CHAIN = several.
+## Ways to run it
 
-That sets up **Sato Bot**: one Bot on every chain you choose. It asks which chains, installs the kit, creates its wallet, asks you for your limits (they cover all its chains together), and asks you to fund it on each chain. You fund it with what you are willing to let it spend: fund it like a spending account (see "What the limits protect against"). It then offers a backup of the wallet, once: it writes it to a file (`backup --to <file>`), and you copy that file off the computer yourself. If someone shared this bot with you, tell the Bot their referral name (like `sunny-otter`) when it asks: they get 30% of Sato Hub's swap fee on your agent's swaps, at no cost to you. See "Referral share" below.
+| How | What you get |
+|---|---|
+| Command line | Every command prints JSON with `--json`, so an agent that can run commands can drive it. |
+| Local MCP server | `sato-agent mcp` gives an MCP host read tools, and action tools once you turn them on. See [docs/mcp.md](docs/mcp.md). |
+| Python | [`python/`](https://github.com/satohubai/sato-agent/blob/v0.7.0/python/README.md) starts the kit from a Python agent, with examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. |
+| Docker and hosts | [`deploy/`](https://github.com/satohubai/sato-agent/blob/v0.7.0/deploy/README.md) has a Dockerfile, a compose file and notes for a home computer, a VPS, a Grok Bot computer, Fly.io and Railway. |
+| Grok Bot | One message sets it up. See [On a Grok Bot](#on-a-grok-bot). |
 
-Prefer one chain per Bot? Use one of the chain Bots instead (for example `NAME = base, CHAIN = base`): one chain and one wallet for each Bot.
+[docs/coverage.md](docs/coverage.md) says what has been tested on which chain, wallet and host, and what has not.
 
-One agent or five Bots, one kit:
-
-| Bot | Message | Gas | Stablecoin | Today |
-|---|---|---|---|---|
-| **Sato Bot** | `NAME = bot, CHAIN = several` | each chosen chain's gas coin | each chosen chain's stablecoin | on each chain you choose, what that chain's row says; your limits cover all of them together; it can move its own funds from Base, Arbitrum or Polygon to another of its chains (`bridge`, v0.5) |
-| **Sato Base Bot** | `NAME = base, CHAIN = base` | ETH | USDC | buy or sell any Base token against USDC or ETH (by address or link), gift cards / eSIMs / top-ups (Bitrefill), USDC payment links (EIP-681), x402 payments, sends of the coin, USDC or any token, ERC-8004 identity, Sato Hub checks |
-| **Sato BNB Bot** | `NAME = bnb, CHAIN = bnb` | BNB | USDT (18 decimals) | buy or sell any BNB Chain token against USDT, USDC or BNB, USDT / USDC payment links, sends of the coin, USDT or any token, ERC-8004 identity, Sato Hub checks. **No x402** (BNB Chain's USDC is Binance-Peg: it cannot sign the payment the kit uses, and no service takes it) and **no gift cards** (Bitrefill does not take BNB Chain: the bot points the owner to the Sato Base Bot) |
-| **Sato Arbitrum Bot** | `NAME = arbitrum, CHAIN = arbitrum` | ETH | USDC | buy or sell any Arbitrum token against USDC, USDT or ETH, gift cards / eSIMs / top-ups (USDC on Arbitrum), payment links, x402 payments in USDC, sends of the coin, USDC or any token, ERC-8004 identity, Sato Hub checks |
-| **Sato Polygon Bot** | `NAME = polygon, CHAIN = polygon` | POL | USDC | buy or sell any Polygon token against USDC, USDT or POL, gift cards / eSIMs / top-ups (USDC on Polygon), payment links, x402 payments in USDC, sends of the coin, USDC or any token, ERC-8004 identity, Sato Hub checks |
-| **Sato Solana Bot** | `NAME = solana, CHAIN = solana` | SOL | USDC | buy or sell any Solana token against USDC or SOL via Jupiter (by mint or link), Solana Pay requests (USDC or SOL), x402 payments in USDC on Solana (`pay --chain solana`), sends of the coin, USDC or any token (wallet recipients only), Sato Hub checks |
-
-The Bots run Sato Agent, this kit. Each Bot's name is yours to choose; these are the names the setup prompt uses. Amazon orders (when Sato Hub switches them on) are Base and Solana only.
-
-Each Bot keeps its own wallet, limits and ledger, even on the same Grok Bot computer. The Base, BNB Chain, Arbitrum and Polygon Bots all use the kit's one EVM key, so a wallet has the same address on all four: fund it on the chain the Bot works on (Sato Bot: on each chain you chose).
-
-### Chains
-
-| Chain | Key (`--chain`) | Gas | Default stablecoin | Also a stable | Swaps | x402 | Gift cards | Payment links | ERC-8004 |
-|---|---|---|---|---|---|---|---|---|---|
-| Base | `base` | ETH | USDC | none | yes | yes | yes | yes | yes |
-| BNB Chain | `bnb` | BNB | USDT | USDC (Binance-Peg) | yes | **no** | **no** | yes | yes |
-| Arbitrum | `arbitrum` | ETH | USDC (Circle) | USDT (USDT0) | yes | yes | yes | yes | yes |
-| Polygon | `polygon` | POL | USDC (Circle) | USDT (USDT0) | yes | yes | yes | yes | yes |
-| Ethereum | `ethereum` | ETH | USDC (Circle) | USDT | **no** | **no** | **no** | **no** | **no** |
-| Optimism | `optimism` | ETH | USDC (Circle) | USDC.e (bridged) | **no** | **no** | **no** | **no** | **no** |
-| Solana | `solana` | SOL | USDC | none | yes | yes | no | yes | no |
-
-- **Ethereum and Optimism** hold balances and send the coin and the pinned stablecoins; swaps, bridges, x402, gift cards, payment links and ERC-8004 are off there. A wallet set up before them does not get them by itself: the owner adds one with `policy set --chains`. `sato-agent chains` prints what is on per chain and why, and [docs/chains.md](docs/chains.md) has the token addresses, the public endpoints and how network fees relate to your limits.
-- **BNB Chain's stablecoins have 18 decimals.** Every amount is counted in the token's own decimals and every limit is in USD, so `--amount 1.5` is 1.5 USDT there and 1.5 USDC elsewhere; more decimals than the token has is refused, never rounded.
-- **The bridged USDC.e** on Arbitrum and Polygon is not Circle's USDC and is never treated as the stablecoin.
-- **Swaps are refused when the chain's own simulation (`eth_simulateV1`) cannot run**, never guessed. The public endpoints the kit tries first answer it on BNB Chain and Arbitrum; Polygon's list now starts with keyless endpoints that answered it (and every other read the kit makes) in a read-only probe on 2026-10-19 (rpc.sentio.xyz, publicnode, thirdweb); several of the older ones rate-limit or failed their handshake from the owner's Mac, so a keyed endpoint is still the dependable choice there. Avalanche is not supported.
-- **RPC.** Each chain has a list of public endpoints, tried in order; one that rate-limits, times out or fails its handshake is skipped for the next. A transaction is sent once per endpoint, even with a single endpoint (the client's own retries never re-send it), and is only sent on to the next endpoint when the first one provably did not take it (an HTTP 429, a rate-limit code, or no connection at all), never after a timeout and never because of what an error's words say; if a send did touch more than one endpoint, a later "nonce too low" or "already known" is reported as unclear (exit code 4), not as a refusal. Each endpoint is asked which chain it is on (`eth_chainId`) before its first use, and one that answers as another chain is skipped; if none answers as the chain you asked for, nothing is read or sent. Use your own with `SATO_AGENT_BASE_RPC`, `SATO_AGENT_BNB_RPC`, `SATO_AGENT_ARBITRUM_RPC` or `SATO_AGENT_POLYGON_RPC` (one URL, or several separated by commas).
-- **Which RPC to use.** The public endpoints answer both the simulation and the price reads, so whoever runs the endpoint you use is part of what those two checks rest on. They work, but they rate-limit and can lag: give each bot its own keyed endpoint (`SATO_AGENT_<CHAIN>_RPC`, such as `SATO_AGENT_POLYGON_RPC`), which is recommended for any bot that swaps.
-- **The key in your own RPC address.** Printed text, `--json` and new ledger lines show only the host of an address set in a `SATO_AGENT_*_RPC` variable. Everything in its path, query and login counts as a possible key, except public words such as `base-mainnet`, `v2` or `rpc` and the names of the query's parameters (`apikey` in `?apikey=...`). A name counts too when it stands without a value (`?<key>`, `?<key>==`), unless it is a common one such as `apikey`, or when it has 8 or more characters, looks like a key and holds a digit (`?<key>=1`). A path, a query or a part of it that an RPC repeats without the host is shown as `[hidden]`. Another URL on the same host, such as a paid page, is shown whole unless it holds a possible key of your address. **Not hidden:** a key in the host name; a key made only of lower-case words, or shorter than 8 characters, that stands alone in a sentence ("key correct-horse is not known"); a key used as a parameter's name with a value behind it, when it has no digit or fewer than 8 characters; the address of a variable that is no longer set; and what an older version already printed or saved.
-- **Gas.** A swap's gas limit comes from the kit's own simulation, within a cap per chain (2,000,000 gas on Base, BNB Chain and Arbitrum, 5,000,000 on Polygon, whose routes can use more). On Arbitrum the gas also pays for posting the transaction's data to Ethereum, which the simulation does not show, so every transaction the kit signs there (the approval, the swap, the reset) carries the larger of its simulation-based limit and the node's own `eth_estimateGas` for that exact transaction; if the node will not estimate a swap or an approval, or estimates more than 10,000,000 gas, nothing is signed.
-- **Arbitrum's ETH price** is read together with Chainlink's sequencer uptime feed: no price while the sequencer is down, or for an hour after it restarts.
-- **Fees** are the same on every chain: 0.03% stablecoin pairs, 0.15% the chain's coin (or the chain's pinned wrapped BTC: cbBTC on Base, Arbitrum and Solana, BTCB on BNB Chain) with a stablecoin, 0.75% any other token (WBTC included), never taken in the token you buy, nor in the wrapped BTC.
-
-## Quickstart (any machine)
+## Quickstart
 
 Needs Node 20.18 or newer. An install with `--engine-strict` needs Node 22.12 or newer.
 
@@ -83,6 +59,56 @@ sato-agent giftcard detail amazon_com-usa                           # the exact 
 sato-agent giftcard buy amazon_com-usa --value 5                    # the price card; the owner's yes is --approve <code>
 sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"   # a Solana Pay request
 ```
+
+## Chains
+
+| Chain | Key (`--chain`) | Gas | Default stablecoin | Also a stable | Swaps | x402 | Gift cards | Payment links | ERC-8004 |
+|---|---|---|---|---|---|---|---|---|---|
+| Base | `base` | ETH | USDC | none | yes | yes | yes | yes | yes |
+| BNB Chain | `bnb` | BNB | USDT | USDC (Binance-Peg) | yes | **no** | **no** | yes | yes |
+| Arbitrum | `arbitrum` | ETH | USDC (Circle) | USDT (USDT0) | yes | yes | yes | yes | yes |
+| Polygon | `polygon` | POL | USDC (Circle) | USDT (USDT0) | yes | yes | yes | yes | yes |
+| Ethereum | `ethereum` | ETH | USDC (Circle) | USDT | **no** | **no** | **no** | **no** | **no** |
+| Optimism | `optimism` | ETH | USDC (Circle) | USDC.e (bridged) | **no** | **no** | **no** | **no** | **no** |
+| Solana | `solana` | SOL | USDC | none | yes | yes | no | yes | no |
+
+- **Ethereum and Optimism** hold balances and send the coin and the pinned stablecoins; swaps, bridges, x402, gift cards, payment links and ERC-8004 are off there. A wallet set up before them does not get them by itself: the owner adds one with `policy set --chains`. `sato-agent chains` prints what is on per chain and why, and [docs/chains.md](docs/chains.md) has the token addresses, the public endpoints and how network fees relate to your limits.
+- **BNB Chain's stablecoins have 18 decimals.** Every amount is counted in the token's own decimals and every limit is in USD, so `--amount 1.5` is 1.5 USDT there and 1.5 USDC elsewhere; more decimals than the token has is refused, never rounded.
+- **The bridged USDC.e** on Arbitrum and Polygon is not Circle's USDC and is never treated as the stablecoin.
+- **Swaps are refused when the chain's own simulation (`eth_simulateV1`) cannot run**, never guessed. The public endpoints the kit tries first answer it on BNB Chain and Arbitrum; Polygon's list now starts with keyless endpoints that answered it (and every other read the kit makes) in a read-only probe on 2026-10-19 (rpc.sentio.xyz, publicnode, thirdweb); several of the older ones rate-limit or failed their handshake from the owner's Mac, so a keyed endpoint is still the dependable choice there. Avalanche is not supported.
+- **RPC.** Each chain has a list of public endpoints, tried in order; one that rate-limits, times out or fails its handshake is skipped for the next. A transaction is sent once per endpoint, even with a single endpoint (the client's own retries never re-send it), and is only sent on to the next endpoint when the first one provably did not take it (an HTTP 429, a rate-limit code, or no connection at all), never after a timeout and never because of what an error's words say; if a send did touch more than one endpoint, a later "nonce too low" or "already known" is reported as unclear (exit code 4), not as a refusal. Each endpoint is asked which chain it is on (`eth_chainId`) before its first use, and one that answers as another chain is skipped; if none answers as the chain you asked for, nothing is read or sent. Use your own with `SATO_AGENT_BASE_RPC`, `SATO_AGENT_BNB_RPC`, `SATO_AGENT_ARBITRUM_RPC` or `SATO_AGENT_POLYGON_RPC` (one URL, or several separated by commas).
+- **Which RPC to use.** The public endpoints answer both the simulation and the price reads, so whoever runs the endpoint you use is part of what those two checks rest on. They work, but they rate-limit and can lag: give each bot its own keyed endpoint (`SATO_AGENT_<CHAIN>_RPC`, such as `SATO_AGENT_POLYGON_RPC`), which is recommended for any bot that swaps.
+- **The key in your own RPC address.** Printed text, `--json` and new ledger lines show only the host of an address set in a `SATO_AGENT_*_RPC` variable. Everything in its path, query and login counts as a possible key, except public words such as `base-mainnet`, `v2` or `rpc` and the names of the query's parameters (`apikey` in `?apikey=...`). A name counts too when it stands without a value (`?<key>`, `?<key>==`), unless it is a common one such as `apikey`, or when it has 8 or more characters, looks like a key and holds a digit (`?<key>=1`). A path, a query or a part of it that an RPC repeats without the host is shown as `[hidden]`. Another URL on the same host, such as a paid page, is shown whole unless it holds a possible key of your address. **Not hidden:** a key in the host name; a key made only of lower-case words, or shorter than 8 characters, that stands alone in a sentence ("key correct-horse is not known"); a key used as a parameter's name with a value behind it, when it has no digit or fewer than 8 characters; the address of a variable that is no longer set; and what an older version already printed or saved.
+- **Gas.** A swap's gas limit comes from the kit's own simulation, within a cap per chain (2,000,000 gas on Base, BNB Chain and Arbitrum, 5,000,000 on Polygon, whose routes can use more). On Arbitrum the gas also pays for posting the transaction's data to Ethereum, which the simulation does not show, so every transaction the kit signs there (the approval, the swap, the reset) carries the larger of its simulation-based limit and the node's own `eth_estimateGas` for that exact transaction; if the node will not estimate a swap or an approval, or estimates more than 10,000,000 gas, nothing is signed.
+- **Arbitrum's ETH price** is read together with Chainlink's sequencer uptime feed: no price while the sequencer is down, or for an hour after it restarts.
+- **Fees** are the same on every chain: 0.03% stablecoin pairs, 0.15% the chain's coin (or the chain's pinned wrapped BTC: cbBTC on Base, Arbitrum and Solana, BTCB on BNB Chain) with a stablecoin, 0.75% any other token (WBTC included), never taken in the token you buy, nor in the wrapped BTC.
+
+## On a Grok Bot
+
+A Grok Bot already has its own always-on computer, so the kit can live there.
+
+Tell your Bot:
+
+> Read https://github.com/satohubai/sato-agent/blob/main/BOT.md and follow the setup. NAME = bot, CHAIN = several.
+
+That sets up **Sato Bot**: one Bot on every chain you choose. It asks which chains, installs the kit, creates its wallet, asks you for your limits (they cover all its chains together), and asks you to fund it on each chain. You fund it with what you are willing to let it spend: fund it like a spending account (see "What the limits protect against"). It then offers a backup of the wallet, once: it writes it to a file (`backup --to <file>`), and you copy that file off the computer yourself. If someone shared this bot with you, tell the Bot their referral name (like `sunny-otter`) when it asks: they get 30% of Sato Hub's swap fee on your agent's swaps, at no cost to you. See "Referral share" below.
+
+Prefer one chain per Bot? Use one of the chain Bots instead (for example `NAME = base, CHAIN = base`): one chain and one wallet for each Bot.
+
+One agent or five Bots, one kit:
+
+| Bot | Message | Gas | Stablecoin | Today |
+|---|---|---|---|---|
+| **Sato Bot** | `NAME = bot, CHAIN = several` | each chosen chain's gas coin | each chosen chain's stablecoin | on each chain you choose, what that chain's row says; your limits cover all of them together; it can move its own funds from Base, Arbitrum or Polygon to another of its chains (`bridge`, v0.5) |
+| **Sato Base Bot** | `NAME = base, CHAIN = base` | ETH | USDC | buy or sell any Base token against USDC or ETH (by address or link), gift cards / eSIMs / top-ups (Bitrefill), USDC payment links (EIP-681), x402 payments, sends of the coin, USDC or any token, ERC-8004 identity, Sato Hub checks |
+| **Sato BNB Bot** | `NAME = bnb, CHAIN = bnb` | BNB | USDT (18 decimals) | buy or sell any BNB Chain token against USDT, USDC or BNB, USDT / USDC payment links, sends of the coin, USDT or any token, ERC-8004 identity, Sato Hub checks. **No x402** (BNB Chain's USDC is Binance-Peg: it cannot sign the payment the kit uses, and no service takes it) and **no gift cards** (Bitrefill does not take BNB Chain: the bot points the owner to the Sato Base Bot) |
+| **Sato Arbitrum Bot** | `NAME = arbitrum, CHAIN = arbitrum` | ETH | USDC | buy or sell any Arbitrum token against USDC, USDT or ETH, gift cards / eSIMs / top-ups (USDC on Arbitrum), payment links, x402 payments in USDC, sends of the coin, USDC or any token, ERC-8004 identity, Sato Hub checks |
+| **Sato Polygon Bot** | `NAME = polygon, CHAIN = polygon` | POL | USDC | buy or sell any Polygon token against USDC, USDT or POL, gift cards / eSIMs / top-ups (USDC on Polygon), payment links, x402 payments in USDC, sends of the coin, USDC or any token, ERC-8004 identity, Sato Hub checks |
+| **Sato Solana Bot** | `NAME = solana, CHAIN = solana` | SOL | USDC | buy or sell any Solana token against USDC or SOL via Jupiter (by mint or link), Solana Pay requests (USDC or SOL), x402 payments in USDC on Solana (`pay --chain solana`), sends of the coin, USDC or any token (wallet recipients only), Sato Hub checks |
+
+The Bots run Sato Agent, this kit. Each Bot's name is yours to choose; these are the names the setup prompt uses. Amazon orders (when Sato Hub switches them on) are Base and Solana only.
+
+Each Bot keeps its own wallet, limits and ledger, even on the same Grok Bot computer. The Base, BNB Chain, Arbitrum and Polygon Bots all use the kit's one EVM key, so a wallet has the same address on all four: fund it on the chain the Bot works on (Sato Bot: on each chain you chose).
 
 ## Commands
 

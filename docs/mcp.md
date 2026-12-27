@@ -15,7 +15,7 @@ With the kit installed, the server's command is `sato-agent mcp`. A client can a
 }
 ```
 
-`sato-agent` there means the latest version on npm; write `sato-agent@0.7.2` to stay on one.
+`sato-agent` there means the latest version on npm; write `sato-agent@0.7.3` to stay on one.
 
 The server starts with no setup. Until it has one there is no wallet address and there are no limits, and no action tools. To give the agent its own wallet and let it act, the owner runs these in a terminal, once: `npx -y sato-agent init`, then `npx -y sato-agent policy set` with the chains and both limits (see the README), then `npx -y sato-agent mcp actions on` (below). The server and those commands use `~/.sato-agent`, unless `SATO_AGENT_HOME` names another folder: then give the same one to both.
 

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sato-agent"
-version = "0.7.2"
+version = "0.7.3"
 description = "Use the Sato Agent command line and local MCP server from Python. Requires the Node program."
 readme = "README.md"
 license = "MIT"

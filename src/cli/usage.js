@@ -303,7 +303,7 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          add an MCP server as an extension. Two approvals: the exact program or address
                                          before it is started or contacted, then the tools. [--approve <code>]
                                          [--test '<tool> <json>'] [--allow-local]. Again with --tools to select later.
-                                         --command is a preview, off unless the owner sets SATO_AGENT_EXT_LOCAL=1: the
+                                         --command is a preview the owner enables with SATO_AGENT_EXT_LOCAL=1: the
                                          program runs with your own access to files and network, not isolated
   ext list                               the extensions added here
   ext show <id>                          what one extension was granted
@@ -323,8 +323,8 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
   mcp                                    a local MCP server over standard input and output, for an MCP host to start: price,
                                          research, token, check, recommend, the Sato Hub data commands, kit_status and mcp_status.
                                          It looks things up. Action tools (send, swap, bridge, pay, checkout, gift cards, perps,
-                                         exchange orders, pausing a rule) are offered only after the owner turned them on, and never
-                                         with \`mcp --read-only\`. No tool approves anything or changes a module or a limit
+                                         exchange orders, pausing a rule) come with \`mcp actions on\`, run by the owner, and are
+                                         never offered with \`mcp --read-only\`. No tool approves anything or changes a module or a limit
   mcp actions [on|off] [--approve <code>] the action tools of \`mcp\`: on needs the owner's approval and starts 24 hours later; off is
                                          at once. Without a word, it says which it is
   practice start|status|reset|stop       try the kit before funding it (docs/practice.md): a separate folder with a

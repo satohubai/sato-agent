@@ -77,7 +77,7 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('research contracts', 'read', (0, 1, 2, 3,), 'contract addresses on one chain, with their source; needs no wallet'),
     ('research number', 'read', (0, 1, 2, 3,), 'one figure Sato Hub has published, and how it is measured; needs no wallet'),
     ('research compare', 'read', (0, 1, 2, 3,), 'one stage on two chains, refused when they are not like for like; needs no wallet'),
-    ('mcp', 'read', (0, 1, 2,), 'a local MCP server: it looks things up, and acts only once the owner turned action tools on; an MCP host starts it'),
+    ('mcp', 'read', (0, 1, 2,), 'a local MCP server: it looks things up, and acts with the action tools the owner turns on; an MCP host starts it'),
     ('mcp actions', 'owner', (0, 1, 2, 3, 5,), "show, turn on (owner's approval, then 24 hours) or turn off (at once) the MCP server's action tools"),
     ('history', 'read', (0, 1, 2, 3,), 'every action, with its explorer link'),
     ('proof', 'read', (0, 1, 2, 3,), 'a shareable card of confirmed actions'),

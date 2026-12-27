@@ -75,8 +75,8 @@ The kit pauses spending for 24 hours in a new folder, because it cannot see what
 
 ## The local MCP server
 
-`sato-agent mcp` offers read tools by default. Its action tools can spend, and they are off until the
-owner turns them on with `sato-agent mcp actions on` (see [docs/mcp.md](../docs/mcp.md)). Build the image first, then
+`sato-agent mcp` offers read tools. The owner adds the action tools, which can spend, with
+`sato-agent mcp actions on` (see [docs/mcp.md](../docs/mcp.md)). Build the image first, then
 give your MCP host this command (with the full path to the file):
 
 ```json

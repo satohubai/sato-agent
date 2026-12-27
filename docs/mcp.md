@@ -23,7 +23,7 @@ The server starts with no setup. Until it has one there is no wallet address and
 
 The host can always look things up: the account and what is left of the limits (`overview`, `mcp_status`), what works on each chain (`chains`), jobs and their outcomes (`jobs`, `job`), prices, tokens and Sato Hub's listings. These tools sign nothing and spend nothing. One of them writes: `reconcile` records what became of spends whose outcome was not known, and changes nothing else. With `sato-agent mcp --read-only` they are the only tools.
 
-## Actions are off until the owner turns them on, once
+## Turning on the action tools (the owner, once)
 
 The owner runs this in a terminal, not through the host:
 

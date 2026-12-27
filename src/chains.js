@@ -75,8 +75,8 @@ const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const KYBER_ROUTER = "0x6131B5fae19EA4f9D964eAc0408E4408b66337b5";
 const KYBER_EXECUTOR = "0x8F10B468b06c6FD214B65F87778827F7D113f996";
 const ERC8004_REGISTRY = "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432";
-// deBridge DLN's source contract (a proxy; Sourcify exact match on Base for the implementation), the same address on all four EVM chains
-// (read 2026-10-16). `sourceSupported`: whether the kit builds a bridge FROM that chain. BNB Chain is not: deBridge sends every BNB-source order
+// deBridge DLN's source contract (a proxy; Sourcify exact match on Base for the implementation), the same address on every EVM chain here
+// (Base, BNB Chain, Arbitrum and Polygon read 2026-10-16; Ethereum and Optimism read 2026-12-27). `sourceSupported`: whether the kit builds a bridge FROM that chain. BNB Chain is not: deBridge sends every BNB-source order
 // through a forwarder (0x663D…C251, selector 0x4d8160ba) whose code is not verified, so the kit does not read it yet and refuses it.
 // deBridge numbers the EVM chains by their chain id and Solana 7565164 (a number of deBridge's own).
 const DLN_SOURCE = "0xeF4fB24aD0916217251F553c0596F8Edc630EB66";

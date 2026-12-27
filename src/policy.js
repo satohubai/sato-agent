@@ -321,6 +321,8 @@ export const perpsEnabled = (p) => perpsOn(p) && perpPartsMissing(p).length === 
 /** The owner's perps limits command, with placeholders only (BTC and ETH are examples of the form): the kit never picks a market or a limit. */
 export const PERPS_SET_COMMAND = "sato-agent policy set --perps on --perp-markets <BTC,ETH,...> --perp-max-order <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day <n|none>";
 const PERPS_SET_LINE = `\`${PERPS_SET_COMMAND}\``;
+/** How a refusal says to set perps up: the one command first, the two steps as the other way. */
+const PERPS_HOW = `The owner runs \`sato-agent perps setup …\` once (\`sato-agent help\` lists its values), or sets the limits with ${PERPS_SET_LINE} and then runs \`sato-agent perps enable\`. Turning perps on takes effect 24 hours later.`;
 
 /**
  * Why perps cannot be used under this policy, as refusals (empty = they can): `perps_not_enabled` (off, or still waiting) and
@@ -332,10 +334,10 @@ export function perpsRefusals(p, { now = Date.now(), requested = false } = {}) {
   const out = [];
   if (!perpsOn(pol)) {
     const waiting = !requested && p?.pending?.perps ? ` Turning them on was asked for and takes effect at ${p.pending.perps.effective_at}.` : "";
-    out.push({ rule: "perps_not_enabled", limit: null, observed: null, message: `perps are off for this agent.${waiting || ` The owner turns them on with ${PERPS_SET_LINE} (a raise: it takes effect 24 hours later).`}` });
+    out.push({ rule: "perps_not_enabled", limit: null, observed: null, message: `perps are off for this agent.${waiting || ` ${PERPS_HOW}`}` });
   }
   const missing = perpPartsMissing(pol);
-  if (missing.length) out.push({ rule: "perp_limits_not_set", limit: PERP_PARTS.map((x) => x.flag), observed: missing, message: `every perps limit must be set by the owner first (no defaults); missing: ${missing.join(", ")}` });
+  if (missing.length) out.push({ rule: "perp_limits_not_set", limit: PERP_PARTS.map((x) => x.flag), observed: missing, message: `every perps limit must be set by the owner first (no defaults); missing: ${missing.join(", ")}. ${PERPS_HOW}` });
   return out;
 }
 

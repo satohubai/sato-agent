@@ -18,13 +18,13 @@ granting is the owner's.
 An extension is another MCP server whose tools your agent may call. It is one of:
 
 - a server reached over HTTPS (`--url`), or
-- a program already on this computer (`--command /full/path`, with `--arg` for each argument). **A preview, off by default.**
+- a program already on this computer (`--command /full/path`, with `--arg` for each argument). **A preview.**
 
-### Local programs are off unless you switch them on
+### Running local programs
 
-A local program runs with your own access to files and network, and the kit does not isolate it. So this release does not start one
-unless the owner sets `SATO_AGENT_EXT_LOCAL=1` in the environment of the command (and of `sato-agent mcp`, if the agent connects
-through it). Without it:
+A local program runs with your own access to files and network, and the kit does not isolate it. To run one, the owner sets
+`SATO_AGENT_EXT_LOCAL=1` in the environment of the command (and of `sato-agent mcp`, if the agent connects through it).
+Without it:
 
 - `ext add --command ...` is refused (`ext_local_off`), and so are `ext call`, `ext review` and granting or testing a tool of a
   local program added earlier. Nothing is started.

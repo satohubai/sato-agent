@@ -1,6 +1,6 @@
 # The spending authority
 
-Code: `src/authority/`. **Off by default.** Today's ledger (`src/ledger.js`) and limits (`src/policy.js`) decide every spend. In both, a spend with no
+Code: `src/authority/`. Today's ledger (`src/ledger.js`) and limits (`src/policy.js`) decide every spend. In both, a spend with no
 proven outcome counts against the limits until it is resolved, however old it is.
 `SATO_AGENT_AUTHORITY=on` makes `send`, and only `send`, pass the authority as well. `SATO_AGENT_AUTHORITY=shadow` records what it
 would have answered and changes nothing.
@@ -236,7 +236,7 @@ its seal, an unreadable ledger line) is not imported. Perp orders are not import
 
 ## Shadow mode
 
-`SATO_AGENT_AUTHORITY=shadow` (off by default; `doctor` says which). After the ledger has decided a send, an x402 payment or a swap
+With `SATO_AGENT_AUTHORITY=shadow` (`doctor` says which mode is set), after the ledger has decided a send, an x402 payment or a swap
 in `reserve()`, the authority is asked about the same spend from the same lines, and one line is added to
 `<kit home>/authority-shadow.jsonl`:
 

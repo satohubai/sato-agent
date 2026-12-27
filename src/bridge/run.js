@@ -49,7 +49,7 @@ import { encodeDestAddress } from "./dln.js";
 
 // ---------------------------------------------------------------- pinned values
 
-/** deBridge's DlnSource, the same address on Base, Arbitrum and Polygon (Sourcify exact match on Base, 2026-10-16): the registry's pin. */
+/** deBridge's DlnSource, the same address on Base, Arbitrum, Polygon, Ethereum and Optimism (Sourcify exact match on Base, 2026-10-16): the registry's pin. */
 export const DLN_SOURCE = dlnSourceOf("base");
 /** The chains this version bridges FROM. */
 export { BRIDGE_SOURCES };

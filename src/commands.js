@@ -107,7 +107,7 @@ export const COMMANDS = Object.freeze([
   { name: "research contracts", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "contract addresses on one chain, with their source; needs no wallet" },
   { name: "research number", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one figure Sato Hub has published, and how it is measured; needs no wallet" },
   { name: "research compare", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one stage on two chains, refused when they are not like for like; needs no wallet" },
-  { name: "mcp", kind: "read", dry: "refused", words: 0, exits: [0, 1, 2], summary: "a local MCP server: it looks things up, and acts only once the owner turned action tools on; an MCP host starts it" },
+  { name: "mcp", kind: "read", dry: "refused", words: 0, exits: [0, 1, 2], summary: "a local MCP server: it looks things up, and acts with the action tools the owner turns on; an MCP host starts it" },
   { name: "mcp actions", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["mcp", "actions"], summary: "show, turn on (owner's approval, then 24 hours) or turn off (at once) the MCP server's action tools" },
   { name: "history", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "every action, with its explorer link" },
   { name: "proof", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "a shareable card of confirmed actions" },

@@ -1752,8 +1752,8 @@ async function executeLocked(plan, deps) {
       const note = `The ${plan.from} approval that was open to the router was set to 0 first (${explorerOf(approveZeroTx)}).${err instanceof Pending ? "" : " This run opened no new one; run the same swap again and it approves, then swaps."}`;
       err.message += `\n${note}`;
       if (err.shortMessage) err.shortMessage += `\n${note}`;
-      // Held at the second approval: both were signed, and the step names the one that is still out as well.
-      const step = err instanceof Pending ? `an approval of 0 and then the ${plan.from} approval for this swap` : `an approval of 0 for ${plan.from}`;
+      // The second approval is named only when it has a transaction; with none, only the approval of 0 is confirmed.
+      const step = approveTx ? `an approval of 0 and then the ${plan.from} approval for this swap` : `an approval of 0 for ${plan.from}`;
       throw signedApproval(err, { step, rest: "The swap was not signed.", note });
     }
     approvedHere = true;

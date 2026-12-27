@@ -42,11 +42,12 @@ export const PERPS_HELP = `  perps setup --perp-markets <BTC,ETH> --perp-max-ord
                                          perps limits and price band (as policy set does), then runs perps enable's three owner
                                          steps. Run the same command again with each code. Needs spending limits set first.
   perps enable --key-days <1-180> [--approve <code>]
-                                         perps on Hyperliquid (opt-in; ${PERPS_NETWORK_TEXT}). Needs every perps limit
-                                         chosen first: policy set --perps on --perp-markets <BTC,ETH> --perp-max-order
-                                         <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day
-                                         <n|none> (no defaults; turning perps on and any raise wait 24 hours). Then three owner
-                                         steps, each stopping with exit 5 and a code: the owner confirms they are not a
+                                         perps on Hyperliquid (${PERPS_NETWORK_TEXT}). Perps need the owner's
+                                         one-time perps setup (above); this is its owner steps alone, for limits already set
+                                         with policy set --perps on --perp-markets <BTC,ETH> --perp-max-order <usd|none>
+                                         --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day <n|none>
+                                         (no defaults; turning perps on and any raise wait 24 hours). Three owner steps,
+                                         each stopping with exit 5 and a code: the owner confirms they are not a
                                          Restricted Person (and Hyperliquid's legalCheck must allow the wallet), says yes to
                                          Sato Hub's builder fee (${HL_BUILDER_MAX_FEE_RATE} of notional on every perp order the kit places), and says
                                          yes to a new trading key valid --key-days days. The trading key cannot withdraw or

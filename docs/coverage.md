@@ -46,7 +46,7 @@ DlnSource; quotes for USDT from Ethereum, Optimism, Arbitrum and Polygon named a
 the kit refuses USDT as a bridge source and says to swap it to USDC first.
 
 `amazon` also needs Sato Hub to have switched orders on (`order --available`). `perps_funding` is moving money to a perps venue:
-the kit does not do it, the owner deposits there by hand. Perps orders on Hyperliquid are a separate, opt-in part of the kit.
+the kit does not do it, the owner deposits there by hand. Perps orders on Hyperliquid are a separate part of the kit, set up once with `sato-agent perps setup`.
 
 ## Sato Hub tools
 
@@ -94,7 +94,7 @@ Its other reading tools have no command yet.
 | Kind | State |
 |---|---|
 | Another MCP server over HTTPS (`ext add --url`) | Tests run it against a local stand-in server |
-| A program on this computer (`ext add --command`) | Preview, without isolation: off unless the owner sets `SATO_AGENT_EXT_LOCAL=1`. It runs with your own access to files and network |
+| A program on this computer (`ext add --command`) | Preview, without isolation: the owner enables it with `SATO_AGENT_EXT_LOCAL=1`. It runs with your own access to files and network |
 
 ## AI tools and frameworks
 

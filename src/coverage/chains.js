@@ -89,9 +89,6 @@ export function chainLines(matrix = chainMatrix()) {
     lines.push(`${m.label} (${m.chain}): ${m.native}, ${m.stables.join(" and ")}`);
     lines.push(`  yes: ${yes.join(", ")}`);
     for (const c of no) lines.push(`  no ${c}: ${m.capabilities[c].reason}`);
-    // A token that cannot be the sold side of a swap (src/swap/run.js refuses it).
-    const held = m.capabilities.swap.supported ? Object.values(getChain(m.chain).stables).filter((s) => s.approveZeroFirst) : [];
-    for (const s of held) lines.push(`  note: swapping from ${s.symbol} on ${m.label} is not supported yet; swapping into ${s.symbol} and sending it are`);
     lines.push("");
   }
   lines.push(`A chain is used only if your limits name it: sato-agent policy set --chains (${labelList(chainKeys())}; adding one is your choice).`);

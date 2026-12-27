@@ -323,8 +323,9 @@ const REGISTRY = deepFreeze({
     native: { symbol: "ETH", name: "Ether", decimals: 18, oracle: "ETH" },
     wrappedNative: { symbol: "WETH", name: "Wrapped Ether", address: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", decimals: 18 },
     // USDT here is the original Tether contract: transfer and approve return nothing, and approve refuses to change a non-zero allowance
-    // to another non-zero amount (`approveZeroFirst`). The kit's send reads an empty return as done. The approval code does not write
-    // the zero first, so a swap FROM this token is refused (src/swap/run.js) and a load check below keeps bridging from it off.
+    // to another non-zero amount (`approveZeroFirst`). The kit's send reads an empty return as done. A swap FROM this token writes the
+    // zero first when an older approval is open (src/swap/evm.js). The bridge's approval code does not, so a load check below keeps
+    // bridging from a chain with such a token off.
     stables: {
       USDC: { symbol: "USDC", name: "USD Coin", address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", decimals: 6, eip3009: true },
       USDT: { symbol: "USDT", name: "Tether USD", address: "0xdAC17F958D2ee523a2206206994597C13D831ec7", decimals: 6, eip3009: false, approveZeroFirst: true },
@@ -636,10 +637,10 @@ export function checkEvmEntry(key, c) {
   if (c.dln) {
     if (c.debridgeChainId !== c.chainId || typeof c.dln.sourceSupported !== "boolean") throw new Error(`chains.js: ${key}'s deBridge chain id must be its chain id, and its DLN source must say whether it is supported`);
   } else if (c.debridgeChainId !== undefined) throw new Error(`chains.js: ${key} has a deBridge chain id but declares deBridge absent`);
-  // A token whose allowance must go to 0 before it changes: the approval code does not write that zero. Swaps FROM such a token are
-  // refused per token (src/swap/run.js reads `approveZeroFirst`); bridging from the chain stays off.
+  // A token whose allowance must go to 0 before it changes: the swap writes that zero (src/swap/evm.js reads `approveZeroFirst`), the
+  // bridge does not, so bridging from the chain stays off.
   if (Object.values(c.stables).some((s) => s.approveZeroFirst) && c.dln?.sourceSupported === true) {
-    throw new Error(`chains.js: ${key} has a stable that needs approve(0) first, so bridging from it stays off until the approval code writes the zero`);
+    throw new Error(`chains.js: ${key} has a stable that needs approve(0) first, so bridging from it stays off until the bridge's approval writes the zero`);
   }
   if (!c.stables[c.defaultStable]) throw new Error(`chains.js: ${key}'s defaultStable is not one of its stables`);
   // A feature that depends on a property of the default stable cannot be switched on where the stable lacks it.

@@ -246,8 +246,6 @@ test("on: a chain the kit does not support for an action is refused with the cov
   const s = await connect(t);
   const before = sent.length;
   const cases = [
-    ["swap", { chain: "ethereum", from: "USDC", to: "ETH", amount: "1" }, "ethereum", "swap"],
-    ["swap", { chain: "optimism", from: "USDC", to: "ETH", amount: "1" }, "optimism", "swap"],
     ["pay", { url: "https://example.invalid/x", chain: "bnb" }, "bnb", "x402"],
     ["bridge", { from_chain: "bnb", to_chain: "base", asset: "USDC", amount: "1" }, "bnb", "bridge_from"],
   ];
@@ -266,6 +264,15 @@ test("on: a chain the kit does not support for an action is refused with the cov
       assert.ok(capability, `${tool.name}.${field} names a chain and has no capability`);
       for (const key of chainKeys()) if (!schema.enum.includes(key)) assert.notEqual(reasonFor(key, capability), null, `${tool.name}.${field}: ${key}`);
     }
+  }
+  // Ethereum and Optimism swap like the other EVM chains: the schema takes them and the matrix lets them through, to the command's
+  // own checks (here the policy, which names base only).
+  const swap = ACTION_TOOLS.find((t2) => t2.name === "swap");
+  for (const chain of ["ethereum", "optimism"]) {
+    assert.ok(swap.inputSchema.properties.chain.enum.includes(chain), chain);
+    const d = await s.call("swap", { chain, from: "USDC", to: "ETH", amount: "1" });
+    assert.notEqual(d.refused?.[0]?.rule, "chain_no_feature", `${chain}: ${JSON.stringify(d)}`);
+    assert.notEqual(d.sato_agent.exit_code, 2, `${chain}: ${JSON.stringify(d)}`);
   }
   // A word that is no chain of the kit is still the schema's to refuse, and is not repeated.
   const unknown = await s.call("swap", { chain: "nowhere-chain", from: "USDC", to: "ETH", amount: "1" });

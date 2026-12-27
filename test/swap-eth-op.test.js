@@ -5,14 +5,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { freshHome, raisesInForce } from "./helpers.js";
-import { SENDER, load, passes, satoResponseFrom } from "./swap-evm-helpers.js";
+import { SENDER, fakeChain, load, passes, satoResponseFrom, sealAs, withSigner } from "./swap-evm-helpers.js";
 
 freshHome();
 globalThis.fetch = async (url) => assert.fail(`a network request: ${url}`);
 const evm = await import("../src/swap/evm.js");
+const { encodeFunctionData, erc20Abi } = await import("viem");
+const { actions } = await import("../src/ledger.js");
+const { reconcile } = await import("../src/reconcile.js");
+await sealAs(SENDER);
 const chains = await import("../src/chains.js");
 const coverage = await import("../src/coverage/chains.js");
-const { Refused } = await import("../src/errors.js");
+const { Pending, Refused } = await import("../src/errors.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
 const { prepareSwap, runSwap, sizeSwap } = await import("../src/swap/run.js");
 
@@ -109,19 +113,130 @@ for (const key of NEW) {
   });
 }
 
-test("Ethereum's USDT is not sold, by name or by address, before anything is priced or Sato Hub is asked", async () => {
-  const deps = { oraclePrice: async () => assert.fail("priced"), planAndVerifyBaseSwap: async () => assert.fail("asked") };
-  for (const from of ["USDT", chains.evmChain("ethereum").stables.USDT.address]) {
-    assert.deepEqual(await rules(sizeSwap({ chain: "ethereum", from, to: "USDC", amount: "5", slippageBps: 50 }, deps)), ["sold_token_needs_zero_approval"]);
-  }
-  // Optimism's USDT is USDT0, which approves like any other token.
-  const sized = await sizeSwap({ chain: "optimism", from: "USDT", to: "USDC", amount: "5", slippageBps: 50 }, {});
-  assert.equal(sized.usd, 5);
+// ------------------------------------------------------------------ selling Ethereum's USDT
+
+// Arbitrum's recorded USDC -> USDT case, replayed as USDT -> USDC on Ethereum (both have 6 places).
+const AMOUNT = 10_000_000n;
+const APPROVE = "0x095ea7b3";
+const USDT = chains.evmChain("ethereum").stables.USDT.address;
+const ROUTER = chains.evmChain("ethereum").kyber.router;
+const approveOf = (units) => encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [ROUTER, units] });
+function sellUsdt(name) {
+  const from = chains.evmChain("arbitrum");
+  const to = chains.evmChain("ethereum");
+  const pairs = [[from.stables.USDC.address, to.stables.USDT.address], [from.stables.USDT.address, to.stables.USDC.address], [from.wrappedNative.address, to.wrappedNative.address]];
+  let text = JSON.stringify(load(`arbitrum/stable-to-stable-${name}`));
+  pairs.forEach(([a], i) => { text = text.replace(new RegExp(hexOf(a), "gi"), `__TOKEN${i}__`); });
+  pairs.forEach(([, b], i) => { text = text.replaceAll(`__TOKEN${i}__`, hexOf(b)); });
+  return JSON.parse(text);
+}
+
+/** The checked plan of a USDT sale with `allowance` already approved to the router, and what the simulation was asked. */
+async function planSale(allowance) {
+  const intent = evm.parseIntent({ from: "USDT", to: "USDC", amount: "10", slippageBps: 50, chain: "ethereum" });
+  intent.taker = SENDER;
+  const response = satoResponseFrom(sellUsdt("route"), sellUsdt("build"), { hubName: "Ethereum", chainId: 1, feeBps: 3, feeTier: "stable", feeSide: "in" });
+  const asked = [];
+  const simulate = async (request) => {
+    asked.push(request);
+    const result = structuredClone(sellUsdt("sim").result);
+    // The recording holds the approval and the swap: an approval of 0 in front of them succeeds like the approval does.
+    if (allowance > 0n && allowance < AMOUNT) {
+      const first = [result].flat()[0];
+      first.calls.unshift({ ...structuredClone(first.calls[0]), logs: [] });
+    }
+    return result;
+  };
+  const plan = await evm.verifyBaseSwapPlan(response, intent, { verifySignature: passes, simulate, readAllowance: async () => allowance });
+  return { plan, asked };
+}
+
+const world = (allowance, receipts = []) => fakeChain({ address: SENDER, chainKey: "ethereum", allowance, receipts, balance: 10n ** 18n });
+// The router takes exactly what was approved, so nothing is left to reset after the swap.
+const SPENT = { status: "success", spends: AMOUNT };
+const execute = (plan, { c }) => evm.executeBaseSwap(plan, withSigner({ c, usdNotional: plan.usd }));
+const sent = (state) => state.sent.map((t) => [t.to.toLowerCase() === USDT.toLowerCase() ? (t.data.startsWith(APPROVE) ? t.data : "other") : t.to.toLowerCase(), t.nonce, t.gas]);
+const lastSwap = () => actions().filter((a) => a.kind === "swap").at(-1);
+const rejected = async (p) => p.then(() => assert.fail("expected a failure"), (e) => e);
+
+test("selling Ethereum's USDT with nothing approved: one approval of exactly the amount, then the swap", async () => {
+  const { plan } = await planSale(0n);
+  assert.equal(plan.approval.needed, true);
+  assert.equal(plan.approval.zero_first, undefined);
+  assert.equal(evm.summarizeBaseSwapPlan(plan).approval.zero_first, undefined);
+  const w = world(0n, ["success", SPENT]);
+  const out = await execute(plan, w);
+  assert.equal(w.state.sent.length, 2);
+  assert.equal(w.state.sent[0].data, approveOf(AMOUNT));
+  assert.equal(out.approve_zero_tx, undefined);
+  assert.ok(out.tx && out.approve_tx);
 });
 
-test("`sato-agent chains` says swaps are on, and that USDT is not the sold side on Ethereum", () => {
+test("selling Ethereum's USDT with an older approval open: it is set to 0 first, both simulated and shown, then the swap", async () => {
+  const { plan, asked } = await planSale(5n);
+  assert.equal(plan.approval.zero_first, true);
+  const shown = evm.summarizeBaseSwapPlan(plan).approval;
+  assert.equal(shown.zero_first, true);
+  assert.equal(shown.open_allowance, "0.000005");
+  const calls = asked[0].calls ?? asked[0];
+  const text = JSON.stringify(calls, (_k, v) => (typeof v === "bigint" ? v.toString() : v)).toLowerCase();
+  assert.ok(text.indexOf(approveOf(0n).toLowerCase()) >= 0 && text.indexOf(approveOf(0n).toLowerCase()) < text.indexOf(approveOf(AMOUNT).toLowerCase()), "the simulation runs the approval of 0 first");
+  const w = world(5n, ["success", "success", SPENT]);
+  const out = await execute(plan, w);
+  assert.equal(w.state.sent.length, 3);
+  assert.deepEqual([w.state.sent[0].data, w.state.sent[1].data], [approveOf(0n), approveOf(AMOUNT)]);
+  // The second approval does not wait on a node that has seen the first: the next nonce, and no estimate.
+  assert.equal(w.state.sent[1].nonce, w.state.sent[0].nonce === undefined ? w.state.sent[1].nonce : w.state.sent[0].nonce + 1);
+  assert.ok(Number.isInteger(w.state.sent[1].nonce) && w.state.sent[1].gas > 0n);
+  assert.ok(out.approve_zero_tx && out.approve_tx && out.approve_zero_tx !== out.approve_tx);
+  assert.equal(lastSwap().status, "confirmed");
+});
+
+test("the approval of 0 lands and the approval after it reverts: it says what changed, and the next run approves from 0", async () => {
+  const { plan } = await planSale(5n);
+  const w = world(5n, ["success", "revert"]);
+  const err = await rejected(execute(plan, w));
+  assert.equal(w.state.sent.length, 2, "no swap was signed");
+  assert.equal(w.state.allowance, 0n);
+  assert.match(err.message, /approval that was open to the router was set to 0 first/);
+  assert.match(err.message, /run the same swap again/);
+  assert.equal(err.signed.rest, "The swap was not signed.");
+  assert.equal(lastSwap().status, "failed");
+  const again = await planSale(w.state.allowance);
+  const next = world(w.state.allowance, ["success", SPENT]);
+  await execute(again.plan, next);
+  assert.deepEqual([next.state.sent.length, next.state.sent[0].data], [2, approveOf(AMOUNT)]);
+});
+
+test("the second approval has no outcome yet: it stays counted, and `reconcile` reads that approval, not the approval of 0", async () => {
+  const { plan } = await planSale(5n);
+  const w = world(5n, ["success", "nonce"]);
+  const err = await rejected(execute(plan, w));
+  assert.ok(err instanceof Pending, err.stack);
+  assert.match(err.message, /set to 0 first/);
+  assert.match(err.message, /The approval may still land/);
+  const row = lastSwap();
+  assert.equal(row.status, "approval_signed");
+  const spend = (await reconcile({ evm: () => w.c.pub })).spends.find((s) => s.id === row.id);
+  assert.doesNotMatch(JSON.stringify(spend), /more than one transaction/);
+});
+
+test("the approval of 0 has no outcome yet: nothing else is signed", async () => {
+  const { plan } = await planSale(5n);
+  const w = world(5n, ["nonce"]);
+  const err = await rejected(execute(plan, w));
+  assert.ok(err instanceof Pending, err.stack);
+  assert.match(err.message, /sets the open USDT approval to 0, not the swap, which was not signed/);
+  assert.equal(w.state.sent.length, 1);
+  assert.equal(lastSwap().status, "approval_signed");
+});
+
+test("Ethereum's USDT is sized like any other stable, and `sato-agent chains` carries no note about it", async () => {
+  for (const key of NEW) {
+    const sized = await sizeSwap({ chain: key, from: "USDT", to: "USDC", amount: "5", slippageBps: 50 }, {});
+    assert.equal(sized.usd, 5, key);
+  }
   const text = coverage.chainLines().join("\n");
-  assert.match(text, /note: swapping from USDT on Ethereum is not supported yet; swapping into USDT and sending it are/);
-  assert.equal(text.match(/note: swapping from/g).length, 1);
+  assert.doesNotMatch(text, /note: swapping from/);
   assert.doesNotMatch(text, /no swap:/);
 });

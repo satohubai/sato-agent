@@ -110,7 +110,7 @@ test("chains: the command prints the matrix, and --json carries it; it needs no 
   assert.deepEqual(doc.chains, coverage.chainMatrix());
   const text = await cli(["chains"]);
   assert.match(text, /Ethereum \(ethereum\): ETH, USDC and USDT/);
-  assert.match(text, /note: swapping from USDT on Ethereum is not supported yet/);
+  assert.doesNotMatch(text, /note: swapping from/);
 });
 
 // ---------------------------------------------------------------- sends

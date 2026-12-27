@@ -983,14 +983,24 @@ export function assetDeltas(calls, taker) {
 
 const assetKey = (token) => lc(token.address);
 
-/** The calls the swap itself sends: an exact approval when the allowance is short, then the swap. Each gets a gas limit. */
-export function swapCalls({ intent, facts, tx, approvalNeeded }) {
+/**
+ * Whether the allowance must be set to 0 before the approval: the chain table marks the sold stable as one that only changes an
+ * approval from zero (Ethereum's USDT), and a short allowance is still open to the pinned router.
+ */
+export function needsZeroFirst(chain, token, allowance, amountIn) {
+  return !token.native && allowance > 0n && allowance < amountIn && stableByAddress(chain, token.address)?.approveZeroFirst === true;
+}
+
+/** The calls the swap itself sends: an exact approval when the allowance is short (after an approval of 0 where the token needs one), then the swap. Each gets a gas limit. */
+export function swapCalls({ intent, facts, tx, approvalNeeded, zeroFirst = false }) {
   // Each simulated call gets a gas limit. With real fees in the simulation the node checks the
   // wallet can pay gas x fee, and with no limit it assumes a whole block's gas (about 0.003 ETH
   // on 2026-10-09), which a wallet funded with a little ETH for gas does not hold.
   const calls = [];
   if (approvalNeeded) {
-    calls.push({ to: intent.tokenIn.address, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [routerOf(chainKeyOf(intent)), intent.amountIn] }), value: 0n, gas: SIM_GAS_APPROVE });
+    const approve = (units) => ({ to: intent.tokenIn.address, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [routerOf(chainKeyOf(intent)), units] }), value: 0n, gas: SIM_GAS_APPROVE });
+    if (zeroFirst) calls.push(approve(0n));
+    calls.push(approve(intent.amountIn));
   }
   calls.push({ to: getAddress(tx.to), data: tx.data, value: facts.value, gas: simGasSwap(chainKeyOf(intent)) });
   return calls;
@@ -1044,8 +1054,8 @@ function swappedOf(call, intent) {
   }
 }
 
-async function simulateAndCheck({ intent, facts, tx, approvalNeeded, deps, getClient }) {
-  const calls = swapCalls({ intent, facts, tx, approvalNeeded });
+async function simulateAndCheck({ intent, facts, tx, approvalNeeded, zeroFirst, deps, getClient }) {
+  const calls = swapCalls({ intent, facts, tx, approvalNeeded, zeroFirst });
   const got = await runSimulation({ intent, calls, deps, getClient });
   for (let i = 0; i < got.length; i++) {
     if (!callOk(got[i])) {
@@ -1203,13 +1213,13 @@ const sellBackRefusal = (message, observed = null) => new Refused([refusal("cann
  * Sato fee, the buy's, as the simulated sell pays none.
  * The sell is never sent and costs no gas; the only cost is one more simulation and a KyberSwap route + build.
  */
-async function sellBackCheck({ intent, facts, tx, approvalNeeded, sim, deps, getClient }) {
+async function sellBackCheck({ intent, facts, tx, approvalNeeded, zeroFirst, sim, deps, getClient }) {
   const major = intent.tokenIn;
   const token = intent.tokenOut;
   const chain = chainKeyOf(intent);
   const router = routerOf(chain);
   const build = deps.buildSellBack ?? ((args) => buildKyberSellBack(args, deps));
-  const baseCalls = swapCalls({ intent, facts, tx, approvalNeeded });
+  const baseCalls = swapCalls({ intent, facts, tx, approvalNeeded, zeroFirst });
   const majorKey = assetKey(major);
   const tokenKey = assetKey(token);
   const feeBps = BigInt(facts.feeBps);
@@ -1355,11 +1365,12 @@ export async function verifyBaseSwapPlan(response, intent, deps = {}) {
   }
   const approvalNeeded = !intent.tokenIn.native && allowance < intent.amountIn;
 
-  const sim = await simulateAndCheck({ intent, facts, tx, approvalNeeded, deps, getClient });
+  const zeroFirst = approvalNeeded && needsZeroFirst(chain, intent.tokenIn, allowance, intent.amountIn);
+  const sim = await simulateAndCheck({ intent, facts, tx, approvalNeeded, zeroFirst, deps, getClient });
 
   // Buying a long-tail token: sell everything it delivers straight back, in one more simulation. Refuses a token that
   // cannot be sold, or one whose round trip loses too much (the sell-back is run in a second simulated block).
-  const sellBack = intent.longTail === "out" ? await sellBackCheck({ intent, facts, tx, approvalNeeded, sim, deps, getClient }) : null;
+  const sellBack = intent.longTail === "out" ? await sellBackCheck({ intent, facts, tx, approvalNeeded, zeroFirst, sim, deps, getClient }) : null;
 
   // What counts against the owner's limits: the stablecoin leg, measured. A USDC sale is the amount itself;
   // an ETH sale is the USDC the kit's own simulation shows coming back, or the caller's figure if higher.
@@ -1409,7 +1420,7 @@ export async function verifyBaseSwapPlan(response, intent, deps = {}) {
     usd,
     router: getAddress(tx.to),
     tx: { to: getAddress(tx.to), data: tx.data, value: facts.value, gas_hint: uintOf(tx.gas) },
-    approval: { needed: approvalNeeded, token: intent.tokenIn.native ? null : intent.tokenIn.address, spender: router, amount: intent.amountIn, allowance_before: allowance },
+    approval: { needed: approvalNeeded, token: intent.tokenIn.native ? null : intent.tokenIn.address, spender: router, amount: intent.amountIn, allowance_before: allowance, ...(zeroFirst ? { zero_first: true } : {}) },
     // the tier Sato Hub DISCLOSED (checked above: present, not dearer than the kit's reading, and the fee is its published rate)
     fee: { bps: response.sato_fee_bps, tier: response.sato_fee_tier, recipient: getAddress(response.sato_fee_recipient), disclosure: response.disclosure, side: facts.feeSide, side_disclosed: facts.feeSideDisclosed, seen_in_simulation: sim.fee_seen },
     /** Which side is the long-tail token: "in" (selling it), "out" (buying it) or null (USDC <-> ETH/WETH). */
@@ -1460,7 +1471,7 @@ export function summarizeBaseSwapPlan(plan) {
     },
     usd: plan.usd,
     router: plan.router,
-    approval: plan.approval.needed ? { token: plan.from, address: plan.approval.token, spender: plan.approval.spender, amount: d(plan.approval.amount, plan.token_in), exact: true } : null,
+    approval: plan.approval.needed ? { token: plan.from, address: plan.approval.token, spender: plan.approval.spender, amount: d(plan.approval.amount, plan.token_in), exact: true, ...(plan.approval.zero_first ? { zero_first: true, open_allowance: d(plan.approval.allowance_before, plan.token_in) } : {}) } : null,
     // `side`: where the fee is taken, "in" (from what is sold) or "out" (from what is received). Always the USDC / ETH side.
     sato_fee: { bps: plan.fee.bps, tier: plan.fee.tier ?? null, percent: feePercent(plan.fee.bps), recipient: plan.fee.recipient, disclosure: plan.fee.disclosure, side: plan.fee.side ?? "in", asset: (plan.fee.side ?? "in") === "out" ? plan.to : plan.from },
     // null when no referrer was sent; otherwise whether Sato Hub's signed answer recorded it (display only).
@@ -1694,26 +1705,55 @@ async function executeLocked(plan, deps) {
       throw err;
     }
   }
+  // The hash of the approval of 0 sent first, where the token needs one and an older approval was open (needsZeroFirst).
+  let approveZeroTx = null;
   if (current !== null && current < plan.amount_in) {
-    let r;
+    /** One approval to the pinned router: signed, sent, waited for and proven, under this swap's reservation. */
+    const sendApproval = async (step, units, onSigned, mayLand) => {
+      let r;
+      try {
+        const tx = { to: plan.token_in.address, data: approveData(units, chain) };
+        const approveGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, tx, SIM_GAS_APPROVE, { deps, what: "approval" }) } : {};
+        // After our own approval of 0: the next nonce and a fixed gas, as a node that has not seen it yet would estimate this one as failing.
+        const follow = nextNonce !== undefined ? { nonce: nextNonce, gas: SIM_GAS_APPROVE } : {};
+        r = await signAndSend(c, { ...tx, ...approveGas, ...follow }, onSigned, { chain, ...approvalSigning(requestIdFor(entry, step), units) });
+      } catch (thrown) {
+        r = await sendFailed(entry, thrown, c).catch(mayLand);
+      }
+      if (r.status !== "success") r = await revertFailed(entry, r, c, { chain, what: "the approval" }).catch(mayLand);
+      if (Number.isInteger(r.sentNonce)) nextNonce = r.sentNonce + 1;
+      return r;
+    };
+    if (needsZeroFirst(chain, plan.token_in, current, plan.amount_in)) {
+      // The line reads as an approval step (never as the swap), and carries no approve_tx: an approval of 0 leaves nothing open.
+      await sendApproval("zero", 0n, (hash, at) => {
+        approveZeroTx = hash;
+        record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_zero_tx: hash, ...at });
+      }, (err) => {
+        if (err instanceof Pending) err.message += `\nThis was the step that sets the open ${plan.from} approval to 0, not the swap, which was not signed. If it lands it only closes that approval.`;
+        throw err;
+      });
+    }
     /** Held at the approval itself: say that it may still land, and stay open; or that it was never sent (the kit was stopped). */
     const mayLand = (err) => {
       if (err instanceof Pending) err.message += `\n${(err.details?.sent === false ? approvalUnsent : approvalMayLand)(approval)}`;
       throw err;
     };
+    let r;
     try {
-      const approveTx0 = { to: plan.token_in.address, data: approveData(plan.amount_in, chain) };
-      const approveGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, approveTx0, SIM_GAS_APPROVE, { deps, what: "approval" }) } : {};
-      r = await signAndSend(c, { ...approveTx0, ...approveGas }, (hash, at) => {
+      r = await sendApproval("approve", plan.amount_in, (hash, at) => {
         approveTx = hash;
         record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_tx: hash, ...at });
-      }, { chain, ...approvalSigning(requestIdFor(entry, "approve"), plan.amount_in) });
-    } catch (thrown) {
-      r = await sendFailed(entry, thrown, c).catch(mayLand);
+      }, mayLand);
+    } catch (err) {
+      if (!approveZeroTx) throw err;
+      // The older approval is closed and the new one did not go through: say what changed. Running the swap again approves from 0.
+      const note = `The ${plan.from} approval that was open to the router was set to 0 first (${explorerOf(approveZeroTx)}).${err instanceof Pending ? "" : " This run opened no new one; run the same swap again and it approves, then swaps."}`;
+      err.message += `\n${note}`;
+      if (err.shortMessage) err.shortMessage += `\n${note}`;
+      throw signedApproval(err, { step: `an approval of 0 for ${plan.from}`, rest: "The swap was not signed.", note });
     }
-    if (r.status !== "success") r = await revertFailed(entry, r, c, { chain, what: "the approval" }).catch(mayLand);
     approvedHere = true;
-    if (Number.isInteger(r.sentNonce)) nextNonce = r.sentNonce + 1;
     record({ id: entry.id, status: "approved", step: "approve", approve_tx: r.transactionHash });
   }
 
@@ -1797,6 +1837,7 @@ async function executeLocked(plan, deps) {
   return {
     tx: receipt.transactionHash,
     explorer: explorerOf(receipt.transactionHash),
+    ...(approveZeroTx ? { approve_zero_tx: approveZeroTx } : {}),
     approve_tx: approveTx,
     route_id: plan.route_id,
     receipt_url: plan.receipt_url,

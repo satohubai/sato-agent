@@ -292,7 +292,9 @@ async function judgeEvm(o, ledger, wallet, deps) {
   if (!main.length && o.status !== "approval_signed" && o.status !== "pending") {
     return hold(o.status === "approved" ? "the token approval went through, and no transaction was recorded after it; that is not proof that none was sent" : "no transaction was recorded, so there is nothing to look up; that is not proof that nothing was sent");
   }
-  const lines = main.length ? main : withTx;
+  // An approval of 0 sent before the approval (approve_zero_tx) is done with once the approval itself is signed: that one is judged.
+  const after = withTx.filter((l) => !l.approve_zero_tx);
+  const lines = main.length ? main : after.length ? after : withTx;
   const hashes = [...new Set(lines.map((l) => lc(l.tx)))];
   if (hashes.length !== 1 || !isHash(hashes[0])) return hold(hashes.length ? "the ledger names more than one transaction for it (or one that is not a transaction hash)" : "no transaction was recorded, so there is nothing to look up");
   const [hash] = hashes;

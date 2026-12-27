@@ -121,6 +121,8 @@ test("the docs' setup commands are found (the extractor is not silently empty)",
   const has = (doc, re) => assert.ok(runnable.some((s) => s.doc === doc && re.test(s.raw)), `${doc}: no complete command matching ${re}\nfound:\n${raws.join("\n")}`);
   has("README.md", /^sato-agent policy set --chains <.*> --per-tx <owner's amount> --per-day <owner's amount>$/);
   has("README.md", /^sato-agent policy set --approval ask --check-gate no --on-check-unavailable refuse$/);
+  // Perps setup is one command (`perps setup`); the two-step form stays documented under it, and is checked like the rest.
+  assert.match(read("README.md"), /^sato-agent perps setup --perp-markets /m);
   has("README.md", /^sato-agent policy set --perps on /);
   has("BOT.md", /^~\/sato-agent-NAME policy set --chains CHAIN --per-tx <answer> --per-day <answer>$/);
   has("BOT.md", /^policy set --check-gate no --on-check-unavailable refuse$/);

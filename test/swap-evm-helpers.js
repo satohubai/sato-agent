@@ -189,7 +189,7 @@ export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n
       return { number, hash: blockHash(number), timestamp: 1_700_000_000n };
     },
     async getChainId() {
-      return { bnb: 56, arbitrum: 42161, polygon: 137 }[chainKey] ?? 8453;
+      return { bnb: 56, arbitrum: 42161, polygon: 137, ethereum: 1, optimism: 10 }[chainKey] ?? 8453;
     },
     async readContract() {
       return stale ? state.staleAllowance : state.allowance;

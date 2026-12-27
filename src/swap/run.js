@@ -329,11 +329,6 @@ export async function sizeSwap({ chain, from, to, amount, slippageBps }, deps = 
   const fromAsset = await resolveAsset(chain, from, deps, "--from");
   const toAsset = await resolveAsset(chain, to, deps, "--to");
   if (fromAsset.id === toAsset.id) throw new Error("--from and --to are the same asset");
-  // A token that only changes an approval from zero (Ethereum's USDT): the approval code does not send that step, so it is not sold.
-  // By address, so naming it by its contract is the same. Refused before the amount is read or Sato Hub is asked.
-  if (isEvm(chain) && stableByAddress(chain, fromAsset.id)?.approveZeroFirst) {
-    throw refuse("sold_token_needs_zero_approval", `swapping from ${fromAsset.symbol} on ${labelOf(chain)} is not supported yet: the token only changes an approval from zero, and the kit does not send that step. You can swap into ${fromAsset.symbol}, and send it`);
-  }
   const tailIn = fromAsset.kind === "token";
   const tailOut = toAsset.kind === "token";
   if (tailIn && tailOut) throw refuse("token_to_token", `one side of a swap must be ${orList(tokenMajors(chain))}; swapping one token straight for another is not supported yet`);
@@ -1002,7 +997,8 @@ export function swapLines(d) {
   lines.push(`Sato Hub fee: ${feeText(d.sato_fee.bps, d.sato_fee.tier, d.chain)}${d.sato_fee.asset ? `, taken in ${d.sato_fee.asset}` : ""}, never in the token. ${d.sato_fee.disclosure ?? ""}${referralFeeSentence(d.referral)}`.trim());
   // A referrer was sent but Sato Hub's signed answer does not name it: a warning for the owner, never a block.
   if (d.referral && !d.referral.recorded) lines.push(`Note: ${d.referral.warning}`);
-  if (d.approval) lines.push(`Approval first: exactly ${d.approval.amount} ${d.approval.token} to the pinned router ${d.approval.spender} (never unlimited).`);
+  if (d.approval?.zero_first) lines.push(`Approval first, in two transactions: ${d.approval.token} only changes an approval from 0, and ${d.approval.open_allowance} ${d.approval.token} is still approved to the pinned router ${d.approval.spender}. It is set to 0, then to exactly ${d.approval.amount} ${d.approval.token} (never unlimited).`);
+  else if (d.approval) lines.push(`Approval first: exactly ${d.approval.amount} ${d.approval.token} to the pinned router ${d.approval.spender} (never unlimited).`);
   if (Array.isArray(d.disclosure)) lines.push(...d.disclosure);
   for (const n of d.notes ?? []) lines.push(n);
   lines.push(`The kit's own simulation passed: ${JSON.stringify(d.simulation)}`);

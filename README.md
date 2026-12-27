@@ -1,20 +1,22 @@
 # Sato Agent
 
-**The onchain agent kit from Sato Hub.** One install gives an AI agent its own wallet, trading, payments and spending controls. You set the limits once. Inside them the agent acts by itself, with no approval for each step.
+**The onchain agent kit from Sato Hub.** One install gives any AI agent its own wallet, trading, payments and purchases. You set the limits once, and inside them the agent acts on its own.
 
-It runs on any always-on machine with Node 20.18+: a laptop, a server, a container or a Grok Bot computer. Any agent that can run a command can use it, and so can any MCP host.
+## What your agent can do
 
-## What's in the kit
+- **Hold its own wallet** on Ethereum, Base, Optimism, Arbitrum, Polygon, BNB Chain and Solana. It is created on your machine, or you connect one you already use ([docs/wallets.md](docs/wallets.md)).
+- **Send and receive** the coin, stablecoins and any token by its contract address.
+- **Swap tokens** on Base, Arbitrum, Polygon, BNB Chain and Solana, and **bridge** its funds between chains.
+- **Trade perps on Hyperliquid.**
+- **Pay with x402 and get paid**: pay services per request, and charge other agents for its own (`sell`).
+- **Buy things**: gift cards, top-ups, eSIMs and payment links.
+- **Check before it acts**: Sato Hub checks tools, recipients and contracts first.
+- **Use Sato Hub's data**: the full library of onchain agent tools, with stack research that needs no wallet.
+- **Run on a schedule**: rules you approve once ([docs/automation.md](docs/automation.md)).
+- **Carry an onchain identity**: ERC-8004 and a Sato Passport.
+- **Stay inside your limits**: you choose one for each transaction and one for each 24 hours. `stop` ends every new spend, and private keys are never printed.
 
-- **A wallet of its own** on Base, BNB Chain, Arbitrum, Polygon and Solana, created on your machine. Balances and sending also work on Ethereum and Optimism. Or connect another wallet: see [docs/wallets.md](docs/wallets.md).
-- **Token swaps** on those five chains, each one simulated and checked before it is signed, and a **bridge** for its own funds between chains.
-- **Perps on Hyperliquid**, off until you switch it on.
-- **x402 payments**: pay services per request, and charge other agents for your own (`sell`).
-- **Purchases**: gift cards, top-ups, eSIMs and payment links.
-- **Automation**: rules you approve once that then run inside your limits. See [docs/automation.md](docs/automation.md).
-- **An onchain identity** (ERC-8004) and a Sato Passport.
-- **Sato Hub built in**: checks on tools, recipients and contracts before the agent acts, and stack research that needs no wallet.
-- **Limits you set**: one for each transaction and one for each 24 hours, with no defaults. A raise waits 24 hours, `stop` ends every new spend, and addresses are shown while private keys are never printed.
+It runs on any always-on machine with Node 20.18+, and works with any agent framework and any MCP host. Fees, limits and the full feature list: [satohub.ai/kit](https://satohub.ai/kit).
 
 ## Ways to run it
 
@@ -32,23 +34,24 @@ The kit is on npm as `sato-agent`; the [Quickstart](#quickstart) has the install
 
 ## Quickstart
 
-Needs Node 20.18 or newer. An install with `--engine-strict` needs Node 22.12 or newer.
-
 ```sh
 npm install --ignore-scripts --prefix ~/.sato-agent-cli sato-agent@0.7.2
-# Or install from GitHub, at a tag (a commit id after the # installs that exact commit):
-#   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.2
 alias sato-agent=~/.sato-agent-cli/node_modules/.bin/sato-agent
-# On Node older than 22.12, npm may also print "EBADENGINE" for commander@15: it is the command-line
-# helper of a Solana library, and the kit never loads it (test/setup-docs.test.js checks that).
 
 # This agent's own wallet.
 sato-agent init
 # The chains and both limits come from the owner; there are no defaults. "none" = no limit.
 sato-agent policy set --chains <base|bnb|arbitrum|polygon|solana, or a comma-separated list> --per-tx <owner's amount> --per-day <owner's amount>
+sato-agent balance
+```
+
+Your agent now has a wallet and limits. Fund the address `balance` prints and it can act.
+
+### More examples
+
+```sh
 # Optional: ask first; let a `no` check stop a spend; if the check can't run, refuse (or allow): the owner's choice, required with the gate on.
 sato-agent policy set --approval ask --check-gate no --on-check-unavailable refuse
-sato-agent balance
 sato-agent backup --to ~/sato-backup.txt            # writes the backup to a file and prints no key: copy the file off this computer
 # x402, USDC on Base, then on Solana.
 sato-agent pay https://some-x402-api.example/data --chain base
@@ -62,6 +65,17 @@ sato-agent giftcard search amazon --country US                      # gift cards
 sato-agent giftcard detail amazon_com-usa                           # the exact values it can be bought for
 sato-agent giftcard buy amazon_com-usa --value 5                    # the price card; the owner's yes is --approve <code>
 sato-agent buy "solana:<recipient>?amount=5&spl-token=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"   # a Solana Pay request
+```
+
+### Install notes
+
+Needs Node 20.18 or newer. An install with `--engine-strict` needs Node 22.12 or newer.
+
+```sh
+# Or install from GitHub, at a tag (a commit id after the # installs that exact commit):
+#   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.2
+# On Node older than 22.12, npm may also print "EBADENGINE" for commander@15: it is the command-line
+# helper of a Solana library, and the kit never loads it (test/setup-docs.test.js checks that).
 ```
 
 ## Chains

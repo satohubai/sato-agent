@@ -95,8 +95,8 @@ async def main():
 asyncio.run(main())
 ```
 
-The server offers read tools by default. Its action tools can spend, and they are off until the owner
-turns them on with `sato-agent mcp actions on`; no tool raises a limit. `call_tool` returns the same
+The server offers read tools from the start. For the action tools, which can spend, the owner runs
+`sato-agent mcp actions on` once (it takes effect 24 hours later); no tool raises a limit. `call_tool` returns the same
 document as the command line and raises the same exceptions. The server gets the kit's own
 `SATO_AGENT_*` variables, `env` and the SDK's short default environment, and no others, so your model
 provider's key is not passed to it.

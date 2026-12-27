@@ -33,7 +33,7 @@ initWallet();
 const me = addresses().base;
 const TO = "0x1111111111111111111111111111111111111111";
 const NEW = ["ethereum", "optimism"];
-const YES = ["balances", "send", "fund", "overview", "report", "practice", "swap"];
+const YES = ["balances", "send", "fund", "overview", "report", "practice", "swap", "bridge_from", "bridge_to"];
 const REAL_FETCH = globalThis.fetch; // only for the local stand-in RPC below
 globalThis.fetch =async (url) => assert.fail(`a network request: ${url}`);
 

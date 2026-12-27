@@ -379,7 +379,31 @@ test("a native-coin bridge from Polygon is refused before anyone is asked, with 
   assert.equal(err.refusals[0].rule, "bridge_source_asset_unsupported");
   assert.match(err.refusals[0].message, /swap the POL to USDC \(swap --chain polygon --from POL --to USDC --amount <n>\), then bridge the USDC/);
   assert.equal(w.seen.hub.length, 0, "Sato Hub is not asked");
-  assert.deepEqual(B.NATIVE_SOURCE_CHAINS, ["base", "arbitrum"]);
+  assert.deepEqual(B.NATIVE_SOURCE_CHAINS, ["base", "arbitrum", "ethereum", "optimism"]);
+});
+
+test("USDT is not a bridge source on any chain: refused before anyone is asked, with the way round it (deBridge sends it through a contract the kit does not read)", async () => {
+  setup({ chains: "arbitrum,base,ethereum,optimism,polygon" });
+  for (const chain of ["arbitrum", "polygon", "ethereum", "optimism"]) {
+    const w = world({ chain, chainOut: "base" });
+    const err = await B.runBridge(req({ chain, toChain: "base", asset: "USDT", amount: "10" }), {}, w.deps).catch((e) => e);
+    assert.ok(err instanceof Refused, String(err));
+    assert.equal(err.refusals[0].rule, "bridge_source_asset_unsupported", chain);
+    assert.match(err.refusals[0].message, new RegExp(`swap --chain ${chain} --from USDT --to USDC --amount <n>\\), then bridge the USDC`), chain);
+    assert.equal(w.seen.hub.length, 0, "Sato Hub is not asked");
+    assert.equal(w.state.sent.length, 0, "nothing is signed");
+  }
+});
+
+test("USDC bridges from Ethereum and Optimism, and to them, through the same checks as anywhere else", async () => {
+  setup({ chains: "arbitrum,base,ethereum,optimism" });
+  for (const [chain, chainOut] of [["ethereum", "base"], ["optimism", "base"], ["base", "ethereum"], ["base", "optimism"]]) {
+    const w = world({ chain, chainOut });
+    const { prepared } = await B.runBridge(req({ chain, toChain: chainOut }), {}, w.deps);
+    assert.equal(prepared.display.approval.spender, DLN_SOURCE, `${chain} -> ${chainOut}`);
+    assert.equal(w.seen.hub[0].args.chain_in, evmChain(chain).hubName);
+    assert.equal((await prepared.execute()).state, "sent", `${chain} -> ${chainOut}`);
+  }
 });
 
 test("a bridge that would deliver less than half of what it spends is refused, saying what the fixed fee is", async () => {

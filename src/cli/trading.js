@@ -84,7 +84,7 @@ export async function main(command, args) {
         const res = await bridgeStatus({ id: flags.id });
         return out(bridgeStatusLines(res).map((l) => clean(l, 600)).join("\n"), res);
       }
-      const bridgeUsage = `bridge --chain ${CHAIN_BRIDGE_FROM} --to-chain ${CHAIN_ALL} --asset <USDC|USDT|ETH|address> --amount <n|all> [--receive <asset>] [--approve <code>] [--dry-run] | bridge status [--id <id>]`;
+      const bridgeUsage = `bridge --chain ${CHAIN_BRIDGE_FROM} --to-chain ${CHAIN_ALL} --asset <USDC|ETH|address> --amount <n|all> [--receive <asset>] [--approve <code>] [--dry-run] | bridge status [--id <id>]`;
       if (rest.length || !flags.chain || !flags["to-chain"] || !flags.asset || !flags.amount) throw new UsageError(bridgeUsage);
       const req = { chain: flags.chain, toChain: flags["to-chain"], asset: flags.asset, amount: flags.amount, receive: flags.receive };
       let ran;

@@ -163,11 +163,11 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          real swap gets a new quote. A token the kit does not know needs --from-decimals or
                                          --to-decimals (the token's page on a block explorer shows the number). No price: exit 1;
                                          an answer that is not signed by Sato Hub, is too old, or is about something else: exit 3
-  bridge --chain ${CHAIN_BRIDGE_FROM} --to-chain ${CHAIN_BRIDGE_TO} --asset <USDC|USDT|ETH|address> --amount <n|all> [--receive <asset>] [--approve <code>] [--dry-run]
+  bridge --chain ${CHAIN_BRIDGE_FROM} --to-chain ${CHAIN_BRIDGE_TO} --asset <USDC|ETH|address> --amount <n|all> [--receive <asset>] [--approve <code>] [--dry-run]
   bridge status [--id <ledger id|order id>]
                                          move this bot's OWN funds from one of its chains to another through deBridge (always to its
                                          own address on the other chain). From ${labelList(BRIDGE_SOURCES)}; to any chain in the policy. The
-                                         asset is the chain's stablecoin or its coin (ETH, POL); --receive picks what arrives (default: the
+                                         asset is USDC or ETH (swap USDT or POL to USDC first); --receive picks what arrives (default: the
                                          destination's stablecoin; a coin only to the same coin unless --receive says). The order shows what
                                          leaves the wallet, the fixed fee, the exact amount that arrives and the total cost; a bridge that
                                          costs over 3% of what it moves needs the owner's approval (exit 5) even in auto mode, and one that

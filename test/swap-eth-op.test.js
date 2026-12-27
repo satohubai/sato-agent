@@ -77,16 +77,18 @@ const rules = async (p) => {
   assert.fail("expected a refusal");
 };
 
-test("swaps are on for Ethereum and Optimism, with the pins of the other EVM chains; bridging from them stays off", () => {
+test("swaps and bridges are on for Ethereum and Optimism, with the pins of the other EVM chains", () => {
   const base = chains.evmChain("base").kyber;
   for (const key of NEW) {
     assert.equal(coverage.reasonFor(key, "swap"), null, key);
     assert.deepEqual(chains.evmChain(key).kyber, { slug: key, router: base.router, executor: base.executor });
-    assert.ok(coverage.reasonFor(key, "bridge_from") && coverage.reasonFor(key, "bridge_to"), key);
+    assert.equal(coverage.reasonFor(key, "bridge_from"), null, key);
+    assert.equal(coverage.reasonFor(key, "bridge_to"), null, key);
   }
   assert.equal(chains.evmChain("optimism").stables.USDT.address, "0x01bFF41798a0BcF287b996046Ca68b395DbC1071");
   const entry = chains.evmChain("ethereum");
-  assert.throws(() => chains.checkEvmEntry("ethereum", { ...entry, absent: { erc8004Registry: entry.absent.erc8004Registry }, debridgeChainId: 1, dln: { source: chains.evmChain("base").dln.source, sourceSupported: true } }), /approve\(0\)/);
+  // The bridge approves USDC and nothing else: a chain whose USDC needed the zero first could not be a bridge source.
+  assert.throws(() => chains.checkEvmEntry("ethereum", { ...entry, stables: { ...entry.stables, USDC: { ...entry.stables.USDC, approveZeroFirst: true } } }), /approve\(0\)/);
 });
 
 for (const key of NEW) {

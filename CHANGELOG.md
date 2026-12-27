@@ -4,10 +4,14 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 
 ## v0.7.3 (2026-12-27)
 
-- **Swaps on Ethereum and Optimism**, with the same checks, fees and receipts as on the other EVM chains. Built and unit-tested;
-  no swap has been run live on either chain. They need Sato Hub's swap service to accept the two chains. Ethereum's USDT can be
-  bought and sent, not yet swapped from. Optimism's USDT (USDT0) is now a pinned stablecoin there. An agent uses a chain only if
-  its limits name it (`policy set --chains`). Bridging from or to these two chains is not on.
+- **Swaps and bridges on Ethereum and Optimism**, with the same checks, fees and receipts as on the other EVM chains. Built and
+  unit-tested; none has been run live on either chain. Swaps need Sato Hub's swap service to accept the two chains. An agent uses
+  a chain only if its limits name it (`policy set --chains`). Optimism's USDT (USDT0) is now a pinned stablecoin there.
+- **Selling Ethereum's USDT.** When an older approval is still open, the kit sets it to 0 and then approves the amount (two
+  transactions, both shown).
+- **A bridge sends USDC or ETH.** USDT is now refused before anything is asked, on every chain, with the way round it (swap it to
+  USDC, then bridge): deBridge sends USDT orders through a contract the kit does not read, so the kit already refused them after
+  the quote.
 - **Perps on Hyperliquid: one setup command.** `perps setup` saves the owner's limits and runs the three owner steps of
   `perps enable`. There are no default limits, and both earlier commands work as before.
 - The kit-update notice gives the npm install command, with GitHub as the alternative.

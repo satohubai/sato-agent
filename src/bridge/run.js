@@ -2,9 +2,11 @@
 // builds the unsigned order and this kit decodes and checks it independently. The order every check runs in:
 //
 //   1. the owner's choices: both chains in the policy, bridges turned on, the per-transaction and 24-hour limits (shared with
-//      swaps and sends). The source is Base, Arbitrum or Polygon; BNB Chain and Solana as a SOURCE are refused with a plain reason.
-//   2. what is being moved, read from the kit's chain table (src/chains.js): the chain's stablecoins or its own coin, on each side.
-//      No other token. The recipient is always this bot's own address on the destination.
+//      swaps and sends). The source is Base, Arbitrum, Polygon, Ethereum or Optimism; BNB Chain and Solana as a SOURCE are refused
+//      with a plain reason.
+//   2. what is being moved, read from the kit's chain table (src/chains.js): from the source, USDC or the chain's own coin (not
+//      Polygon's); to the destination, one of its stablecoins or its own coin. No other token. The recipient is always this bot's
+//      own address on the destination.
 //   3. the order from Sato Hub (onchain_agent_swap, mode build-tx, venue debridge), its signature (two minutes old at most),
 //      the protocol's fixed fee read onchain (globalFixedNativeFee()), and the order DECODED and checked field by field by
 //      src/bridge/dln.js (verifyDlnTx): the contract, the function, the tokens, the amounts, who receives, who may cancel, the
@@ -52,11 +54,17 @@ export const DLN_SOURCE = dlnSourceOf("base");
 /** The chains this version bridges FROM. */
 export { BRIDGE_SOURCES };
 /** The source chains whose own coin deBridge takes through DlnSource itself (ETH). Polygon's POL goes through an unread contract. */
-export const NATIVE_SOURCE_CHAINS = Object.freeze(["base", "arbitrum"]);
+export const NATIVE_SOURCE_CHAINS = Object.freeze(["base", "arbitrum", "ethereum", "optimism"]);
+/**
+ * The one stablecoin deBridge takes through DlnSource itself. A USDT (USDT0) order goes through another contract of deBridge's that
+ * this kit does not read, so it is refused before anyone is asked, with the way round it.
+ */
+export const BRIDGE_SOURCE_STABLE = "USDC";
+const SOURCES_PLAIN = `${BRIDGE_SOURCES.slice(0, -1).map((k) => labelOf(k)).join(", ")} or ${labelOf(BRIDGE_SOURCES.at(-1))}`;
 /** Why a chain that is not a source is refused, in plain words. */
 const SOURCE_REFUSALS = Object.freeze({
-  bnb: "deBridge sends BNB Chain orders through a contract this kit does not read yet, so it cannot check them; bridge from Base, Arbitrum or Polygon",
-  solana: "this kit cannot read deBridge's Solana transactions yet; bridge from Base, Arbitrum or Polygon",
+  bnb: `deBridge sends BNB Chain orders through a contract this kit does not read yet, so it cannot check them; bridge from ${SOURCES_PLAIN}`,
+  solana: `this kit cannot read deBridge's Solana transactions yet; bridge from ${SOURCES_PLAIN}`,
 });
 /** The most Sato Hub's cross-chain fee may be: 25 bps, taken from the amount sent. */
 export const BRIDGE_FEE_CEILING_BPS = 25;
@@ -215,7 +223,7 @@ export async function sizeBridge({ chain, toChain, asset, amount, receive }, dep
   if (!isKnownChain(src)) throw new BridgeUsage(`--chain must be one of the chains the kit knows (${orList(BRIDGE_SOURCES)} to bridge from)`);
   if (!isKnownChain(dst)) throw new BridgeUsage("--to-chain must be one of the chains the kit knows");
   if (src === dst) throw new BridgeUsage("--chain and --to-chain are the same chain; a bridge moves funds to another chain");
-  if (!BRIDGE_SOURCES.includes(src)) throw refuse("bridge_source_unsupported", `cannot bridge from ${labelOf(src)}: ${SOURCE_REFUSALS[src] ?? reasonFor(src, "bridge_from") ?? "this version bridges from Base, Arbitrum or Polygon"}`, BRIDGE_SOURCES.join(","), src);
+  if (!BRIDGE_SOURCES.includes(src)) throw refuse("bridge_source_unsupported", `cannot bridge from ${labelOf(src)}: ${SOURCE_REFUSALS[src] ?? reasonFor(src, "bridge_from") ?? `this version bridges from ${SOURCES_PLAIN}`}`, BRIDGE_SOURCES.join(","), src);
   const dstRefusal = reasonFor(dst, "bridge_to");
   if (dstRefusal) throw refuse("bridge_destination_unsupported", `cannot bridge to ${labelOf(dst)}: ${dstRefusal}`, null, dst);
 
@@ -235,6 +243,14 @@ export async function sizeBridge({ chain, toChain, asset, amount, receive }, dep
       "bridge_source_asset_unsupported",
       `cannot bridge ${tokenIn.symbol} from ${labelOf(src)}: deBridge sends ${tokenIn.symbol} orders through a contract this kit does not read yet, so it cannot check them; swap the ${tokenIn.symbol} to ${stablesOf(src)[0][0]} (swap --chain ${src} --from ${tokenIn.symbol} --to ${stablesOf(src)[0][0]} --amount <n>), then bridge the ${stablesOf(src)[0][0]}`,
       `${stablesOf(src).map(([s]) => s).join(",")}`,
+      tokenIn.symbol,
+    );
+  }
+  if (tokenIn.kind === "stable" && tokenIn.symbol !== BRIDGE_SOURCE_STABLE) {
+    throw refuse(
+      "bridge_source_asset_unsupported",
+      `cannot bridge ${tokenIn.symbol} from ${labelOf(src)}: deBridge sends ${tokenIn.symbol} orders through a contract this kit does not read yet, so it cannot check them; swap the ${tokenIn.symbol} to ${BRIDGE_SOURCE_STABLE} (swap --chain ${src} --from ${tokenIn.symbol} --to ${BRIDGE_SOURCE_STABLE} --amount <n>), then bridge the ${BRIDGE_SOURCE_STABLE}`,
+      BRIDGE_SOURCE_STABLE,
       tokenIn.symbol,
     );
   }

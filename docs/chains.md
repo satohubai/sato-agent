@@ -14,8 +14,8 @@ same address.
 | balances, `send`, `fund`, `overview`, `report`, practice | yes | yes | yes | yes | yes | yes | yes |
 | `swap` | yes | yes | yes | yes | yes | yes | yes |
 | x402 payments | yes | no | yes | yes | no | no | yes |
-| `bridge` from | yes | no | yes | yes | no | no | no |
-| `bridge` to | yes | yes | yes | yes | no | no | yes |
+| `bridge` from | yes | no | yes | yes | yes | yes | no |
+| `bridge` to | yes | yes | yes | yes | yes | yes | yes |
 | payment links | yes | yes | yes | yes | no | no | yes |
 | gift cards | yes | no | yes | yes | no | no | no |
 | Amazon orders | yes | no | no | no | no | no | yes |
@@ -25,9 +25,10 @@ same address.
 
 Why a capability is off is part of the matrix, and a command that refuses says it. On Ethereum and Optimism:
 
-- **Swaps** are on (since v0.7.3), with the same checks, fees and receipts as on the other EVM chains. Built and unit-tested; no swap has
-  been run live on either chain. Ethereum's USDT can be bought and sent, not yet swapped from.
-- **x402, bridging, payment links, gift cards, Amazon orders, ERC-8004.** Not supported in this version.
+- **Swaps and bridges** are on (since v0.7.3), with the same checks, fees and receipts as on the other EVM chains. Built and
+  unit-tested; no swap or bridge has been run live on either chain.
+- **A bridge from them sends USDC or ETH**, as from the other EVM chains (ETH not from Polygon). To move USDT, swap it to USDC first.
+- **x402, payment links, gift cards, Amazon orders, ERC-8004.** Not supported in this version.
 
 ## Tokens
 
@@ -39,7 +40,7 @@ Read on 2026-12-23. Every symbol and number of decimals was also read from the c
 | Ethereum | USDT | `0xdAC17F958D2ee523a2206206994597C13D831ec7` | 6 | https://tether.to/en/supported-protocols |
 | Ethereum | WETH | `0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2` | 18 | the contract itself; also https://static.optimism.io/optimism.tokenlist.json |
 | Optimism | USDC (Circle) | `0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85` | 6 | https://developers.circle.com/stablecoins/usdc-contract-addresses |
-| Optimism | USDT (USDT0) | `0x01bFF41798a0BcF287b996046Ca68b395DbC1071` | 6 | the address Sato Hub's swap service pins (2026-12-27; not read from the chain for this page) |
+| Optimism | USDT (USDT0) | `0x01bFF41798a0BcF287b996046Ca68b395DbC1071` | 6 | https://docs.usdt0.to/technical-documentation/developer/usdt0-deployments; read onchain on 2026-12-27 |
 | Optimism | USDC.e (bridged) | `0x7F5c764cBc14f9669B88837ca1490cCa17c31607` | 6 | https://static.optimism.io/optimism.tokenlist.json |
 | Optimism | WETH | `0x4200000000000000000000000000000000000006` | 18 | the chain's own contract; also the same token list |
 
@@ -48,8 +49,8 @@ Read on 2026-12-23. Every symbol and number of decimals was also read from the c
 - **Not pinned, so a send of one has no price and counts $0 against the USD limits** (it always waits for your yes, as any unpriced token
   does; a `--unit-cap` can bound it): DAI, USDS, and wrapped BTC (WBTC, cbBTC) on either chain.
 - **USDT on Ethereum** is an older token: `transfer` and `approve` return nothing, and it refuses to change a non-zero allowance to another
-  non-zero amount. Sends handle the empty return. The approval code does not write a zero allowance first, so a swap from Ethereum's USDT
-  is refused, and the chain table's load check keeps bridging from Ethereum off until it does.
+  non-zero amount. Sends handle the empty return. A swap from USDT with an older approval still open sets it to 0 first, then approves
+  the amount (two transactions, both shown). The bridge never approves USDT.
 
 Price feeds (Chainlink): ETH/USD on Ethereum `0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419`; ETH/USD on Optimism
 `0x13e3Ee699D1909E989722E753853AE30b17e08c5` with the sequencer uptime feed `0x371EAD81c9102C9BF4874A9075FFFf170F2Ee389`

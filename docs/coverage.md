@@ -18,8 +18,8 @@ From `src/coverage/chains.js`. `sato-agent chains` prints the same, with the rea
 | `practice` | yes | yes | yes | yes | yes | yes | yes |
 | `swap` | yes | yes | yes | yes | yes | yes | yes |
 | `x402` | yes | no | yes | yes | no | no | yes |
-| `bridge_from` | yes | no | yes | yes | no | no | no |
-| `bridge_to` | yes | yes | yes | yes | no | no | yes |
+| `bridge_from` | yes | no | yes | yes | yes | yes | no |
+| `bridge_to` | yes | yes | yes | yes | yes | yes | yes |
 | `payment_links` | yes | yes | yes | yes | no | no | yes |
 | `giftcards` | yes | no | yes | yes | no | no | no |
 | `amazon` | yes | no | no | no | no | no | yes |
@@ -27,8 +27,23 @@ From `src/coverage/chains.js`. `sato-agent chains` prints the same, with the rea
 | `perps_funding` | no | no | no | no | no | no | no |
 | `price_preview` | yes | no | no | no | no | no | no |
 
-`swap` on Ethereum and Optimism is built and unit-tested, not yet run live. Ethereum's USDT can be bought and sent, not yet swapped
-from.
+`swap` and `bridge` on Ethereum and Optimism are built and unit-tested, not yet run live.
+
+Pinned contracts on Ethereum and Optimism, read onchain on 2026-12-27 (`eth_getCode`, `symbol()`, `decimals()`, public RPC) and
+matched against each publisher's own list:
+
+| Contract | Address (the same on both) | Published at |
+|---|---|---|
+| KyberSwap router (MetaAggregationRouterV2) | `0x6131B5fae19EA4f9D964eAc0408E4408b66337b5` | https://docs.kyberswap.com/developer-guide/aggregator-api/contracts |
+| KyberSwap executor | `0x8F10B468b06c6FD214B65F87778827F7D113f996` | the same page |
+| deBridge DlnSource | `0xeF4fB24aD0916217251F553c0596F8Edc630EB66` | https://docs.debridge.com/dln-details/overview/deployed-contracts |
+
+USDT0 on Optimism, `0x01bFF41798a0BcF287b996046Ca68b395DbC1071` (6 decimals), is on
+https://docs.usdt0.to/technical-documentation/developer/usdt0-deployments.
+
+A bridge sends USDC or ETH. On the same day, deBridge's unsigned quotes for USDC and ETH from Ethereum and Optimism named
+DlnSource; quotes for USDT from Ethereum, Optimism, Arbitrum and Polygon named another deBridge contract the kit does not read, so
+the kit refuses USDT as a bridge source and says to swap it to USDC first.
 
 `amazon` also needs Sato Hub to have switched orders on (`order --available`). `perps_funding` is moving money to a perps venue:
 the kit does not do it, the owner deposits there by hand. Perps orders on Hyperliquid are a separate, opt-in part of the kit.

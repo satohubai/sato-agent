@@ -19,7 +19,7 @@ const bridge = (...rest) => run("bridge", "--chain", "base", "--to-chain", "arbi
 
 test("help documents bridge and the --bridges switch", () => {
   const h = run("help").stdout;
-  assert.match(h, /bridge --chain base\|arbitrum\|polygon --to-chain /);
+  assert.match(h, /bridge --chain base\|arbitrum\|polygon\|ethereum\|optimism --to-chain /);
   assert.match(h, /bridge status \[--id /);
   assert.match(h, /\[--bridges on\|off\]/);
 });

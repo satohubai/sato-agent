@@ -6,7 +6,7 @@ export const RAISE_DELAY_MS = 24 * 60 * 60 * 1000;
 /** The referrer's share of Sato Hub's swap fee, in percent. The ONE place the kit says it (BOT.md repeats it in words). */
 export const REFERRAL_SHARE_PERCENT = 30;
 /** The chains this version bridges FROM (src/bridge/run.js). */
-export const BRIDGE_SOURCES = Object.freeze(["base", "arbitrum", "polygon"]);
+export const BRIDGE_SOURCES = Object.freeze(["base", "arbitrum", "polygon", "ethereum", "optimism"]);
 /** The rule of the refusal that asks the owner whether an agent's file links to the saved passport (src/passport.js). */
 export const PASSPORT_UNDECIDED = "passport_undecided";
 /**

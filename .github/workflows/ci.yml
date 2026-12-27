@@ -11,6 +11,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # A run takes up to 50 minutes. Without a limit, a job that hangs (seen twice on 20.19) holds a runner for six hours.
+    timeout-minutes: 90
     strategy:
       matrix:
         # 20.19 is what Grok Bot computers run today; 22 is current LTS.

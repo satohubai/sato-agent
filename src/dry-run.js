@@ -33,6 +33,7 @@ const LOOK = Object.freeze({
 /** What running it for real does, for perps. */
 const REAL = Object.freeze({
   "perps close-all": "Without --dry-run it sends real orders that close every position.",
+  "perps setup": "Without --dry-run it acts for real: it saves the owner's perps limits, then approves Sato Hub's fee and a trading key on Hyperliquid, each after the owner's code.",
   "perps enable": "Without --dry-run it acts for real: it approves Sato Hub's fee and a trading key on Hyperliquid, each after the owner's code.",
   "perps revoke": "Without --dry-run it revokes for real, at once, and asks for no code.",
 });

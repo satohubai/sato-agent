@@ -33,6 +33,7 @@ const SPEND_EXITS = [0, 1, 2, 3, 4, 5];
 export const CLOSE_AGAIN = "It is reduce-only, so it cannot open or flip a position, but it closes whatever is open by then: not if the position was opened again on purpose.";
 const CLOSE = `Look at the positions first. If a position is still open, the close may be run again. ${CLOSE_AGAIN}`;
 const ENABLE = "This command only looks: it reads the fee approval from Hyperliquid and shows the trading key only as saved here. Tell the owner what it shows. `perps enable` reads Hyperliquid before it signs and asks the owner again for a step that is missing; run it only when the owner says so.";
+const SETUP = "This command only looks: it reads the fee approval from Hyperliquid and shows the limits and the trading key as saved here. Tell the owner what it shows. `perps setup` resumes: it does not write a limit already asked for, reads Hyperliquid before it signs and asks the owner again only for a step that is missing; run it only when the owner says so.";
 
 export const COMMANDS = Object.freeze([
   { name: "init", kind: "local", dry: "refused", words: 0, forms: { import: { dry: "refused", words: 0 } }, exits: [0, 1, 2, 3], summary: "create this agent's wallet, or show the one that is here" },
@@ -157,6 +158,7 @@ export const COMMANDS = Object.freeze([
   { name: "giftcard status", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "a gift card's delivery, by invoice id" },
   { name: "order", kind: "spend", dry: "honoured", words: 1, forms: { available: { dry: "same", words: 0, looks: true } }, exits: SPEND_EXITS, verify: ["orders"], summary: "order an Amazon product in USDC" },
   { name: "orders", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "the orders placed here" },
+  { name: "perps setup", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "status"], look: SETUP, summary: "one setup command for Hyperliquid perps: the owner's limits, then the fee approval and trading key" },
   { name: "perps enable", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "status"], look: ENABLE, summary: "approve the trading key and the fee on Hyperliquid" },
   { name: "perps status", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "whether perps are ready, step by step" },
   { name: "perps revoke", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "status"], summary: "take the trading key and the fee approval back" },

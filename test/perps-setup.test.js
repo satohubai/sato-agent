@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { recoverTypedDataAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { NOTHING_HAPPENED, freshHome, jsonOf } from "./helpers.js";
@@ -20,7 +22,7 @@ const { hlClient } = await import("../src/perps/hl.js");
 const signer = await import("../src/perps/signer.js");
 const { HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_TENTHS_BPS, HL_AGENT_MAX_VALID_MS, percentToTenthsBps, signAction, userTypedData } = signer;
 const setup = await import("../src/perps/setup.js");
-const { perpsEnable, perpsRevoke, perpsStatus, perpsStatusLines, perpsRevokeLines, tradingAccount, perpFeeSentence, PERPS_HELP, PERPS_RISK, JURISDICTION_STATEMENT, TRADING_KEY_LINES } = setup;
+const { perpsEnable, perpsSetup, perpsRevoke, perpsStatus,perpsStatusLines, perpsRevokeLines, tradingAccount, perpFeeSentence, PERPS_HELP, PERPS_RISK, JURISDICTION_STATEMENT, TRADING_KEY_LINES } = setup;
 
 const DAY = 24 * 60 * 60 * 1000;
 const ALL = { perps: "on", perpMarkets: "BTC,ETH", perpMaxOrder: "100", perpMaxDay: "300", perpMaxLeverage: "3", perpMaxOrdersPerDay: "10" };
@@ -783,4 +785,127 @@ test("v0.6.6: a Grok Bot running the kit may use perps at its owner's request; B
   for (const [name, text] of [["BOT.md perps", perps], ["BOT.md 0.6.6 note", note], ["SKILL perps", sk]]) {
     assert.doesNotMatch(text, BANNED, `${name} uses a banned word: ${text.match(BANNED)?.[0]}`);
   }
+});
+
+// ---------- perps setup: one command ----------
+const BAND = "100";
+const VALUES = { perpMarkets: "BTC,ETH", perpMaxOrder: "100", perpMaxDay: "300", perpMaxLeverage: "3", perpMaxOrdersPerDay: "10", swapSlippageBps: BAND };
+const limitsHome = () => {
+  newHome({ policy: false });
+  setPolicy({ chains: "base", perTx: "10", perDay: "20" });
+};
+const policyRows = () => ledgerText().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.kind === "policy");
+
+/** Run `perps setup` as the owner would: each exit 5 is answered with its code. */
+async function setupAll(world, opts = {}) {
+  const steps = [];
+  const saved = [];
+  let approve = null;
+  for (let i = 0; i < 6; i++) {
+    try {
+      const r = await perpsSetup({ network: "testnet", hl: world.hl, values: VALUES, keyDays: "30", ...opts, approve, onLimits: (x) => saved.push(x.saved) });
+      return { r, steps, saved };
+    } catch (e) {
+      if (!(e instanceof NeedsApproval)) throw e;
+      steps.push(e.intent.step);
+      approve = e.approval.code;
+    }
+  }
+  throw new Error("setup did not finish");
+}
+
+test("perps setup: saves the owner's limits once, then enable's three steps; the 24-hour wait stands and its clock is kept", async () => {
+  limitsHome();
+  const w = fakeHl();
+  const before = policyRows().length;
+  const { r, steps, saved } = await setupAll(w);
+  assert.deepEqual(steps, ["jurisdiction", "builder_fee", "trading_key"]);
+  assert.deepEqual(saved, [true, false, false, false], "written by the first run only");
+  assert.equal(policyRows().length, before + 1);
+  assert.equal(r.ready, true);
+  assert.equal(r.perps_in_force, false, "turning perps on still waits 24 hours");
+  assert.ok(Date.parse(r.waiting_until) > Date.now() + RAISE_DELAY_MS - 60_000);
+  assert.deepEqual(w.exchange.map((x) => x.action.type), ["approveBuilderFee", "approveAgent"]);
+
+  // A second run: nothing written, nothing asked, nothing signed, the same clock.
+  const again = await setupAll(w);
+  assert.deepEqual(again.steps, []);
+  assert.deepEqual(again.saved, [false]);
+  assert.equal(again.r.waiting_until, r.waiting_until);
+  assert.equal(again.r.limits_saved, false);
+  assert.equal(policyRows().length, before + 1);
+  assert.equal(w.exchange.length, 2);
+
+  // Values already chosen need not be typed again; one that is typed and different is a change like any other.
+  const bare = await setupAll(w, { values: {} });
+  assert.deepEqual(bare.saved, [false]);
+  const raised = await setupAll(w, { values: { perpMaxLeverage: "5" } });
+  assert.deepEqual(raised.saved, [true]);
+  assert.match(raised.r.queued.map((q) => q.change).join(), /perp leverage/);
+});
+
+test("perps setup: the same rules as `policy set` and `perps enable`: every missing value is named, and nothing is written, asked or read", async () => {
+  limitsHome();
+  const w = fakeHl();
+  const before = policyRows().length;
+  const stop = (opts) => rule(() => perpsSetup({ network: "testnet", hl: w.hl, values: VALUES, keyDays: "30", ...opts }));
+  const none = await stop({ values: {}, keyDays: undefined });
+  for (const flag of ["--perp-markets", "--perp-max-order", "--perp-max-day", "--perp-max-leverage", "--perp-max-orders-per-day", "--swap-slippage-bps", "--key-days"]) assert.ok(none.includes(flag), flag);
+  assert.match(none, /^PlainError: .*there are no defaults.*Nothing was changed/);
+  assert.match(await stop({ values: { ...VALUES, perpMaxDay: undefined } }), /: --perp-max-day\. Nothing/);
+  assert.match(await stop({ values: { ...VALUES, swapSlippageBps: undefined } }), /: --swap-slippage-bps\. Nothing/);
+  assert.match(await stop({ values: { ...VALUES, swapSlippageBps: "none" } }), /number from 1 to 500/);
+  assert.match(await stop({ keyDays: "181" }), /--key-days must be/);
+  assert.match(await stop({ values: { ...VALUES, perpMaxLeverage: "none" } }), /can never be "none"/);
+  assert.equal(policyRows().length, before);
+
+  newHome({ policy: false });
+  assert.match(await stop({}), /no spending limits yet.*policy set --per-tx/);
+  assert.equal(policyRows().length, 0);
+  assert.deepEqual(w.info, []);
+  assert.deepEqual(w.exchange, []);
+});
+
+test("perps setup: a frozen folder writes nothing; a legalCheck refusal stops after the limits, and nothing is signed", async () => {
+  limitsHome();
+  const w = fakeHl({ legal: { userAllowed: false } });
+  const first = await setupAll(w).then(() => null, (e) => e);
+  assert.equal(first.refusals[0].rule, "hl_user_restricted");
+  assert.deepEqual(w.exchange, []);
+
+  limitsHome();
+  writeFileSync(paths.ledger(), ledgerText() + '{"kind":"send","usd":1,"status":"submitted"}\n');
+  const policy = readFileSync(paths.policy(), "utf8");
+  assert.match(await rule(() => perpsSetup({ network: "testnet", hl: w.hl, values: VALUES, keyDays: "30" })), /ledger_tampered/);
+  assert.equal(readFileSync(paths.policy(), "utf8"), policy);
+});
+
+test("perps setup from the command line: step 1 is said, the owner is told of the 24-hour wait, and `next` says how to resume", () => {
+  const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
+  const run = (args) => spawnSync(process.execPath, [BIN, ...args], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.SATO_AGENT_HOME, TMPDIR: process.env.TMPDIR, NODE_OPTIONS: process.env.NODE_OPTIONS, SATO_AGENT_HOME: process.env.SATO_AGENT_HOME, SATO_AGENT_HL_TESTNET: "1", SATO_AGENT_KEYSTORE: "file" } });
+  const COMMAND = ["perps", "setup", "--perp-markets", "BTC", "--perp-max-order", "50", "--perp-max-day", "none", "--perp-max-leverage", "2", "--perp-max-orders-per-day", "5", "--swap-slippage-bps", "50", "--key-days", "30"];
+
+  limitsHome();
+  const text = run(COMMAND);
+  assert.equal(text.status, 5, text.stderr);
+  assert.match(text.stdout, /Step 1 of 2: the perps limits are saved\./);
+  assert.match(text.stdout, /Tell the owner now, in these words: "A change that lets me do more/);
+  assert.match(text.stdout, /next: run the same `perps setup` command again with --approve and the code, after the owner's yes\. It resumes where it stopped\./);
+
+  limitsHome();
+  const json = run([...COMMAND, "--json"]);
+  assert.equal(json.status, 5, json.stderr);
+  const doc = JSON.parse(json.stdout);
+  assert.equal(doc.limits_saved, true);
+  assert.match(doc.announce, /A change that lets me do more/);
+  assert.equal(doc.sato_agent.command, "perps setup");
+  assert.equal(doc.sato_agent.next.action, "approve_or_decline");
+
+  const dry = run([...COMMAND, "--dry-run"]);
+  assert.notEqual(dry.status, 0);
+  assert.match(dry.stdout + dry.stderr, /Without --dry-run it acts for real: it saves the owner's perps limits/);
+
+  const other = run([...COMMAND, "--per-tx", "100"]);
+  assert.equal(other.status, 2);
+  assert.match(other.stderr, /perps setup sets perps only, not --per-tx/);
 });

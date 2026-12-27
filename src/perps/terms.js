@@ -33,7 +33,15 @@ export const HL_AGENT_NAME = "sato";
 export const REVOKE_STANDIN_MS = 10 * 60 * 1000;
 
 /** The perps lines of `sato-agent help`. */
-export const PERPS_HELP = `  perps enable --key-days <1-180> [--approve <code>]
+/** `perps setup`, typed in full: the help, the usage error and the message that names a missing value all use this one line. */
+export const PERPS_SETUP_USAGE = "perps setup --perp-markets <BTC,ETH,...> --perp-max-order <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day <n|none> --swap-slippage-bps <1-500> --key-days <1-180> [--approve <code>]";
+
+export const PERPS_HELP = `  perps setup --perp-markets <BTC,ETH> --perp-max-order <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n>
+              --perp-max-orders-per-day <n|none> --swap-slippage-bps <1-500> --key-days <1-180> [--approve <code>]
+                                         Perps on Hyperliquid: one setup command (${PERPS_NETWORK_TEXT}). Saves the owner's
+                                         perps limits and price band (as policy set does), then runs perps enable's three owner
+                                         steps. Run the same command again with each code. Needs spending limits set first.
+  perps enable --key-days <1-180> [--approve <code>]
                                          perps on Hyperliquid (opt-in; ${PERPS_NETWORK_TEXT}). Needs every perps limit
                                          chosen first: policy set --perps on --perp-markets <BTC,ETH> --perp-max-order
                                          <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day

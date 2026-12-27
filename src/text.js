@@ -103,8 +103,10 @@ export function approvalLeftUnsent(a) {
 export const approvalUnsent = (a) =>
   `This was the ${clean(a.symbol, 20)} approval for the ${a.kind}, not the ${a.kind === "bridge" ? "order" : "swap"} itself, which was not signed. The approval was signed and not sent, so it opened no allowance.`;
 
-/** How the owner updates the kit: the README's install line, for a given version tag. */
-export const kitUpdateCommand = (version) => `npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v${version}`;
+/** How the owner updates the kit: the npm install line for a given version. */
+export const kitUpdateCommand = (version) => `npm install --ignore-scripts --prefix ~/.sato-agent-cli sato-agent@${version}`;
+/** The same version from GitHub, for a computer that installs from there. */
+export const kitUpdateSource = (version) => `github:satohubai/sato-agent#v${version}`;
 
 /**
  * The one line shown when a verified Sato Hub answer says a newer kit is needed (src/kit-update.js). `notice` is what
@@ -114,7 +116,7 @@ export function kitUpdateLine(notice) {
   if (!notice) return null;
   let reason = clean(notice.reason, 240);
   if (reason && !/[.!?…]$/.test(reason)) reason += ".";
-  return `A newer Sato Agent kit is available (you run ${notice.installed}, this route needs ${notice.min_version} or later). Sato Hub says: ${reason} Update: ${kitUpdateCommand(notice.min_version)}${notice.url ? ` (details: ${notice.url})` : ""}. Nothing about this swap's checks changes; tell the owner, the kit does not update itself.`;
+  return `A newer Sato Agent kit is available (you run ${notice.installed}, this route needs ${notice.min_version} or later). Sato Hub says: ${reason} Update: ${kitUpdateCommand(notice.min_version)} (from GitHub instead: the same command ending in ${kitUpdateSource(notice.min_version)})${notice.url ? ` (details: ${notice.url})` : ""}. Nothing about this swap's checks changes; tell the owner, the kit does not update itself.`;
 }
 
 /**

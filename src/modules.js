@@ -139,6 +139,7 @@ export const COMMAND_MODULES = Object.freeze({
   "giftcard status": LOOKS,
   order: "payments",
   orders: LOOKS,
+  "perps setup": "trading",
   "perps enable": "trading",
   "perps status": LOOKS,
   "perps revoke": LOWERS,

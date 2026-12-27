@@ -73,7 +73,8 @@ test("a verified Solana answer with kit_update prints the one plain line", async
   assert.ok(line, "the line is shown");
   assert.match(line, new RegExp(`you run ${VERSION.replace(/\./g, "\\.")}, this route needs 99\\.0\\.0 or later`));
   assert.match(line, /refuses Solana routes through venues Jupiter added since October\./);
-  assert.match(line, /Update: npm install --ignore-scripts --prefix ~\/\.sato-agent-cli github:satohubai\/sato-agent#v99\.0\.0/);
+  assert.match(line, /Update: npm install --ignore-scripts --prefix ~\/\.sato-agent-cli sato-agent@99\.0\.0 /);
+  assert.match(line, /\(from GitHub instead: the same command ending in github:satohubai\/sato-agent#v99\.0\.0\)/);
   assert.match(line, /details: https:\/\/github\.com\/satohubai\/sato-agent\)/);
   assert.deepEqual(lastKitUpdate(), p.display.kit_update, "remembered for a later refusal in this run");
 });

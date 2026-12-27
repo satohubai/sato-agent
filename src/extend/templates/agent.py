@@ -1,6 +1,6 @@
 """A starting point that only reads: the kit's status, then what Sato Hub lists for the goal in goal.json.
 
-It uses the sato_agent package from the python/ folder of the sato-agent repository (it is not on PyPI).
+It uses the sato_agent package, which is on PyPI as sato-agent:  python3 -m pip install sato-agent
 Run it:  python3 agent.py
 """
 

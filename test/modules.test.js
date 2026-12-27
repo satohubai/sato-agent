@@ -138,7 +138,7 @@ test("no choice: nothing about modules is written, shown or refused, and a new f
 
 const TYPED = {
   payments: [["send", "--chain", "base", "--to", OTHER, "--amount", "1"], ["sell", "serve"],["pay", "https://example.com/x"], ["buy", "https://example.com/x"], ["checkout", "https://example.com/x"], ["order", "B000000000"], ["order", "--available"], ["giftcard", "search", "x"], ["giftcard", "detail", "x"], ["giftcard", "buy", "x"], ["backup", "--reveal"], ["settings", "set", "--ship-name", "A"], ["settings", "set", "--stdin"]],
-  trading: [["swap", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "1"], ["bridge", "--chain", "base", "--to-chain", "solana", "--asset", "USDC", "--amount", "1"], ["perps", "enable"], ["perps", "open", "--market", "BTC"], ["settings", "set", "--referrer", OTHER], ["exchange", "order", "BTC-USD", "buy", "--limit", "1", "--size", "1"], ["exchange", "enable", "--per-order", "1", "--per-day", "1"], ["exchange", "limits"]],
+  trading: [["swap", "--chain", "base", "--from", "USDC", "--to", "ETH", "--amount", "1"], ["bridge", "--chain", "base", "--to-chain", "solana", "--asset", "USDC", "--amount", "1"], ["perps", "setup"], ["perps", "enable"], ["perps", "open", "--market", "BTC"], ["settings", "set", "--referrer", OTHER], ["exchange", "order", "BTC-USD", "buy", "--limit", "1", "--size", "1"], ["exchange", "enable", "--per-order", "1", "--per-day", "1"], ["exchange", "limits"]],
   identity: [["register", "--name", "x"], ["join"], ["passport", "keep"], ["passport", "issue-claim"], ["passport", "prove"], ["passport", "set-wallet"], ["referral", "create"], ["referral", "set-payout", OTHER], ["referral", "offer"]],
 };
 
@@ -223,10 +223,10 @@ test("help shows what is there, and says what was left out and why; the --json l
   const [shown, rest] = r.stdout.split("\nLeft out. ");
   assert.match(shown, /^ {2}pay <url>/m);
   assert.match(shown, /^ {2}settings set --referrer none/m);
-  assert.doesNotMatch(shown, /^ {2}(swap|register|join|perps open|perps enable|referral create)\b/m);
+  assert.doesNotMatch(shown, /^ {2}(swap|register|join|perps open|perps setup|perps enable|referral create)\b/m);
   assert.match(shown, /^ {2}perps revoke/m);
   assert.match(rest, /^The owner chose these modules for this agent: research, payments\./);
-  assert.match(rest, /\n {2}trading: swap, bridge, settings set --referrer, perps enable, perps open, exchange order, exchange enable, exchange limits\n/);
+  assert.match(rest, /\n {2}trading: swap, bridge, settings set --referrer, perps setup, perps enable, perps open, exchange order, exchange enable, exchange limits\n/);
   const d = JSON.parse(kit(["help", "--json"], { home }).stdout);
   const listed = d.commands.map((c) => c.command);
   assert.deepEqual(listed, COMMANDS.map((c) => c.name).filter((n) => ![..."trading identity automation".split(" ")].includes(M.COMMAND_MODULES[n])));

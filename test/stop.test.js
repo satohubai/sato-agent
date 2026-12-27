@@ -116,7 +116,7 @@ test("every command that can sign is refused at its start, before it asks a serv
   agent();
   setStop();
   const can = COMMANDS.filter(refusesWhileStopped);
-  for (const name of ["send", "pay", "swap", "bridge", "buy", "order", "checkout", "register", "join", "perps open", "perps enable", "passport set-wallet", "referral create"]) {
+  for (const name of ["send", "pay", "swap", "bridge", "buy", "order", "checkout", "register", "join", "perps open", "perps setup", "perps enable", "passport set-wallet", "referral create"]) {
     assert.ok(can.some((c) => c.name === name), `${name} is one of them`);
   }
   for (const name of ["perps close", "perps close-all", "perps revoke", "passport cancel-claim", "status", "history", "reconcile", "backup", "doctor", "policy set", "policy cancel", "stop", "resume"]) {

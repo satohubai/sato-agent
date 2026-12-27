@@ -339,6 +339,31 @@ export function perpsRefusals(p, { now = Date.now(), requested = false } = {}) {
   return out;
 }
 
+/**
+ * For `perps setup`, which hands the owner's perps values to setPolicy: what of them the policy does not already have, read with the
+ * same parsers and against what the owner has ASKED for (in force, or waiting its 24 hours). `changed`: there is something to write.
+ * `missing`: the flags of the values neither typed now nor set before (perps need the price band too, or nothing can be opened).
+ */
+export function perpsChoices({ perpMarkets, perpMaxOrder, perpMaxDay, perpMaxLeverage, perpMaxOrdersPerDay, swapSlippageBps }, p) {
+  const asked = fold(p ?? {}, Infinity);
+  const given = {
+    perp_markets: parsePerpsMarkets(perpMarkets),
+    max_perp_notional_per_order: perpMaxOrder === undefined ? undefined : parseLimit(perpMaxOrder, "--perp-max-order"),
+    max_perp_notional_per_day: perpMaxDay === undefined ? undefined : parseLimit(perpMaxDay, "--perp-max-day"),
+    max_perp_leverage: parsePerpLeverage(perpMaxLeverage),
+    max_perp_orders_per_day: parsePerpOrders(perpMaxOrdersPerDay),
+  };
+  const band = parseBps(swapSlippageBps);
+  if (band !== undefined && typeof band !== "number") throw new Error("perps setup takes --swap-slippage-bps as a number from 1 to 500: it is the price band of every perp order");
+  if (band !== undefined) given.max_slippage_bps = band;
+  const merged = { ...asked };
+  for (const [k, v] of Object.entries(given)) if (v !== undefined) merged[k] = v;
+  const missing = perpPartsMissing(merged);
+  if (!Number.isInteger(merged.max_slippage_bps)) missing.push("--swap-slippage-bps");
+  const changed = !perpsOn(asked) || Object.entries(given).some(([k, v]) => v !== undefined && canon(v) !== canon(asked[k]));
+  return { changed, missing };
+}
+
 function parsePerpsMarkets(raw) {
   if (raw === undefined) return undefined;
   const list = [...new Set(String(raw).split(",").map((s) => s.trim()).filter(Boolean))];

@@ -95,7 +95,7 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('notify flush', 'local', (0, 1, 2, 3,), 'send the alerts that are waiting and check balance floors; spends nothing'),
     ('job', 'read', (0, 1, 2, 3,), 'one job: its state, terms, references and what is still open'),
     ('jobs', 'read', (0, 1, 2, 3,), 'the jobs on record, newest first (--open, --limit)'),
-    ('holds', 'read', (0, 1, 2, 3,), 'spends the spending authority holds because their outcome is not known'),
+    ('holds', 'read', (0, 1, 2, 3,), 'spends counted against the limits because their outcome is not known, and what resolves each'),
     ('holds clear', 'owner', (0, 1, 2, 3, 5,), "stop counting one held spend, with the owner's approval; it proves nothing about the spend"),
     ('authority shadow-report', 'read', (0, 1, 2, 3,), "how often the spending authority and today's limits agreed"),
     ('sign pending', 'read', (0, 1, 2, 3,), 'spends waiting on an outside signer; signs and sends nothing'),
@@ -128,6 +128,7 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('giftcard status', 'read', (0, 1, 2, 3,), "a gift card's delivery, by invoice id"),
     ('order', 'spend', (0, 1, 2, 3, 4, 5,), 'order an Amazon product in USDC'),
     ('orders', 'read', (0, 1, 2, 3,), 'the orders placed here'),
+    ('perps setup', 'spend', (0, 1, 2, 3, 4, 5,), "one setup command for Hyperliquid perps: the owner's limits, then the fee approval and trading key"),
     ('perps enable', 'spend', (0, 1, 2, 3, 4, 5,), 'approve the trading key and the fee on Hyperliquid'),
     ('perps status', 'read', (0, 1, 2, 3,), 'whether perps are ready, step by step'),
     ('perps revoke', 'spend', (0, 1, 2, 3, 4, 5,), 'take the trading key and the fee approval back'),
@@ -505,7 +506,7 @@ class CommandMethods:
         return self.run('jobs', *args, timeout=timeout)
 
     def holds(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`holds` (read): spends the spending authority holds because their outcome is not known"""
+        """`holds` (read): spends counted against the limits because their outcome is not known, and what resolves each"""
         return self.run('holds', *args, timeout=timeout)
 
     def holds_clear(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
@@ -631,6 +632,10 @@ class CommandMethods:
     def orders(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`orders` (read): the orders placed here"""
         return self.run('orders', *args, timeout=timeout)
+
+    def perps_setup(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
+        """`perps setup` (spend): one setup command for Hyperliquid perps: the owner's limits, then the fee approval and trading key"""
+        return self.run('perps setup', *args, timeout=timeout)
 
     def perps_enable(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
         """`perps enable` (spend): approve the trading key and the fee on Hyperliquid"""

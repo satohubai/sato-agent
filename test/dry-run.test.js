@@ -528,6 +528,7 @@ const REFUSES = {
   "referral set-payout": [TO],
   "referral offer": ["--when", "setup"],
   "referral decline": [],
+  "perps setup": ["--key-days", "30"],
   "perps enable": ["--key-days", "30"],
   "perps revoke": [],
   "perps close-all": [],

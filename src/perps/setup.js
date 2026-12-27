@@ -29,13 +29,13 @@
 import { randomUUID } from "node:crypto";
 import { hlClient, nextNonce, HlHttpError, HlUnknownOutcome } from "./hl.js";
 import { HL_AGENT_MAX_VALID_MS, HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_REVOKE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, tenthsBpsToPercent } from "./signer.js";
-import { HL_AGENT_NAME, PERPS_HELP, PERPS_NETWORK_TEXT, REVOKE_STANDIN_MS } from "./terms.js";
+import { HL_AGENT_NAME, PERPS_HELP, PERPS_NETWORK_TEXT, PERPS_SETUP_USAGE, REVOKE_STANDIN_MS } from "./terms.js";
 import { commitPerps, inspect, peekIntegrity, perpsFile, sealedWallet, sha256 } from "../integrity.js";
 import { agentAccount, agentKeyStore, entryName, eraseAgentKey, isKeyOf, readAgentKey, storeAgentKey, walletKeyStore } from "./agent-key.js";
 import { KeystoreError } from "../keystore/index.js";
 import { read } from "../ledger.js";
 import fs from "node:fs";
-import { PERPS_SET_COMMAND, fold, loadPolicy, perpsOn, perpsRefusals, setPolicy } from "../policy.js";
+import { PERPS_SET_COMMAND, fold, loadPolicy, perpsChoices, perpsOn, perpsRefusals, setPolicy } from "../policy.js";
 import { hyperliquidAgentSigner, hyperliquidMainSigner, newTradingKey, outsideEvmAccount, tradingKeyAddress, walletGate } from "../signers/sign.js";
 import { activeSealedWallet, otherWalletChosen } from "../wallet-choice.js";
 import { loadWallet } from "../wallet.js";
@@ -478,6 +478,33 @@ async function enableLocked({ approve = null, keyDays, network = perpsNetwork(),
     builder_fee: { rate: HL_BUILDER_MAX_FEE_RATE, max_builder_fee: HL_BUILDER_TENTHS_BPS },
     trading_key: { address: n.agent.address, valid_until: iso(n.agent.valid_until), key_store: agentKeyStore(n.agent) },
   };
+}
+
+// ---------- perps setup ----------
+/**
+ * `perps setup`: the owner's perps limits (setPolicy, under the same rules as `policy set`: no defaults, turning perps on and every
+ * raise wait 24 hours) and then `perps enable`, in one command. A value the policy already has need not be typed again, and a re-run
+ * writes nothing it already asked for, so the clock of a waiting raise is kept. `onLimits` gets the first step's result before the
+ * second starts, which may stop for the owner's yes. `hl` and `now` are for tests.
+ */
+export async function perpsSetup({ values = {}, keyDays, approve = null, network = perpsNetwork(), hl = null, now = Date.now(), onLimits = () => {} } = {}) {
+  checkNow(now);
+  if (network === "mainnet" && !HL_MAINNET_ENABLED) throw refuse("hl_mainnet_disabled", "perps on Hyperliquid mainnet are switched off in this kit build; nothing was stored or signed", "testnet only", "mainnet");
+  assertNotStopped();
+  const policy = loadPolicy({ now });
+  if (!policy) throw new PlainError("perps setup: this agent has no spending limits yet. The owner chooses them first: `sato-agent policy set --per-tx <usd|none> --per-day <usd|none> --chains <chains>`. Nothing was changed.");
+  const { changed, missing } = perpsChoices(values, policy);
+  if (keyDays === undefined || keyDays === null) missing.push("--key-days");
+  if (missing.length) throw new PlainError(`perps setup needs values only the owner can choose (there are no defaults): ${missing.join(", ")}. Nothing was changed. Ask the owner, then run: sato-agent ${PERPS_SETUP_USAGE}`);
+  parseKeyDays(keyDays); // a mistyped number of days changes nothing
+  let limits = { saved: false, queued: [] };
+  if (changed) {
+    const r = await withLock(async () => setPolicy({ ...values, perps: "on" }, { now }), { name: "policy" });
+    limits = { saved: true, queued: r.queued };
+  }
+  onLimits(limits);
+  const enabled = await perpsEnable({ approve, keyDays, network, ...(hl ? { hl } : {}), now });
+  return { ...enabled, limits_saved: limits.saved, queued: limits.queued };
 }
 
 // ---------- the trading key, for the trade loop ----------

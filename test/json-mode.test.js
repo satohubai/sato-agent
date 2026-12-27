@@ -184,6 +184,7 @@ const CASES = {
   "giftcard status": { run: ["giftcard", "status", "abcdef123456"], exit: 0, bad: ["giftcard", "status"] },
   order: { run: ["order", "https://www.amazon.com/dp/B000000000"], exit: 1, bad: ["order"] },
   orders: { run: ["orders"], exit: 0, bad: ["orders", "--nope"] },
+  "perps setup": { run: ["perps", "setup"], exit: 1, bad: ["perps", "setup", "--nope"] },
   "perps enable": { run: ["perps", "enable"], exit: 3, bad: ["perps", "enable", "--nope"] },
   "perps status": { run: ["perps", "status"], exit: 0, bad: ["perps", "nope"], badCommand: null },
   "perps revoke": { run: ["perps", "revoke"], exit: 0, result: "unknown", bad: ["perps", "revoke", "--nope"] },

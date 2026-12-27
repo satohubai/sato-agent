@@ -218,6 +218,9 @@ test("what an execute is held to: payee, ceiling, floor and each item; a better 
   rule({ min: { received: "0.49" } }, "price_bound");
   rule({ items: { "ETH sell": { max: { size: "1" } } } }, "job_conflict");
   rule({ items: { "BTC sell": { max: { size: "1" }, min: { limit_px: "99" } } } }, "price_bound");
+  // This preview has no one-time cost among its terms, as one kept by an earlier version: it showed none, so none passes and any stops.
+  run({ max: { ...terms.max, one_time_cost_lamports: "0" } });
+  rule({ max: { ...terms.max, one_time_cost_lamports: "1" } }, "price_changed");
   // A run that has not compared reserves nothing.
   const { jobRefusals } = await import("../src/jobs.js");
   delete process.env.SATO_AGENT_PREVIEW_HELD;
@@ -310,6 +313,22 @@ test("swap: the price moved below the preview's minimum: nothing is signed, and 
   assert.equal(seen.sent.length, sent);
   const again = ok(await s.call("swap", SWAP), "a new preview");
   ok(await s.call("swap", go(again, SWAP)), "execute of the new preview");
+});
+
+test("swap (chain module stubbed): an execute may cost, once, what the preview showed or less; one that showed no cost allows none", async (t) => {
+  const f = await ready(t);
+  process.env.NODE_OPTIONS += ` --import=${pathToFileURL(fileURLToPath(new URL("./stubs/register.mjs", import.meta.url))).href}`;
+  process.env.SATO_STUB_SWAP = "sale";
+  const s = await connect(t);
+  const SALE = { chain: "solana", from: "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm", to: "USDC", amount: "10" };
+  const cost = (lamports) => (lamports === null ? delete process.env.SATO_STUB_COST : (process.env.SATO_STUB_COST = lamports));
+  for (const [shownCost, then, passes] of [[null, null, true], [null, "1", false], ["682375", "682375", true], ["682375", "682374", true], ["682375", null, true], ["682375", "682376", false]]) {
+    cost(shownCost);
+    const dry = ok(await s.call("swap", SALE), "preview");
+    cost(then);
+    if (passes) ok(await s.call("swap", go(dry, SALE)), `${shownCost} -> ${then}`);
+    else await refused(f, s, "swap", go(dry, SALE), "price_changed");
+  }
 });
 
 test("swap: the price moved up: it executes at the slippage asked for", async (t) => {

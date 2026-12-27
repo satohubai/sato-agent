@@ -40,8 +40,10 @@ export function wantsJson(argv) {
 
 export const USAGE_HINT = "`sato-agent help --json` lists the commands and how each one is written.";
 
+/** A server gave no usable answer, before anything was signed: a refusal or an error, depending on where the swap was. */
+const NO_ANSWER = ["sato_quote_unavailable", "sato_no_quote", "solana_swap.rpc_rate_limited", "solana_swap.rpc_unavailable"];
 /** Refusals that end by themselves or on a fresh answer. Only when this run had signed nothing before one may the command be run again. */
-const RUN_AGAIN = new Set(["plan_expired", "sato_plan_unavailable", "hl_legal_check_unavailable", "check_unavailable", "answer_too_old", "answer_dated_ahead"]);
+const RUN_AGAIN = new Set([...NO_ANSWER, "plan_expired", "sato_plan_unavailable", "hl_legal_check_unavailable", "check_unavailable", "answer_too_old", "answer_dated_ahead"]);
 /** This agent's own folder does not match its seal (src/integrity.js, src/policy.js, src/perps/setup.js). */
 const FROZEN = new Set(["wallet_tampered", "wallet_missing", "policy_tampered", "policy_unreadable", "policy_invalid", "modules_unreadable", "ledger_tampered", "ledger_unreadable", "perps_tampered", "repair_first"]);
 
@@ -118,7 +120,7 @@ function nextStep({ shape, command, dryRun, fields, verify, coded, unread }) {
   if (shape.code === "insufficient_funds") return owner("add_funds", "The wallet may be short of funds. `sato_agent.error` names the deposit address.");
   if (spends && !at) return ledgerGone("It did not finish. Do not run it again.");
   if (spends) return agent("check_outcome", [...at, "--json"], `It did not finish. ${command.look ?? "Look at what was recorded before anything else."}`);
-  if (shape.code === "timeout" || shape.code === "unreachable") return agent("run_again_later", null, "This command spends nothing. It may be run again later.");
+  if (["timeout", "unreachable", ...NO_ANSWER].includes(shape.code)) return agent("run_again_later", null, "This command spends nothing. It may be run again later.");
   return agent("tell_owner", null, "Tell the owner what `sato_agent.error` says.");
 }
 

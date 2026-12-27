@@ -19,9 +19,10 @@ const higher = (a, b) => (a === undefined || (b !== undefined && b !== null && N
 
 // What a preview over MCP showed and an execute may not worsen (src/preview.js).
 // The minimum is the one the transaction itself enforces (the venue's rounding can put it a few base units under `minimum`).
+// The one-time cost is "0" when none was shown (every swap but a Solana sale of a token for USDC), so that any later one is refused.
 const swapTerms = (d) => ({
   eq: { cmd: "swap", chain: d.chain, sell: d.sell.address ?? d.sell.asset, buy: d.buy.address ?? d.buy.asset },
-  max: { amount: d.sell.amount, slippage_bps: d.buy.slippage_bps ?? null, sato_fee_bps: d.sato_fee?.bps ?? null },
+  max: { amount: d.sell.amount, slippage_bps: d.buy.slippage_bps ?? null, sato_fee_bps: d.sato_fee?.bps ?? null, one_time_cost_lamports: d.simulation?.one_time_cost_lamports ?? "0" },
   min: { received: d.buy.minimum_in_transaction ?? d.buy.minimum ?? null },
 });
 const bridgeTerms = (d) => ({
@@ -50,7 +51,7 @@ export async function main(command, args) {
       // Sized and checked against the owner's choices and an independent price (where one exists); the owner's approval where it is due
       // (before the quote in ask mode, and for a reason known up front; after the quote for a reason only the quote shows); then the
       // quote, the chain module's verification and its simulation. Nothing is signed in here. (src/swap/run.js has the order.)
-      const { prepared } = await runSwap(req, { approve: flags.approve, dryRun: Boolean(flags["dry-run"]), skipCheck: Boolean(flags["skip-check"]) }, { ...(flags["no-referrer"] ? { referrer: null } : {}), ...(floor !== undefined ? { minOut: floor } : {}), ...(previewed !== undefined ? { keepMinimum: previewed } : {}) });
+      const { prepared } = await runSwap(req, { approve: flags.approve, dryRun: Boolean(flags["dry-run"]), skipCheck: Boolean(flags["skip-check"]) }, { progress: say, ...(flags["no-referrer"] ? { referrer: null } : {}), ...(floor !== undefined ? { minOut: floor } : {}), ...(previewed !== undefined ? { keepMinimum: previewed } : {}) });
       const d = prepared.display;
       // A limit or stop order's price bound (src/automation/bound.js): under it, nothing is signed.
       if (flags["min-out"] !== undefined) assertMinOut(d, flags["min-out"]);
@@ -76,7 +77,7 @@ export async function main(command, args) {
       // bot. It never changes the swap's result or exit code (swapOffer cannot throw).
       // Nothing to share in practice mode: it was not a real swap.
       const offer = isPractice() ? null : swapOffer();
-      return out(`Swapped. ${r.explorer}${rebuilt}${r.received ? `\nReceived ${r.received.amount} ${r.received.asset}.` : r.amount_out ? `\nReceived ${r.amount_out} base units of ${d.buy.asset}.` : ""}${r.warnings?.length ? `\nNote: ${r.warnings.join("; ")}` : ""}${settleNote}${offer ? `\n\n${offer}` : ""}`, { ...r, plan: d, ...(settlement ? { referral_settlement: settlement } : {}), ...(offer ? { referral_offer: offer } : {}) });
+      return out(`Swapped. ${r.explorer}${rebuilt}${r.received ? `\nReceived ${r.received.amount} ${r.received.asset}.` : r.amount_out ? `\nReceived ${r.amount_out} base units of ${d.buy.asset}.` : ""}${r.one_time_cost ? `\n${r.one_time_cost}` : ""}${r.warnings?.length ? `\nNote: ${r.warnings.join("; ")}` : ""}${settleNote}${offer ? `\n\n${offer}` : ""}`, { ...r, plan: d, ...(settlement ? { referral_settlement: settlement } : {}), ...(offer ? { referral_offer: offer } : {}) });
     }
     case "bridge": {
       if (rest[0] === "status") {

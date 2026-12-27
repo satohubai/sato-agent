@@ -150,11 +150,12 @@ async function inputToAddress(chain, raw, deps) {
     throw refuse("resolver_unsigned", `Sato Hub's answer for this link could not be shown to be signed by Sato Hub (${clean(res.signature?.error ?? "no signature", 160)}); send the contract address instead`);
   }
   if (!res.ok) {
-    throw new Error(
+    // Coded, as below: the outcome note says why, the text stays local.
+    throw Object.assign(new Error(
       res.reason === "not_resolved"
         ? `Sato Hub could not resolve this link (${clean(res.error, 200)}); send the contract address instead`
         : "Sato Hub could not resolve this link right now; send the contract address instead",
-    );
+    ), { code: res.reason === "not_resolved" ? "swap.link_not_resolved" : "swap.link_unavailable" });
   }
   if (res.token.chain !== chain) throw new Error(`that link is for ${res.token.chain}, but --chain is ${chain}`);
   return { input: res.token.address, hub: res.token };
@@ -245,7 +246,7 @@ async function defaultTokenBalance(chain, asset, deps) {
     return BigInt(await withTimeout(pub.readContract({ address: asset.id, abi: erc20Abi, functionName: "balanceOf", args: [addressFor(chain, a)] })));
   }
   const r = deps.solDeps?.rpc ?? solanaRpc();
-  const res = await withTimeout(r.getTokenAccountsByOwner(solAddress(a.solana), { mint: solAddress(asset.id) }, { encoding: "jsonParsed" }).send());
+  const res = await sol.readSolanaRpc(() => r.getTokenAccountsByOwner(solAddress(a.solana), { mint: solAddress(asset.id) }, { encoding: "jsonParsed" }).send(), (why) => why, deps.solDeps ?? {});
   return res.value.reduce((s, x) => s + BigInt(x.account.data.parsed.info.tokenAmount.amount), 0n);
 }
 
@@ -352,7 +353,7 @@ export async function sizeSwap({ chain, from, to, amount, slippageBps }, deps = 
     try {
       units = await (deps.tokenBalance ?? defaultTokenBalance)(chain, fromAsset, deps);
     } catch (err) {
-      throw new Error(`could not read the wallet's ${fromAsset.symbol} balance (${clean(err.message, 160)}); give an amount instead`);
+      throw Object.assign(new Error(`could not read the wallet's ${fromAsset.symbol} balance (${clean(err.message, 400)}); give an amount instead`), typeof err?.code === "string" ? { code: err.code } : {});
     }
     if (!(units > 0n)) throw refuse("no_balance", `the wallet holds none of ${fromAsset.symbol}, so there is nothing to sell`);
     amountText = unitsToText(units, fromAsset.decimals);
@@ -551,7 +552,15 @@ async function satoSolanaDisclosure(sized, deps) {
   const amountIn = solUnits(sized.fromAsset, sized.amount).toString();
   // The referral address (v0.3.1), only when the owner has one. It never changes the trade, the fee or where the fee goes.
   const referrer = referrerFor(deps);
-  const r = await (deps.callTool ?? callTool)("onchain_agent_swap", {
+  const ask = async (args) => {
+    try {
+      return await (deps.callTool ?? callTool)("onchain_agent_swap", args);
+    } catch (err) {
+      // No answer, or one that cannot be read: the same stop as before (exit 1), with a rule id for the outcome note.
+      throw Object.assign(new Error(`Sato Hub did not return a quote for this swap (${clean(err?.message, 200)}); nothing was signed`, { cause: err }), { code: "sato_quote_unavailable" });
+    }
+  };
+  const r = await ask({
     mode: "recommend",
     chain_in: "Solana",
     chain_out: "Solana",
@@ -575,23 +584,32 @@ async function satoSolanaDisclosure(sized, deps) {
   // Sato Hub's launch pause comes first: its answer has no venue and no fee, and the reason must reach the owner, not "Sato Hub chose none".
   const paused = satoPausedMessage(body, "swap");
   if (paused) throw refuse("sato_paused", paused);
+  let signedAt = NaN;
   try {
     // Same two-minute window as Base: a disclosure is for this swap, now.
-    await (deps.verifySignature ?? verifyHubSignature)(body, { maxAgeMs: DISCLOSURE_MAX_AGE_MS });
+    signedAt = Date.parse((await (deps.verifySignature ?? verifyHubSignature)(body, { maxAgeMs: DISCLOSURE_MAX_AGE_MS }))?.signed_at);
   } catch (err) {
     throw refuse("signature_unverified", `Sato Hub's quote could not be shown to come from Sato Hub (${err.message}); nothing was signed`);
   }
   // Sato Hub's update notice for an older kit, read only now that the signature is verified (src/kit-update.js). Display only:
   // no check below reads it, and it never stops or changes a swap.
   const kitUpdate = verifiedKitUpdate(body);
+  // Sato Hub's signed "no quote" (`unavailable`, with the reason) may leave these four fields out; those it does carry are held to the
+  // swap. It covers a token with no pool and a Jupiter that was down or limiting alike, so the words below claim neither.
+  const noQuote = typeof body.unavailable === "string";
+  const carried = (value) => !noQuote || (value !== undefined && value !== null);
   // The signed answer must be about THIS swap: same chain, pair and amount.
   const mismatch = [
-    String(body.chain ?? "").toLowerCase() !== "solana" && "chain",
-    body.token_in !== tokenIn && "token_in",
-    body.token_out !== tokenOut && "token_out",
-    String(body.amount_in) !== amountIn && "amount_in",
+    carried(body.chain) && String(body.chain ?? "").toLowerCase() !== "solana" && "chain",
+    carried(body.token_in) && body.token_in !== tokenIn && "token_in",
+    carried(body.token_out) && body.token_out !== tokenOut && "token_out",
+    carried(body.amount_in) && String(body.amount_in) !== amountIn && "amount_in",
   ].filter(Boolean);
   if (mismatch.length) throw refuse("response_mismatch", `Sato Hub's signed quote is about a different swap (${mismatch.join(", ")} differ); nothing was signed`);
+  if (noQuote) {
+    const why = clean(body.unavailable, 200).replace(/[.\s]+$/, "") || "none";
+    throw refuse("sato_no_quote", `Sato Hub got no quote from Jupiter for this swap. The reason it gave: ${why}. Nothing was signed. It may be a temporary problem, so try once more later. If it keeps happening, the amount may be too small or the token may have no pool.`);
+  }
   // The owner's check gate (`policy set --check-gate`) applies to the verdict Sato Hub's signed answer carries: a swap stops on `no`
   // only (the Solana token lane has no `go`: it answers `caution` by design, which is shown, never a refusal), and on "the check
   // can't say" when the owner chose that. Read only after the signature and the pair are verified; nothing is signed or asked of
@@ -620,7 +638,7 @@ async function satoSolanaDisclosure(sized, deps) {
     throw refuse("fee_side_mismatch", `Sato Hub's signed quote takes its fee in ${clean(body.sato_fee_token, 60)}; the kit only accepts it in ${majorAsset.symbol}; nothing was signed`);
   }
   // `tier` is the tier Sato Hub DISCLOSED (feeTierRefusals above refused a missing or dearer one): the fee is held to its published rate.
-  return { feeBps: body.sato_fee_bps, tier: body.sato_fee_tier, disclosure: body.disclosure ?? null, route_id: body.route_id ?? null, receipt_url: body.receipt_url ?? null, side: body.sato_fee_side ?? null, referral: referralView(referrer, body.referral, body.sato_fee_bps), gate: gateSeen, kit_update: kitUpdate };
+  return { feeBps: body.sato_fee_bps, tier: body.sato_fee_tier, disclosure: body.disclosure ?? null, route_id: body.route_id ?? null, receipt_url: body.receipt_url ?? null, side: body.sato_fee_side ?? null, referral: referralView(referrer, body.referral, body.sato_fee_bps), gate: gateSeen, kit_update: kitUpdate, signedAt };
 }
 
 // ---------------------------------------------------------------- prepare
@@ -761,21 +779,64 @@ function majorOutUsd(plan, sized, oracleUsd) {
   return roundUsd(isStableAsset(sized.chain, sized.toAsset) ? whole : whole * oracleUsd);
 }
 
+/** What a fresh quote usually gets past: the price moved between the quote and a simulation. No other stop is tried again. */
+const FRESH_TRY = new Set(["solana_swap.jupiter_sim_failed", "solana_swap.jupiter_sim_slippage", "solana_swap.sim_slippage"]);
+
+/** The second try's error, unchanged in kind, rule ids and code, with words that say there were two. */
+function saidTwice(err) {
+  const note = "tried twice, the second time from a fresh quote with the same slippage and fee: ";
+  if (err instanceof Refused) {
+    const again = new Refused(err.refusals.map((r, i) => (i === 0 ? { ...r, message: `${note}${r.message}` } : r)));
+    if (typeof err.code === "string") again.code = err.code;
+    return again;
+  }
+  if (err instanceof Error) Object.defineProperty(err, "message", { value: `${note}${err.message}`, configurable: true, writable: true });
+  return err;
+}
+
 async function prepareSolana(sized, deps) {
   await presizeTokenSale(sized, deps); // before Sato Hub is asked: its quote writes a public record
+  const now = deps.solDeps?.now ?? Date.now;
+  const askedAt = now();
   const fee = await satoSolanaDisclosure(sized, deps);
+  const routeMemory = {}; // what Jupiter could not build for this swap: every later plan of it starts from there (src/swap/solana.js)
   const planOnce = () =>
     keepingMinimum(
-      (slippageBps) => (deps.planSolanaSwap ?? sol.planSolanaSwap)({ from: sized.fromAsset.arg, to: sized.toAsset.arg, amount: sized.amount, slippageBps }, { satoFeeBps: fee.feeBps, satoFeeTier: fee.tier, ...(deps.solDeps ?? {}) }),
+      (slippageBps) => (deps.planSolanaSwap ?? sol.planSolanaSwap)({ from: sized.fromAsset.arg, to: sized.toAsset.arg, amount: sized.amount, slippageBps }, { satoFeeBps: fee.feeBps, satoFeeTier: fee.tier, progress: deps.progress, ...(deps.solDeps ?? {}), routeMemory }),
       sized.slippageBps,
       deps.keepMinimum,
       (p) => ({ out: BigInt(p.quote.out_amount), enforced: BigInt(p.quote.min_out), decimals: solDecimals(p, "out", sized) }),
       0n,
     );
   // The bound the transaction is held to: the owner's slippage and the fee Sato Hub disclosed, never the plan's own values.
-  const intentFor = (p) => ({ agent: p.agent, from: p.from, to: p.to, amount_in: p.amount_in, slippage_bps: sized.slippageBps, fee_bps: fee.feeBps, fee_tier: fee.tier });
-  let plan = await planOnce();
-  const verification = await (deps.verifySolanaSwapPlan ?? sol.verifySolanaSwapPlan)(plan, intentFor(plan), deps.solDeps ?? {});
+  // After the first check also the one-time cost it found, which is the one the owner is shown ("0" for none): no later check allows more.
+  let shownCost;
+  const intentFor = (p) => ({ agent: p.agent, from: p.from, to: p.to, amount_in: p.amount_in, slippage_bps: sized.slippageBps, fee_bps: fee.feeBps, fee_tier: fee.tier, ...(shownCost !== undefined ? { max_one_time_cost_lamports: shownCost } : {}) });
+  const planAndVerify = async () => {
+    const p = await planOnce();
+    return { plan: p, verification: await (deps.verifySolanaSwapPlan ?? sol.verifySolanaSwapPlan)(p, intentFor(p), deps.solDeps ?? {}) };
+  };
+  // One fresh try when the price moved, here only (never in the rebuild of `execute` below): the same amount, slippage, fee and
+  // previewed minimum, and every check again. Nothing is reserved or signed before `execute`, so there is no hold to undo. Only while
+  // the fee disclosure is inside its two minutes, counted from when Sato Hub signed it (or was asked, if that was earlier).
+  const prepareOnce = async () => {
+    try {
+      return await planAndVerify();
+    } catch (err) {
+      const since = Number.isFinite(fee.signedAt) ? Math.min(askedAt, fee.signedAt) : askedAt;
+      if (!FRESH_TRY.has(err?.code) || !(now() - since < DISCLOSURE_MAX_AGE_MS)) throw err;
+      deps.progress?.("The simulation of this swap did not pass, and nothing was signed. Trying once more from a fresh quote.");
+      try {
+        return await planAndVerify();
+      } catch (second) {
+        throw saidTwice(second);
+      }
+    }
+  };
+  const prepared = await prepareOnce();
+  let plan = prepared.plan;
+  const verification = prepared.verification;
+  shownCost = verification.simulated?.one_time_cost_lamports ?? "0";
   const outDecimals = solDecimals(plan, "out", sized);
   const outNum = Number(plan.quote.out_amount) / 10 ** outDecimals;
 
@@ -812,7 +873,8 @@ async function prepareSolana(sized, deps) {
     referral: fee.referral,
     ...(fee.gate ? { sato_hub_gate: fee.gate } : {}),
     ...(fee.kit_update ? { kit_update: fee.kit_update } : {}),
-    disclosure: plan.disclosure,
+    // What only the simulation shows (an account the sale opens) goes with what the plan says.
+    disclosure: verification.one_time_cost ? [...plan.disclosure, verification.one_time_cost] : plan.disclosure,
     simulation: verification.simulated,
     oracle: oracleDisplay(sized, deviation),
     market: sized.longTail ? { price_impact_bps: plan.quote.price_impact_bps ?? null, route_hops: plan.quote.route_hops ?? null, source: "Jupiter's quote" } : null,
@@ -821,8 +883,13 @@ async function prepareSolana(sized, deps) {
     notes: plan.quote.slippage_bps < sized.slippageBps ? [...(sized.notes ?? []), tightenedNote(plan.quote.slippage_bps, sized.slippageBps)] : sized.notes,
     resolved_from_link: sized.resolvedFromLink,
   };
-  // What arrived, in whole units of the output asset (the module reports base units).
-  const withReceived = (r) => (r && typeof r.amount_out === "string" && !r.received ? { ...r, received: { asset: sized.to, amount: sol.formatUnits(r.amount_out, outDecimals) } } : r);
+  // What arrived, in whole units of the output asset (the module reports base units), and the one-time cost of the transaction that was
+  // signed (its own check, so a rebuilt one's too).
+  const withReceived = (r) => ({
+    ...r,
+    ...(typeof r?.amount_out === "string" && !r.received ? { received: { asset: sized.to, amount: sol.formatUnits(r.amount_out, outDecimals) } } : {}),
+    ...(r?.verification?.one_time_cost ? { one_time_cost: r.verification.one_time_cost } : {}),
+  });
   return {
     sized,
     confirm,
@@ -891,6 +958,11 @@ async function needsApproval(intent, reasons) {
     err.fee_line = approvalFeeLine(intent.fee_tier, intent.chain);
     err.message = `${err.message}\n${err.fee_line}`;
   }
+  // The same for a cost only the simulation can show: the most it can be, for the one kind of sale that may have it.
+  if (sol.mayCostOnce(intent)) {
+    err.one_time_cost_line = `This sale may also cost up to ${sol.formatUnits(sol.MAX_VENUE_RENT_LAMPORTS, 9)} SOL, once, to open an account the trade needs. A USDC account of your own, if you have none yet, is extra.`;
+    err.message = `${err.message}\n${err.one_time_cost_line}`;
+  }
   return err;
 }
 
@@ -907,6 +979,8 @@ async function needsApproval(intent, reasons) {
  * Returns { sized, prepared, confirm } where prepared.execute() signs.
  */
 export async function runSwap(req, { approve, dryRun = false, skipCheck = false } = {}, deps = {}) {
+  // Every read of the Solana RPC in this swap draws on the same allowance of waiting (askSolanaRpc in src/swap/solana.js).
+  deps = { ...deps, solDeps: { rpcWait: { left: sol.RPC_WAIT_PER_SWAP_MS }, ...deps.solDeps } };
   const sized = await sizeSwap(req, deps);
   const policy = deps.policy ?? loadPolicy();
   const ask = policy?.approval === "ask";

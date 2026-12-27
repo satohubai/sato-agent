@@ -786,6 +786,22 @@ test("CLI swap (chain module stubbed): only a confirmed swap prints the offer, o
   assert.match(broken.stdout, /\nSwapped\./);
 });
 
+test("CLI swap (chain module stubbed): a one-time cost the signed swap paid is in the result, as text and in --json", async () => {
+  const b = bot("http://127.0.0.1:9");
+  const swap = (extra = []) => b.run([...SWAP, ...extra], undefined, { NODE_OPTIONS: STUB, SATO_STUB_SWAP: "cost" });
+  const text = await swap();
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /\nSwapped\. https:\/\/basescan\.org\/tx\/0xabc\nOne-time cost: 0\.001 SOL \(stub\)\./);
+  assert.equal(JSON.parse((await swap(["--json"])).stdout).one_time_cost, "One-time cost: 0.001 SOL (stub).");
+});
+
+test("CLI swap --json (chain module stubbed): what an approval may cost once is in needs_approval, beside the fee", async () => {
+  const r = await bot("http://127.0.0.1:9").run([...SWAP, "--json"], undefined, { NODE_OPTIONS: STUB, SATO_STUB_SWAP: "approval" });
+  assert.equal(r.status, 5, r.stderr);
+  const { fee, one_time_cost } = JSON.parse(r.stdout).needs_approval;
+  assert.deepEqual([fee, one_time_cost], ["The fee (stub).", "What it may also cost (stub)."]);
+});
+
 test("v0.6.3 CLI swap (chain module stubbed): a confirmed swap leaves the outcome note exit=0 + <chain>_swap.confirmed and nothing else; a dry run leaves none; a failure still leaves its own", async () => {
   const b = bot("http://127.0.0.1:9");
   const note = () => (existsSync(b.file("last-outcome.json")) ? JSON.parse(readFileSync(b.file("last-outcome.json"), "utf8")) : null);

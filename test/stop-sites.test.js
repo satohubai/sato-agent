@@ -153,6 +153,7 @@ const ELSEWHERE = [
   ["src/swap/evm.js", 'method: "POST",', "asks KyberSwap for the way back; it gives an address only"],
   ["src/swap/referral.js", 'method: "POST",', "tells Sato Hub about a swap that is already confirmed"],
   ["src/swap/solana.js", 'built = await jupiter("/swap", { method: "POST", body: bodyFor(quote) }, d);', "asks Jupiter for an unsigned transaction"],
+  ["src/swap/solana.js", 'got = await jupiter("/swap", { method: "POST", body: bodyFor(fresh, false) }, d);', "asks Jupiter for an unsigned transaction (a token sale's plain form)"],
   ["src/signers/sign.js", 'const METHODS = { tx: "signTx", typed: "signTypedData", message: "signMessage" };', "the interface's method names"],
   ["src/signers/sign.js", 'if (given || !(signer || secret)) return signerFor({ family: "svm", chain: "solana", need: ["signTx"] }, given);', "asks which adapter signs"],
   ["src/signers/sign.js", 'return { address, looksForStop: true, signTypedData: (data) => sign(adapter, "typed", data, ctx()) };', "the x402 library's EVM signer shape; each signature goes through the adapter, whose operation has the guard"],

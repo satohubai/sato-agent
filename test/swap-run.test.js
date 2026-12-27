@@ -704,6 +704,33 @@ test("ask mode: the approval request says the fee in plain words (published rate
   }
 });
 
+test("ask mode: the approval of a token sold for USDC on Solana says what it may also cost, once; no other swap's does", async () => {
+  owner({ ask: true });
+  try {
+    const { MAX_VENUE_RENT_LAMPORTS, formatUnits } = await import("../src/swap/solana.js");
+    const line = `This sale may also cost up to ${formatUnits(MAX_VENUE_RENT_LAMPORTS, 9)} SOL, once, to open an account the trade needs. A USDC account of your own, if you have none yet, is extra.`;
+    assert.match(line, /up to 0\.00203928 SOL/);
+    const sale = await needs(runSwap(BONK_SELL, {}, solRig(bonkSellPlan()).deps));
+    assert.equal(sale.one_time_cost_line, line);
+    assert.ok(sale.message.endsWith(`${sale.fee_line}\n${line}`), sale.message);
+    const others = [
+      [BONK_BUY, solRig(bonkBuyPlan()).deps],
+      [{ chain: "solana", from: BONK, to: "SOL", amount: "1000000" }, solRig(bonkSellPlan()).deps],
+      [{ chain: "solana", from: "SOL", to: "USDC", amount: "0.1" }, solRig(bonkSellPlan()).deps],
+      [{ chain: "solana", from: "USDC", to: "SOL", amount: "20" }, solRig(bonkSellPlan()).deps],
+      [DEGEN_BUY, baseRig(buyPlan()).deps],
+      [DEGEN_SELL, baseRig(sellPlan()).deps],
+    ];
+    for (const [req, deps] of others) {
+      const err = await needs(runSwap(req, {}, deps));
+      assert.ok(err.fee_line, "the fee is said on every one");
+      assert.ok(!("one_time_cost_line" in err) && !/may also cost/.test(err.message), `${req.chain} ${req.from} -> ${req.to}`);
+    }
+  } finally {
+    owner();
+  }
+});
+
 test("ask mode: the normal approval comes first; a reason only the quote shows needs a second one that names it", async () => {
   owner({ ask: true });
   try {
@@ -1093,6 +1120,65 @@ test("Solana: a SOL -> token trade rebuilt after a stale plan is valued again at
   assert.equal(ok.seen, 80);
 });
 
+test("Solana: a sale's one-time cost is in what the owner is shown and in the result", async () => {
+  owner();
+  const costs = (n) => ({ simulated: { ok: true }, one_time_cost: `One-time cost: ${n} SOL.` });
+  const shown = solRig(bonkSellPlan(), { extra: { verifySolanaSwapPlan: async () => costs(1), executeSolanaSwap: async () => ({ tx: "sig", amount_out: "123456", verification: costs(1) }) } });
+  const p = await prepareSwap(BONK_SELL, shown.deps);
+  assert.deepEqual(p.display.disclosure, ["Swap line", "One-time cost: 1 SOL."]);
+  assert.ok(swapLines(p.display).includes("One-time cost: 1 SOL."));
+  const done = await p.execute();
+  assert.deepEqual([done.one_time_cost, done.received.amount], ["One-time cost: 1 SOL.", "0.123456"]);
+  // Nothing paid, nothing said.
+  const none = await prepareSwap(BONK_SELL, solRig(bonkSellPlan()).deps);
+  assert.deepEqual(none.display.disclosure, ["Swap line"]);
+  assert.ok(!("one_time_cost" in (await none.execute())));
+});
+
+test("Solana: what is signed never costs more, once, than what the owner was shown: every check after the first is held to it", async () => {
+  owner();
+  /** One figure per check, in order; the first execute finds the plan stale. The check holds to the bound it is given, as the real one does. */
+  const sale = async (figures) => {
+    const bounds = [];
+    let asked = 0;
+    const check = (intent) => {
+      const n = figures[bounds.length];
+      bounds.push(intent.max_one_time_cost_lamports);
+      if (intent.max_one_time_cost_lamports !== undefined && n > BigInt(intent.max_one_time_cost_lamports)) throw new Refused([{ rule: "price_changed", message: "costs more" }]);
+      return { simulated: { ok: true, ...(n > 0n ? { one_time_cost_lamports: String(n) } : {}) }, ...(n > 0n ? { one_time_cost: `One-time cost: ${n} lamports.` } : {}) };
+    };
+    const sent = [];
+    const rig = solRig(bonkSellPlan(), { extra: {
+      verifySolanaSwapPlan: async (_p, intent) => check(intent),
+      executeSolanaSwap: async (_p, d) => {
+        if (++asked === 1) throw new PlanStale("old");
+        const verification = check(d.intent);
+        sent.push(verification);
+        return { tx: "sig", verification };
+      },
+    } });
+    const p = await prepareSwap(BONK_SELL, rig.deps);
+    const got = await p.execute().then((r) => ({ one_time_cost: r.one_time_cost, rebuilt: Boolean(r.rebuilt) }), (e) => ({ refused: e.refusals.map((r) => r.rule) }));
+    return { got, bounds, sent: sent.length };
+  };
+  // Rebuilt at the same cost, a lower one and none at all: signed, and the result says what it paid. The bound stays the first figure.
+  assert.deepEqual(await sale([1000n, 1000n, 1000n]), { got: { one_time_cost: "One-time cost: 1000 lamports.", rebuilt: true }, bounds: [undefined, "1000", "1000"], sent: 1 });
+  assert.deepEqual(await sale([1000n, 400n, 700n]), { got: { one_time_cost: "One-time cost: 700 lamports.", rebuilt: true }, bounds: [undefined, "1000", "1000"], sent: 1 });
+  assert.deepEqual(await sale([1000n, 0n, 0n]), { got: { one_time_cost: undefined, rebuilt: true }, bounds: [undefined, "1000", "1000"], sent: 1 });
+  // Rebuilt at a higher cost, or at one where none was shown: refused, nothing sent. So is one that only the signer's own check finds.
+  assert.deepEqual(await sale([1000n, 1001n]), { got: { refused: ["price_changed"] }, bounds: [undefined, "1000"], sent: 0 });
+  assert.deepEqual(await sale([0n, 1n]), { got: { refused: ["price_changed"] }, bounds: [undefined, "0"], sent: 0 });
+  assert.deepEqual(await sale([1000n, 1000n, 1001n]), { got: { refused: ["price_changed"] }, bounds: [undefined, "1000", "1000"], sent: 0 });
+  // The first execute, without a rebuild, carries it too.
+  for (const [shown, bound] of [[{ one_time_cost_lamports: "1000" }, "1000"], [{}, "0"]]) {
+    const rig = solRig(bonkSellPlan(), { extra: { verifySolanaSwapPlan: async () => ({ simulated: shown }) } });
+    const p = await prepareSwap(BONK_SELL, rig.deps);
+    assert.equal(p.display.simulation.one_time_cost_lamports ?? "0", bound, "what a preview keeps (src/cli/trading.js) is the same figure");
+    await p.execute();
+    assert.deepEqual(rig.executed.map((d) => d.intent.max_one_time_cost_lamports), [bound]);
+  }
+});
+
 test("a non-ASCII token symbol is flagged on the card, and the card names the token with its short address", async () => {
   const hubless = { resolveHub: async () => ({ ok: false, reason: "unavailable", error: "x" }), runCheck: async () => ({ unavailable: false, verdict: "go", rule: "r", text: "t", checked_at: "2026-10-09T10:00:00Z" }) };
   const { describeToken, renderTokenCard } = await import("../src/swap/run.js");
@@ -1157,4 +1243,173 @@ test("EVM token SALE: no public quote means no comparison, said plainly (never a
   assert.doesNotMatch(swapLines(buy.display).join("\n"), /Independent quote/);
   const major = await prepareSwap({ chain: "base", from: "USDC", to: "ETH", amount: "50" }, { oraclePrice: eth(2500), planAndVerifyBaseSwap: async () => basePlan({ sellAmount: 50, quoted: 0.0199, usd: 50 }), baseDeps: {} });
   assert.equal(major.display.independent_quote, undefined);
+});
+
+// ---------------------------------------------------------------- Sato Hub's signed "no route", and one fresh try when the price moved
+
+const SIGNED = { signature: { kid: "x" } };
+const NO_ROUTE_OLD = { unavailable: "Jupiter returned no route for this pair and amount.", tried: ["jupiter-aggregator"], provider_evidence: [], checked_at: "2026-12-27T00:00:00.000Z", caveat: "Nothing was built.", meta: SIGNED };
+const NO_ROUTE_NEW = { ...NO_ROUTE_OLD, mode: "recommend", chain: "Solana", token_in: BONK, token_out: USDC_MINT, amount_in: "100000000000", venue: null, tx: null };
+const failure = (p) => p.then(() => assert.fail("expected a stop"), (e) => e);
+const codedError = (code, message = "Jupiter's own simulation of the swap failed; nothing was signed") => Object.assign(new Error(message), { code });
+const simSlippage = () => Object.assign(new Refused([{ rule: "solana_swap.sim_failed", message: "the simulation failed" }]), { code: "solana_swap.sim_slippage" });
+
+test("Solana: Sato Hub's signed answer that it got no quote is said as that, in its old form and its new one, in words that hold whatever the cause, and Jupiter is not asked", async () => {
+  owner();
+  for (const body of [NO_ROUTE_OLD, NO_ROUTE_NEW, { ...NO_ROUTE_NEW, chain: "solana" }]) {
+    const rig = solRig(bonkSellPlan(), { extra: { callTool: async () => ({ structured: body }) } });
+    const e = await failure(prepareSwap(BONK_SELL, rig.deps));
+    assert.deepEqual(e.refusals.map((r) => r.rule), ["sato_no_quote"]);
+    assert.equal(e.refusals[0].message, "Sato Hub got no quote from Jupiter for this swap. The reason it gave: Jupiter returned no route for this pair and amount. Nothing was signed. It may be a temporary problem, so try once more later. If it keeps happening, the amount may be too small or the token may have no pool.");
+    assert.equal(rig.planned.length, 0);
+  }
+  // The same rule and the same words around any other reason: the kit does not read the reason to decide what happened.
+  for (const reason of ["Jupiter answered HTTP 400", "Jupiter answered HTTP 429", "Jupiter did not answer in time", ""]) {
+    const e = await failure(prepareSwap(BONK_SELL, solRig(bonkSellPlan(), { extra: { callTool: async () => ({ structured: { ...NO_ROUTE_NEW, unavailable: reason } }) } }).deps));
+    assert.equal(e.refusals[0].rule, "sato_no_quote");
+    assert.ok(e.message.includes(`The reason it gave: ${reason || "none"}. Nothing was signed. It may be a temporary problem, so try once more later.`), e.message);
+    assert.doesNotMatch(e.message, /found no route|will not/);
+  }
+  // The reason is someone else's text: cleaned, and cut.
+  const long = solRig(bonkSellPlan(), { extra: { callTool: async () => ({ structured: { ...NO_ROUTE_OLD, unavailable: `\u001b[31m${"x".repeat(900)}` } }) } });
+  const cut = await failure(prepareSwap(BONK_SELL, long.deps));
+  assert.doesNotMatch(cut.message, /\u001b/);
+  assert.match(cut.message, /the token may have no pool\.$/, "the end of the sentence is never cut off");
+});
+
+test("Solana: a no-route answer about another swap is still a mismatch, an unsigned one is not believed, and missing fields are excused for it alone", async () => {
+  owner();
+  const stop = async (body, extra = {}) => rules(prepareSwap(BONK_SELL, solRig(bonkSellPlan(), { extra: { callTool: async () => ({ structured: body }), ...extra } }).deps));
+  for (const other of [{ chain: "Base" }, { token_in: WSOL_MINT }, { token_out: WSOL_MINT }, { amount_in: "1" }]) {
+    assert.deepEqual(await stop({ ...NO_ROUTE_NEW, ...other }), ["response_mismatch"], JSON.stringify(other));
+    assert.deepEqual(await stop({ ...NO_ROUTE_OLD, ...other }), ["response_mismatch"], `one field alone: ${JSON.stringify(other)}`);
+  }
+  assert.deepEqual(await stop(NO_ROUTE_OLD, { verifySignature: async () => { throw new Error("bad_signature"); } }), ["signature_unverified"]);
+  // A quote that leaves the fields out is not excused, whatever type `unavailable` is.
+  const { chain: _c, ...unnamed } = satoFor(BONK, USDC_MINT, "100000000000");
+  assert.deepEqual(await stop(unnamed), ["response_mismatch"]);
+  assert.deepEqual(await stop({ ...NO_ROUTE_OLD, unavailable: true }), ["response_mismatch"]);
+});
+
+test("Solana: a swap stopped because the price moved is tried once more, from a fresh quote, with the same slippage and fee and every check again", async () => {
+  owner();
+  for (const [where, make] of [["plan", () => codedError("solana_swap.jupiter_sim_failed")], ["plan", () => codedError("solana_swap.jupiter_sim_slippage")], ["verify", simSlippage]]) {
+    let plans = 0;
+    let checks = 0;
+    const rig = solRig((a) => {
+      if (++plans === 1 && where === "plan") throw make();
+      return bonkSellPlan()(a);
+    }, { extra: { verifySolanaSwapPlan: async () => { if (++checks === 1 && where === "verify") throw make(); return { simulated: { ok: true } }; } } });
+    const said = [];
+    const p = await prepareSwap(BONK_SELL, { ...rig.deps, progress: (line) => said.push(line) });
+    assert.equal(p.display.usd_held_to_limits, 19.73);
+    assert.equal(plans, 2);
+    assert.deepEqual(said, ["The simulation of this swap did not pass, and nothing was signed. Trying once more from a fresh quote."]);
+    assert.equal(rig.planned[1].d.routeMemory, rig.planned[0].d.routeMemory, "it starts from what Jupiter could not build the first time");
+    assert.equal(typeof rig.planned[0].d.progress, "function");
+    assert.equal(checks, where === "verify" ? 2 : 1, "the second build is verified in full");
+    assert.equal(rig.asked.length, 1, "Sato Hub is asked once: its disclosure is the same");
+    assert.deepEqual(rig.planned[1].a, rig.planned[0].a, "the same trade and the same slippage");
+    assert.equal(rig.planned[1].d.satoFeeBps, rig.planned[0].d.satoFeeBps);
+    assert.equal(rig.executed.length, 0, "preparing never signs");
+  }
+});
+
+test("Solana: the fresh try happens once and only for a moved price; the second stop is the one reported, and says it was tried twice", async () => {
+  owner();
+  for (const make of [() => codedError("solana_swap.jupiter_sim_failed"), simSlippage]) {
+    const rig = solRig(() => { throw make(); });
+    const e = await failure(prepareSwap(BONK_SELL, rig.deps));
+    assert.equal(rig.planned.length, 2, "never a loop");
+    assert.equal(e.code, make().code);
+    assert.equal(e instanceof Refused, make() instanceof Refused);
+    if (e instanceof Refused) assert.deepEqual(e.refusals.map((r) => r.rule), ["solana_swap.sim_failed"]);
+    assert.match(e.message, /tried twice/);
+  }
+  let n = 0;
+  const second = solRig(() => { throw codedError(++n === 1 ? "solana_swap.jupiter_sim_failed" : "solana_swap.jupiter_unavailable", `stop ${n}`); });
+  const last = await failure(prepareSwap(BONK_SELL, second.deps));
+  assert.deepEqual([last.code, second.planned.length], ["solana_swap.jupiter_unavailable", 2]);
+  assert.match(last.message, /tried twice.*stop 2/);
+  // Every other stop is final at once.
+  for (const code of ["jupiter_sim_insufficient_funds", "jupiter_sim_account_frozen", "jupiter_sim_token_account", "sim_insufficient_funds", "sim_account_frozen", "no_buildable_route", "route_unbuildable", "no_route", "jupiter_rate_limited", "rpc_rate_limited", "venue_unreadable"]) {
+    const rig = solRig(() => { throw codedError(`solana_swap.${code}`); });
+    const e = await failure(prepareSwap(BONK_SELL, rig.deps));
+    assert.equal(rig.planned.length, 1, code);
+    assert.doesNotMatch(e.message, /tried twice/);
+  }
+  const refused = solRig(() => { throw new Refused([{ rule: "solana_swap.sim_failed", message: "no reason known" }]); });
+  await failure(prepareSwap(BONK_SELL, refused.deps));
+  assert.equal(refused.planned.length, 1, "a failed simulation with no known reason is not called a moved price");
+});
+
+test("Solana: the fresh try stays inside the two minutes of Sato Hub's fee disclosure", async () => {
+  owner();
+  const at = async (elapsed, signedAgo = 0) => {
+    const start = 1_800_000_000_000;
+    let t = start;
+    const rig = solRig(() => { t = start + elapsed; throw codedError("solana_swap.jupiter_sim_failed"); }, { extra: { verifySignature: async () => ({ ok: true, signed_at: new Date(start - signedAgo).toISOString() }) } });
+    rig.deps.solDeps.now = () => t;
+    await failure(prepareSwap(BONK_SELL, rig.deps));
+    return rig.planned.length;
+  };
+  assert.equal(await at(119_999), 2);
+  assert.equal(await at(120_000), 1, "too old: no second build on it");
+  assert.equal(await at(60_000, 60_000), 1, "counted from when Sato Hub signed it");
+});
+
+test("Solana: the fresh try keeps the previewed minimum, and the rebuild at execute never gets a fresh try of its own", async () => {
+  owner();
+  const { assertMinOut } = await import("../src/automation/bound.js");
+  // The preview promised at least 19.6 USDC, and the first build fails in Jupiter's simulation.
+  const kept = async (out) => {
+    let n = 0;
+    const rig = solRig((a) => {
+      if (++n === 1) throw codedError("solana_swap.jupiter_sim_slippage");
+      return bonkSellPlan({ out, minOut: Math.ceil((out * (10_000 - a.slippageBps)) / 10_000) })(a);
+    });
+    const p = await prepareSwap(BONK_SELL, { ...rig.deps, keepMinimum: "19.6" });
+    return { p, bps: rig.planned.map((x) => x.a.slippageBps), executed: rig.executed.length };
+  };
+  // The fresh quote still pays enough: its own slippage is tightened until the promise holds, never widened.
+  const good = await kept(19_700_000);
+  assert.equal(good.bps.length, 3);
+  assert.equal(good.bps[1], good.bps[0], "the fresh try starts at the same slippage");
+  assert.ok(good.bps[2] < good.bps[0], "and only ever goes under it");
+  assertMinOut(good.p.display, "19.6");
+  // It pays 19.0: the bound the command line holds a previewed swap to (src/preview.js) refuses it, as for a first quote.
+  const low = await kept(19_000_000);
+  assert.deepEqual(low.bps, [low.bps[0], low.bps[0]]);
+  assert.throws(() => assertMinOut(low.p.display, "19.6"), (e) => e.refusals[0].rule === "price_bound");
+  assert.equal(low.executed, 0);
+  // Execute: the plan went stale, and its one rebuild fails in Jupiter's simulation. That is the end of it.
+  let plans = 0;
+  let sends = 0;
+  const stale = solRig((a) => { if (++plans === 2) throw codedError("solana_swap.jupiter_sim_failed"); return bonkSellPlan()(a); }, { extra: { executeSolanaSwap: async () => { sends++; throw new PlanStale("old"); } } });
+  const p = await prepareSwap(BONK_SELL, stale.deps);
+  const e = await failure(p.execute());
+  assert.equal(e.code, "solana_swap.jupiter_sim_failed");
+  assert.deepEqual([plans, sends], [2, 1]);
+  // Stale twice: the stop has a rule id.
+  const twice = solRig(bonkSellPlan(), { extra: { executeSolanaSwap: async () => { throw new PlanStale("old"); } } });
+  assert.equal((await failure((await prepareSwap(BONK_SELL, twice.deps)).execute())).code, "solana_swap.plan_stale");
+});
+
+test("Solana: a server that does not answer leaves a rule id, whichever read it was", async () => {
+  owner();
+  const hub = solRig(bonkSellPlan(), { extra: { callTool: async () => { throw new TypeError("fetch failed"); } } });
+  const a = await failure(prepareSwap(BONK_SELL, hub.deps));
+  assert.equal(a.code, "sato_quote_unavailable");
+  assert.ok(!(a instanceof Refused), "still an error, as before");
+  assert.match(a.message, /fetch failed.*nothing was signed/);
+  // The mint, through the whole of prepareSwap.
+  const limited = solRig(bonkSellPlan());
+  limited.deps.solDeps = { rpc: { getAccountInfo: () => ({ send: async () => { throw new Error("HTTP error (429): Too Many Requests"); } }) }, sleep: async () => {} };
+  assert.equal((await failure(prepareSwap(BONK_SELL, limited.deps))).code, "solana_swap.rpc_rate_limited");
+  // The balance `--amount all` reads.
+  const all = solRig(bonkSellPlan());
+  all.deps.solDeps = { rpc: { ...rpcFor({ [BONK]: mintEntry() }), getTokenAccountsByOwner: () => ({ send: async () => { throw new Error("socket closed"); } }) }, sleep: async () => {} };
+  const b = await failure(prepareSwap({ ...BONK_SELL, amount: "all" }, all.deps));
+  assert.equal(b.code, "solana_swap.rpc_unavailable");
+  assert.match(b.message, /could not read the wallet's .* balance \(socket closed.*give an amount instead/);
 });

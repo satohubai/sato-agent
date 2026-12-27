@@ -20,6 +20,9 @@ import { SATO_FEE_ACCOUNTS, inspectSolanaSwapTransaction, planSolanaSwap, resolv
 const WALLET = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
 // A wallet that holds SI (a Token-2022 mint with a 1% transfer fee), found from a recent SI transfer.
 const SI_HOLDER = process.env.SI_HOLDER || "CWJQsg766KK6BNkDHnsREP148E5Gm5q5NLmGgjxdBibE";
+// Two more large, funded public wallets, for the plain form: the first had no wrapped SOL account, the second had USDC and wrapped SOL ones.
+const WIF_HOLDER = "AC5RDfQFmDS1deWZos921JfqscXdByf8BKHs5ACWjtW2";
+const JTO_HOLDER ="H8sMJSCQxfKiFTCfDR3DUMLPwcRbM61LGFJ8N4dK3WjS";
 // An address no one has used: a new agent's wallet. Only ever inspected.
 const FRESH = "5DcxokBQKrEhpUZfAtRPNJRxcsFLnH432KWZBtDaCs4r"; // the public half of a throwaway keypair whose secret was discarded
 const UA = "SatoHub-swap-dev/1.0";
@@ -31,6 +34,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const BONK = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"; // classic SPL, 5 decimals
 export const WIF = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm"; // classic SPL; USDC -> SOL -> WIF (two hops)
 export const GOAT = "CzLSujWBLFsSjncfkh59rUFqvafWcY5tzedWJSuypump"; // classic SPL; three hops
+export const JTO = "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL"; // classic SPL, 9 decimals; its deepest pool is against USDC
 export const SI = "DEW9dSN6QpWyNthphCpMmAbZP1Q4cEKR9xQXAri98WDP"; // Token-2022, TransferFeeConfig 1%
 
 const CASES = [
@@ -49,6 +53,9 @@ const CASES = [
   // Token-2022 with a transfer fee.
   { file: "usdc-to-si-token2022.json", from: "USDC", to: SI, amount: "5", fee: 15, slippageBps: 150 },
   { file: "si-to-usdc-token2022.json", from: SI, to: "USDC", amount: "100", fee: 15, slippageBps: 150, wallet: SI_HOLDER },
+  // A sale in the plain form, the last resort of a sale: its hop sits in the wallet's own account. WIF -> SOL -> USDC and JTO -> USDC -> SOL.
+  { file: "wif-to-usdc-plain.json", from: WIF, to: "USDC", amount: "10", fee: 15, slippageBps: 100, plain: true, wallet: WIF_HOLDER },
+  { file: "jto-to-sol-plain.json", from: JTO, to: "SOL", amount: "5", fee: 15, slippageBps: 100, plain: true, wallet: JTO_HOLDER },
   // A brand-new agent: the build creates its account for the token. Decoded and inspected only.
   { file: "usdc-to-bonk-fresh.json", from: "USDC", to: BONK, amount: "5", fee: 15, wallet: FRESH, inspect: true },
   { file: "bonk-to-sol-fresh.json", from: BONK, to: "SOL", amount: "500000", fee: 15, wallet: FRESH, inspect: true },
@@ -99,7 +106,9 @@ for (const c of CASES.filter((x) => only.length === 0 || only.includes(x.file)))
       };
     },
   });
-  const deps = { agent: wallet, satoFeeBps: c.fee, fetch: recFetch, userAgent: UA, rpc };
+  // `plain`: the planner starts where it is once Jupiter could build no route with shared accounts, so every request here is a real one.
+  const routeMemory = c.plain ? { plain: { code: "solana_swap.no_buildable_route", what: "Recorded in the plain form" } } : {};
+  const deps = { agent: wallet, satoFeeBps: c.fee, satoFeeTier: "major", fetch: recFetch, userAgent: UA, rpc, routeMemory };
   const slippageBps = c.slippageBps ?? 50;
   const plan = await planSolanaSwap({ from: c.from, to: c.to, amount: c.amount, slippageBps }, deps);
 
@@ -119,7 +128,7 @@ for (const c of CASES.filter((x) => only.length === 0 || only.includes(x.file)))
     );
     verification = { inspect_only: true, refusals, created_atas: facts.created_atas, programs: facts.programs, route: facts.route ? { instruction: facts.route.instruction, steps: facts.route.steps } : null };
   } else {
-    verification = await verifySolanaSwapPlan(plan, { agent: wallet, from: plan.from, to: plan.to, amount: c.amount }, deps);
+    verification = await verifySolanaSwapPlan(plan, { agent: wallet, from: plan.from, to: plan.to, amount: c.amount, fee_bps: c.fee, fee_tier: "major" }, deps);
   }
   writeFileSync(
     here(c.file),

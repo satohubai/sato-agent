@@ -45,7 +45,8 @@ test("BOT.md bridge section: dry run, exit 5 approval, status, limits of phase 1
   const sec = bridgeSection(bot);
   assert.match(bot, /Bridging is OFF after the upgrade.*tell the owner once/);
   assert.doesNotMatch(bot.slice(bot.indexOf("After upgrading to 0.5.0"), bot.indexOf("After upgrading to 0.4.4")), /ask what is new/);
-  assert.match(sec, /bridge --chain <from> --to-chain <to> --asset <USDC\|USDT\|ETH> --amount <n\|all> \[--receive <asset>\] --dry-run/);
+  assert.match(sec, /bridge --chain <from> --to-chain <to> --asset <USDC\|ETH> --amount <n\|all> \[--receive <asset>\] --dry-run/);
+  assert.match(sec, /To move USDT or POL, swap it to USDC/);
   assert.match(sec, /Then run the same command without `--dry-run`/);
   assert.match(sec, /\*\*exit code 5\*\*/);
   assert.match(sec, /re-run the SAME command with `--approve <code>`/);
@@ -54,7 +55,7 @@ test("BOT.md bridge section: dry run, exit 5 approval, status, limits of phase 1
   assert.match(sec, /usually within a minute/);
   assert.match(sec, /refunded on the source chain/);
   assert.match(sec, /\*\*BNB Chain and Solana as the source are not supported yet\.\*\*/);
-  assert.match(sec, /The source is Base, Arbitrum or Polygon/);
+  assert.match(sec, /The source is Base, Arbitrum, Polygon, Ethereum or Optimism/);
   assert.match(sec, /your own address/);
   assert.match(sec, /Small amounts cost a lot/);
   assert.match(sec, /over 3%/);
@@ -83,7 +84,8 @@ test("README and SKILL.md: the bridge command, scope, cost, how the order is che
   const sec = readme.slice(readme.indexOf("## Bridge (v0.5)"), readme.indexOf("## How swaps are checked"));
   assert.match(sec, /sato-agent bridge --chain base --to-chain arbitrum --asset USDC --amount 25 --dry-run/);
   assert.match(sec, /bridge status/);
-  assert.match(sec, /Source: Base, Arbitrum or Polygon/);
+  assert.match(sec, /Source: Base, Arbitrum, Polygon, Ethereum or Optimism/);
+  assert.match(sec, /To move USDT or POL, swap it to USDC/);
   assert.match(sec, /BNB Chain or from Solana is not supported yet/);
   for (const check of [/DlnSource/, /createSaltedOrder/, /exact amount arriving/, /own address/, /no external call/, /globalFixedNativeFee\(\)/, /fee and its recipient/]) assert.match(sec, check);
   assert.match(sec, /Over 3%/);

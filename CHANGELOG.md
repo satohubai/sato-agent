@@ -2,6 +2,17 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
+## v0.7.3 (2026-12-27)
+
+- **Swaps on Ethereum and Optimism**, with the same checks, fees and receipts as on the other EVM chains. Built and unit-tested;
+  no swap has been run live on either chain. They need Sato Hub's swap service to accept the two chains. Ethereum's USDT can be
+  bought and sent, not yet swapped from. Optimism's USDT (USDT0) is now a pinned stablecoin there. An agent uses a chain only if
+  its limits name it (`policy set --chains`). Bridging from or to these two chains is not on.
+- **Perps on Hyperliquid: one setup command.** `perps setup` saves the owner's limits and runs the three owner steps of
+  `perps enable`. There are no default limits, and both earlier commands work as before.
+- The kit-update notice gives the npm install command, with GitHub as the alternative.
+- The Python agent template says the package is on PyPI as `sato-agent`.
+
 ## v0.7.2 (2026-12-27)
 
 Packaging only. The kit is on npm as `sato-agent`; a registry manifest (`server.json`) is added. No command, limit or

@@ -38,7 +38,7 @@ import { spentLast24h } from "../ledger.js";
 import { NeedsApproval, Refused } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { oraclePrice, oracleTolerancePct, quoteWithinOracle, PriceUnavailable } from "../price.js";
-import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChain, evmChainKeys, getChain, isEvm, isKnownChain, isStableSymbol, labelOf, oracleChainOf, orList, priceName, wrappedBtcByName, wrappedBtcsOf } from "../chains.js";
+import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChain, evmChainKeys, getChain, isEvm, isKnownChain, isStableSymbol, labelOf, oracleChainOf, orList, priceName, stableByAddress, wrappedBtcByName, wrappedBtcsOf } from "../chains.js";
 import { reasonFor } from "../coverage/chains.js";
 import { gasLine } from "../gas.js";
 import { callTool, gateTargetsText, gateView, looksLikeLink, resolveTokenViaHub, runCheck, swapGateRefusals } from "../satohub.js";
@@ -329,6 +329,11 @@ export async function sizeSwap({ chain, from, to, amount, slippageBps }, deps = 
   const fromAsset = await resolveAsset(chain, from, deps, "--from");
   const toAsset = await resolveAsset(chain, to, deps, "--to");
   if (fromAsset.id === toAsset.id) throw new Error("--from and --to are the same asset");
+  // A token that only changes an approval from zero (Ethereum's USDT): the approval code does not send that step, so it is not sold.
+  // By address, so naming it by its contract is the same. Refused before the amount is read or Sato Hub is asked.
+  if (isEvm(chain) && stableByAddress(chain, fromAsset.id)?.approveZeroFirst) {
+    throw refuse("sold_token_needs_zero_approval", `swapping from ${fromAsset.symbol} on ${labelOf(chain)} is not supported yet: the token only changes an approval from zero, and the kit does not send that step. You can swap into ${fromAsset.symbol}, and send it`);
+  }
   const tailIn = fromAsset.kind === "token";
   const tailOut = toAsset.kind === "token";
   if (tailIn && tailOut) throw refuse("token_to_token", `one side of a swap must be ${orList(tokenMajors(chain))}; swapping one token straight for another is not supported yet`);

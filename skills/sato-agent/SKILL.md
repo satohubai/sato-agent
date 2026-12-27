@@ -21,6 +21,7 @@ Ask the owner for a NAME (for example `bot`, `base`, `bnb`, `arbitrum`, `polygon
 - Arbitrum (USDC, gas in ETH): swaps, gift cards, payment links, x402, sends, ERC-8004. No Amazon.
 - Polygon (USDC, gas in POL): swaps, gift cards, payment links, x402, sends, ERC-8004. No Amazon.
 - Solana (USDC, gas in SOL): swaps, payment requests (Solana Pay), x402, sends. Gift cards are on Base, Arbitrum and Polygon only.
+- Ethereum and Optimism (when the owner chose them): swaps and sends. Ethereum's USDT can be bought and sent, not yet swapped from.
 Say so plainly when something is not on your chain, name the bot that has it, and stop. Never work on a chain the owner did not choose.
 
 **Summary of what BOT.md has you do:**

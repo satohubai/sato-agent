@@ -331,7 +331,7 @@ test("evmChainById: a number or a digit string, and only a chain the registry ha
 });
 
 test("features: which chains offer what", () => {
-  assert.deepEqual(chainsWith("swap"), ["base", "bnb", "arbitrum", "polygon", "solana"]);
+  assert.deepEqual(chainsWith("swap"), ["base", "bnb", "arbitrum", "polygon", "ethereum", "optimism", "solana"]);
   assert.deepEqual(chainsWith("send"), ["base", "bnb", "arbitrum", "polygon", "ethereum", "optimism", "solana"]);
   assert.deepEqual(chainsWith("checkout"), ["base", "bnb", "arbitrum", "polygon", "solana"], "EIP-681 payment links on all three new chains");
   assert.deepEqual(chainsWith("x402"), ["base", "arbitrum", "polygon", "solana"], "not BNB Chain: Binance-Peg USDC has no EIP-3009");

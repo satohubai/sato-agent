@@ -15,10 +15,8 @@ const ALWAYS = Object.freeze(["balances", "fund", "overview", "report", "practic
 /** A capability -> the chain table's feature flag. */
 const FEATURE = Object.freeze({ send: "send", swap: "swap", x402: "x402", payment_links: "checkout", giftcards: "giftcards", amazon: "amazon", erc8004: "register" });
 
-const HUB_SWAPS = "Sato Hub's swap service for this kit covers Base, BNB Chain, Arbitrum, Polygon and Solana";
 /** Why, where the general sentence would say less than is known. */
 const WHY = Object.freeze({
-  swap: { ethereum: `${HUB_SWAPS}; Ethereum is not one of them, so the kit does not swap there`, optimism: `${HUB_SWAPS}; Optimism is not one of them, so the kit does not swap there` },
   x402: { bnb: "BNB Chain's stablecoins do not have the signed-authorization transfer (EIP-3009) that the x402 `exact` payment this kit makes uses" },
   bridge_from: {
     bnb: "deBridge sends BNB Chain orders through a contract this kit does not read yet, so it cannot check them",
@@ -91,6 +89,9 @@ export function chainLines(matrix = chainMatrix()) {
     lines.push(`${m.label} (${m.chain}): ${m.native}, ${m.stables.join(" and ")}`);
     lines.push(`  yes: ${yes.join(", ")}`);
     for (const c of no) lines.push(`  no ${c}: ${m.capabilities[c].reason}`);
+    // A token that cannot be the sold side of a swap (src/swap/run.js refuses it).
+    const held = m.capabilities.swap.supported ? Object.values(getChain(m.chain).stables).filter((s) => s.approveZeroFirst) : [];
+    for (const s of held) lines.push(`  note: swapping from ${s.symbol} on ${m.label} is not supported yet; swapping into ${s.symbol} and sending it are`);
     lines.push("");
   }
   lines.push(`A chain is used only if your limits name it: sato-agent policy set --chains (${labelList(chainKeys())}; adding one is your choice).`);

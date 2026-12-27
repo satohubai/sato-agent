@@ -295,10 +295,13 @@ const REGISTRY = deepFreeze({
     simulation: { blockTimeS: 2, tipFallbackWei: 30_000_000_000n, prevRandao: false, timedBlocks: false, zeroBaseFee: false, swapGas: 5_000_000n, maxGas: 10_000_000n, exactGasEstimate: false },
     features: { send: true, swap: true, x402: true, giftcards: true, register: true, checkout: true, amazon: false },
   },
-  // Ethereum mainnet and Optimism: balances, send, fund, overview, report and practice. Everything else is off, each with its reason in
-  // src/coverage/chains.js, and the pins those features would need are declared absent below (`absent`). Token sources, read 2026-12-23:
+  // Ethereum mainnet and Optimism: balances, send, fund, overview, report, practice and (since v0.7.3) swaps. The rest is off, each with
+  // its reason in src/coverage/chains.js, and the pins it would need are declared absent below (`absent`). Token sources, read 2026-12-23:
   //   USDC   Circle's address page, developers.circle.com/stablecoins/usdc-contract-addresses (Ethereum and OP Mainnet)
-  //   USDT   Tether's address page, tether.to/en/supported-protocols (Ethereum only: the page lists no Optimism USDT, so none is pinned there)
+  //   USDT   Ethereum: Tether's address page, tether.to/en/supported-protocols. Optimism: USDT0, the address Sato Hub's swap service
+  //          pins (2026-12-27); that page does not list it
+  // Swaps (2026-12-27): KyberSwap's one router and executor, as pinned on the other EVM chains, under the slugs Sato Hub's router uses.
+  // A build on these two chains has not been observed; one that names another contract is refused, not signed.
   //   WETH   the chain's own wrapped-ether contract; symbol and 18 decimals read from the chain (also static.optimism.io's token list)
   //   USDC.e the bridged token on Optimism, from the chain operator's list (static.optimism.io/optimism.tokenlist.json). NOT Circle's:
   //          it is never the chain's USDC; a send of it counts 1:1 against the limits like Arbitrum's USDC.e
@@ -320,8 +323,8 @@ const REGISTRY = deepFreeze({
     native: { symbol: "ETH", name: "Ether", decimals: 18, oracle: "ETH" },
     wrappedNative: { symbol: "WETH", name: "Wrapped Ether", address: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", decimals: 18 },
     // USDT here is the original Tether contract: transfer and approve return nothing, and approve refuses to change a non-zero allowance
-    // to another non-zero amount (`approveZeroFirst`). The kit's send reads an empty return as done; nothing that approves a token is
-    // on here, and a load check below keeps it that way until the approval code writes the zero first.
+    // to another non-zero amount (`approveZeroFirst`). The kit's send reads an empty return as done. The approval code does not write
+    // the zero first, so a swap FROM this token is refused (src/swap/run.js) and a load check below keeps bridging from it off.
     stables: {
       USDC: { symbol: "USDC", name: "USD Coin", address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", decimals: 6, eip3009: true },
       USDT: { symbol: "USDT", name: "Tether USD", address: "0xdAC17F958D2ee523a2206206994597C13D831ec7", decimals: 6, eip3009: false, approveZeroFirst: true },
@@ -334,14 +337,14 @@ const REGISTRY = deepFreeze({
       native: { address: "0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419", maxAgeS: 2 * 3600, tolerancePct: 3 },
       other: {},
     },
+    kyber: { slug: "ethereum", router: KYBER_ROUTER, executor: KYBER_EXECUTOR },
     x402: { v1Name: null, caip2: "eip155:1" },
     absent: {
-      kyber: "swaps are not switched on for this chain",
       dln: "bridging is not switched on for this chain",
       erc8004Registry: "agent registration is not switched on for this chain",
     },
     simulation: { blockTimeS: 12, tipFallbackWei: 100_000_000n, prevRandao: true, timedBlocks: false, zeroBaseFee: false, swapGas: 2_000_000n, maxGas: 4_000_000n, exactGasEstimate: false },
-    features: { send: true, swap: false, x402: false, giftcards: false, register: false, checkout: false, amazon: false },
+    features: { send: true, swap: true, x402: false, giftcards: false, register: false, checkout: false, amazon: false },
   },
   optimism: {
     key: "optimism",
@@ -357,7 +360,11 @@ const REGISTRY = deepFreeze({
     explorer: { url: "https://optimistic.etherscan.io", tx: "/tx/", address: "/address/" },
     native: { symbol: "ETH", name: "Ether", decimals: 18, oracle: "ETH" },
     wrappedNative: { symbol: "WETH", name: "Wrapped Ether", address: "0x4200000000000000000000000000000000000006", decimals: 18 },
-    stables: { USDC: { symbol: "USDC", name: "USD Coin", address: "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85", decimals: 6, eip3009: true } },
+    // USDT here is USDT0, as on Arbitrum. The bridged USDC.e is not Circle's and is never the chain's USDC.
+    stables: {
+      USDC: { symbol: "USDC", name: "USD Coin", address: "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85", decimals: 6, eip3009: true },
+      USDT: { symbol: "USDT", name: "Tether USD (USDT0)", address: "0x01bFF41798a0BcF287b996046Ca68b395DbC1071", decimals: 6, eip3009: false },
+    },
     defaultStable: "USDC",
     otherStables: [stable("USDC.e", "0x7F5c764cBc14f9669B88837ca1490cCa17c31607", 6)],
     wrappedBtc: [],
@@ -367,9 +374,9 @@ const REGISTRY = deepFreeze({
       other: {},
       sequencer: { address: "0x371EAD81c9102C9BF4874A9075FFFf170F2Ee389", graceS: 3600 },
     },
+    kyber: { slug: "optimism", router: KYBER_ROUTER, executor: KYBER_EXECUTOR },
     x402: { v1Name: null, caip2: "eip155:10" },
     absent: {
-      kyber: "swaps are not switched on for this chain",
       dln: "bridging is not switched on for this chain",
       erc8004Registry: "agent registration is not switched on for this chain",
     },
@@ -378,7 +385,7 @@ const REGISTRY = deepFreeze({
     // on 2026-12-23; the pad a native `send --amount all` keeps is Base's 0.00005 ETH.
     sendReserve: { l1DataWei: 50_000_000_000_000n },
     l1FeeOracle: OP_GAS_PRICE_ORACLE,
-    features: { send: true, swap: false, x402: false, giftcards: false, register: false, checkout: false, amazon: false },
+    features: { send: true, swap: true, x402: false, giftcards: false, register: false, checkout: false, amazon: false },
   },
   solana: {
     key: "solana",
@@ -629,9 +636,10 @@ export function checkEvmEntry(key, c) {
   if (c.dln) {
     if (c.debridgeChainId !== c.chainId || typeof c.dln.sourceSupported !== "boolean") throw new Error(`chains.js: ${key}'s deBridge chain id must be its chain id, and its DLN source must say whether it is supported`);
   } else if (c.debridgeChainId !== undefined) throw new Error(`chains.js: ${key} has a deBridge chain id but declares deBridge absent`);
-  // A token whose allowance must go to 0 before it changes: the approval code does not write that zero, so nothing that approves a token may be on.
-  if (Object.values(c.stables).some((s) => s.approveZeroFirst) && (c.features.swap || c.dln?.sourceSupported === true)) {
-    throw new Error(`chains.js: ${key} has a stable that needs approve(0) first, so swaps and bridging from it stay off until the approval code writes the zero`);
+  // A token whose allowance must go to 0 before it changes: the approval code does not write that zero. Swaps FROM such a token are
+  // refused per token (src/swap/run.js reads `approveZeroFirst`); bridging from the chain stays off.
+  if (Object.values(c.stables).some((s) => s.approveZeroFirst) && c.dln?.sourceSupported === true) {
+    throw new Error(`chains.js: ${key} has a stable that needs approve(0) first, so bridging from it stays off until the approval code writes the zero`);
   }
   if (!c.stables[c.defaultStable]) throw new Error(`chains.js: ${key}'s defaultStable is not one of its stables`);
   // A feature that depends on a property of the default stable cannot be switched on where the stable lacks it.

@@ -28,13 +28,12 @@ const { actions, spentLast24h } = await import("../src/ledger.js");
 const { signEvmTx } = await import("../src/signers/sign.js");
 const { clients } = await import("../src/base.js");
 const send = await import("../src/send/index.js");
-const { sizeSwap } = await import("../src/swap/run.js");
 
 initWallet();
 const me = addresses().base;
 const TO = "0x1111111111111111111111111111111111111111";
 const NEW = ["ethereum", "optimism"];
-const YES = ["balances", "send", "fund", "overview", "report", "practice"];
+const YES = ["balances", "send", "fund", "overview", "report", "practice", "swap"];
 const REAL_FETCH = globalThis.fetch; // only for the local stand-in RPC below
 globalThis.fetch =async (url) => assert.fail(`a network request: ${url}`);
 
@@ -52,7 +51,7 @@ const refusedBy = async (p) => {
 
 // ---------------------------------------------------------------- the matrix
 
-test("every chain and capability is either supported or has a reason; Ethereum and Optimism offer exactly the wallet ones", () => {
+test("every chain and capability is either supported or has a reason; Ethereum and Optimism offer the wallet ones and swap", () => {
   const matrix = coverage.chainMatrix();
   assert.deepEqual(matrix.map((c) => c.chain), chains.chainKeys());
   for (const c of matrix) {
@@ -74,10 +73,10 @@ test("a chain may lack a pin only by saying so, with a reason, and nothing that 
   const entry = chains.evmChain("ethereum");
   const check = (patch) => () => chains.checkEvmEntry("ethereum", { ...entry, ...patch });
   assert.doesNotThrow(check({}));
-  assert.throws(check({ absent: {} }), /kyber/);
-  assert.throws(check({ absent: { ...entry.absent, kyber: "" } }), /kyber/);
+  assert.throws(check({ absent: {} }), /erc8004Registry|dln/);
+  assert.throws(check({ absent: { ...entry.absent, dln: "" } }), /dln/);
   assert.throws(check({ absent: { ...entry.absent, chainlink: "no" } }), /chainlink/);
-  assert.throws(check({ features: { ...entry.features, swap: true } }), /./);
+  assert.throws(check({ kyber: undefined }), /kyber/);
   assert.throws(check({ features: { ...entry.features, register: true } }), /./);
 });
 
@@ -86,18 +85,17 @@ test("the pinned tokens, and USDC.e is never USDC", () => {
     ["USDC", "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", 6],
     ["USDT", "0xdAC17F958D2ee523a2206206994597C13D831ec7", 6],
   ]);
-  assert.deepEqual(Object.values(chains.evmChain("optimism").stables).map((s) => [s.symbol, s.address, s.decimals]), [["USDC", "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85", 6]]);
+  assert.deepEqual(Object.values(chains.evmChain("optimism").stables).map((s) => [s.symbol, s.address, s.decimals]), [["USDC", "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85", 6], ["USDT", "0x01bFF41798a0BcF287b996046Ca68b395DbC1071", 6]]);
   assert.deepEqual(chains.otherStablesOf("optimism").map((s) => [s.symbol, s.address]), [["USDC.e", "0x7F5c764cBc14f9669B88837ca1490cCa17c31607"]]);
 });
 
 test("a refusal on the new chains says the matrix's reason", async () => {
   setPolicy({ chains: "base,ethereum,optimism", perTx: "none", perDay: "none" });
   for (const key of NEW) {
-    for (const feature of ["register", "checkout", "giftcards", "x402", "swap"]) {
+    for (const feature of ["register", "checkout", "giftcards", "x402"]) {
       const why = coverage.reasonFor(key, coverage.capabilityOfFeature(feature));
       assert.throws(() => policy.evmChainFor(key, feature), (e) => e instanceof Refused && e.refusals[0].rule === "chain_no_feature" && e.message.includes(why), `${key} ${feature}`);
     }
-    await assert.rejects(sizeSwap({ chain: key, from: "USDC", to: "ETH", amount: "5" }), (e) => e.message.includes(coverage.reasonFor(key, "swap")));
   }
 });
 
@@ -112,7 +110,7 @@ test("chains: the command prints the matrix, and --json carries it; it needs no 
   assert.deepEqual(doc.chains, coverage.chainMatrix());
   const text = await cli(["chains"]);
   assert.match(text, /Ethereum \(ethereum\): ETH, USDC and USDT/);
-  assert.match(text, /no swap: Sato Hub's swap service for this kit covers/);
+  assert.match(text, /note: swapping from USDT on Ethereum is not supported yet/);
 });
 
 // ---------------------------------------------------------------- sends

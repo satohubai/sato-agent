@@ -16,7 +16,7 @@ From `src/coverage/chains.js`. `sato-agent chains` prints the same, with the rea
 | `overview` | yes | yes | yes | yes | yes | yes | yes |
 | `report` | yes | yes | yes | yes | yes | yes | yes |
 | `practice` | yes | yes | yes | yes | yes | yes | yes |
-| `swap` | yes | yes | yes | yes | no | no | yes |
+| `swap` | yes | yes | yes | yes | yes | yes | yes |
 | `x402` | yes | no | yes | yes | no | no | yes |
 | `bridge_from` | yes | no | yes | yes | no | no | no |
 | `bridge_to` | yes | yes | yes | yes | no | no | yes |
@@ -26,6 +26,9 @@ From `src/coverage/chains.js`. `sato-agent chains` prints the same, with the rea
 | `erc8004` | yes | yes | yes | yes | no | no | no |
 | `perps_funding` | no | no | no | no | no | no | no |
 | `price_preview` | yes | no | no | no | no | no | no |
+
+`swap` on Ethereum and Optimism is built and unit-tested, not yet run live. Ethereum's USDT can be bought and sent, not yet swapped
+from.
 
 `amazon` also needs Sato Hub to have switched orders on (`order --available`). `perps_funding` is moving money to a perps venue:
 the kit does not do it, the owner deposits there by hand. Perps orders on Hyperliquid are a separate, opt-in part of the kit.

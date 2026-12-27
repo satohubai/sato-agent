@@ -295,7 +295,7 @@ const REGISTRY = deepFreeze({
     simulation: { blockTimeS: 2, tipFallbackWei: 30_000_000_000n, prevRandao: false, timedBlocks: false, zeroBaseFee: false, swapGas: 5_000_000n, maxGas: 10_000_000n, exactGasEstimate: false },
     features: { send: true, swap: true, x402: true, giftcards: true, register: true, checkout: true, amazon: false },
   },
-  // Ethereum mainnet and Optimism: balances, send, fund, overview, report, practice and (since v0.7.3) swaps. The rest is off, each with
+  // Ethereum mainnet and Optimism: balances, send, fund, overview, report, practice and (since v0.7.3) swaps and bridges. The rest is off, each with
   // its reason in src/coverage/chains.js, and the pins it would need are declared absent below (`absent`). Token sources, read 2026-12-23:
   //   USDC   Circle's address page, developers.circle.com/stablecoins/usdc-contract-addresses (Ethereum and OP Mainnet)
   //   USDT   Ethereum: Tether's address page, tether.to/en/supported-protocols. Optimism: USDT0, the address Sato Hub's swap service

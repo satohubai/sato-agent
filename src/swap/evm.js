@@ -1730,7 +1730,8 @@ async function executeLocked(plan, deps) {
         approveZeroTx = hash;
         record({ id: entry.id, status: "approval_signed", step: "approve", tx: hash, approve_zero_tx: hash, ...at });
       }, (err) => {
-        if (err instanceof Pending) err.message += `\nThis was the step that sets the open ${plan.from} approval to 0, not the swap, which was not signed. If it lands it only closes that approval.`;
+        const then = err.details?.sent === false ? "It was signed and not sent, so it changed nothing onchain." : "If it lands it only closes that approval.";
+        if (err instanceof Pending) err.message += `\nThis was the step that sets the open ${plan.from} approval to 0, not the swap, which was not signed. ${then}`;
         throw err;
       });
     }
@@ -1751,7 +1752,9 @@ async function executeLocked(plan, deps) {
       const note = `The ${plan.from} approval that was open to the router was set to 0 first (${explorerOf(approveZeroTx)}).${err instanceof Pending ? "" : " This run opened no new one; run the same swap again and it approves, then swaps."}`;
       err.message += `\n${note}`;
       if (err.shortMessage) err.shortMessage += `\n${note}`;
-      throw signedApproval(err, { step: `an approval of 0 for ${plan.from}`, rest: "The swap was not signed.", note });
+      // Held at the second approval: both were signed, and the step names the one that is still out as well.
+      const step = err instanceof Pending ? `an approval of 0 and then the ${plan.from} approval for this swap` : `an approval of 0 for ${plan.from}`;
+      throw signedApproval(err, { step, rest: "The swap was not signed.", note });
     }
     approvedHere = true;
     record({ id: entry.id, status: "approved", step: "approve", approve_tx: r.transactionHash });

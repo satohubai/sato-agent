@@ -17,7 +17,8 @@
 import { decodeFunctionData, encodeFunctionData, isAddress, zeroAddress } from "viem";
 import { getAddressEncoder } from "@solana/kit";
 import { Refused } from "../errors.js";
-import { NATIVE_PLACEHOLDER, debridgeChainIdOf, dlnSourceOf, evmChain, isEvm, isKnownChain, isSolana, labelOf } from "../chains.js";
+import { NATIVE_PLACEHOLDER, debridgeChainIdOf, dlnSourceOf, evmChain, isEvm, isKnownChain, isSolana, labelOf, orList } from "../chains.js";
+import { BRIDGE_SOURCES } from "../facts.js";
 import { SATO_FEE_RECIPIENT } from "../swap/evm.js";
 import { BRIDGE_FEE_TIER, TIER_CEILING_BPS, bridgeFeeRefusals, feePercent } from "../swap/fee-tier.js";
 
@@ -190,7 +191,7 @@ export function verifyDlnTx({ response, intent, fixFeeWei }) {
   const source = dlnSourceOf(chain);
   if (source === null) {
     const why = chain === "solana" ? "this kit cannot read deBridge's Solana transactions yet" : isEvm(chain) ? `deBridge sends ${labelOf(chain)} orders through a contract this kit does not read yet` : "this kit does not know that chain";
-    throw new Refused([refusal("bridge_source_unsupported", `the kit does not bridge from ${isKnownChain(chain) ? labelOf(chain) : clip(chain, 30)}: ${why}; ${NOTHING}`, "base, arbitrum or polygon", clip(chain, 30))]);
+    throw new Refused([refusal("bridge_source_unsupported", `the kit does not bridge from ${isKnownChain(chain) ? labelOf(chain) : clip(chain, 30)}: ${why}; ${NOTHING}`, orList(BRIDGE_SOURCES), clip(chain, 30))]);
   }
   if (!isKnownChain(chainOut) || chainOut === chain || !isAddress(taker ?? "") || typeof fixFeeWei !== "bigint" || typeof intent.amountIn !== "bigint" || intent.amountIn <= 0n) {
     throw new Refused([refusal("response_mismatch", `a bridge needs two different chains, an amount and the bot's own address; ${NOTHING}`, null, clip(chainOut, 30))]);

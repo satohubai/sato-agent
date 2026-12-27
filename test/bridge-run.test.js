@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { encodeAbiParameters, encodeEventTopics, getAddress } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionData, getAddress } from "viem";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce, writeOldPolicy } from "./helpers.js";
 import { fakeChain, sealAs, topicAddr, transferLog, withSigner } from "./swap-evm-helpers.js";
 
@@ -403,6 +403,61 @@ test("USDC bridges from Ethereum and Optimism, and to them, through the same che
     assert.equal(prepared.display.approval.spender, DLN_SOURCE, `${chain} -> ${chainOut}`);
     assert.equal(w.seen.hub[0].args.chain_in, evmChain(chain).hubName);
     assert.equal((await prepared.execute()).state, "sent", `${chain} -> ${chainOut}`);
+  }
+});
+
+test("every bridge source has a fixed-fee ceiling, and a fee over it is refused on Ethereum and Optimism", async () => {
+  for (const chain of B.BRIDGE_SOURCES) assert.equal(typeof B.FIX_FEE_CEILING_WEI[chain], "bigint", chain);
+  setup({ chains: "arbitrum,base,ethereum,optimism" });
+  for (const chain of ["ethereum", "optimism"]) {
+    const over = world({ chain, chainOut: "base", readFee: () => B.FIX_FEE_CEILING_WEI[chain] + 1n });
+    assert.deepEqual(await rulesOf(B.runBridge(req({ chain, toChain: "base" }), {}, over.deps)), ["fix_fee_over_ceiling"], chain);
+    assert.equal(over.state.sent.length, 0, chain);
+  }
+});
+
+test("ETH bridges from Ethereum and Optimism: the value is the fee plus the amount, with no approval", async () => {
+  setup({ chains: "arbitrum,base,ethereum,optimism" });
+  const give = 5n * 10n ** 17n; // 0.5 ETH
+  for (const chain of ["ethereum", "optimism"]) {
+    const w = world({ chain, chainOut: "base", native: true, give, take: usdcUnits(1240), logOrder: false });
+    const { prepared } = await B.runBridge(req({ chain, toChain: "base", asset: "ETH", amount: "0.5", receive: "USDC" }), {}, w.deps);
+    assert.equal(prepared.display.approval, null, chain);
+    assert.equal((await prepared.execute()).state, "sent", chain);
+    assert.equal(w.state.sent.length, 1, chain);
+    assert.equal(w.state.sent[0].value, give + FIX_FEE, chain);
+  }
+});
+
+test("from Ethereum and Optimism the real order check (verifyDlnTx) decodes USDC and ETH orders, and refuses one for another token", async () => {
+  setup({ chains: "arbitrum,base,ethereum,optimism" });
+  const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/bridge/${name}.json`, import.meta.url), "utf8"));
+  const abi = fixture("dln-create-salted-order-abi");
+  const me = MAKER.toLowerCase();
+  // A real Base order (test/fixtures/bridge) with the source chain's token and this wallet's address written in.
+  const moved = (file, giveTokenAddress) => {
+    const fx = fixture(file);
+    const { args } = decodeFunctionData({ abi, data: fx.tx.data });
+    const order = { ...args[0], receiverDst: me, givePatchAuthoritySrc: MAKER, orderAuthorityAddressDst: me, ...(giveTokenAddress ? { giveTokenAddress } : {}) };
+    return { fx, order, data: encodeFunctionData({ abi, functionName: "createSaltedOrder", args: [order, ...args.slice(1)] }) };
+  };
+  for (const chain of ["ethereum", "optimism"]) {
+    for (const native of [false, true]) {
+      const usdc = evmChain(chain).stables.USDC.address;
+      const b = moved(native ? "base-eth-to-arbitrum-usdc" : "base-usdc-to-arbitrum-usdc", native ? null : usdc);
+      const { giveAmount: give, takeAmount: take } = b.order;
+      const hubReply = (response) => ({ structured: { ...response, recipient: MAKER, amount_out: take.toString(), bridge: { ...response.bridge, take_amount: take.toString() }, tx: { ...response.tx, data: b.data } }, isError: false });
+      const request = req({ chain, asset: native ? "ETH" : "USDC", amount: native ? "0.002" : "5", ...(native ? { receive: "USDC" } : {}) });
+      const w = world({ chain, native, give, take, hubReply, deps: { verifyDlnTx: undefined } });
+      const plan = await B.planBridge(request, w.deps);
+      assert.equal(w.seen.verify.length, 0, "the stand-in order check is not used");
+      assert.equal(w.seen.sim.length, 1, `${chain} ${native}`);
+      assert.ok(plan);
+      // The same order on the chain's side naming Base's USDC (or, for ETH, a token) is not what was asked for.
+      const wrong = moved(native ? "base-eth-to-arbitrum-usdc" : "base-usdc-to-arbitrum-usdc", USDC_BASE);
+      const bad = world({ chain, native, give, take, hubReply: (r) => ({ structured: { ...hubReply(r).structured, tx: { ...r.tx, data: wrong.data } }, isError: false }), deps: { verifyDlnTx: undefined } });
+      assert.ok((await rulesOf(B.planBridge(request, bad.deps))).includes("bridge_give_mismatch"), `${chain} ${native}`);
+    }
   }
 });
 

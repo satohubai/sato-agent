@@ -38,7 +38,7 @@ import { spentLast24h } from "../ledger.js";
 import { NeedsApproval, Refused } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { oraclePrice, oracleTolerancePct, quoteWithinOracle, PriceUnavailable } from "../price.js";
-import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChain, evmChainKeys, getChain, isEvm, isKnownChain, isStableSymbol, labelOf, oracleChainOf, orList, priceName, stableByAddress, wrappedBtcByName, wrappedBtcsOf } from "../chains.js";
+import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChain, evmChainKeys, getChain, isEvm, isKnownChain, isStableSymbol, labelOf, oracleChainOf, orList, priceName, wrappedBtcByName, wrappedBtcsOf } from "../chains.js";
 import { reasonFor } from "../coverage/chains.js";
 import { gasLine } from "../gas.js";
 import { callTool, gateTargetsText, gateView, looksLikeLink, resolveTokenViaHub, runCheck, swapGateRefusals } from "../satohub.js";

@@ -11,7 +11,7 @@ freshHome();
 globalThis.fetch = async (url) => assert.fail(`a network request: ${url}`);
 const evm = await import("../src/swap/evm.js");
 const { encodeFunctionData, erc20Abi } = await import("viem");
-const { actions } = await import("../src/ledger.js");
+const { actions, spentLast24h, unfinishedSpends } = await import("../src/ledger.js");
 const { reconcile } = await import("../src/reconcile.js");
 await sealAs(SENDER);
 const chains = await import("../src/chains.js");
@@ -233,6 +233,22 @@ test("the approval of 0 has no outcome yet: nothing else is signed", async () =>
   assert.equal(lastSwap().status, "approval_signed");
 });
 
+test("with a network fee cap set, the approval of 0 sent first is held to it: nothing is signed", async () => {
+  const { plan } = await planSale(5n);
+  setPolicy({ maxGasUsdPerTx: "0.000001" });
+  try {
+    const w = world(5n, ["success", "success", SPENT]);
+    const err = await rejected(execute(plan, w));
+    assert.ok(err instanceof Refused, err.stack);
+    assert.deepEqual(err.refusals.map((r) => r.rule), ["max_gas_usd_per_tx"]);
+    assert.equal(w.state.hashes.length, 0, "nothing was broadcast");
+    assert.equal(w.state.allowance, 5n);
+    assert.equal(lastSwap().status, "failed");
+  } finally {
+    setPolicy({ maxGasUsdPerTx: "none" });
+  }
+});
+
 test("Ethereum's USDT is sized like any other stable, and `sato-agent chains` carries no note about it", async () => {
   for (const key of NEW) {
     const sized = await sizeSwap({ chain: key, from: "USDT", to: "USDC", amount: "5", slippageBps: 50 }, {});
@@ -241,4 +257,23 @@ test("Ethereum's USDT is sized like any other stable, and `sato-agent chains` ca
   const text = coverage.chainLines().join("\n");
   assert.doesNotMatch(text, /note: swapping from/);
   assert.doesNotMatch(text, /no swap:/);
+});
+
+// Keep this last: the swap it starts is never finished, as a killed process would leave it.
+test("a process that dies after only the approval of 0 landed: `reconcile` holds the swap and it stays counted", async () => {
+  const { plan } = await planSale(5n);
+  const w = world(5n, ["success"]);
+  let waiting;
+  const reached = new Promise((r) => (waiting = r));
+  w.c.pub.waitForTransactionReceipt = () => (waiting(), new Promise(() => {}));
+  execute(plan, w).catch(() => {});
+  await reached;
+  const row = lastSwap();
+  assert.equal(row.status, "approval_signed");
+  assert.ok(row.approve_zero_tx && !row.approve_tx);
+  const spend = (await reconcile({ evm: () => w.c.pub })).spends.find((s) => s.id === row.id);
+  assert.match(JSON.stringify(spend), /the token approval went through, and no transaction was recorded after it/);
+  assert.ok(unfinishedSpends().some((s) => s.id === row.id), "still open");
+  const counted = spentLast24h(Date.now() + 3 * 86_400_000);
+  assert.ok(counted.older_unfinished_usd >= 10 && counted.older_unfinished_swaps >= 1, JSON.stringify(counted));
 });

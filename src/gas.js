@@ -112,13 +112,14 @@ export function assertEstimateUnderCap(estimate, chain, policy = loadPolicy()) {
 }
 
 /**
- * The check at the signing step, for every EVM transaction the kit prepares. Reads a price only when a cap is set. Setting an
- * allowance back to 0 is never held by it: refusing that would leave an allowance standing.
+ * The check at the signing step, for every EVM transaction the kit prepares. Reads a price only when a cap is set. The cleanup that
+ * sets this job's own allowance back to 0 (request `<job>:reset`) is never held by it: refusing that would leave an allowance
+ * standing. The approval of 0 sent before a new approval (`<job>:zero`) is an ordinary step and is held by it.
  */
-export async function assertPreparedUnderCap({ chain, prepared, c, purpose, expect }, deps = {}) {
+export async function assertPreparedUnderCap({ chain, prepared, c, purpose, expect, requestId }, deps = {}) {
   const policy = deps.policy ?? loadPolicy();
   if (gasCap(policy) === null) return;
-  if (purpose === "evm_approve_exact" && expect?.amountUnits !== undefined && BigInt(expect.amountUnits) === 0n) return;
+  if (purpose === "evm_approve_exact" && String(requestId).endsWith(":reset") && expect?.amountUnits !== undefined && BigInt(expect.amountUnits) === 0n) return;
   const estimate = await gasEstimate({ chain, gas: prepared.gas, maxFeePerGas: prepared.maxFeePerGas ?? prepared.gasPrice, c, tx: prepared }, deps);
   assertEstimateUnderCap(estimate, chain, policy);
 }

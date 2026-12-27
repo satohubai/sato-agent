@@ -91,6 +91,15 @@ test("the signing step reads the fee for the prepared transaction and holds the 
   assert.equal(quiet.asked.length, 0);
 });
 
+test("under a cap, only the cleanup reset (`<job>:reset`) is let through: the approval of 0 before a new one is held", async () => {
+  const prepared = { to: TO, data: "0x", value: 0n, nonce: 7, gas: 60_000n, maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 1n };
+  const deps = { policy: { max_gas_usd_per_tx: 0.000001 }, oraclePrice: async () => price };
+  const approveZero = (requestId) => assertPreparedUnderCap({ chain: "ethereum", prepared, c: node(1n).c, purpose: "evm_approve_exact", expect: { amountUnits: 0n }, requestId }, deps);
+  await approveZero("job:reset");
+  await refusesCap(() => approveZero("job:zero"), /./);
+  await refusesCap(() => approveZero(undefined), /./);
+});
+
 test("chains without an L1 data fee are unchanged: no oracle read, the same three fields", async () => {
   for (const chain of ["ethereum", "arbitrum", "polygon", "bnb"]) {
     const { c, asked } = node(9_000_000_000_000n);

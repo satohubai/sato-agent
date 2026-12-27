@@ -88,8 +88,10 @@ that address is refused. On every other chain it is an ordinary address.
 
 ## Network fees and your limits
 
-**Gas is not counted in the USD limits.** The per-transaction and rolling 24-hour limits count what is sent or swapped. On Ethereum the
-network fee of a small send can be larger than the send itself.
+**Gas is not counted in the USD limits**, on any chain. The per-transaction and rolling 24-hour limits count what is sent or swapped. It
+is larger on Ethereum, where the network fee of a small send can be larger than the send itself. Selling USDT there can take up to four
+transactions (an approval of 0, the approval, the swap and a reset of the approval), and the fee estimate shown covers the swap. To bound
+what each transaction may cost, set `--max-gas-usd-per-tx` (below).
 
 - A send's and an EVM swap's dry run and plan show the most its network fee can come to, in the coin and in USD (`gas_estimate` in `--json`; `usd` is null
   when there is no price).
@@ -103,6 +105,7 @@ network fee of a small send can be larger than the send itself.
   part, so it can be lower than what is signed.
 - **Optional cap:** `sato-agent policy set --max-gas-usd-per-tx <usd|none>`. It applies to every EVM transaction the kit signs, on every
   EVM chain. Over the cap, or when the USD figure cannot be worked out, nothing is signed. Setting or lowering it applies at once; raising
-  or removing it waits like any other raise. Unset (the default), nothing changes. Setting a token allowance back to 0 is not held by it.
-- A swap or bridge is a transaction or two (an approval, then the trade), and the cap is applied to each one as it is signed: an approval
-  can go through and the trade then be refused if fees rose in between. The allowance is then handled as after any failed trade.
+  or removing it waits like any other raise. Unset (the default), nothing changes. The reset that sets an allowance back to 0 after a swap
+  or bridge is not held by it; the approval of 0 sent before a new approval is.
+- A swap or bridge is one or more transactions (any approval, then the trade), and the cap is applied to each one as it is signed: an
+  approval can go through and the trade then be refused if fees rose in between. The allowance is then handled as after any failed trade.

@@ -198,7 +198,7 @@ export async function signAndSend(c, { to, data, value = 0n, gas, nonce }, onSig
       });
       await assertFeeCovered(c, prepared, chain);
       // The owner's optional cap on one transaction's network fee (src/gas.js): refused here, before anything is signed.
-      await assertPreparedUnderCap({ chain, prepared, c, purpose, expect });
+      await assertPreparedUnderCap({ chain, prepared, c, purpose, expect, requestId });
       await requireModules(needs);
       // `purpose` and `expect` say what this transaction is for; the signer refuses one that does anything else, or that names no
       // purpose, and looks at the owner's stop itself just before it signs.

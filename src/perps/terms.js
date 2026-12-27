@@ -32,10 +32,10 @@ export const HL_AGENT_NAME = "sato";
 /** How long the stand-in key `perps revoke` approves (to push the real one off Hyperliquid) stays valid. Its key is erased at once. */
 export const REVOKE_STANDIN_MS = 10 * 60 * 1000;
 
-/** The perps lines of `sato-agent help`. */
 /** `perps setup`, typed in full: the help, the usage error and the message that names a missing value all use this one line. */
 export const PERPS_SETUP_USAGE = "perps setup --perp-markets <BTC,ETH,...> --perp-max-order <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day <n|none> --swap-slippage-bps <1-500> --key-days <1-180> [--approve <code>]";
 
+/** The perps lines of `sato-agent help`. */
 export const PERPS_HELP = `  perps setup --perp-markets <BTC,ETH> --perp-max-order <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n>
               --perp-max-orders-per-day <n|none> --swap-slippage-bps <1-500> --key-days <1-180> [--approve <code>]
                                          Perps on Hyperliquid: one setup command (${PERPS_NETWORK_TEXT}). Saves the owner's

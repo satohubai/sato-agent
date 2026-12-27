@@ -74,10 +74,11 @@ export const COST_CONFIRM_PCT = 3;
 export const MIN_ARRIVAL_SHARE = 0.5;
 /**
  * The most the protocol's fixed fee may be on each source chain, in wei: ten times what it was measured at (2026-10-16:
- * Base 0.001 ETH, Arbitrum 0.001 ETH, Polygon 0.5 POL). It is read onchain every time and the order must carry exactly that;
- * this ceiling stops a fee that jumped (or an endpoint that lies) from being paid. A real raise past it waits for a kit update.
+ * Base 0.001 ETH, Arbitrum 0.001 ETH, Polygon 0.5 POL; 2026-12-27: Ethereum 0.001 ETH, Optimism 0.001 ETH). It is read onchain
+ * every time and the order must carry exactly that; this ceiling stops a fee that jumped (or an endpoint that lies) from being
+ * paid. A real raise past it waits for a kit update. A source chain with no entry here is refused.
  */
-export const FIX_FEE_CEILING_WEI = Object.freeze({ base: 10n ** 16n, arbitrum: 10n ** 16n, polygon: 5n * 10n ** 18n });
+export const FIX_FEE_CEILING_WEI = Object.freeze({ base: 10n ** 16n, arbitrum: 10n ** 16n, polygon: 5n * 10n ** 18n, ethereum: 10n ** 16n, optimism: 10n ** 16n });
 /** deBridge's markers for the chain's own coin. */
 export const DEBRIDGE_NATIVE_EVM = zeroAddress;
 export const DEBRIDGE_NATIVE_SOLANA = "11111111111111111111111111111111";
@@ -381,6 +382,9 @@ async function readFixFee(chain, deps, getClient) {
     throw refuse("fix_fee_unreadable", `${labelOf(chain)} gave an unreadable fixed fee; nothing was signed`);
   }
   const ceiling = FIX_FEE_CEILING_WEI[chain];
+  if (typeof ceiling !== "bigint") {
+    throw refuse("fix_fee_over_ceiling", `this kit has no limit for deBridge's fixed fee on ${labelOf(chain)}, so it cannot check it; nothing was signed`);
+  }
   if (wei < 0n || wei > ceiling) {
     throw refuse("fix_fee_over_ceiling", `deBridge's fixed fee on ${labelOf(chain)} reads ${unitsToDecimal(wei < 0n ? 0n : wei, getChain(chain).native.decimals)} ${getChain(chain).native.symbol}, above the ${unitsToDecimal(ceiling, getChain(chain).native.decimals)} this kit pays; nothing was signed`, ceiling.toString(), wei.toString());
   }

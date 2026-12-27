@@ -364,6 +364,21 @@ test("a refusal that ends by itself: run again later, but with a one-time code l
   assert.doesNotMatch(look.message, NOTHING_HAPPENED);
 });
 
+test("a server that gave no usable answer: run again later, as a refusal and, where nothing is spent, as an error; a real swap that broke off looks first", () => {
+  const swap = ["swap", "--chain", "solana"];
+  const refused = (rules, secrets) => direct(swap, (m) => m.fail(new Refused(rules.map((rule) => ({ rule, limit: null, observed: null, message: "x" }))), { extra: { refused: rules.map((rule) => ({ rule })) } }), { secrets }).sato_agent.next;
+  const errored = (words, code) => direct(words.filter((w) => w !== "--dry-run"), (m) => m.fail(Object.assign(new Error("x"), { code }), {}), { dryRun: words.includes("--dry-run") }).sato_agent.next;
+  for (const code of ["sato_quote_unavailable", "sato_no_quote", "solana_swap.rpc_rate_limited", "solana_swap.rpc_unavailable"]) {
+    const once = refused([code]);
+    assert.deepEqual([once.by, once.action, once.args], ["agent", "run_again_later", null], code);
+    assert.equal(refused([code], ["deadbeef"]).action, "check_outcome", `${code}: with a one-time code, look first`);
+    assert.equal(refused([code, "per_tx_usd"]).action, "read_refusal", `${code}: another reason beside it goes to the owner`);
+    assert.deepEqual([errored([...swap, "--dry-run"], code).action, errored(["price", "--chain", "solana"], code).action], ["run_again_later", "run_again_later"], code);
+    assert.equal(errored(swap, code).action, "check_outcome", `${code}: a real swap that ended in an error is looked at first, as for a timeout`);
+  }
+  for (const code of ["solana_swap.no_buildable_route", "solana_swap.sim_failed"]) assert.notEqual(errored([...swap, "--dry-run"], code).action, "run_again_later", code);
+});
+
 test("a code given too early: wait, then the same code after the owner's yes; no new code", () => {
   const r = asked(SEND).run({ env: { SATO_TEST_APPROVAL_WAIT: "1" } });
   const m = machine(r).sato_agent;

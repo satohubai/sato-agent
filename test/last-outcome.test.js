@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { spawnSync, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +61,46 @@ test("a note older than a day, from the future, or unreadable is dropped unsent"
   assert.equal(existsSync(note()), false);
   recordSwapOutcome({ exit: "3", rules: ["a"] });
   assert.equal(existsSync(note()), false, "a non-integer exit is not recorded");
+});
+
+test("the ids of a Solana swap's stops are plain rule ids, so the note carries them", () => {
+  const ids = ["sato_no_quote", "solana_swap.rpc_rate_limited", "solana_swap.rpc_unavailable", "solana_swap.no_buildable_route", "solana_swap.plan_stale", "solana_swap.jupiter_unavailable", "solana_swap.jupiter_sim_token_account", "sato_quote_unavailable", "swap.link_not_resolved", "swap.link_unavailable"];
+  for (const id of ids) {
+    recordSwapOutcome({ exit: 1, rules: [id] });
+    assert.equal(takeSwapOutcome(), `exit=1;rules=${id}`);
+  }
+});
+
+test("the CLI notes why a Solana swap stopped when the Solana server rate-limits it (a 429 on every read)", async () => {
+  const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
+  let reads = 0;
+  const limited = http.createServer((_req, res) => {
+    reads++;
+    res.writeHead(429, "Too Many Requests");
+    res.end();
+  });
+  await new Promise((r) => limited.listen(0, "127.0.0.1", r));
+  try {
+    const env = { ...process.env, SATO_AGENT_HOME: freshHome(), SATO_AGENT_MCP_URL: "http://127.0.0.1:9/unreachable", SATO_AGENT_SOLANA_RPC: `http://127.0.0.1:${limited.address().port}` };
+    // Not spawnSync: the server that answers it runs in this process.
+    const run = (...args) => new Promise((done) => {
+      const p = spawn(process.execPath, [BIN, ...args], { env });
+      let stderr = "";
+      p.stderr.on("data", (c) => (stderr += c));
+      p.stdout.resume();
+      p.on("close", (status) => done({ status, stderr }));
+    });
+    assert.equal((await run("init")).status, 0);
+    assert.equal((await run("policy", "set", "--chains", "solana", "--per-tx", "50", "--per-day", "100")).status, 0);
+    const stopped = await run("swap", "--chain", "solana", "--from", "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", "--to", "USDC", "--amount", "5");
+    assert.equal(stopped.status, 1, stopped.stderr);
+    assert.match(stopped.stderr, /could not be read from the chain.*nothing was signed.*SATO_AGENT_SOLANA_RPC/s);
+    assert.equal(reads, 3, "the read and two more");
+    assert.deepEqual(JSON.parse(readFileSync(join(env.SATO_AGENT_HOME, "last-outcome.json"), "utf8")).rules, ["solana_swap.rpc_rate_limited"]);
+  } finally {
+    limited.close();
+    process.env.SATO_AGENT_HOME = home;
+  }
 });
 
 test("the next swap quote carries it once; no other tool ever does", async () => {

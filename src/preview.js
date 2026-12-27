@@ -126,6 +126,8 @@ const PAYEE_FIELDS = ["to", "pay_to", "recipient", "payees"];
 // What only a payment has. A run that pays and signs nothing (`free`: the server no longer asks for payment) has neither, and is a
 // better deal than the preview, not another payee.
 const PAID_ONLY = ["pay_to", "network"];
+// A swap preview kept by a version that did not have this term yet showed no such cost.
+const showedNone = (max) => (max?.one_time_cost_lamports === undefined ? {} : { one_time_cost_lamports: "0" });
 function compare(shown, actual) {
   for (const [field, was] of Object.entries(shown.eq ?? {})) {
     if (actual.free && PAID_ONLY.includes(field)) continue;
@@ -134,7 +136,7 @@ function compare(shown, actual) {
     if (PAYEE_FIELDS.includes(field)) refuse("payee_changed", `the payee is no longer the one in the preview (${text(was)}).`, text(was), text(is));
     refuse("job_conflict", `what would be signed differs from the preview in ${field}.`, text(was), text(is));
   }
-  for (const [field, was] of Object.entries(shown.max ?? {})) {
+  for (const [field, was] of Object.entries({ ...showedNone(actual.max), ...shown.max })) {
     const is = actual.max?.[field];
     if (was !== null && (is === null || is === undefined || beyond(is, was, 1))) refuse("price_changed", `${field} is now higher than in the preview.`, text(was), text(is));
   }

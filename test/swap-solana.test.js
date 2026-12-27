@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import {
   address,
   fetchAddressesForLookupTables,
@@ -67,6 +67,7 @@ const FRESH_BUY = fixture("usdc-to-bonk-fresh");
 const FRESH_SELL = fixture("bonk-to-sol-fresh");
 const TAIL_FIXTURES = [BONK_BUY, BONK_SELL, SOL_BONK, BONK_SOL, WIF_BUY, GOAT_SELL, SI_BUY, SI_SELL];
 const BONK = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+const WIF = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
 const SI = "DEW9dSN6QpWyNthphCpMmAbZP1Q4cEKR9xQXAri98WDP";
 const JUP_IDL = fixture("jupiter-idl");
 const WALLET = USDC_SOL.wallet;
@@ -89,13 +90,44 @@ function fakeFetch(fx, { onRequest, edit } = {}) {
   return { fetch, calls };
 }
 
+/**
+ * What a test's own hook threw inside the fake RPC. The kit catches a failed read and turns it into a refusal, so an assert that
+ * failed in there would look like the refusal the test expects. It is kept here, and fails the test instead.
+ */
+const hookThrew = [];
+const watched = (fn) => fn && ((...args) => {
+  try {
+    return fn(...args);
+  } catch (err) {
+    hookThrew.push(err);
+    throw err;
+  }
+});
+const failOnHookThrow = () => {
+  const [first] = hookThrew.splice(0);
+  if (first) throw first;
+};
+afterEach(failOnHookThrow);
+
 /** An RPC that replays the recorded lookup tables and simulation, with knobs. */
-function fakeRpc(fx, o = {}) {
+function fakeRpc(fx, knobs = {}) {
+  const o = { ...knobs };
+  for (const k of ["onGetAccountInfo", "onSimulate", "editSim", "onBlockhashCheck"]) o[k] = watched(knobs[k]);
+  if (typeof knobs.blockhashValid === "function") o.blockhashValid = watched(knobs.blockhashValid);
   const recorded = (method) => fx.rpc.find((c) => c.method === method).result;
+  // `simThrows` and `tablesThrow`: one message for every request, or a list with one entry per request (null: that one is answered).
+  const reads = { simulateTransaction: 0, getMultipleAccounts: 0 };
+  const failing = (method, knob) => {
+    const message = Array.isArray(knob) ? knob[reads[method]] : knob;
+    reads[method]++;
+    if (message) throw new Error(message);
+  };
   const sent = [];
   const rpc = {
+    reads,
     getMultipleAccounts: (addrs) => ({
       send: async () => {
+        failing("getMultipleAccounts", o.tablesThrow);
         const rec = recorded("getMultipleAccounts");
         // Recorded for the same table list; serve it for any request of that list.
         return structuredClone(rec);
@@ -115,7 +147,7 @@ function fakeRpc(fx, o = {}) {
     simulateTransaction: (wire, opts) => ({
       send: async () => {
         o.onSimulate?.(wire, opts);
-        if (o.simThrows) throw new Error(o.simThrows);
+        failing("simulateTransaction", o.simThrows);
         const res = structuredClone(recorded("simulateTransaction"));
         o.editSim?.(res.value);
         return res;
@@ -178,7 +210,7 @@ async function planFrom(fx, extra = {}) {
   const { fetch } = fakeFetch(fx);
   return S.planSolanaSwap(fx.request, { agent: fx.wallet, satoFeeBps: fx.request.satoFeeBps, satoFeeTier: "major", fetch, rpc: fakeRpc(fx).rpc, minGapMs: 0, now: () => fx.built_at, ...extra });
 }
-const verifyDeps = (fx, o) => ({ rpc: fakeRpc(fx, o).rpc, minGapMs: 0 });
+const verifyDeps = (fx, o) => ({ rpc: fakeRpc(fx, o).rpc, minGapMs: 0, sleep: async () => {} });
 // fee_bps is what Sato Hub's quote disclosed: verify refuses an intent without it.
 const intentOf = (fx) => ({ agent: fx.wallet, from: fx.request.from, to: fx.request.to, amount: fx.request.amount, fee_bps: fx.request.satoFeeBps, fee_tier: "major" });
 const withTx = (plan, tx) => ({ ...plan, swap_transaction: tx });
@@ -187,6 +219,7 @@ async function refusedBy(plan, fx, o, intentEdit = {}) {
   try {
     await S.verifySolanaSwapPlan(plan, { ...intentOf(fx), ...intentEdit }, verifyDeps(fx, o));
   } catch (err) {
+    failOnHookThrow();
     assert.ok(err instanceof Refused, `expected Refused, got ${err.stack}`);
     return rules(err);
   }
@@ -198,6 +231,7 @@ async function refusalsOf(plan, fx, o) {
   try {
     await S.verifySolanaSwapPlan(plan, intentOf(fx), verifyDeps(fx, o));
   } catch (err) {
+    failOnHookThrow();
     assert.ok(err instanceof Refused, `expected Refused, got ${err.stack}`);
     return err.refusals;
   }
@@ -457,6 +491,656 @@ test("plan: only that answer, and only for a token swap, is re-quoted", async ()
   const other = unbuildableFirst(SOL_BONK, { body: JSON.stringify({ error: "Insufficient liquidity", errorCode: "ROUTE_NOT_FOUND" }) });
   await assert.rejects(planFrom(SOL_BONK, { fetch: other.fetch }), /Jupiter answered HTTP 400/);
   assert.equal(other.quotes.length, 1);
+});
+
+// ---------------------------------------------------------------- a sale Jupiter will not build with shared accounts
+
+const NO_ROUTES = JSON.stringify({ error: "No routes found", errorCode: "NO_ROUTES_FOUND" });
+const CHANGED_HOPS = (mints) => (r, i) => ({ ...r, swapInfo: { ...r.swapInfo, inputMint: mints[i], outputMint: mints[i + 1] } });
+
+/** A recorded shared-accounts build with its Jupiter instruction rewritten as the plain `route` (same route plan, numbers, accounts and tables). */
+const asPlainRoute = (tx64) => mutate(tx64, (c) => {
+  const [jup] = jupiterIxs(c);
+  const L = S.ROUTE_ACCOUNTS.shared_accounts_route;
+  const a = jup.accountIndices;
+  const program = a[L.program];
+  jup.accountIndices = [a[L.tokenProgram], a[L.authority], a[L.source], a[L.dest], program, a[L.destMint], a[L.fee], a[L.program - 1], program, ...a.slice(L.min)];
+  jup.data = Uint8Array.from([...Buffer.from(S.JUPITER_ROUTE_DISCRIMINATOR, "hex"), ...Buffer.from(jup.data).subarray(9)]); // the discriminator, then everything after the shared form's id byte
+});
+
+/**
+ * Jupiter for a token it cannot build with shared accounts: every shared build is 400 NOT_SUPPORTED, a quote with exclusions finds
+ * no route (or, with `moreRoutes`, always another venue), and the plain build is the recorded one.
+ * `mints(params, plainWay)` gives the route's hops, on every quote but the shared form's with exclusions: a list of mints, or a
+ * Response of its own. Its first hop keeps the recorded venue, a later one is on Hop<number of the quote>, or on `venue`.
+ * `plain(reply)` edits the plain build's reply, or answers with a Response of its own.
+ */
+function sharedNeverBuilds(fx, { mints = null, plain = null, moreRoutes = false, onFallbackQuote = null, venue = null } = {}) {
+  const inner = fakeFetch(fx);
+  const quotes = [];
+  const swaps = [];
+  let plainWay = false; // the shared form has run out: no route is left, or its four builds are used
+  const fetch = async (url, init) => {
+    const path = String(url).replace(S.JUPITER_API, "");
+    if (path.startsWith("/quote")) {
+      const p = new URL(String(url)).searchParams;
+      quotes.push(p);
+      if (p.has("excludeDexes") && !moreRoutes && !(plainWay && mints)) {
+        plainWay = true;
+        return new Response(NO_ROUTES, { status: 400 });
+      }
+      const retry = swaps.length > 0 && !p.has("excludeDexes");
+      if (retry && onFallbackQuote) return onFallbackQuote(p);
+      const q = JSON.parse(await (await inner.fetch(url, init)).text());
+      q.contextSlot = 3_000_000 + quotes.length;
+      if (moreRoutes) for (const r of q.routePlan) r.swapInfo.label = `Book${quotes.length}`;
+      const hops = mints?.(p, plainWay);
+      if (hops instanceof Response) return hops;
+      if (hops) {
+        q.routePlan = hops.slice(1).map((_m, i) => CHANGED_HOPS(hops)(q.routePlan[Math.min(i, q.routePlan.length - 1)], i));
+        for (const r of q.routePlan.slice(1)) r.swapInfo.label = venue ?? `Hop${quotes.length}`;
+      }
+      return new Response(JSON.stringify(q), { status: 200 });
+    }
+    const body = JSON.parse(init.body);
+    swaps.push(body);
+    if (swaps.length >= 4) plainWay = true;
+    if (body.useSharedAccounts) return new Response(NOT_SUPPORTED, { status: 400 });
+    const reply = JSON.parse(await (await inner.fetch(url, init)).text());
+    reply.swapTransaction = asPlainRoute(reply.swapTransaction);
+    const edited = plain?.(reply) ?? reply;
+    return edited instanceof Response ? edited : new Response(JSON.stringify(edited), { status: 200 });
+  };
+  return { fetch, quotes, swaps };
+}
+const caught = (p) => p.then(() => assert.fail("expected an error"), (e) => e);
+
+test("plan: a token SALE Jupiter will not build with shared accounts is built once in the plain form, with the same fee, and passes every check (to USDC and to SOL, classic and Token-2022)", async () => {
+  for (const [fx, feeMint] of [[BONK_SELL, USDC_MINT], [BONK_SOL, WSOL], [SI_SELL, USDC_MINT]]) {
+    const f = sharedNeverBuilds(fx);
+    const plan = await planFrom(fx, { fetch: f.fetch });
+    const tag = `${fx.request.from.slice(0, 4)} for ${fx.request.to}`;
+    assert.deepEqual(f.swaps.map((s) => s.useSharedAccounts), [true, false], `${tag}: shared accounts are asked for first, the plain form once`);
+    assert.deepEqual(f.quotes.map((q) => q.has("excludeDexes")), [false, true, false], `${tag}: the plain form is quoted fresh, with nothing left out`);
+    assert.equal(f.quotes[2].toString(), f.quotes[0].toString(), `${tag}: the same question as the first quote (amount, slippage and fee)`);
+    // Everything but the quote and the flag is the same request.
+    const { quoteResponse: _a, useSharedAccounts: _b, ...first } = f.swaps[0];
+    const { quoteResponse: fresh, useSharedAccounts: _d, ...last } = f.swaps[1];
+    assert.deepEqual(last, first, tag);
+    assert.equal(last.feeAccount, S.SATO_FEE_ACCOUNTS[feeMint], `${tag}: the pinned fee account`);
+    assert.equal(fresh.contextSlot, plan.quote.context_slot, `${tag}: the plan shows the quote that was built`);
+    assert.equal(plan.build, "plain");
+    assert.equal(plan.fee.bps, fx.request.satoFeeBps);
+    assert.equal(plan.excluded_venues, undefined, `${tag}: nothing is left out of the route shown`);
+    assert.doesNotMatch(plan.disclosure.join("\n"), /next best route/);
+    const ok = await S.verifySolanaSwapPlan(plan, intentOf(fx), verifyDeps(fx));
+    assert.equal(ok.ok, true, tag);
+    assert.equal(ok.jupiter.instruction ?? "route", "route", tag);
+    assert.equal(Buffer.from(jupiterIxs(compiledOf(plan.swap_transaction))[0].data.subarray(0, 8)).toString("hex"), S.JUPITER_ROUTE_DISCRIMINATOR);
+  }
+});
+
+/** A sale whose route ends through a third token until Jupiter is asked for a small one: the longest way to a plain build. */
+const SMALL_ONLY = { moreRoutes: true, mints: (p) => (p.has("maxAccounts") ? [BONK, WSOL, USDC_MINT] : [BONK, SI, USDC_MINT]) };
+
+test("plan: the plain form also follows the last of the re-quoted rounds, and no plan asks Jupiter more than twelve times", async () => {
+  const f = sharedNeverBuilds(BONK_SELL, SMALL_ONLY);
+  const plan = await planFrom(BONK_SELL, { fetch: f.fetch });
+  assert.equal(plan.build, "plain");
+  assert.deepEqual(f.swaps.map((s) => s.useSharedAccounts), [true, true, true, true, false]);
+  assert.equal(f.quotes.length, 7, "the first quote, three rounds, and three for the plain form");
+  assert.equal(f.quotes.length + f.swaps.length, 12);
+  // When no route can be used in the end, it is one question less.
+  const never = sharedNeverBuilds(BONK_SELL, { moreRoutes: true, mints: () => [BONK, SI, USDC_MINT] });
+  const e = await caught(planFrom(BONK_SELL, { fetch: never.fetch }));
+  assert.equal(e.code, "solana_swap.route_unbuildable");
+  assert.deepEqual(never.swaps.map((s) => s.useSharedAccounts), [true, true, true, true]);
+  assert.equal(never.quotes.length + never.swaps.length, 11);
+});
+
+test("plan: a later plan of the same swap starts from what Jupiter could not build, with a fresh quote and no search of its own; another swap knows nothing of it", async () => {
+  const f = sharedNeverBuilds(BONK_SELL, SMALL_ONLY);
+  const asked = () => f.quotes.length + f.swaps.length;
+  const routeMemory = {};
+  const said = [];
+  const deps = { fetch: f.fetch, routeMemory, progress: (line) => said.push(line) };
+  const first = await planFrom(BONK_SELL, deps);
+  assert.equal(asked(), 12);
+  const second = await planFrom(BONK_SELL, deps);
+  assert.equal(asked(), 14, "one quote and one build");
+  assert.equal(f.quotes.at(-1).get("maxAccounts"), "30", "asked the way that worked");
+  assert.equal(second.first_quote_out_amount, first.first_quote_out_amount);
+  assert.equal(second.build, "plain");
+  assert.equal(f.swaps.at(-1).useSharedAccounts, false);
+  assert.notEqual(second.quote.context_slot, first.quote.context_slot, "its own fresh quote");
+  await S.verifySolanaSwapPlan(second, intentOf(BONK_SELL), verifyDeps(BONK_SELL)); // it passes every check, like the first
+  // The line before the plain build is said once in one swap, and gives no reason to worry about an outcome.
+  assert.deepEqual(said, ["Jupiter could not build this sale the usual way. Trying the one other way it offers; this can take a few seconds."]);
+  const other = sharedNeverBuilds(BONK_SELL, SMALL_ONLY);
+  await planFrom(BONK_SELL, { fetch: other.fetch });
+  assert.equal(other.quotes.length + other.swaps.length, 12, "without that memory it starts from the beginning");
+  // The re-quotes are counted over the whole swap: when the way that worked stops working, a later plan does not search again.
+  let plans = 0;
+  const lost = sharedNeverBuilds(BONK_SELL, { moreRoutes: true, mints: (p) => (p.has("maxAccounts") && plans === 0 ? [BONK, WSOL, USDC_MINT] : [BONK, SI, USDC_MINT]) });
+  const lostMemory = {};
+  await planFrom(BONK_SELL, { fetch: lost.fetch, routeMemory: lostMemory });
+  plans++;
+  assert.equal((await caught(planFrom(BONK_SELL, { fetch: lost.fetch, routeMemory: lostMemory }))).code, "solana_swap.route_unbuildable");
+  assert.equal(lost.quotes.length + lost.swaps.length, 13);
+
+  // Venues left out of one plan are left out of the next one's first quote, and the owner is told the same.
+  const books = unbuildableFirst(BONK_SELL);
+  const seen = [];
+  const fetch = async (url, init) => (seen.push(String(url)), books.fetch(url, init));
+  const memory = {};
+  const one = await planFrom(BONK_SELL, { fetch, routeMemory: memory });
+  const calls = seen.length;
+  const two = await planFrom(BONK_SELL, { fetch, routeMemory: memory });
+  assert.equal(seen.length - calls, 2, "one quote and one build");
+  assert.equal(new URL(seen[calls]).searchParams.get("excludeDexes"), one.excluded_venues.join(","));
+  assert.deepEqual(two.excluded_venues, one.excluded_venues);
+  assert.equal(two.first_quote_out_amount, one.first_quote_out_amount);
+  assert.equal(two.build, "shared");
+  assert.match(one.disclosure.at(-1), /estimate for the best route was [\d.]+ USDC\.$/);
+  assert.match(two.disclosure.at(-1), /estimate for the best route was [\d.]+ USDC when the kit first asked for this swap, a little earlier\.$/);
+  // A buy has no other way out in a later plan either.
+  const buy = sharedNeverBuilds(BONK_BUY);
+  const bought = {};
+  for (let i = 0; i < 2; i++) assert.equal((await caught(planFrom(BONK_BUY, { fetch: buy.fetch, routeMemory: bought }))).code, "solana_swap.no_buildable_route");
+  assert.ok(buy.swaps.every((s) => s.useSharedAccounts === true));
+});
+
+test("plan: the plain form is never used on a buy, on USDC <-> SOL, or when the shared build works", async () => {
+  for (const fx of [BONK_BUY, SOL_BONK, SI_BUY]) {
+    const f = sharedNeverBuilds(fx);
+    const e = await caught(planFrom(fx, { fetch: f.fetch }));
+    assert.equal(e.code, "solana_swap.no_buildable_route");
+    assert.deepEqual(f.swaps.map((s) => s.useSharedAccounts), [true], fx.request.to);
+    assert.equal(f.quotes.length, 2, "no fresh quote for a buy");
+    assert.match(e.message, /found no other route; nothing was signed\. Tell the owner; do not swap another way\. Repeating the same swap will not help\.$/);
+  }
+  for (const fx of [BONK_SELL, BONK_SOL, SI_SELL, GOAT_SELL]) {
+    const { fetch, calls } = fakeFetch(fx);
+    const plan = await planFrom(fx, { fetch });
+    assert.equal(plan.build, "shared");
+    assert.deepEqual(calls.filter((c) => c.url.endsWith("/swap")).map((c) => JSON.parse(c.init.body).useSharedAccounts), [true]);
+  }
+  // A sale that a re-quote rescues stays on shared accounts.
+  const rescued = unbuildableFirst(BONK_SELL);
+  assert.equal((await planFrom(BONK_SELL, { fetch: rescued.fetch })).build, "shared");
+  assert.ok(rescued.swaps.every((s) => s.useSharedAccounts === true));
+  assert.equal((await planFrom(USDC_SOL)).build, "plain");
+  // A venue the kit cannot read is another stop: no plain build follows it.
+  const unread = unknownVenueFirst(BONK_SELL, { rounds: 99 });
+  assert.equal((await caught(planFrom(BONK_SELL, { fetch: unread.fetch }))).code, "solana_swap.venue_unreadable");
+  assert.ok(unread.swaps.every((s) => s.useSharedAccounts === true));
+});
+
+test("plan: a plain route may pass through the token, USDC and SOL only; one through another mint is quoted again without that hop's venue", async () => {
+  const third = await randomAddress();
+  const HOPS = { own: [BONK, WSOL, USDC_MINT], third: [BONK, WSOL, third, USDC_MINT] };
+  const pool = BONK_SELL.http.map((h) => JSON.parse(h.text)).find((q) => q.routePlan).routePlan[0].swapInfo.label; // the venue the token itself is sold through
+  // What each quote for the plain form leaves out, and its size limit. The first two quotes are the shared form's.
+  const ways = (f) => f.quotes.slice(2).map((q) => [q.get("excludeDexes"), q.get("maxAccounts")]);
+  // The question is the same otherwise: amount, slippage, fee and kind of route.
+  const sameQuestion = (f) => {
+    const bare = (q) => { const c = new URLSearchParams(q); c.delete("excludeDexes"); c.delete("maxAccounts"); return c.toString(); };
+    for (const q of f.quotes) assert.equal(bare(q), bare(f.quotes[0]));
+  };
+
+  // The first quote showed the third token, so the plain form starts without that venue.
+  const once = sharedNeverBuilds(BONK_SELL, { mints: (_p, plainWay) => (plainWay ? HOPS.own : HOPS.third) });
+  const routeMemory = {};
+  const plan = await planFrom(BONK_SELL, { fetch: once.fetch, routeMemory });
+  assert.equal(plan.build, "plain");
+  assert.deepEqual(ways(once), [["Hop1", null]]);
+  sameQuestion(once);
+  assert.equal(once.swaps.at(-1).quoteResponse.contextSlot, 3_000_003, "the quote that stays in the wallet's accounts is the one built");
+  assert.equal(plan.quote.context_slot, 3_000_003);
+  assert.equal((await S.verifySolanaSwapPlan(plan, intentOf(BONK_SELL), verifyDeps(BONK_SELL))).ok, true);
+  assert.deepEqual(plan.excluded_venues, ["Hop1"]);
+  assert.match(plan.disclosure.at(-1), /best route also passes through another token\. This one passes through .+, USDC and SOL only\. Jupiter's estimate for its best route was [\d.]+ USDC when the kit first asked/);
+  assert.doesNotMatch(plan.disclosure.join("\n"), /next best route/);
+  // A later plan asks the same way at once.
+  await planFrom(BONK_SELL, { fetch: once.fetch, routeMemory });
+  assert.deepEqual(ways(once), [["Hop1", null], ["Hop1", null]]);
+
+  // Seen only on the fresh quote, then once more: every such venue so far is left out.
+  const twice = sharedNeverBuilds(BONK_SELL, { mints: (p, plainWay) => (plainWay && !(p.get("excludeDexes") ?? "").includes("Hop") ? HOPS.third : HOPS.own) });
+  await planFrom(BONK_SELL, { fetch: twice.fetch });
+  assert.deepEqual(ways(twice), [[null, null], ["Hop3", null]]);
+  const more = sharedNeverBuilds(BONK_SELL, { mints: (p) => (p.get("excludeDexes") === "Hop1,Hop3" ? HOPS.own : HOPS.third) });
+  await planFrom(BONK_SELL, { fetch: more.fetch });
+  assert.deepEqual(ways(more), [["Hop1", null], ["Hop1,Hop3", null]]);
+  sameQuestion(more);
+
+  // No route without those venues, or nothing that may be left out (the token's own pool is on the same venue): a small route.
+  const small = (p) => (p.has("maxAccounts") ? HOPS.own : p.has("excludeDexes") ? new Response(NO_ROUTES, { status: 400 }) : HOPS.third);
+  const none = sharedNeverBuilds(BONK_SELL, { mints: small });
+  const smallPlan = await planFrom(BONK_SELL, { fetch: none.fetch });
+  assert.deepEqual(ways(none), [["Hop1", null], [null, "30"]]);
+  sameQuestion(none);
+  assert.equal(smallPlan.excluded_venues, undefined, "nothing was left out of that one");
+  assert.match(smallPlan.disclosure.at(-1), /best route also passes through another token/);
+  const samePool = sharedNeverBuilds(BONK_SELL, { mints: small, venue: pool });
+  await planFrom(BONK_SELL, { fetch: samePool.fetch });
+  assert.deepEqual(ways(samePool), [[null, null], [null, "30"]]);
+
+  // Through SOL is one of the agent's own accounts: no second asking.
+  const own = sharedNeverBuilds(BONK_SELL, { mints: () => HOPS.own });
+  const ownPlan = await planFrom(BONK_SELL, { fetch: own.fetch });
+  assert.deepEqual(ways(own), [[null, null]]);
+  assert.doesNotMatch(ownPlan.disclosure.join("\n"), /another token/);
+  // Always through a third token, or no route named, or no small route: the original stop, and no plain build is asked for.
+  const nothingSmall = (p) => (p.has("maxAccounts") ? new Response(NO_ROUTES, { status: 400 }) : HOPS.third);
+  for (const mints of [() => HOPS.third, () => [BONK, undefined, USDC_MINT], nothingSmall]) {
+    const never = sharedNeverBuilds(BONK_SELL, { mints });
+    const e = await caught(planFrom(BONK_SELL, { fetch: never.fetch }));
+    assert.equal(e.code, "solana_swap.no_buildable_route");
+    assert.match(e.message, /Tell the owner; do not swap another way\. Repeating the same swap will not help, and a very small holding can cost more to sell than it returns\./);
+    assert.ok(never.swaps.every((s) => s.useSharedAccounts === true));
+    assert.deepEqual(ways(never), [["Hop1", null], ["Hop1,Hop3", null], [null, "30"]]);
+  }
+  // The small route is reached early and goes through a third token too: that venue is left out of it, and the count still holds.
+  const early = sharedNeverBuilds(BONK_SELL, { mints: (p) => (p.has("excludeDexes") && !p.has("maxAccounts") ? new Response(NO_ROUTES, { status: 400 }) : HOPS.third) });
+  assert.equal((await caught(planFrom(BONK_SELL, { fetch: early.fetch }))).code, "solana_swap.no_buildable_route");
+  assert.deepEqual(ways(early), [["Hop1", null], [null, "30"], ["Hop4", "30"]]);
+  // A busy Jupiter on a re-quote is that error, not "no route".
+  const busy = sharedNeverBuilds(BONK_SELL, { mints: (_p, plainWay) => (plainWay ? new Response("busy", { status: 503 }) : HOPS.third) });
+  assert.equal((await caught(planFrom(BONK_SELL, { fetch: busy.fetch }))).code, "solana_swap.jupiter_unavailable");
+});
+
+test("plan: when the plain build fails too, the stop keeps its own rule id and says both ways were tried", async () => {
+  const both = /nothing was signed\. Tell the owner; do not swap another way\. Repeating the same swap will not help, and a very small holding can cost more to sell than it returns\. Both ways of building the sale were tried/;
+  const refused = sharedNeverBuilds(BONK_SELL, { plain: () => new Response(JSON.stringify({ error: "cannot build" }), { status: 400 }) });
+  const a = await caught(planFrom(BONK_SELL, { fetch: refused.fetch }));
+  assert.equal(a.code, "solana_swap.no_buildable_route");
+  assert.match(a.message, both);
+  assert.equal(refused.swaps.length, 2, "one plain build, never a second");
+  // Its simulation failing is the same stop: with the 1000 characters the command line shows, the advice is never cut.
+  const failed = sharedNeverBuilds(BONK_SELL, { moreRoutes: true, plain: (r) => ({ ...r, simulationError: { errorCode: "TRANSACTION_ERROR", error: "custom program error: 0x1789" } }) });
+  const b = await caught(planFrom(BONK_SELL, { fetch: failed.fetch }));
+  assert.equal(b.code, "solana_swap.route_unbuildable");
+  assert.match(b.message.slice(0, 1000), both);
+  assert.match(b.message, /0x1789.*held in an account Jupiter does not use for this wallet/);
+  // A price that moved is the one reason another try can change: it is not called hopeless.
+  const moved = sharedNeverBuilds(BONK_SELL, { plain: (r) => ({ ...r, simulationError: { error: "custom program error: 0x1771" } }) });
+  const c = await caught(planFrom(BONK_SELL, { fetch: moved.fetch }));
+  assert.equal(c.code, "solana_swap.no_buildable_route");
+  assert.doesNotMatch(c.message, /will not help/);
+  // No route for the fresh quote is the original stop; a busy Jupiter is that error, as on a first quote.
+  const none = sharedNeverBuilds(BONK_SELL, { onFallbackQuote: () => new Response(NO_ROUTES, { status: 400 }) });
+  assert.equal((await caught(planFrom(BONK_SELL, { fetch: none.fetch }))).code, "solana_swap.no_buildable_route");
+  const down = sharedNeverBuilds(BONK_SELL, { onFallbackQuote: () => new Response("busy", { status: 503 }) });
+  assert.equal((await caught(planFrom(BONK_SELL, { fetch: down.fetch }))).code, "solana_swap.jupiter_unavailable");
+  // A plain build through a venue the kit cannot read is not built around: it stops as unreadable.
+  const unread = sharedNeverBuilds(BONK_SELL, { plain: (r) => ({ ...r, swapTransaction: mutate(r.swapTransaction, (x) => { const d = Uint8Array.from(jupiterIxs(x)[0].data); d[12] = S.ROUTE_LAYOUT.enums.Swap.variants; jupiterIxs(x)[0].data = d; }) }) });
+  assert.equal((await caught(planFrom(BONK_SELL, { fetch: unread.fetch }))).code, "solana_swap.venue_unreadable");
+});
+
+test("verify: a plain build of a sale is held to every check (fee, minimum, recipient, and what the simulation moves)", async () => {
+  const stranger = await randomAddress();
+  for (const fx of [BONK_SELL, BONK_SOL]) {
+    const plan = await planFrom(fx, { fetch: sharedNeverBuilds(fx).fetch });
+    assert.equal(plan.build, "plain");
+    const L = S.ROUTE_ACCOUNTS.route;
+    assert.ok((await refusedBy(withArgs(plan, { feeBps: 0 }), fx)).includes("solana_swap.fee_not_as_disclosed"));
+    assert.ok((await refusedBy(withArgs(plan, { quotedOut: 1n }), fx)).includes("solana_swap.min_out_not_enforced"));
+    assert.ok((await refusedBy(withArgs(plan, { slippageBps: 5000 }), fx)).includes("solana_swap.min_out_not_enforced"));
+    assert.ok((await refusedBy(withAccount(plan, L.dest, stranger), fx)).includes("solana_swap.recipient_not_agent"));
+    assert.ok((await refusedBy(withAccount(plan, L.fee, stranger), fx)).includes("solana_swap.fee_not_as_disclosed"));
+    assert.deepEqual(await refusedBy(plan, fx, { editSim: (v) => (v.err = { InstructionError: [2, { Custom: 6001 }] }) }), ["solana_swap.sim_failed"]);
+    // The label on the plan decides nothing: the instruction itself is read.
+    assert.ok((await refusedBy({ ...withArgs(plan, { feeBps: 0 }), build: "shared" }, fx)).includes("solana_swap.fee_not_as_disclosed"));
+  }
+});
+
+test("verify: a sale that takes more SOL than it returns is refused as before, and says so in plain words", async () => {
+  const words = /In plain words: this sale takes more SOL/;
+  // Sold for SOL: the wallet ends with less SOL than it began with.
+  const forSol = await planFrom(BONK_SOL);
+  const a = await refusalsOf(forSol, BONK_SOL, { editSim: shiftAgentLamports(-20_000_000n) });
+  assert.match(a.find((r) => r.rule === "solana_swap.sim_output_inflow").message, words);
+  // A little short of the minimum is not that.
+  const b = await refusalsOf(forSol, BONK_SOL, { editSim: shiftAgentLamports(-1_000_000n) });
+  assert.doesNotMatch(b.find((r) => r.rule === "solana_swap.sim_output_inflow").message, words);
+  // Sold for USDC: SOL leaves beyond fees and rent.
+  const c = await refusalsOf(await planFrom(BONK_SELL), BONK_SELL, { editSim: shiftAgentLamports(-5_000_000n) });
+  assert.deepEqual(c.map((r) => r.rule), ["solana_swap.sim_input_outflow"]);
+  assert.match(c[0].message, words);
+  // Not said on a buy.
+  const d = await refusalsOf(await planFrom(BONK_BUY), BONK_BUY, { editSim: shiftAgentLamports(-5_000_000n) });
+  assert.deepEqual(d.map((r) => r.rule), ["solana_swap.sim_input_outflow"]);
+  assert.doesNotMatch(d[0].message, words);
+});
+
+/**
+ * The recorded sale for SOL, in a pool that also opens a new account (key 21, empty in the recording) with `rent` lamports: what
+ * reached the wallet stays as recorded unless `taken` lamports of the rent came out of it, and the fee account got `fee`.
+ */
+const withNewAccount = ({ rent = 0n, fee = null, taken = 0n, at = 21, wrapped = null }) => (v) => {
+  v.postBalances[at] = (BigInt(v.postBalances[at]) + rent).toString();
+  if (wrapped !== null) v.postTokenBalances.push({ ...structuredClone(v.postTokenBalances.find((t) => t.mint === WSOL)), accountIndex: at, owner: BONK, uiTokenAmount: { amount: String(wrapped) } });
+  shiftAgentLamports(-taken)(v);
+  if (fee === null) return;
+  const account = (list) => list.find((t) => t.accountIndex === 6);
+  account(v.postTokenBalances).uiTokenAmount.amount = (BigInt(account(v.preTokenBalances).uiTokenAmount.amount) + fee).toString();
+};
+// The recording: 15,551,866 lamports reached the wallet before the network fee, at a fee of 15 bps (23,362 lamports).
+const REACHED = 15_551_866n;
+const FIRST_SALE_RENT = 682_375n; // what a wallet's first sale in a pump.fun pool paid for the venue's account (2026-12-27)
+const RENT_COUNTED = 2_039_280n; // the most that counts: one token account's rent
+/** The largest fee a payout of `reached` (before the fee) allows at 15 bps, rounding included. */
+const mostFee = (reached) => { let f = 0n; while (f + 1n <= ((reached + f + 1n) * 15n + 9_999n) / 10_000n + 1n) f++; return f; };
+
+test("verify: a sale for SOL whose pool opens a new account is held to the fee on what the pool paid out, that account's rent included", async () => {
+  const plan = await planFrom(BONK_SOL);
+  const verify = (o) => S.verifySolanaSwapPlan(plan, intentOf(BONK_SOL), verifyDeps(BONK_SOL, { editSim: withNewAccount(o) }));
+  const refused = (o) => refusedBy(plan, BONK_SOL, { editSim: withNewAccount(o) });
+  assert.equal((await verify({})).simulated.output_inflow, String(REACHED));
+  // The honest fee: 15 bps of everything the pool paid out. It is above what the wallet's own share alone would allow.
+  const honest = ((REACHED + FIRST_SALE_RENT) * 15n) / 9_985n;
+  assert.ok(honest > mostFee(REACHED));
+  const ok = await verify({ rent: FIRST_SALE_RENT, fee: honest });
+  assert.equal(ok.simulated.fee_observed_units, String(honest));
+  assert.equal(ok.simulated.output_inflow, String(REACHED), "what the wallet receives is still counted without the rent");
+  // The cap is exact: the rounding is all that is above the honest fee.
+  const most = mostFee(REACHED + FIRST_SALE_RENT);
+  assert.ok(most - honest <= 2n);
+  await verify({ rent: FIRST_SALE_RENT, fee: most });
+  assert.deepEqual(await refused({ rent: FIRST_SALE_RENT, fee: most + 1n }), ["solana_swap.fee_account"]);
+  // Only an account the transaction created counts, and not SOL wrapped in it for someone else.
+  assert.deepEqual(await refused({ rent: FIRST_SALE_RENT, fee: honest, at: 19 }), ["solana_swap.fee_account"]);
+  await verify({ rent: FIRST_SALE_RENT + 1_000_000n, wrapped: 1_000_000n, fee: honest });
+  assert.deepEqual(await refused({ rent: FIRST_SALE_RENT + 1_000_000n, wrapped: 1_000_000n, fee: most + 1n }), ["solana_swap.fee_account"]);
+});
+
+test("verify: SOL put into a new account hides neither a larger fee nor an outflow", async () => {
+  const plan = await planFrom(BONK_SOL);
+  const refused = (o) => refusedBy(plan, BONK_SOL, { editSim: withNewAccount(o) });
+  // However much a new account holds, one token account's rent counts and no more: the fee gains 15 bps of that at the very most.
+  const most = mostFee(REACHED + RENT_COUNTED);
+  assert.ok(most - mostFee(REACHED) <= (RENT_COUNTED * 15n) / 9_985n + 2n);
+  for (const rent of [RENT_COUNTED, RENT_COUNTED + 1n, 10_000_000n, 1_000_000_000n]) {
+    await S.verifySolanaSwapPlan(plan, intentOf(BONK_SOL), verifyDeps(BONK_SOL, { editSim: withNewAccount({ rent, fee: most }) }));
+    assert.deepEqual(await refused({ rent, fee: most + 1n }), ["solana_swap.fee_account"], String(rent));
+    // The pool's payout went into the new account, with the disclosed share of all of it as the fee: refused beyond that rent.
+    if (rent > RENT_COUNTED + 10_000n) assert.deepEqual(await refused({ rent, fee: ((REACHED + rent) * 15n) / 9_985n }), ["solana_swap.fee_account"], String(rent));
+  }
+  // Taken out of what the wallet receives, it is missing there: the minimum is on what really arrives.
+  assert.ok((await refused({ rent: RENT_COUNTED, taken: RENT_COUNTED })).includes("solana_swap.sim_output_inflow"));
+  assert.ok((await refused({ rent: 10_000_000n, taken: 10_000_000n })).includes("solana_swap.sim_output_inflow"));
+  // The agent's own SOL is counted once, as SOL: a wrapped-SOL account the transaction opened for it is no cost.
+  const tok = (accountIndex, mint, amount) => ({ accountIndex, mint, owner: WALLET, uiTokenAmount: { amount: String(amount) } });
+  const { new_accounts } = S.balanceDeltas({ keys: [WALLET, "wrapped", "usdc", "venue", "there"], preBalances: [0, 0, 0, 0, 7], postBalances: [90, 50, 3, 20, 9], preTokenBalances: [], postTokenBalances: [tok(1, WSOL, 40), tok(2, USDC_MINT, 5)] }, WALLET);
+  assert.equal(new_accounts, 23n);
+});
+
+test("verify: a small sale that one new account's rent puts below its minimum still stops, and says so in plain words", async () => {
+  const plan = await planFrom(BONK_SOL);
+  const once = /below the minimum of 15466606\. In plain words: opening a new account for this trade costs 0\.000682375 SOL, and that one-time cost is what puts this sale below its minimum\. It weighs less on a larger sale\.$/;
+  const refusals = (o) => refusalsOf(plan, BONK_SOL, { editSim: withNewAccount(o) });
+  const small = await refusals({ rent: FIRST_SALE_RENT, taken: FIRST_SALE_RENT });
+  assert.deepEqual(small.map((r) => r.rule), ["solana_swap.sim_output_inflow"]);
+  assert.match(small[0].message, once);
+  // Not said when the rent does not explain the shortfall, or when there was none.
+  for (const o of [{ rent: FIRST_SALE_RENT, taken: 2_000_000n }, { taken: FIRST_SALE_RENT }]) {
+    const other = (await refusals(o)).find((r) => r.rule === "solana_swap.sim_output_inflow");
+    assert.doesNotMatch(other.message, /In plain words/);
+  }
+});
+
+// ----------------------------------------------------------------- a sale for USDC that pays, once, for an account the venue opens
+
+const OUTFLOW = "solana_swap.sim_input_outflow";
+const WIF_PLAIN = fixture("wif-to-usdc-plain");
+const wifPlan = () => planFrom(WIF_PLAIN, { routeMemory: { plain: { code: "solana_swap.no_buildable_route", what: "x" } } });
+/**
+ * The recorded sale, and beside it the venue opens a new account with `rent` lamports; `usdc` lamports go to a USDC account of the
+ * wallet's own, which it did not have. The wallet pays for both, or `taken` when that differs. `wrapped`: SOL wrapped in the new account.
+ */
+const firstSale = ({ rent = 0n, usdc = 0n, taken = rent + usdc, wrapped = null, agent = WIF_PLAIN.wallet }) => (v) => {
+  const tokens = new Set([0, ...v.preTokenBalances.map((t) => t.accountIndex)]);
+  const at = v.preBalances.findLastIndex((n, i) => !tokens.has(i) && BigInt(n) > 0n);
+  v.preBalances[at] = "0";
+  v.postBalances[at] = String(rent);
+  if (wrapped !== null) v.postTokenBalances.push({ ...structuredClone(v.postTokenBalances.find((t) => t.mint === WSOL)), accountIndex: at, owner: BONK, uiTokenAmount: { amount: String(wrapped) } });
+  if (usdc > 0n) {
+    const row = v.preTokenBalances.find((t) => t.mint === USDC_MINT && t.owner === agent);
+    const after = v.postTokenBalances.find((t) => t.accountIndex === row.accountIndex);
+    after.uiTokenAmount.amount = String(BigInt(after.uiTokenAmount.amount) - BigInt(row.uiTokenAmount.amount));
+    v.preTokenBalances = v.preTokenBalances.filter((t) => t !== row);
+    v.preBalances[row.accountIndex] = "0";
+    v.postBalances[row.accountIndex] = String(usdc);
+  }
+  shiftAgentLamports(-taken)(v);
+};
+const WIF_FEE = 25_129n; // the network fee in the recording, all the SOL it takes
+const USDC_RENT = 2_039_280n;
+const onWif = (plan) => ({
+  verify: (o) => S.verifySolanaSwapPlan(plan, intentOf(WIF_PLAIN), verifyDeps(WIF_PLAIN, { editSim: firstSale(o) })),
+  refusals: (o) => refusalsOf(plan, WIF_PLAIN, { editSim: firstSale(o) }),
+});
+
+test("verify: a wallet's first sale of a token for USDC may pay for the venue's new account, to the lamport that landed there", async () => {
+  const plan = await wifPlan();
+  // The price it is weighed at is the quote's own step from SOL to USDC.
+  assert.deepEqual(plan.quote.sol_for_usdc, { lamports: "18634062", usdc_units: "1137518" });
+  const { verify, refusals } = onWif(plan);
+  const none = await verify({});
+  assert.ok(!("one_time_cost" in none) && !("venue_account_lamports" in none.simulated), "nothing is said when nothing is paid");
+  const ok = await verify({ rent: FIRST_SALE_RENT });
+  assert.equal(ok.simulated.venue_account_lamports, String(FIRST_SALE_RENT));
+  assert.equal(ok.one_time_cost, "One-time cost: 0.000682375 SOL to open an account this trade needs. It leaves your wallet in SOL, on top of the network fee, and is worth about 0.041656 USDC at this quote's SOL price.");
+  // The pool paid for it: no cost of the wallet's, nothing said.
+  assert.ok(!("one_time_cost" in await verify({ rent: FIRST_SALE_RENT, taken: 0n })));
+  const over = async (o, allowed) => {
+    const r = await refusals(o);
+    assert.deepEqual(r.map((x) => x.rule), [OUTFLOW]);
+    assert.ok(r[0].message.startsWith(`the swap would take ${o.taken + WIF_FEE} lamports of SOL, more than the ${allowed + WIF_FEE} of fees and rent`), r[0].message);
+  };
+  await over({ rent: FIRST_SALE_RENT, taken: FIRST_SALE_RENT + 1n }, FIRST_SALE_RENT);
+  // No new account, or one that holds wrapped SOL for someone else: a payment, refused from the first lamport.
+  await over({ taken: 1n }, 0n);
+  await over({ taken: FIRST_SALE_RENT }, 0n);
+  await over({ rent: FIRST_SALE_RENT + 1_000_000n, wrapped: 1_000_000n, taken: FIRST_SALE_RENT + 1n }, FIRST_SALE_RENT);
+  // One token account's rent at most, however much a new account holds.
+  await verify({ rent: 1_000_000_000n, taken: RENT_COUNTED });
+  await over({ rent: 1_000_000_000n, taken: RENT_COUNTED + 1n }, RENT_COUNTED);
+  await over({ rent: RENT_COUNTED + 1n, taken: RENT_COUNTED + 1n }, RENT_COUNTED);
+});
+
+test("verify: a first sale for USDC that opens the wallet's USDC account as well pays for both, each counted once, under one cap", async () => {
+  const { verify, refusals } = onWif(await wifPlan());
+  const alone = await verify({ usdc: USDC_RENT });
+  assert.ok(!("one_time_cost" in alone), "a USDC account alone: as before");
+  const both = await verify({ rent: FIRST_SALE_RENT, usdc: USDC_RENT });
+  assert.deepEqual([both.simulated.created_usdc_rent_lamports, both.simulated.venue_account_lamports], [String(USDC_RENT), String(FIRST_SALE_RENT)]);
+  assert.match(both.one_time_cost, /^One-time cost: 0\.000682375 SOL to open an account this trade needs, and 0\.00203928 SOL to open your USDC account \(0\.002721655 SOL together\)\. .* worth about 0\.166144 USDC/);
+  const only = async (o, allowed) => {
+    const r = await refusals(o);
+    assert.deepEqual(r.map((x) => x.rule), [OUTFLOW]);
+    assert.ok(r[0].message.includes(`more than the ${allowed} of fees and rent`), r[0].message);
+  };
+  await only({ rent: FIRST_SALE_RENT, usdc: USDC_RENT, taken: FIRST_SALE_RENT + USDC_RENT + 1n }, WIF_FEE + USDC_RENT + FIRST_SALE_RENT);
+  // The USDC account is a new account too, and does not pay for an outflow of its own size a second time.
+  await only({ usdc: USDC_RENT, taken: USDC_RENT + 1n }, WIF_FEE + USDC_RENT);
+  await only({ usdc: USDC_RENT, taken: 2n * USDC_RENT }, WIF_FEE + USDC_RENT);
+  // Everything together stays under the cap there always was, to the lamport.
+  const large = 2_500_000n; // more than a USDC account costs, so that the cap is what binds
+  const left = S.SOL_OVERHEAD_CAP_LAMPORTS - WIF_FEE - large;
+  assert.ok(left < RENT_COUNTED);
+  await verify({ rent: left, usdc: large });
+  await only({ rent: left + 1n, usdc: large }, S.SOL_OVERHEAD_CAP_LAMPORTS);
+});
+
+test("verify: a sale for USDC still may not open an account of the wallet's for another token, whoever's rent would cover it", async () => {
+  const plan = await wifPlan();
+  const lamports = 1_000_000n;
+  const got = await refusalsOf(plan, WIF_PLAIN, { editSim: (v) => {
+    tokenAccountInSim(v, { mint: BONK, post: { amount: 0n, owner: WIF_PLAIN.wallet, lamports: Number(lamports) } });
+    shiftAgentLamports(-lamports)(v);
+  } });
+  assert.deepEqual(got.map((r) => r.rule), [OUTFLOW]);
+  assert.match(got[0].message, new RegExp(`leave behind a new account for ${BONK}, which costs 1000000 lamports`));
+});
+
+test("verify: a sale for USDC whose one-time cost is worth more than it returns stops in plain words, and one the quote gives no SOL price for is not allowed the cost", async () => {
+  const plan = await wifPlan();
+  const priced = (sol_for_usdc) => onWif({ ...plan, quote: { ...plan.quote, sol_for_usdc } });
+  const received = BigInt((await onWif(plan).verify({})).simulated.output_inflow);
+  // Worth exactly what arrives: passes. One unit more: stops.
+  const at = (cost, usdc) => priced({ lamports: String(cost), usdc_units: String(usdc) });
+  await at(FIRST_SALE_RENT, received).verify({ rent: FIRST_SALE_RENT });
+  const more = await at(FIRST_SALE_RENT, received + 1n).refusals({ rent: FIRST_SALE_RENT });
+  assert.deepEqual(more.map((r) => r.rule), [OUTFLOW]);
+  assert.match(more[0].message, /^this sale would cost more than it returns\. In plain words: it takes 0\.000682375 SOL to open an account this trade needs, once, worth about 1\.135907 USDC, and returns 1\.135906 USDC$/);
+  // Both accounts count when both are paid for.
+  const both = FIRST_SALE_RENT + USDC_RENT;
+  await at(both, received).verify({ rent: FIRST_SALE_RENT, usdc: USDC_RENT });
+  assert.deepEqual((await at(both, received + 1n).refusals({ rent: FIRST_SALE_RENT, usdc: USDC_RENT })).map((r) => r.rule), [OUTFLOW]);
+  // No price: refused as before, and the message says why.
+  const none = await priced(undefined).refusals({ rent: FIRST_SALE_RENT });
+  assert.deepEqual(none.map((r) => r.rule), [OUTFLOW]);
+  assert.match(none[0].message, /^the swap would take 707504 lamports of SOL, more than the 25129 of fees and rent\. In plain words: opening a new account for this trade costs 0\.000682375 SOL, once, and this quote holds no SOL price/);
+  assert.doesNotMatch((await priced(undefined).refusals({ taken: 1n }))[0].message, /holds no SOL price/);
+  // A route with no step from SOL to USDC has none.
+  assert.ok(!("sol_for_usdc" in (await planFrom(BONK_SELL)).quote));
+});
+
+test("verify: only the sale of a token for USDC may pay for a venue's new account; every other direction is held as before", async () => {
+  const price = { lamports: "18634062", usdc_units: "1137518" }; // would be enough, if the direction were not the reason
+  for (const [fx, expected] of [[BONK_BUY, [OUTFLOW]], [SOL_BONK, [OUTFLOW]], [SOL_USDC, [OUTFLOW]], [BONK_SOL, ["solana_swap.sim_output_inflow"]]]) {
+    const plan = await planFrom(fx);
+    assert.ok(!("sol_for_usdc" in plan.quote));
+    const given = { ...plan, quote: { ...plan.quote, sol_for_usdc: price } };
+    // SOL that leaves although a new account got it. (USDC for SOL has room above its minimum: below.)
+    assert.deepEqual(await refusedBy(given, fx, { editSim: firstSale({ rent: FIRST_SALE_RENT, agent: WALLET }) }), expected, `${fx.request.from} -> ${fx.request.to}`);
+  }
+  const plan = await planFrom(USDC_SOL);
+  const sim = async (o) => (await S.verifySolanaSwapPlan({ ...plan, quote: { ...plan.quote, sol_for_usdc: price } }, intentOf(USDC_SOL), verifyDeps(USDC_SOL, { editSim: firstSale({ ...o, agent: WALLET }) })));
+  const [before, after] = [await sim({}), await sim({ rent: FIRST_SALE_RENT })];
+  assert.equal(BigInt(before.simulated.output_inflow) - BigInt(after.simulated.output_inflow), FIRST_SALE_RENT, "missing from what arrives, which the minimum is held to");
+  assert.ok(!("one_time_cost" in after));
+});
+
+test("verify: held to the one-time cost the owner was shown, to the lamport, for all the shown sentence named", async () => {
+  const plan = await wifPlan();
+  const SHOWN = "price_changed";
+  const run = async (o, bound) => {
+    const intent = { ...intentOf(WIF_PLAIN), max_one_time_cost_lamports: bound };
+    return S.verifySolanaSwapPlan(plan, intent, verifyDeps(WIF_PLAIN, { editSim: firstSale(o) })).then((v) => v.simulated.one_time_cost_lamports ?? "0", (e) => {
+      failOnHookThrow();
+      return e.refusals ?? Promise.reject(e);
+    });
+  };
+  const passes = async (o, bound, cost) => assert.equal(await run(o, bound), String(cost), `bound ${bound}`);
+  const stops = async (o, bound, rule = SHOWN) => {
+    const got = await run(o, bound);
+    assert.ok(Array.isArray(got), `bound ${String(bound)} was let through`);
+    assert.deepEqual(got.map((r) => r.rule), [rule]);
+    return got[0].message;
+  };
+  const venue = { rent: FIRST_SALE_RENT };
+  await passes(venue, undefined, FIRST_SALE_RENT); // the first check: nothing was shown yet
+  await passes(venue, String(FIRST_SALE_RENT), FIRST_SALE_RENT);
+  await passes(venue, String(FIRST_SALE_RENT + 1n), FIRST_SALE_RENT);
+  await passes({}, String(FIRST_SALE_RENT), 0n);
+  await passes({}, "0", 0n);
+  assert.equal(await stops(venue, String(FIRST_SALE_RENT - 1n)), "opening an account for this trade now costs 0.000682375 SOL, once, more than the 0.000682374 SOL you were shown; nothing was signed. To see the new cost before anything is signed, use --dry-run or a new preview");
+  assert.equal(await stops(venue, "0"), "opening an account for this trade now costs 0.000682375 SOL, once, and you were shown no such cost; nothing was signed. To see the new cost before anything is signed, use --dry-run or a new preview");
+  await stops({ rent: 1n }, "0");
+  // The wallet's own USDC account counts when it is part of what was said, and only then: alone it was never a stop.
+  const both = { rent: FIRST_SALE_RENT, usdc: USDC_RENT };
+  await passes(both, String(FIRST_SALE_RENT + USDC_RENT), FIRST_SALE_RENT + USDC_RENT);
+  await stops(both, String(FIRST_SALE_RENT + USDC_RENT - 1n));
+  await stops(both, String(FIRST_SALE_RENT));
+  await passes({ usdc: USDC_RENT }, "0", 0n);
+  // It never allows more: a bound far above the caps leaves them as they are.
+  const huge = "1000000000000";
+  await stops({ rent: RENT_COUNTED + 1n }, huge, OUTFLOW);
+  await stops({ taken: 1n }, huge, OUTFLOW);
+  await stops({ rent: FIRST_SALE_RENT, taken: FIRST_SALE_RENT + 1n }, huge, OUTFLOW);
+  // One that is no whole number of lamports in a string is no bound: refused, whether there is a cost or not.
+  for (const bad of [null, "", " ", "-1", "1.5", "0x10", "1e9", "682375 ", 682375, 682375n, NaN, true, {}, ["682375"]]) {
+    for (const o of [venue, {}]) assert.match(await stops(o, bad, "solana_swap.intent"), /one-time cost the owner was shown is not a whole number of lamports/);
+  }
+});
+
+test("dry run: carries the one-time cost of a sale for USDC", async () => {
+  const { fetch } = fakeFetch(WIF_PLAIN);
+  const res = await S.dryRunSolanaSwap(WIF_PLAIN.request, { agent: WIF_PLAIN.wallet, satoFeeBps: WIF_PLAIN.request.satoFeeBps, satoFeeTier: "major", fetch, now: () => WIF_PLAIN.built_at, routeMemory: { plain: { code: "solana_swap.no_buildable_route", what: "x" } }, ...verifyDeps(WIF_PLAIN, { editSim: firstSale({ rent: FIRST_SALE_RENT }) }) });
+  assert.match(res.verification.one_time_cost, /^One-time cost: 0\.000682375 SOL/);
+});
+
+test("reasons: Jupiter's 6025 (0x1789) is a token account it does not use, never a price that moved", async () => {
+  for (const e of [{ InstructionError: [3, { Custom: 6025 }] }, { InstructionError: ["3", { Custom: "6025" }] }, { error: "custom program error: 0x1789" }]) {
+    const r = S.simFailureReason(e);
+    assert.equal(r.kind, "token_account", JSON.stringify(e));
+    assert.match(r.words, /^Most likely the token is held in an account Jupiter does not use for this wallet/);
+  }
+  assert.equal(S.simFailureReason({ InstructionError: [3, { Custom: 60250 }] }), null);
+  assert.equal(S.simFailureReason({ InstructionError: [3, { Custom: 6014 }] }), null);
+});
+
+test("tokens: a mint read the Solana server rate-limits is asked again twice, then stops with a rule id and the way out", async () => {
+  const mint = await randomAddress();
+  const LIMITED = "HTTP error (429): Too Many Requests";
+  const reader = (answers) => {
+    let reads = 0;
+    const waits = [];
+    const rpc = { getAccountInfo: () => ({ send: async () => { const a = answers[Math.min(reads++, answers.length - 1)]; if (typeof a === "string") throw new Error(a); return { value: a }; } }) };
+    return { deps: { rpc, sleep: async (ms) => void waits.push(ms) }, waits, reads: () => reads };
+  };
+  const recovers = reader([LIMITED, mintEntry()]);
+  assert.equal((await S.resolveSolanaToken(mint, recovers.deps)).mint, mint);
+  assert.deepEqual([recovers.reads(), recovers.waits], [2, [1000]]);
+  const never = reader([LIMITED]);
+  const e = await caught(S.resolveSolanaToken(mint, never.deps));
+  assert.equal(e.code, "solana_swap.rpc_rate_limited");
+  assert.deepEqual([never.reads(), never.waits], [3, [1000, 3000]], "a bounded number of short waits");
+  assert.match(e.message, /could not be read from the chain \(HTTP error \(429\): Too Many Requests\); nothing was signed\..*SATO_AGENT_SOLANA_RPC/);
+  // A server that cannot be reached, or that answers 5xx, is asked once more.
+  for (const outage of ["fetch failed", "HTTP error (503): Service Unavailable"]) {
+    const back = reader([outage, mintEntry()]);
+    assert.equal((await S.resolveSolanaToken(mint, back.deps)).mint, mint);
+    assert.deepEqual([back.reads(), back.waits], [2, [1000]]);
+    const down = reader([outage]);
+    const f = await caught(S.resolveSolanaToken(mint, down.deps));
+    assert.deepEqual([f.code, down.reads(), down.waits], ["solana_swap.rpc_unavailable", 2, [1000]]);
+    assert.ok(f.message.includes(`could not be read from the chain (${outage}); nothing was signed.`), f.message);
+    assert.match(f.message, /SATO_AGENT_SOLANA_RPC/);
+  }
+  // Limits and an outage in one read: 5 s of waiting at most.
+  const both = reader([LIMITED, "fetch failed", LIMITED, "fetch failed"]);
+  await caught(S.resolveSolanaToken(mint, both.deps));
+  assert.deepEqual([both.reads(), both.waits], [4, [1000, 1000, 3000]]);
+  // Any other answer is not asked again, and neither is a read this kit gave up on after its own time limit.
+  for (const other of ["Invalid param: could not find account", "Solana RPC timed out after 20000 ms"]) {
+    const once = reader([other]);
+    assert.equal((await caught(S.resolveSolanaToken(mint, once.deps))).code, "solana_swap.rpc_unavailable");
+    assert.deepEqual([once.reads(), once.waits], [1, []], other);
+  }
+});
+
+test("Solana reads: one swap waits at most 15 s for the Solana server, over all its reads together", async () => {
+  assert.equal(S.RPC_WAIT_PER_SWAP_MS, 15_000);
+  const rpcWait = { left: S.RPC_WAIT_PER_SWAP_MS };
+  const waits = [];
+  let reads = 0;
+  const deps = { rpcWait, sleep: async (ms) => void waits.push(ms) };
+  const read = async () => { reads++; throw new Error("HTTP error (429): Too Many Requests"); };
+  for (let i = 0; i < 8; i++) assert.equal((await caught(S.readSolanaRpc(read, (why) => why, deps))).code, "solana_swap.rpc_rate_limited");
+  assert.equal(waits.reduce((a, b) => a + b, 0), 15_000);
+  assert.equal(rpcWait.left, 0);
+  assert.equal(reads, 8 + waits.length, "once the allowance is used, each read is asked once and stops");
+});
+
+test("plan: an answer from Jupiter that breaks off half-way has a rule id", async () => {
+  const fetch = async () => ({ ok: true, status: 200, headers: new Headers(), text: async () => { throw new TypeError("terminated"); } });
+  const e = await caught(planFrom(USDC_SOL, { fetch }));
+  assert.equal(e.code, "solana_swap.jupiter_unavailable");
+  assert.match(e.message, /broke off \(terminated\); nothing was signed/);
 });
 
 // ---------------------------------------------------------------- v0.6.3: Jupiter's new venues (2026-12-07)
@@ -1251,8 +1935,43 @@ test("verify refuses: a SetAuthority on the wrapped-SOL account moves its balanc
 test("verify refuses on the simulation: it failed, could not run, or returned no balances", async () => {
   const plan = await planFrom(USDC_SOL);
   assert.deepEqual(await refusedBy(plan, USDC_SOL, { editSim: (v) => (v.err = { InstructionError: [2, { Custom: 6001 }] }) }), ["solana_swap.sim_failed"]);
-  assert.deepEqual(await refusedBy(plan, USDC_SOL, { simThrows: "429 too many requests" }), ["solana_swap.sim_unavailable"]);
+  assert.deepEqual(await refusedBy(plan, USDC_SOL, { simThrows: "JSON-RPC error: Invalid method parameter(s)" }), ["solana_swap.sim_unavailable"]);
   assert.deepEqual(await refusedBy(plan, USDC_SOL, { editSim: (v) => delete v.postTokenBalances }), ["solana_swap.sim_unavailable"]);
+});
+
+test("verify: the lookup tables and the simulation are asked for again when the Solana server limits or is down, then stop under that name; every other failure keeps its rule and is asked once", async () => {
+  const LIMITED = "HTTP error (429): Too Many Requests";
+  const DOWN = "HTTP error (502): Bad Gateway";
+  const plan = await planFrom(BONK_SELL);
+  const run = async (knobs) => {
+    const waits = [];
+    const deps = { ...verifyDeps(BONK_SELL, knobs), sleep: async (ms) => void waits.push(ms) };
+    const end = await S.verifySolanaSwapPlan(plan, intentOf(BONK_SELL), deps).then(() => null, (e) => e);
+    failOnHookThrow();
+    if (end) assert.ok(end instanceof Refused, end.stack);
+    return { rules: end ? rules(end) : [], message: end?.message ?? "", reads: deps.rpc.reads, waits };
+  };
+  for (const [knob, method, other] of [["tablesThrow", "getMultipleAccounts", "solana_swap.decode"], ["simThrows", "simulateTransaction", "solana_swap.sim_unavailable"]]) {
+    for (const [answers, waits] of [[[LIMITED, null], [1000]], [[LIMITED, LIMITED, null], [1000, 3000]], [[DOWN, null], [1000]], [["fetch failed", null], [1000]]]) {
+      const ok = await run({ [knob]: answers });
+      assert.deepEqual([ok.rules, ok.reads[method], ok.waits], [[], answers.length, waits], `${knob}: ${answers}`);
+    }
+    const limited = await run({ [knob]: LIMITED });
+    assert.deepEqual([limited.rules, limited.reads[method], limited.waits], [["solana_swap.rpc_rate_limited"], 3, [1000, 3000]]);
+    assert.match(limited.message, /nothing was signed.*SATO_AGENT_SOLANA_RPC/);
+    for (const down of [DOWN, "fetch failed"]) {
+      const e = await run({ [knob]: down });
+      assert.deepEqual([e.rules, e.reads[method], e.waits], [["solana_swap.rpc_unavailable"], 2, [1000]], down);
+      assert.match(e.message, /nothing was signed/);
+    }
+    const slow = await run({ [knob]: "Solana RPC timed out after 20000 ms" });
+    assert.deepEqual([slow.rules, slow.reads[method], slow.waits], [["solana_swap.rpc_unavailable"], 1, []]);
+    const real = await run({ [knob]: "Expected the account at this address to be an address lookup table" });
+    assert.deepEqual([real.rules, real.reads[method], real.waits], [[other], 1, []]);
+  }
+  // A simulation that ran and failed is an answer: asked once, and its rule is the old one.
+  const failed = await run({ editSim: (v) => (v.err = { InstructionError: [2, { Custom: 6001 }] }) });
+  assert.deepEqual([failed.rules, failed.reads.simulateTransaction, failed.waits], [["solana_swap.sim_failed"], 1, []]);
 });
 
 test("verify refuses on the simulation: less than the minimum comes back", async () => {
@@ -1479,7 +2198,7 @@ test("balanceDeltas: wrapping, unwrapping and closing net to zero; new USDC acco
 
 // ----------------------------------------------------------------- execute
 
-async function readdressed(fx, to, extraMints = []) {
+async function readdressed(fx, to, extraMints = [], planOpts = {}) {
   // Same recorded swap, but for a throwaway key, so it can really be signed in the test.
   const T = to.address;
   const ata = async (mint) => (await findAssociatedTokenPda({ owner: address(T), mint: address(mint), tokenProgram: TOKEN_PROGRAM_ADDRESS }))[0];
@@ -1499,7 +2218,7 @@ async function readdressed(fx, to, extraMints = []) {
       entry.data[0] = raw.toString("base64");
     }
   }
-  const plan = await planFrom(fx);
+  const plan = await planFrom(fx, planOpts);
   const tx = mutate(plan.swap_transaction, (c) => {
     c.staticAccounts = c.staticAccounts.map((a) => map.get(a) ?? a);
   });
@@ -1508,7 +2227,7 @@ async function readdressed(fx, to, extraMints = []) {
 
 async function setup(fxName = USDC_SOL, o = {}) {
   const signer = await generateKeyPairSigner();
-  const { fx, plan } = await readdressed(fxName, signer, o.extraMints);
+  const { fx, plan } = await readdressed(fxName, signer, o.extraMints, o.planOpts);
   const rig = fakeRpc(fx, { accountKeys: compiledOf(plan.swap_transaction).staticAccounts, ...o });
   // usdNotional is what the orchestrator measures independently; the plan's own estimate is never used.
   // intent.fee_bps: the fee Sato Hub disclosed, as the orchestrator passes it (run.js intentFor).
@@ -2574,16 +3293,6 @@ test("verify refuses on the simulation (token): too little of the token comes ba
   // A buy that costs SOL beyond the network fee and the rent of an account.
   const drained = await refusedBy(buy, BONK_BUY, { editSim: shiftAgentLamports(-3_000_000_000) });
   assert.deepEqual(drained, ["solana_swap.sim_input_outflow"]);
-  // A sell for SOL that also drained USDC from another account of the agent's.
-  const sellSol = await planFrom(BONK_SOL);
-  const usdcLoss = await refusedBy(sellSol, BONK_SOL, { editSim: (v) => {
-    const keys = keysOf(sellSol, v);
-    const i = keys.indexOf(sellSol.agent === WALLET ? "FzbcyEZ9m8xjtergWgWDq7mfPoHEbboBF791B6cTpzbq" : "x");
-    assert.ok(i > 0);
-    const post = v.postTokenBalances.find((b) => b.accountIndex === i);
-    post.uiTokenAmount.amount = (BigInt(post.uiTokenAmount.amount) - 1_000_000n).toString();
-  } });
-  assert.ok(usdcLoss.length >= 1);
   // The token's tokens are only that: another mint draining is still caught as an 'other' asset.
   const otherMint = await randomAddress();
   const drain = await refusedBy(buy, BONK_BUY, { editSim: (v) => {
@@ -2591,6 +3300,168 @@ test("verify refuses on the simulation (token): too little of the token comes ba
     v.postTokenBalances.push({ accountIndex: 1, mint: otherMint, owner: WALLET, uiTokenAmount: { amount: "0" } });
   } });
   assert.deepEqual(drain, ["solana_swap.sim_other_asset"]);
+});
+
+// ----------------------------------------------------------------- verify: what a swap may cost the agent, for every kind of pair
+
+/** Every kind of pair, as recorded, and the two kinds of sale in the plain form too. */
+const PAIRS = [
+  ["USDC for SOL", USDC_SOL], ["SOL for USDC", SOL_USDC],
+  ["USDC for a token", BONK_BUY], ["SOL for a token", SOL_BONK],
+  ["a token for USDC", BONK_SELL], ["a token for SOL", BONK_SOL],
+  ["a token for USDC, plain", BONK_SELL, true], ["a token for SOL, plain", BONK_SOL, true],
+];
+const pairPlan = (fx, plain) => planFrom(fx, plain ? { fetch: sharedNeverBuilds(fx).fetch } : {});
+const amountOf = (row) => BigInt(row.uiTokenAmount.amount);
+const setAmount = (row, n) => {
+  row.uiTokenAmount.amount = n.toString();
+};
+/** One more token account in the simulation, at a place no token account or wallet has. A side left out: the agent's account does not exist then. */
+function tokenAccountInSim(v, { mint, pre = null, post = null, program = TOKEN_PROGRAM_ADDRESS }) {
+  const used = new Set([0, ...v.preTokenBalances, ...v.postTokenBalances].map((b) => b.accountIndex ?? 0));
+  const i = v.preBalances.findLastIndex((_n, k) => !used.has(k));
+  assert.ok(i > 0, "a free place in the transaction");
+  const row = ({ amount = 0n, owner = WALLET }) => ({ accountIndex: i, mint, owner, programId: program, uiTokenAmount: { amount: String(amount), decimals: 6 } });
+  if (pre) v.preTokenBalances.push(row(pre));
+  if (post) v.postTokenBalances.push(row(post));
+  v.preBalances[i] = String(pre ? pre.lamports ?? 2_039_280 : 0);
+  v.postBalances[i] = String(post ? post.lamports ?? 2_039_280 : 0);
+}
+/** The agent's own balance of a mint falls by `n`: in the account the recording shows, or in one of its accounts added to it. */
+function takeToken(v, mint, n, owner = WALLET) {
+  const row = v.postTokenBalances.find((b) => b.mint === mint && b.owner === owner);
+  if (row) return setAmount(row, amountOf(row) - n);
+  tokenAccountInSim(v, { mint, pre: { amount: 50_000_000n }, post: { amount: 50_000_000n - n } });
+}
+/** The other side pays this much more than recorded, so a small loss cannot show up as "below the minimum". */
+const payMoreSol = (v) => shiftAgentLamports(50_000_000n)(v);
+const TAKEN = "solana_swap.sim_other_asset";
+const TOO_MUCH = "solana_swap.sim_input_outflow";
+const TOO_LITTLE = "solana_swap.sim_output_inflow";
+/** The rules a plan is refused by with this simulation; none when it passes. */
+const rulesOn = async (plan, fx, o) => {
+  try {
+    await S.verifySolanaSwapPlan(plan, intentOf(fx), verifyDeps(fx, o));
+  } catch (err) {
+    failOnHookThrow();
+    assert.ok(err instanceof Refused, `expected Refused, got: ${err.stack}`);
+    return rules(err);
+  }
+  return [];
+};
+/** One loss, on every pair: each must be refused by exactly the rule named, and by nothing when the simulation is as recorded. */
+const onEveryPair = async (loss, rulesFor, editFor) => {
+  const got = {};
+  const want = {};
+  for (const [name, fx, plain] of PAIRS) {
+    const plan = await pairPlan(fx, plain);
+    if (plain) assert.equal(plan.build, "plain", name);
+    assert.deepEqual(await rulesOn(plan, fx), [], `${name}: passes as recorded`);
+    got[name] = await rulesOn(plan, fx, { editSim: (v) => editFor(v, fx) });
+    want[name] = rulesFor(fx);
+  }
+  assert.deepEqual(got, want, loss);
+};
+const from = (fx, mint) => fx.request.from === mint || (mint === USDC_MINT && fx.request.from === "USDC") || (mint === WSOL && fx.request.from === "SOL");
+const to = (fx, mint) => fx.request.to === mint || (mint === USDC_MINT && fx.request.to === "USDC") || (mint === WSOL && fx.request.to === "SOL");
+/** A sale's fee is a share of what the agent received, so a loss of what it was paid in shows there too. */
+const tooLittle = (fx) => [TOO_LITTLE, ...(from(fx, BONK) ? ["solana_swap.fee_account"] : [])];
+const solRule = (fx) => (to(fx, WSOL) ? tooLittle(fx) : [TOO_MUCH]);
+const sideRule = (fx, mint, otherwise) => (from(fx, mint) ? [TOO_MUCH] : to(fx, mint) ? tooLittle(fx) : [otherwise]);
+
+test("verify: a swap between SOL and a token that takes the agent's USDC is refused as another asset (a sale in both forms, and a purchase)", async () => {
+  for (const [fx, plain] of [[BONK_SOL, false], [BONK_SOL, true], [SOL_BONK, false]]) {
+    const plan = await pairPlan(fx, plain);
+    const name = `${fx.request.from.slice(0, 4)} for ${fx.request.to.slice(0, 4)}${plain ? ", plain" : ""}`;
+    const usdc = (pre, post) => ({ editSim: (v) => tokenAccountInSim(v, { mint: USDC_MINT, pre: { amount: pre }, post: { amount: post } }) });
+    const got = await refusalsOf(plan, fx, usdc(5_000_000n, 4_000_000n));
+    assert.deepEqual(got.map((r) => r.rule), [TAKEN], name);
+    assert.match(got[0].message, /reduce the agent's balance of USDC by 1000000/, name);
+    assert.deepEqual(await refusedBy(plan, fx, usdc(5_000_000n, 4_999_999n)), [TAKEN], `${name}: one unit is enough`);
+    // USDC that stays, or a little that a route through USDC leaves behind, is no loss.
+    assert.deepEqual(await rulesOn(plan, fx, usdc(5_000_000n, 5_000_000n)), [], name);
+    assert.deepEqual(await rulesOn(plan, fx, usdc(5_000_000n, 5_000_003n)), [], name);
+  }
+});
+
+test("verify: two real plain builds (WIF for USDC through SOL, JTO for SOL through USDC) pass every check, and stop when the account of the hop loses something", async () => {
+  // Built by Jupiter and simulated on mainnet on 2026-12-27, unsigned (record.mjs). The converted builds above have no hop in the agent's
+  // own accounts; these do. The first wallet had no wrapped SOL account: the build opens one for the hop and closes it.
+  for (const [name, mints] of [["wif-to-usdc-plain", [WIF, WSOL, USDC_MINT]], ["jto-to-sol-plain", ["jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL", USDC_MINT, WSOL]]]) {
+    const fx = fixture(name);
+    const quote = JSON.parse(fx.http.find((h) => h.url.startsWith("/quote")).text);
+    assert.deepEqual(quote.routePlan.map((r) => [r.swapInfo.inputMint, r.swapInfo.outputMint]), [[mints[0], mints[1]], [mints[1], mints[2]]], `${name}: two steps, one after the other`);
+    assert.equal(fx.http.find((h) => h.url.startsWith("/swap")).body.useSharedAccounts, false);
+    const plan = await planFrom(fx, { routeMemory: { plain: { code: "solana_swap.no_buildable_route", what: "x" } } });
+    assert.equal(plan.build, "plain");
+    const ok = await S.verifySolanaSwapPlan(plan, intentOf(fx), verifyDeps(fx));
+    assert.ok(BigInt(ok.simulated.output_inflow) >= BigInt(plan.quote.min_out));
+    if (mints[2] === WSOL) {
+      // The hop's account is the agent's own USDC: as much goes in as comes out, and one unit less is a loss.
+      assert.deepEqual(await refusedBy(plan, fx, { editSim: (v) => takeToken(v, USDC_MINT, 1n, fx.wallet) }), ["solana_swap.sim_other_asset"], name);
+    } else {
+      assert.deepEqual(await refusedBy(plan, fx, { editSim: shiftAgentLamports(-20_000_000n) }), ["solana_swap.sim_input_outflow"], name);
+    }
+    assert.deepEqual(await refusedBy(plan, fx, { editSim: (v) => takeToken(v, mints[0], 1n, fx.wallet) }), ["solana_swap.sim_input_outflow"], `${name}: more of the token than was asked`);
+  }
+});
+
+test("verify: on every kind of pair, a loss of the agent's USDC, SOL, wrapped SOL, the token or any other token is refused", async () => {
+  await onEveryPair("USDC", (fx) => sideRule(fx, USDC_MINT, TAKEN), (v) => takeToken(v, USDC_MINT, 40_000_000n));
+  // SOL and wrapped SOL are one balance to the kit: out of the wallet, or out of a wrapped-SOL account of the agent's.
+  await onEveryPair("SOL", solRule, (v) => shiftAgentLamports(-5_000_000_000n)(v));
+  await onEveryPair("wrapped SOL", solRule, (v) => tokenAccountInSim(v, { mint: WSOL, pre: { amount: 5_000_000_000n, lamports: 5_002_039_280 }, post: { amount: 0n } }));
+  await onEveryPair("a wrapped-SOL account given away", solRule, (v) => tokenAccountInSim(v, { mint: WSOL, pre: { amount: 5_000_000_000n, lamports: 5_002_039_280 }, post: { amount: 5_000_000_000n, lamports: 5_002_039_280, owner: S.JUPITER_PROGRAM } }));
+  // The token swapped; on USDC and SOL it is a token like any other.
+  await onEveryPair("the token", (fx) => sideRule(fx, BONK, TAKEN), (v, fx) => takeToken(v, BONK, to(fx, BONK) ? 1_000_000_000_000n : 30_000_000n));
+  await onEveryPair("another token", () => [TAKEN], (v) => takeToken(v, WIF, 1n));
+});
+
+test("verify: on every kind of pair, an account of the agent's that the swap closes or gives away is refused, even an empty one", async () => {
+  for (const mint of [USDC_MINT, WIF]) {
+    // Closed: its lamports went elsewhere. Then the same with the lamports back in the wallet, which must not count as what a sale returned.
+    await onEveryPair(`closed: ${mint}`, () => [TAKEN], (v) => tokenAccountInSim(v, { mint, pre: { amount: 0n } }));
+    await onEveryPair(`closed into the wallet: ${mint}`, () => [TAKEN], (v) => {
+      tokenAccountInSim(v, { mint, pre: { amount: 0n } });
+      shiftAgentLamports(2_039_280n)(v);
+    });
+    // Given to another owner.
+    await onEveryPair(`given away: ${mint}`, () => [TAKEN], (v) => tokenAccountInSim(v, { mint, pre: { amount: 0n }, post: { amount: 0n, owner: S.JUPITER_PROGRAM } }));
+  }
+});
+
+test("verify: on every kind of pair, an account for another token that the swap creates with the agent's SOL and leaves behind is refused", async () => {
+  // A sale for USDC is refused twice over: for the SOL it takes, and for the account itself.
+  await onEveryPair("created and left behind", (fx) => (from(fx, BONK) && to(fx, USDC_MINT) ? [TOO_MUCH, TOO_MUCH] : [TOO_MUCH]), (v, fx) => {
+    tokenAccountInSim(v, { mint: WIF, post: { amount: 0n } });
+    shiftAgentLamports(-2_039_280n)(v);
+    if (to(fx, WSOL)) payMoreSol(v); // so the rent hides inside a good price
+  });
+});
+
+test("verify: a sale that opens another account for the token sold, or a swap that takes SOL out of an account the agent keeps, is refused", async () => {
+  for (const [fx, plain] of [[BONK_SELL, false], [BONK_SELL, true], [BONK_SOL, false], [BONK_SOL, true]]) {
+    const plan = await pairPlan(fx, plain);
+    assert.deepEqual(await rulesOn(plan, fx, { editSim: (v) => {
+      tokenAccountInSim(v, { mint: BONK, post: { amount: 0n, lamports: 1_000_000 } });
+      shiftAgentLamports(-1_000_000n)(v);
+      if (to(fx, WSOL)) payMoreSol(v);
+    } }), [TOO_MUCH]);
+  }
+  await onEveryPair("SOL out of a kept account", () => [TAKEN], (v) => tokenAccountInSim(v, { mint: WIF, pre: { lamports: 9_000_000 }, post: { lamports: 2_039_280 } }));
+});
+
+test("verify: an account for USDC that a swap between SOL and a token creates costs its rent and no more", async () => {
+  for (const [fx, plain] of [[BONK_SOL, false], [BONK_SOL, true], [SOL_BONK, false]]) {
+    const plan = await pairPlan(fx, plain);
+    const made = (lamports, extra = 0n) => ({ editSim: (v) => {
+      tokenAccountInSim(v, { mint: USDC_MINT, post: { amount: 0n, lamports } });
+      shiftAgentLamports(-BigInt(lamports) - extra)(v);
+      if (to(fx, WSOL)) payMoreSol(v);
+    } });
+    assert.deepEqual(await rulesOn(plan, fx, made(2_039_280)), [], "the kit's own instruction may create it, and it stays the agent's");
+    assert.ok((await refusedBy(plan, fx, made(4_300_000))).includes(TOO_MUCH), "more than the cap on fees and rent");
+  }
 });
 
 test("verify refuses on the simulation (fee): an output fee above the share of the payout, in the wrong account, or missing; an input fee above its share", async () => {
@@ -2654,6 +3525,27 @@ test("execute: a swap for a token and one of a token are signed under the limits
     assert.equal(rig.sent.length, 1);
     assert.deepEqual(entries().slice(before).map((r) => r.status), ["submitted", "signed", "confirmed"]);
   }
+});
+
+test("execute: a one-time cost that appears or grows in the check right before signing is refused: nothing reserved, nothing signed", async () => {
+  policyAllow("50", "100000");
+  /** The same bytes, simulated again at execute: now the venue's account costs `rent`. `bound` is what the owner was shown. */
+  const run = async (rent, bound) => {
+    const { signer, plan, rig, deps } = await setup(WIF_PLAIN, { extraMints: [WIF], planOpts: { routeMemory: { plain: { code: "solana_swap.no_buildable_route", what: "x" } } }, editSim: firstSale({ rent }) });
+    let signatures = 0;
+    // The kit takes the key pair itself, once for each signature.
+    const counting = { address: signer.address, get keyPair() { signatures++; return signer.keyPair; } };
+    const before = entries().length;
+    const got = await S.executeSolanaSwap(plan, { ...deps, signer: counting, usdNotional: 1, intent: { ...deps.intent, max_one_time_cost_lamports: bound } }).then((r) => r.verification.simulated.one_time_cost_lamports ?? "0", (e) => (e instanceof Refused ? rules(e) : Promise.reject(e)));
+    return { got, rows: entries().slice(before).map((r) => r.status), signatures, sent: rig.sent.length };
+  };
+  const signed = (got) => ({ got: String(got), rows: ["submitted", "signed", "confirmed"], signatures: 1, sent: 1 });
+  const stopped = { got: ["price_changed"], rows: [], signatures: 0, sent: 0 };
+  assert.deepEqual(await run(FIRST_SALE_RENT, "0"), stopped, "it appeared");
+  assert.deepEqual(await run(FIRST_SALE_RENT, String(FIRST_SALE_RENT - 1n)), stopped, "it grew");
+  assert.deepEqual(await run(FIRST_SALE_RENT, String(FIRST_SALE_RENT)), signed(FIRST_SALE_RENT), "the same");
+  assert.deepEqual(await run(1n, String(FIRST_SALE_RENT)), signed(1n), "lower");
+  assert.deepEqual(await run(0n, "0"), signed(0n), "none, and none shown");
 });
 
 // ----------------------------------------------------------------- dry run, with a token

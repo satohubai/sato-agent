@@ -61,7 +61,7 @@ A preview is written to the agent's folder under its `job_id` (`previews/`), so 
 |---|---|
 | the arguments given with this `job_id` | `job_conflict` |
 | who is paid (`send`, `pay`, `checkout`, a bridge's recipient) | `payee_changed` |
-| a higher price, amount, fee or size | `price_changed` |
+| a higher price, amount, fee, one-time cost or size | `price_changed` |
 | less received, or a worse limit price | `price_bound` |
 | the asset, network, product or what is acted on | `job_conflict` |
 | the wallet that would sign | `wallet_changed` |
@@ -74,7 +74,7 @@ What each preview holds:
 
 - `send`, `checkout`: the network, asset, recipient and amount. A `checkout` payment request that the merchant's server builds is held to the same payees and no larger amount.
 - `pay`: the URL, method, network, digests of the body and headers, and for a `GET` the recipient and price. A `POST` preview asks nothing, so it holds no price or recipient: `max_price` and the owner's limits do.
-- `swap`: the network, both assets, the amount, the slippage, Sato Hub's fee and the least received. When the price moves between preview and execute, the swap still runs if the transaction can be built to pay no less than the preview showed (quoted again with less slippage, never more), and is refused with `price_bound` before anything is signed if it cannot.
+- `swap`: the network, both assets, the amount, the slippage, Sato Hub's fee, the least received and the one-time cost in SOL (a token sold for USDC on Solana may have one; a preview that shows none allows none). When the price moves between preview and execute, the swap still runs if the transaction can be built to pay no less than the preview showed (quoted again with less slippage, never more), and is refused with `price_bound` before anything is signed if it cannot.
 - `bridge`: both networks, both assets, the amount, the recipient, the fixed fee and what arrives. When the price moves between preview and execute so that less would arrive than the preview showed, the execute is refused with `price_bound` before anything is signed.
 - `giftcard_buy`: the network, product, value and top-up number (as a keyed digest). The price is not known at preview; `max_price` and the limits hold it.
 - `perps_open`, `perps_close`: the market, side, leverage, size and limit price. The order is never sent at a worse limit than the preview showed.

@@ -17,6 +17,59 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 - The kit-update notice gives the npm install command, with GitHub as the alternative.
 - The Python agent template says the package is on PyPI as `sato-agent`.
 
+Solana token swaps: some that could not be built now can, and the ones that stop say why. None of your limits changed, and no fee,
+slippage or approval rule. One built-in check on SOL now allows a one-time account cost, in one kind of sale (below). Every
+transaction is still decoded, checked and simulated in full before it is signed.
+
+### Fixed
+
+- **Some tokens could be bought but not sold.** Jupiter cannot build every route with its shared accounts, and when it had no
+  other route the sale stopped. The kit now tries such a sale once more the plain way, through the wallet's own accounts, with
+  the same slippage limit and the same Sato Hub fee. It does this only for a sale, only after the usual way has run out, and only
+  for a route that passes through nothing but the token, USDC and SOL. When Jupiter's best route also passes through another
+  token, the kit asks again for one that does not, at most twice in one swap, and says so. Some sales still stop, for example
+  when a very small holding costs more to sell than it returns.
+- **A wallet's first sale of a token for SOL could be stopped by the kit's own fee check.** Some pools open an account for a
+  wallet's first trade, paid out of the sale. The kit left that SOL out when it worked out the largest fee it would accept, so
+  the normal Sato Hub fee looked too high (`solana_swap.fee_account`). It now counts it, up to the cost of one token account.
+  The fee itself and the minimum you receive are the same. When that one-time cost puts a small sale below its minimum, the sale
+  still stops, and the message says so.
+- **A first sale of such a token for USDC stopped as well** (`solana_swap.sim_input_outflow`), because there the account is paid for
+  with the wallet's own SOL. The kit now allows that cost when a token is sold for USDC: only as much SOL as the simulation shows
+  in newly created accounts, and at most the cost of one token account (0.00203928 SOL). Network fee, a USDC account of your own
+  and this cost together stay under the cap the kit already had (0.00418356 SOL). The dry run and the result show it as a
+  one-time cost, in SOL. A sale stops when that cost is worth more than the USDC it returns, at the SOL price in Jupiter's own
+  quote, or when the quote holds no such price. Nothing else checks that price: the limits in SOL above do not depend on it.
+- **Within one run, and from an MCP preview to its execute, what is signed never costs more, once, than what was shown.** Every
+  later check of the same sale (the execute after a preview, the last check before signing, a rebuilt transaction) is held to the
+  one-time cost of the first. If it is higher by then, nothing is signed and the sale stops as `price_changed`; use `--dry-run` or
+  a new preview to see the new cost before anything is signed. On the command line a `--dry-run` does not bind the next command:
+  that one is a new run, with its own quote and its own one-time cost, under the same caps. In ask mode, where you approve before
+  the quote, the request now says the most such a sale may cost (`needs_approval.one_time_cost` with `--json`).
+- **A price that moved between the quote and the simulation** no longer stops a swap at once. The kit asks for one fresh quote,
+  with the same slippage limit and fee, and checks everything again. It does this once, before anything is signed. If that
+  stops too, the message says it was tried twice.
+- **A swap between SOL and a token is now checked for the wallet's USDC too.** The kit's own simulation refused a swap that took
+  any other token, but on these pairs it did not look at USDC. It now refuses on every pair a swap that would take USDC, close or
+  give away one of the wallet's other token accounts, or leave behind a new account for a token that is not part of the swap.
+  Earlier versions, v0.7.2 included, have this gap.
+- **"No quote" is said as no quote.** When Sato Hub gets no quote from Jupiter for a Solana swap, the kit says so and gives Sato
+  Hub's reason (`sato_no_quote`). It may be a temporary problem, so it is worth one more try later. It used to say the answer was
+  about a different swap (`response_mismatch`).
+- **No stop without a reason.** When the Solana server limits how often it answers, the kit waits and asks again, at most twice;
+  when the server cannot be reached or reports a fault, once. This now covers the reads before a swap, the lookup tables and the
+  simulation, and adds at most 15 seconds to one swap. If there is still no answer, the stop has a rule id and names the setting
+  for another server (`SATO_AGENT_SOLANA_RPC`): `solana_swap.rpc_rate_limited`, or `solana_swap.rpc_unavailable` when the server
+  cannot be reached, reports a fault or gives no answer in time. Other failures while a transaction is verified still stop as
+  `solana_swap.decode` or `solana_swap.sim_unavailable`. A quote Sato Hub did not return, a link it could not resolve and an expired Solana quote have
+  rule ids too.
+- **Less waiting, and a line that says why.** The kit prints one line before it builds a sale the plain way and one before it asks
+  for a fresh quote (not with `--json`). A second build of the same swap starts from what Jupiter could not build the first time.
+- **`--json` says when to try again.** After a stop because Sato Hub had no quote or the Solana server gave no usable answer, the next
+  step is `run_again_later`. A real swap that ended in an error still says to look at what was recorded first.
+- **Clearer words** when Jupiter cannot build a token's routes (repeating the same swap will not help), when a token sits in an
+  account Jupiter does not use, and when a sale takes more SOL in fees and rent than it returns.
+
 ## v0.7.2 (2026-12-27)
 
 Packaging only. The kit is on npm as `sato-agent`; a registry manifest (`server.json`) is added. No command, limit or

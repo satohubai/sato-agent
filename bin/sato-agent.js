@@ -446,7 +446,7 @@ function failJson(err, { kitUpdate = null, text, code } = {}) {
   if (err instanceof NeedsApproval) {
     // The one-time code works for whoever holds it, so it stays out of JSON: the owner's text output is the one place that prints it.
     machine.hide(err.approval.code);
-    const extra = { needs_approval: { code: null, code_withheld: true, expires_at: err.approval.expires_at, intent: err.intent, ...(err.reasons ? { reasons: err.reasons } : {}), ...(err.cost_ceiling_pct ? { cost_ceiling_pct: err.cost_ceiling_pct } : {}), ...(err.fee_line ? { fee: err.fee_line } : {}), ...(err.card?.length ? { card: err.card } : {}) } };
+    const extra = { needs_approval: { code: null, code_withheld: true, expires_at: err.approval.expires_at, intent: err.intent, ...(err.reasons ? { reasons: err.reasons } : {}), ...(err.cost_ceiling_pct ? { cost_ceiling_pct: err.cost_ceiling_pct } : {}), ...(err.fee_line ? { fee: err.fee_line } : {}), ...(err.one_time_cost_line ? { one_time_cost: err.one_time_cost_line } : {}), ...(err.card?.length ? { card: err.card } : {}) } };
     return machine.fail(err, { extra }); // not scrubbed: the card is there to be read by the owner, and can name the recipient
   }
   return machine.fail(err, { text, code, scrub, ...ledgerSays(err) });

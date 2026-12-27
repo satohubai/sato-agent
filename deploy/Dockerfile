@@ -28,7 +28,7 @@ COPY bin ./bin
 COPY src ./src
 COPY skills ./skills
 COPY docs ./docs
-COPY BOT.md README.md LICENSE CHANGELOG.md TRADEMARKS.md ./
+COPY BOT.md README.md LICENSE CHANGELOG.md TRADEMARKS.md server.json ./
 
 RUN chmod 755 /app/bin/sato-agent.js \
     && ln -s /app/bin/sato-agent.js /usr/local/bin/sato-agent \

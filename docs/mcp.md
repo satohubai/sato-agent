@@ -3,6 +3,22 @@
 `sato-agent mcp` gives an AI host (an MCP client) tools for this agent's folder. When the host closes the server's input, requests it
 had already sent are still answered, for up to 10 seconds, and then the server ends. A stop signal ends it at once.
 
+## Adding it to an MCP client
+
+With the kit installed, the server's command is `sato-agent mcp`. A client can also start it from npm without installing it first:
+
+```json
+{
+  "mcpServers": {
+    "sato-agent": { "command": "npx", "args": ["-y", "sato-agent", "mcp"] }
+  }
+}
+```
+
+`sato-agent` there means the latest version on npm; write `sato-agent@0.7.2` to stay on one.
+
+The server starts with no setup. Until it has one there is no wallet address and there are no limits, and no action tools. To give the agent its own wallet and let it act, the owner runs these in a terminal, once: `npx -y sato-agent init`, then `npx -y sato-agent policy set` with the chains and both limits (see the README), then `npx -y sato-agent mcp actions on` (below). The server and those commands use `~/.sato-agent`, unless `SATO_AGENT_HOME` names another folder: then give the same one to both.
+
 ## Reading is always on
 
 The host can always look things up: the account and what is left of the limits (`overview`, `mcp_status`), what works on each chain (`chains`), jobs and their outcomes (`jobs`, `job`), prices, tokens and Sato Hub's listings. These tools sign nothing and spend nothing. One of them writes: `reconcile` records what became of spends whose outcome was not known, and changes nothing else. With `sato-agent mcp --read-only` they are the only tools.

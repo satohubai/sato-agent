@@ -2,6 +2,14 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
+## v0.7.2 (2026-12-27)
+
+Packaging only. The kit is on npm as `sato-agent`; a registry manifest (`server.json`) is added. No command, limit or
+behaviour changed since v0.7.0.
+
+Also fixed: the header of `skills/sato-agent/SKILL.md` now parses as YAML, so skill installers can read it, and the
+Python package's description and homepage are corrected.
+
 ## v0.7.1 (2026-12-26)
 
 Documentation only. The README now opens with what the kit is for any agent and the ways to run it, and the Grok Bot setup

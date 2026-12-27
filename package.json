@@ -1,6 +1,7 @@
 {
   "name": "sato-agent",
-  "version": "0.7.1",
+  "version": "0.7.2",
+  "mcpName": "ai.satohub/agent",
   "description": "The onchain agent kit from Sato Hub: a wallet, swaps, perps, x402 payments and purchases for any AI agent, inside limits its owner sets.",
   "type": "module",
   "bin": {
@@ -19,7 +20,8 @@
     "LICENSE",
     "CHANGELOG.md",
     "TRADEMARKS.md",
-    "npm-shrinkwrap.json"
+    "npm-shrinkwrap.json",
+    "server.json"
   ],
   "engines": {
     "node": ">=20.18"
@@ -32,9 +34,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/satohubai/sato-agent.git"
+    "url": "git+https://github.com/satohubai/sato-agent.git"
   },
-  "homepage": "https://satohub.ai/mcp",
+  "homepage": "https://satohub.ai/kit",
+  "bugs": {
+    "url": "https://github.com/satohubai/sato-agent/issues"
+  },
   "license": "MIT",
   "author": "Sato Hub (https://satohub.ai)",
   "keywords": [
@@ -48,7 +53,11 @@
     "polygon",
     "solana",
     "agent-wallet",
-    "sato-hub"
+    "sato-hub",
+    "mcp",
+    "onchain-agents",
+    "hyperliquid",
+    "ai-agents"
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",

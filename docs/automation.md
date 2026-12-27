@@ -6,7 +6,7 @@ same checks, limits, simulation and fee disclosure as the command typed by hand.
 of its own.
 
 A rule runs only while something runs the kit: `sato-agent auto daemon`, or `sato-agent auto run-due` from
-cron ([deploy/README.md](https://github.com/satohubai/sato-agent/blob/v0.7.1/deploy/README.md)). A machine that is off or asleep runs nothing.
+cron ([deploy/README.md](https://github.com/satohubai/sato-agent/blob/v0.7.2/deploy/README.md)). A machine that is off or asleep runs nothing.
 
 `auto run-due` exits 0 when the tick itself completed, even when a rule's run was refused or failed. To know
 what happened to each run, read `runs[].state` in its `--json` answer (or `auto runs`), never the exit code alone.

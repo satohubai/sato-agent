@@ -18,12 +18,14 @@ It runs on any always-on machine with Node 20.18+: a laptop, a server, a contain
 
 ## Ways to run it
 
+The kit is on npm as `sato-agent`; the [Quickstart](#quickstart) has the install line.
+
 | How | What you get |
 |---|---|
 | Command line | Every command prints JSON with `--json`, so an agent that can run commands can drive it. |
-| Local MCP server | `sato-agent mcp` gives an MCP host read tools, and action tools once you turn them on. See [docs/mcp.md](docs/mcp.md). |
-| Python | [`python/`](https://github.com/satohubai/sato-agent/blob/v0.7.1/python/README.md) starts the kit from a Python agent, with examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. |
-| Docker and hosts | [`deploy/`](https://github.com/satohubai/sato-agent/blob/v0.7.1/deploy/README.md) has a Dockerfile, a compose file and notes for a home computer, a VPS, a Grok Bot computer, Fly.io and Railway. |
+| Local MCP server | `sato-agent mcp` gives an MCP host read tools, and action tools once you turn them on. An MCP host can also start it with `npx -y sato-agent mcp`. See [docs/mcp.md](docs/mcp.md). |
+| Python | [`python/`](https://github.com/satohubai/sato-agent/blob/v0.7.2/python/README.md) starts the kit from a Python agent, with examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. |
+| Docker and hosts | [`deploy/`](https://github.com/satohubai/sato-agent/blob/v0.7.2/deploy/README.md) has a Dockerfile, a compose file and notes for a home computer, a VPS, a Grok Bot computer, Fly.io and Railway. |
 | Grok Bot | One message sets it up. See [On a Grok Bot](#on-a-grok-bot). |
 
 [docs/coverage.md](docs/coverage.md) says what has been tested on which chain, wallet and host, and what has not.
@@ -33,7 +35,9 @@ It runs on any always-on machine with Node 20.18+: a laptop, a server, a contain
 Needs Node 20.18 or newer. An install with `--engine-strict` needs Node 22.12 or newer.
 
 ```sh
-npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.1
+npm install --ignore-scripts --prefix ~/.sato-agent-cli sato-agent@0.7.2
+# Or install from GitHub, at a tag (a commit id after the # installs that exact commit):
+#   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.2
 alias sato-agent=~/.sato-agent-cli/node_modules/.bin/sato-agent
 # On Node older than 22.12, npm may also print "EBADENGINE" for commander@15: it is the command-line
 # helper of a Solana library, and the kit never loads it (test/setup-docs.test.js checks that).
@@ -427,7 +431,7 @@ With `--json`, standard output is exactly one JSON document, for help, mistakes,
   "refused": [{ "rule": "max_usd_per_tx", "limit": 5, "observed": 20, "message": "..." }],
   "sato_agent": {
     "schema": 1,
-    "version": "0.7.1",
+    "version": "0.7.2",
     "command": "send",
     "ok": false,
     "result": "refused",
@@ -456,8 +460,8 @@ Every limit change is written to the ledger and shown in `status`; a raise is sh
 
 ### From Python, and in a container
 
-- **Python.** [`python/`](https://github.com/satohubai/sato-agent/blob/v0.7.1/python/README.md) (in the repository, not in the npm package) is a small package that starts this kit from a Python agent: every command with `--json`, the local MCP server, and examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. It is not a port, and it is not on PyPI.
-- **Docker and hosts.** [`deploy/`](https://github.com/satohubai/sato-agent/blob/v0.7.1/deploy/README.md) (in the repository, not in the npm package) has a Dockerfile and a compose file, and says where the wallet lives, how to back it up, and what to set on a home computer, a VPS, a Grok Bot computer, Fly.io or Railway.
+- **Python.** [`python/`](https://github.com/satohubai/sato-agent/blob/v0.7.2/python/README.md) (in the repository, not in the npm package) is a small package that starts this kit from a Python agent: every command with `--json`, the local MCP server, and examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. It is not a port. It is on PyPI as `sato-agent`, and needs the Node kit installed first.
+- **Docker and hosts.** [`deploy/`](https://github.com/satohubai/sato-agent/blob/v0.7.2/deploy/README.md) (in the repository, not in the npm package) has a Dockerfile and a compose file, and says where the wallet lives, how to back it up, and what to set on a home computer, a VPS, a Grok Bot computer, Fly.io or Railway.
 
 ## Add a capability
 

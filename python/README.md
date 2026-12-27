@@ -6,17 +6,19 @@ signature stay in the kit, so they work the same way from Python as from a termi
 
 ## Install
 
-1. Install the kit (Node 20.18 or newer), as the main README says:
+1. Install the kit first (Node 20.18 or newer). This package does not contain it.
 
    ```sh
-   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.1
+   npm install -g --ignore-scripts sato-agent@0.7.2
+   # Or from GitHub, pinned, in a folder of its own:
+   #   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.2
    ```
 
-2. Install this package from the `python/` folder of the repository. It is not on PyPI.
+2. Install this package. It is on PyPI as `sato-agent`.
 
    ```sh
-   pip install ./python            # no dependencies
-   pip install "./python[mcp]"     # adds the official MCP SDK, for SatoAgentMCP
+   python -m pip install sato-agent==0.7.2            # no dependencies
+   python -m pip install "sato-agent[mcp]==0.7.2"     # adds the official MCP SDK, for SatoAgentMCP
    ```
 
 Python 3.10 or newer.
@@ -26,7 +28,7 @@ Python 3.10 or newer.
 ```python
 from sato_agent import SatoAgent, Refused, Unconfirmed, NeedsOwner
 
-agent = SatoAgent(cli="~/.sato-agent-cli/node_modules/.bin/sato-agent")   # or "sato-agent" if it is on PATH
+agent = SatoAgent()   # "sato-agent" on PATH; after the GitHub install, cli="~/.sato-agent-cli/node_modules/.bin/sato-agent"
 status = agent.status()
 price = agent.price("--chain=base", "--from=USDC", "--to=ETH", "--amount=5")
 ```
@@ -101,7 +103,7 @@ provider's key is not passed to it.
 
 ## Frameworks
 
-In [`examples/`](examples/). Each hands a model lookups only, so none of them signs or spends.
+In [`examples/`](https://github.com/satohubai/sato-agent/tree/v0.7.2/python/examples). Each hands a model lookups only, so none of them signs or spends.
 
 | File | For |
 |---|---|

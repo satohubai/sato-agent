@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sato-agent"
-version = "0.7.1"
-description = "Drive the Sato Agent kit (Node) from Python: its command line and its local MCP server."
+version = "0.7.2"
+description = "Use the Sato Agent command line and local MCP server from Python. Requires the Node program."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -22,7 +22,7 @@ mcp = ["mcp>=1.10,<3"]  # 1.10 is the first with structured tool results
 test = ["pytest>=8"]
 
 [project.urls]
-Homepage = "https://satohub.ai/mcp"
+Homepage = "https://satohub.ai/kit"
 Repository = "https://github.com/satohubai/sato-agent"
 
 [tool.hatch.build.targets.wheel]

@@ -55,14 +55,25 @@ test("the manifest names what npm needs: name, bin, exports, repository, licence
   assert.equal(pkg.name, "sato-agent");
   assert.deepEqual(pkg.bin, { "sato-agent": "bin/sato-agent.js" });
   assert.deepEqual(pkg.exports, { "./package.json": "./package.json" });
-  assert.equal(pkg.repository.url, "https://github.com/satohubai/sato-agent.git");
+  assert.equal(pkg.repository.url, "git+https://github.com/satohubai/sato-agent.git");
   assert.equal(pkg.license, "MIT");
   assert.notEqual(pkg.private, true);
 });
 
+// The official MCP Registry reads server.json and checks that the npm package of that version names the same server (`mcpName`).
+test("server.json agrees with package.json, fits the registry's description limit and is in the package", () => {
+  const server = JSON.parse(readFileSync(join(ROOT, "server.json"), "utf8"));
+  assert.equal(pkg.mcpName, server.name);
+  assert.equal(server.version, pkg.version);
+  assert.deepEqual(server.packages.map((p) => [p.registryType, p.identifier, p.version, p.transport.type]), [["npm", pkg.name, pkg.version, "stdio"]]);
+  assert.deepEqual(server.packages[0].packageArguments, [{ type: "positional", value: "mcp" }]);
+  assert.ok(server.description.length <= 100, `${server.description.length} characters`);
+  assert.ok(listed.files.some((f) => f.path === "server.json"), "server.json is not in the package");
+});
+
 test("the package holds only what runs and its documents: no test, script, .env or other dev file", () => {
   const paths = listed.files.map((f) => f.path);
-  const top = /^(?:bin\/|src\/|skills\/|docs\/[^/]+\.md$|(?:package\.json|npm-shrinkwrap\.json|README\.md|BOT\.md|CHANGELOG\.md|LICENSE|TRADEMARKS\.md)$)/;
+  const top = /^(?:bin\/|src\/|skills\/|docs\/[^/]+\.md$|(?:package\.json|npm-shrinkwrap\.json|server\.json|README\.md|BOT\.md|CHANGELOG\.md|LICENSE|TRADEMARKS\.md)$)/;
   assert.deepEqual(paths.filter((p) => !top.test(p)), []);
   assert.deepEqual(paths.filter((p) => /(^|\/)(tests?|fixtures?|stubs|node_modules)\/|\.test\.[cm]?js$|(^|\/)\.[^/]+|\.(pem|key|p12|tgz|log)$/i.test(p)), []);
   for (const need of ["package.json", "npm-shrinkwrap.json", "README.md", "BOT.md", "CHANGELOG.md", "LICENSE", pkg.bin["sato-agent"], "skills/sato-agent/SKILL.md"]) {
@@ -151,6 +162,49 @@ test("an install of the packed kit on the stated Node floor: commander 15 is the
   assert.notEqual(strict.status, 0, `a strict install passed on node ${floor}: the README and this test are out of date`);
   assert.match(strict.stderr, /EBADENGINE/);
   assert.match(strict.stderr, /commander@15\./);
+});
+
+// A host that reads skills parses this header as YAML, and skips the skill when it cannot. No YAML library is among the kit's
+// dependencies, so this is a strict subset: `key: value` lines and one level of nesting, where a value is a quoted string that
+// covers its whole line, or plain text that YAML cannot read as anything else.
+function skillHeader(text) {
+  const block = text.match(/^---\n([\s\S]*?)\n---\n/);
+  assert.ok(block, "SKILL.md has no header");
+  const header = {};
+  let nest = null;
+  for (const line of block[1].split("\n")) {
+    const m = line.match(/^( {2})?([a-z][a-z-]*):(?: (.*))?$/);
+    assert.ok(m, `not a "key: value" line: ${line.slice(0, 60)}`);
+    const [, indent, key, value] = m;
+    const into = indent ? nest : header;
+    assert.ok(into && !(key in into), `${key} is misplaced or repeated`);
+    if (value === undefined) {
+      assert.ok(!indent, `${key} has no value`);
+      nest = into[key] = {};
+      continue;
+    }
+    if (value.startsWith("'")) {
+      assert.match(value, /^'(?:[^']|'')*'$/, `${key}: the single-quoted string does not cover the whole line`);
+      into[key] = value.slice(1, -1).replaceAll("''", "'");
+    } else if (value.startsWith('"')) {
+      assert.match(value, /^"(?:[^"\\]|\\["\\])*"$/, `${key}: the double-quoted string does not cover the whole line`);
+      into[key] = JSON.parse(value);
+    } else {
+      assert.doesNotMatch(value, /^[-?:,[\]{}#&*!|>%@`\s]|: | #|:$|\s$/, `${key}: not safe as plain YAML text`);
+      into[key] = value === "true" ? true : value === "false" ? false : value;
+    }
+  }
+  return header;
+}
+
+test("the skill's header is valid YAML, with a name and a description a skill host accepts", () => {
+  const header = skillHeader(readFileSync(join(ROOT, "skills/sato-agent/SKILL.md"), "utf8"));
+  assert.equal(header.name, "sato-agent");
+  assert.equal(typeof header.description, "string");
+  assert.ok(header.description.length > 0 && header.description.length <= 1024, `${header.description?.length} characters`);
+  assert.equal(typeof header["when-to-use"], "string");
+  // The form that broke it: quoted phrases separated by commas.
+  assert.throws(() => skillHeader('---\nwhen-to-use: "a", "b"\n---\n'));
 });
 
 /** The packed kit's CLI. `preload` is one test stub; NODE_OPTIONS is cleared so that nothing else is loaded into it. */

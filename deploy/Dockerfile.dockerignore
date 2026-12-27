@@ -11,6 +11,7 @@
 !LICENSE
 !CHANGELOG.md
 !TRADEMARKS.md
+!server.json
 
 # And never these, wherever they are.
 **/.env*

@@ -9,16 +9,16 @@ signature stay in the kit, so they work the same way from Python as from a termi
 1. Install the kit first (Node 20.18 or newer). This package does not contain it.
 
    ```sh
-   npm install -g --ignore-scripts sato-agent@0.7.3
+   npm install -g --ignore-scripts sato-agent@0.7.4
    # Or from GitHub, pinned, in a folder of its own:
-   #   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.3
+   #   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.4
    ```
 
 2. Install this package. It is on PyPI as `sato-agent`.
 
    ```sh
-   python -m pip install sato-agent==0.7.3            # no dependencies
-   python -m pip install "sato-agent[mcp]==0.7.3"     # adds the official MCP SDK, for SatoAgentMCP
+   python -m pip install sato-agent==0.7.4            # no dependencies
+   python -m pip install "sato-agent[mcp]==0.7.4"     # adds the official MCP SDK, for SatoAgentMCP
    ```
 
 Python 3.10 or newer.
@@ -103,7 +103,7 @@ provider's key is not passed to it.
 
 ## Frameworks
 
-In [`examples/`](https://github.com/satohubai/sato-agent/tree/v0.7.3/python/examples). Each hands a model lookups only, so none of them signs or spends.
+In [`examples/`](https://github.com/satohubai/sato-agent/tree/v0.7.4/python/examples). Each hands a model lookups only, so none of them signs or spends.
 
 | File | For |
 |---|---|

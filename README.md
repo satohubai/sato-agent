@@ -26,8 +26,8 @@ The kit is on npm as `sato-agent`; the [Quickstart](#quickstart) has the install
 |---|---|
 | Command line | Every command prints JSON with `--json`, so an agent that can run commands can drive it. |
 | Local MCP server | `sato-agent mcp` gives an MCP host read tools; `sato-agent mcp actions on` adds tools that act. An MCP host can also start it with `npx -y sato-agent mcp`. See [docs/mcp.md](docs/mcp.md). |
-| Python | [`python/`](https://github.com/satohubai/sato-agent/blob/v0.7.3/python/README.md) starts the kit from a Python agent, with examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. |
-| Docker and hosts | [`deploy/`](https://github.com/satohubai/sato-agent/blob/v0.7.3/deploy/README.md) has a Dockerfile, a compose file and notes for a home computer, a VPS, a Grok Bot computer, Fly.io and Railway. |
+| Python | [`python/`](https://github.com/satohubai/sato-agent/blob/v0.7.4/python/README.md) starts the kit from a Python agent, with examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. |
+| Docker and hosts | [`deploy/`](https://github.com/satohubai/sato-agent/blob/v0.7.4/deploy/README.md) has a Dockerfile, a compose file and notes for a home computer, a VPS, a Grok Bot computer, Fly.io and Railway. |
 | Grok Bot | One message sets it up. See [On a Grok Bot](#on-a-grok-bot). |
 
 [docs/coverage.md](docs/coverage.md) says what has been tested on which chain, wallet and host, and what has not.
@@ -35,7 +35,7 @@ The kit is on npm as `sato-agent`; the [Quickstart](#quickstart) has the install
 ## Quickstart
 
 ```sh
-npm install --ignore-scripts --prefix ~/.sato-agent-cli sato-agent@0.7.3
+npm install --ignore-scripts --prefix ~/.sato-agent-cli sato-agent@0.7.4
 alias sato-agent=~/.sato-agent-cli/node_modules/.bin/sato-agent
 
 # This agent's own wallet.
@@ -73,7 +73,7 @@ Needs Node 20.18 or newer. An install with `--engine-strict` needs Node 22.12 or
 
 ```sh
 # Or install from GitHub, at a tag (a commit id after the # installs that exact commit):
-#   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.3
+#   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.4
 # On Node older than 22.12, npm may also print "EBADENGINE" for commander@15: it is the command-line
 # helper of a Solana library, and the kit never loads it (test/setup-docs.test.js checks that).
 ```
@@ -195,6 +195,8 @@ Add `--json` to any command for machine-readable output, errors included. See "J
 `--dry-run` works only on `send`, `pay`, `swap`, `bridge`, `buy`, `checkout`, `order`, `giftcard buy`, `perps open`, `perps close`, `passport set-wallet`, `exchange order`, `auto add` and `auto run-due`: the checks run, and no payment or transaction is signed. For `perps open` and `perps close` it reads Hyperliquid and shows the order it would send; it does not ask Sato Hub for the plan. `perps close-all`, `enable` and `revoke` refuse the flag (exit 2, before anything is read, sent or signed), and so does every other command that signs, spends, saves or registers something. Read-only commands ignore it. So do two that spend nothing but can write a little, with or without the flag: `giftcard search`, `detail` and `status` sign in to Bitrefill when there is no valid session (a sign-in message, a saved session, a ledger row), and `bridge status` can update its own ledger row. `passport pending` only reads too, but it signs its request with the wallet every time, so it refuses the flag. Up to v0.6.7 the commands named so far that refuse the flag accepted it and ran for real; see CHANGELOG.md. `reconcile`, which is newer than v0.6.7, refuses the flag as well: it signs and sends nothing, but it writes what it finds to the ledger, which can take a spend out of the 24-hour total.
 
 **A word a command does not know stops it.** Every command that acts, and every `perps` command, refuses an extra word (exit 2, nothing done), because it may be a mistyped `--dry-run`: `—dry-run`, `dry run`, `[--dry-run]`. The same goes for one that ended up as another option's value, as in `--approve —dry-run`, or at the end of a quoted text, as in `--name "My agent —dry-run"`. `perps close-all` refuses `--market`, because it closes every position. Options start with two plain hyphens; put quotes around a value that has spaces.
+
+**Upgrading to v0.7.4:** nothing to change; upgrade if your agent swaps or bridges. (1) Selling a chain's own coin (ETH, BNB, POL) no longer runs out of gas. (2) Larger swaps, and swaps on Base, are no longer stopped by the kit's own simulation when the trade is good. (3) On Solana, many newer pump.fun coins can now be bought, and a route that falls short is tried again around the venue that caused it. (4) A stuck approval no longer blocks the trades after it. (5) Selling more than the wallet holds says so. The full list is in [CHANGELOG.md](CHANGELOG.md).
 
 **Upgrading to v0.7.3:** nothing changes for a working agent. New: (1) swaps and bridges on Ethereum and Optimism; add them to your agent's chains with `policy set --chains` (adding a chain is a raise: it takes effect 24 hours later). (2) `sato-agent perps setup` sets up Hyperliquid perps in one command: your limits, then the three owner steps. (3) Some Solana tokens that could be bought but not sold can now be sold. The full list is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -447,7 +449,7 @@ With `--json`, standard output is exactly one JSON document, for help, mistakes,
   "refused": [{ "rule": "max_usd_per_tx", "limit": 5, "observed": 20, "message": "..." }],
   "sato_agent": {
     "schema": 1,
-    "version": "0.7.3",
+    "version": "0.7.4",
     "command": "send",
     "ok": false,
     "result": "refused",
@@ -476,8 +478,8 @@ Every limit change is written to the ledger and shown in `status`; a raise is sh
 
 ### From Python, and in a container
 
-- **Python.** [`python/`](https://github.com/satohubai/sato-agent/blob/v0.7.3/python/README.md) (in the repository, not in the npm package) is a small package that starts this kit from a Python agent: every command with `--json`, the local MCP server, and examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. It is not a port. It is on PyPI as `sato-agent`, and needs the Node kit installed first.
-- **Docker and hosts.** [`deploy/`](https://github.com/satohubai/sato-agent/blob/v0.7.3/deploy/README.md) (in the repository, not in the npm package) has a Dockerfile and a compose file, and says where the wallet lives, how to back it up, and what to set on a home computer, a VPS, a Grok Bot computer, Fly.io or Railway.
+- **Python.** [`python/`](https://github.com/satohubai/sato-agent/blob/v0.7.4/python/README.md) (in the repository, not in the npm package) is a small package that starts this kit from a Python agent: every command with `--json`, the local MCP server, and examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. It is not a port. It is on PyPI as `sato-agent`, and needs the Node kit installed first.
+- **Docker and hosts.** [`deploy/`](https://github.com/satohubai/sato-agent/blob/v0.7.4/deploy/README.md) (in the repository, not in the npm package) has a Dockerfile and a compose file, and says where the wallet lives, how to back it up, and what to set on a home computer, a VPS, a Grok Bot computer, Fly.io or Railway.
 
 ## Add a capability
 

@@ -1,6 +1,6 @@
 # What the kit covers
 
-As of 2026-12-27, version 0.7.3. "Yes" means the kit has the code for it and tests run it against stand-ins on the test
+As of 2026-12-29, version 0.7.4. "Yes" means the kit has the code for it and tests run it against stand-ins on the test
 computer. It does not say that a given service, network or host was used. `test/coverage-doc.test.js` holds the two generated
 tables below to the code.
 
@@ -27,7 +27,7 @@ From `src/coverage/chains.js`. `sato-agent chains` prints the same, with the rea
 | `perps_funding` | no | no | no | no | no | no | no |
 | `price_preview` | yes | no | no | no | no | no | no |
 
-`swap` and `bridge` on Ethereum and Optimism are built and unit-tested, not yet run live.
+`swap` on Ethereum and Optimism, and `bridge` from Ethereum to Optimism, have been run live with small amounts.
 
 Pinned contracts on Ethereum and Optimism, read onchain on 2026-12-27 (`eth_getCode`, `symbol()`, `decimals()`, public RPC) and
 matched against each publisher's own list:

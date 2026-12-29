@@ -25,8 +25,8 @@ same address.
 
 Why a capability is off is part of the matrix, and a command that refuses says it. On Ethereum and Optimism:
 
-- **Swaps and bridges** are on (since v0.7.3), with the same checks, fees and receipts as on the other EVM chains. Built and
-  unit-tested; no swap or bridge has been run live on either chain.
+- **Swaps and bridges** are on (since v0.7.3), with the same checks, fees and receipts as on the other EVM chains. Small
+  swaps on both chains, and a bridge from Ethereum to Optimism, have been run live.
 - **A bridge from them sends USDC or ETH**, as from the other EVM chains (ETH not from Polygon). To move USDT, swap it to USDC first.
 - **x402, payment links, gift cards, Amazon orders, ERC-8004.** Not supported in this version.
 

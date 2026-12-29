@@ -191,7 +191,8 @@ export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n
     async getChainId() {
       return { bnb: 56, arbitrum: 42161, polygon: 137, ethereum: 1, optimism: 10 }[chainKey] ?? 8453;
     },
-    async readContract() {
+    async readContract({ functionName } = {}) {
+      if (functionName === "balanceOf") return 10n ** 30n; // a wallet with enough of any token
       return stale ? state.staleAllowance : state.allowance;
     },
     async getBalance({ blockNumber }) {
@@ -210,6 +211,25 @@ export function fakeChain({ address, allowance = 0n, receipts = [], balance = 0n
   return { c, state };
 }
 const STAND_INS = new WeakMap();
+
+/**
+ * Makes a fake client fill in the gas as a real one does: a request with no `gas` gets the node's estimate (a number, or a function that
+ * may throw, as for a transaction that would revert). Returns the list of what is signed, { data, gas }: the limit on the transaction
+ * itself, not the one that was asked for.
+ */
+export function signedLimits(c, estimate) {
+  const signed = [];
+  const { prepareTransactionRequest: prepare, signTransaction: sign } = c.wallet;
+  c.wallet.prepareTransactionRequest = async (req) => {
+    const gas = req.gas ?? (typeof estimate === "function" ? estimate(req) : estimate);
+    return { ...(await prepare(req)), gas };
+  };
+  c.wallet.signTransaction = async (prepared) => {
+    signed.push({ data: prepared.data, gas: prepared.gas });
+    return sign(prepared);
+  };
+  return signed;
+}
 
 /**
  * A signer for a fake client whose address is a recorded public one, with no key: the request is held to its declared purpose

@@ -40,6 +40,7 @@ const RULE_TEXT = {
   response_mismatch: "Sato Hub's answer was about a different swap",
   fee_missing: "the quote carried no Sato Hub fee",
   fee_disclosure_missing: "the quote did not state its fee",
+  insufficient_balance: "the wallet held less than the amount asked for",
   simulation_not_ok: "the simulation did not pass",
   tx_withheld: "Sato Hub returned no transaction (no route)",
   "solana_swap.jupiter_instruction_unrecognized": "the kit did not recognise an instruction in Jupiter's route (an update may fix this)",

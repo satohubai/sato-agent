@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { freshHome, raisesInForce } from "./helpers.js";
-import { SENDER, fakeChain, load, passes, satoResponseFrom, sealAs, withSigner } from "./swap-evm-helpers.js";
+import { SENDER, fakeChain, load, passes, satoResponseFrom, sealAs, signedLimits, withSigner } from "./swap-evm-helpers.js";
 
 freshHome();
 globalThis.fetch = async (url) => assert.fail(`a network request: ${url}`);
@@ -48,7 +48,7 @@ function ethUsd() {
   return Number(BigInt(r.amountOut)) / 1e6 / (Number(BigInt(r.amountIn)) / 1e18);
 }
 
-function rig(key, name, { editResponse } = {}) {
+function rig(key, name, { editResponse, editSim } = {}) {
   const meta = CASES[name];
   const c = chains.evmChain(key);
   const executed = [];
@@ -60,7 +60,9 @@ function rig(key, name, { editResponse } = {}) {
       intent.taker = SENDER;
       const response = satoResponseFrom(moved(key, `${name}-route`), moved(key, `${name}-build`), { hubName: c.hubName, chainId: c.chainId, feeBps: meta.bps, feeTier: meta.tier, feeSide: meta.side });
       editResponse?.(response);
-      return evm.verifyBaseSwapPlan(response, intent, { verifySignature: passes, simulate: async () => structuredClone(moved(key, `${name}-sim`).result), readAllowance: async () => 0n });
+      const sim = moved(key, `${name}-sim`).result;
+      editSim?.(sim);
+      return evm.verifyBaseSwapPlan(response, intent, { verifySignature: passes, simulate: async () => structuredClone(sim), readAllowance: async () => 0n });
     },
     executeBaseSwap: async (plan) => (executed.push(plan), { tx: "0xabc", explorer: `${c.explorer.url}/tx/0xabc` }),
   };
@@ -112,6 +114,59 @@ for (const key of NEW) {
     const other = rig(key, "stable-to-stable", { editResponse: (res) => { res.chain = "Arbitrum"; } });
     assert.ok((await rules(runSwap(other.req, {}, other.deps))).includes(`chain_not_${key}`));
     assert.equal(router.executed.length + other.executed.length, 0);
+  });
+}
+
+// ------------------------------------------------------------------ the gas limit of a sale of ETH
+
+for (const key of NEW) {
+  test(`${key}: a sale of ETH is signed with the limit our simulation gives, not the node's bare estimate`, async () => {
+    const run = async (estimate) => {
+      // Shaped like a real sale that ran out of gas: the node's estimate a little under what the simulation used, and the block needed more.
+      const r = rig(key, "native-to-stable", { editSim: (sim) => { [sim].flat()[0].calls.at(-1).gasUsed = `0x${(940_000).toString(16)}`; } });
+      await (await runSwap(r.req, {}, r.deps)).prepared.execute();
+      const plan = r.executed[0];
+      assert.equal(plan.approval.needed, false);
+      const { c, state } = fakeChain({ address: SENDER, chainKey: key, balance: 10n ** 18n });
+      const signed = signedLimits(c, estimate);
+      const error = await evm.executeBaseSwap(plan, withSigner({ c, usdNotional: plan.usd })).then(() => null, (e) => e);
+      return { signed, state, error };
+    };
+    const low = await run(900_000n);
+    assert.equal(low.error, null, low.error?.stack);
+    assert.deepEqual(low.signed.map((t) => t.gas), [1_460_000n]);
+    assert.equal(low.state.sent[0].gas, undefined, "the node was still asked: a sale it says would revert must not be signed");
+    const high = await run(1_600_000n);
+    assert.deepEqual(high.signed.map((t) => t.gas), [1_600_000n], "an estimate above ours is kept");
+    const reverts = await run(() => { throw new Error("execution reverted"); });
+    assert.match(String(reverts.error?.message), /execution reverted/);
+    assert.equal(reverts.signed.length, 0, "nothing was signed");
+  });
+
+  test(`${key}: the wallet must cover the limit that is signed: a balance that only covers the node's estimate is refused, and not counted`, async () => {
+    const r = rig(key, "native-to-stable");
+    await (await runSwap(r.req, {}, r.deps)).prepared.execute();
+    const plan = r.executed[0];
+    const limit = evm.swapGasLimit(plan);
+    const estimate = limit / 2n;
+    const price = 1_000_000_000n;
+    const run = async (balance) => {
+      const { c } = fakeChain({ address: SENDER, chainKey: key, balance });
+      const signed = signedLimits(c, estimate);
+      const prepare = c.wallet.prepareTransactionRequest;
+      c.wallet.prepareTransactionRequest = async (req) => ({ ...(await prepare(req)), maxFeePerGas: price });
+      const error = await evm.executeBaseSwap(plan, withSigner({ c, usdNotional: plan.usd })).then(() => null, (e) => e);
+      return { signed, error };
+    };
+    const before = spentLast24h().usd;
+    const short = await run(plan.tx.value + limit * price - 1n);
+    assert.match(String(short.error?.message), /not enough ETH .*nothing was signed/);
+    assert.equal(short.signed.length, 0);
+    assert.equal(actions().filter((a) => a.kind === "swap").at(-1).status, "failed");
+    assert.equal(spentLast24h().usd, before, "the spend is given back");
+    const enough = await run(plan.tx.value + limit * price);
+    assert.equal(enough.error, null, enough.error?.stack);
+    assert.deepEqual(enough.signed.map((t) => t.gas), [limit]);
   });
 }
 

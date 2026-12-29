@@ -28,6 +28,7 @@
 import { encodeFunctionData, erc20Abi, getAddress, parseEventLogs, zeroAddress } from "viem";
 import { evaluate, loadPolicy, allowedChains } from "../policy.js";
 import { actions, record, release, reserve, spentLast24h } from "../ledger.js";
+import { resetQueueFields } from "../outbid.js";
 import { requestIdFor } from "../jobs.js";
 import { NeedsApproval, Pending, Refused, afterSigning } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
@@ -37,8 +38,9 @@ import { callTool as satoCallTool } from "../satohub.js";
 import { verifyHubSignature } from "../hub-signature.js";
 import { addresses } from "../wallet.js";
 import { roundUsd, unitsToUsd } from "../amount.js";
-import { approvalLeftOpen, approvalLeftUnsent, approvalMayLand, approvalUnsent, clean, openApprovalNote, satoPausedMessage, settledAllowance, withoutApprovalNote } from "../text.js";
-import { assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
+import { approvalLeftOpen, approvalLeftUnsent, approvalMayLand, approvalUnsent, clean, openApprovalNote, satoPausedMessage, settledAllowance, unseenResetNote, withoutApprovalNote } from "../text.js";
+import { allowanceLeft, assertClientChain, clients, reader, revertFailed, sendFailed, signAndSend } from "../base.js";
+import { nameShortfall, shortfall } from "../enough.js";
 import { withLock } from "../store.js";
 import { userAgent } from "../version.js";
 import { MAX_AGE_MS, SATO_FEE_RECIPIENT, assetDeltas, decimalToUnits, defaultSimulate, exactGasLimit, simGasSwap, swapGasLimit, unitsToDecimal } from "../swap/evm.js";
@@ -214,6 +216,15 @@ async function defaultTokenBalance(chain, asset, deps) {
   return BigInt(await withTimeout(c.pub.readContract({ address: asset.address, abi: erc20Abi, functionName: "balanceOf", args: [c.account.address] })));
 }
 
+/** What src/enough.js needs to say that the wallet holds less than this bridge sends (the amount alone: the fees have their own refusal). */
+function giveOf({ chain, tokenIn, amountUnits, taker }, deps) {
+  const read = async () => {
+    const c = { pub: (deps.c ?? reader(chain, { retries: false })).pub, account: { address: taker } };
+    return tokenIn.native ? c.pub.getBalance({ address: taker }) : (deps.tokenBalance ?? defaultTokenBalance)(chain, tokenIn, { ...deps, c });
+  };
+  return { read, units: amountUnits, decimals: tokenIn.decimals, symbol: tokenIn.symbol, chain, does: "this bridge sends" };
+}
+
 /**
  * Validate the request against the owner's choices and size it. Throws Refused (the owner's choices, or a chain this version
  * cannot bridge from), BridgeUsage (a request written wrongly) or an Error. Nothing is sent anywhere except a price read.
@@ -299,6 +310,10 @@ export async function sizeBridge({ chain, toChain, asset, amount, receive }, dep
   else usdGive = nativeToUsd(await nativeUsdPrice(src, deps), amountUnits, tokenIn.decimals);
   const early = evaluate(policy, { usd: usdGive ?? 0.000001, chain: src, kind: "bridge" }, spentLast24h());
   if (early.length) throw new Refused(early);
+
+  // Enough of it in the wallet, before an order is asked for (`all` is the balance itself).
+  const short = amountIsAll ? null : await shortfall(giveOf({ chain: src, tokenIn, amountUnits, taker }, deps));
+  if (short) throw new Refused([short]);
 
   return { chain: src, chainOut: dst, tokenIn, tokenOut, amountText, amountUnits, amountIsAll, usdGive, taker, recipient };
 }
@@ -423,9 +438,9 @@ async function runSimulation({ plan, calls, deps, getClient }) {
   return got;
 }
 
-async function readAllowance({ plan, deps, getClient }) {
-  if (deps.readAllowance) return BigInt(await deps.readAllowance({ token: plan.tokenIn.address, owner: plan.taker, spender: DLN_SOURCE }));
-  return BigInt(await withTimeout(getClient().pub.readContract({ address: plan.tokenIn.address, abi: erc20Abi, functionName: "allowance", args: [plan.taker, DLN_SOURCE] })));
+async function readAllowance({ plan, blockNumber, deps, getClient }) {
+  if (deps.readAllowance) return BigInt(await deps.readAllowance({ token: plan.tokenIn.address, owner: plan.taker, spender: DLN_SOURCE, blockNumber }));
+  return BigInt(await withTimeout(getClient().pub.readContract({ address: plan.tokenIn.address, abi: erc20Abi, functionName: "allowance", args: [plan.taker, DLN_SOURCE], ...(blockNumber !== undefined ? { blockNumber } : {}) })));
 }
 
 const approveData = (amount) => encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [DLN_SOURCE, amount] });
@@ -663,7 +678,9 @@ export async function planBridge(req, deps = {}) {
     giveAmount,
     tx: { to: getAddress(response.tx.to), data: response.tx.data, value },
   };
-  const sim = await simulateAndCheck({ plan: planCore, approvalNeeded, deps, getClient });
+  const sim = await simulateAndCheck({ plan: planCore, approvalNeeded, deps, getClient }).catch(async (err) => {
+    throw await nameShortfall(err, giveOf(sized, deps));
+  });
 
   const orderIdHint = typeof facts.orderIdHint === "string" && ORDER_ID.test(facts.orderIdHint) ? facts.orderIdHint.toLowerCase() : null;
   const notes = [];
@@ -821,7 +838,7 @@ async function executeLocked(plan, deps) {
   let approveTx = null;
   let approvedHere = false;
   let nextNonce;
-  const reader = () => readAllowance({ plan, deps, getClient: () => c });
+  const reader = (blockNumber) => readAllowance({ plan, blockNumber, deps, getClient: () => c });
 
   /**
    * A note on a row that is signed already, so it counts. A ledger that cannot be written must not hide what is thrown or returned
@@ -839,26 +856,37 @@ async function executeLocked(plan, deps) {
   const approvalSigning = (requestId, units) => ({ signer: deps.signer, requestId, purpose: "evm_approve_exact", expect: { asset: plan.tokenIn.address, spender: DLN_SOURCE, amountUnits: units } });
 
   /** Put an allowance WE granted back to 0. Never throws: the answer says what happened, and so does the ledger row when it can be written. */
-  const resetAllowance = async ({ force = false } = {}) => {
+  const resetAllowance = async ({ force = false, block } = {}) => {
     let left = null;
     try {
       if (force) left = plan.giveAmount;
       else {
-        left = await reader();
-        if (left === 0n) return { state: "none_left" };
+        // While it is asked again the row says so: one that is cut off here must not read as an approval that was used up.
+        let waited = false;
+        let byBlock = false;
+        left = await allowanceLeft((at) => ((byBlock = at != null), reader(at)), c, { block, onWait: () => ((waited = true), noted({ allowance: "not_checked", allowance_spender: DLN_SOURCE, allowance_token: plan.tokenIn.address })) });
+        if (left === 0n) {
+          if (waited && byBlock) noted({ allowance: "none_left" }); // a 0 from the last try can be an old one: `overview` reads such a row again
+          return { state: "none_left" };
+        }
       }
       const resetTx = { to: plan.tokenIn.address, data: approveData(0n) };
       const resetGas = evmChain(chain).simulation.exactGasEstimate ? await exactGasLimit(c, chain, resetTx, RESET_GAS, { deps, what: "approval reset" }).catch(() => RESET_GAS_L1_FALLBACK) : undefined;
       const r = await signAndSend(
         c,
         { ...resetTx, ...(nextNonce !== undefined ? { nonce: nextNonce, gas: RESET_GAS } : {}), ...(resetGas !== undefined ? { gas: resetGas } : {}) },
-        (hash) => record({ id: entry.id, allowance: "reset_signed", allowance_tx: hash, allowance_spender: DLN_SOURCE }),
+        (hash, at) => record({ id: entry.id, allowance: "reset_signed", allowance_tx: hash, allowance_spender: DLN_SOURCE, ...resetQueueFields(at) }),
         { counted: false, chain, ...approvalSigning(requestIdFor(entry, "reset"), 0n) },
       );
       if (r.status !== "success") throw new Error(`the reset reverted: ${explorerOf(r.transactionHash)}`);
       noted({ allowance: "reset", allowance_tx: r.transactionHash, allowance_spender: DLN_SOURCE }); // it landed: 0, whatever the ledger does
       return { state: "reset", tx: r.transactionHash };
     } catch (err) {
+      // As after a swap (src/swap/evm.js): the order is in a block and the reset's outcome was not seen, so ask the chain as it is now.
+      if (!force && err instanceof Pending && (await allowanceLeft(() => reader(), c).catch(() => null)) === 0n) {
+        noted({ allowance: "not_checked", allowance_spender: DLN_SOURCE, allowance_token: plan.tokenIn.address }); // `overview` reads it again
+        return { state: "none_left", unseen: unseenResetNote(err, { symbol: plan.tokenIn.symbol, spender: "DlnSource", chain: evmChain(chain).label, explorerOf }) };
+      }
       noted({ allowance: "left_open", allowance_left_units: left === null ? null : left.toString(), allowance_spender: DLN_SOURCE, allowance_token: plan.tokenIn.address, allowance_error: errText(err), ...(err.walletUnreachable ? { allowance_wallet_unreachable: true } : {}) });
       return { state: "left_open", amount: left, error: errText(err) };
     }
@@ -922,15 +950,18 @@ async function executeLocked(plan, deps) {
     const expired = new Refused([refusal("plan_expired", "the checked bridge became more than two minutes old while the approval was going through, so the order was not signed; plan it again", "120s", plan.verified_at)]);
     throw approvedHere ? withNote(expired, await resetAllowance({ force: true }), "The bridge order was not signed.") : expired;
   }
-  const afterApproval = nextNonce !== undefined ? { nonce: nextNonce, gas: swapGasLimit({ chain, simulation: { gas_used: plan.simulation.gas_used } }) } : {};
+  // Right after our own approval: the next nonce and the gas our simulation measured. Otherwise the node estimates the order first, and
+  // the limit is never under the one our simulation gives (as for a swap, src/swap/evm.js).
+  const simGas = swapGasLimit({ chain, simulation: { gas_used: plan.simulation.gas_used } });
+  const gasAndNonce = nextNonce !== undefined ? { nonce: nextNonce, gas: simGas } : { gasFloor: simGas };
   let receipt;
   try {
     const orderTx = { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value };
-    const orderGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, orderTx, swapGasLimit({ chain, simulation: { gas_used: plan.simulation.gas_used } }), { deps, what: "bridge order", ...(approvedHere ? { unsigned: "the approval was signed, the bridge order was not" } : {}) }) } : {};
+    const orderGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, orderTx, simGas, { deps, what: "bridge order", ...(approvedHere ? { unsigned: "the approval was signed, the bridge order was not" } : {}) }) } : {};
     // What the signer is told: what is bridged and how much, DlnSource, and the native coin the order may carry (the fixed fee,
     // plus the amount when the chain's own coin is what is bridged).
     const expect = { asset: plan.tokenIn.native ? "native" : plan.tokenIn.address, amountUnits: plan.giveAmount, recipient: DLN_SOURCE, nativeUnits: plan.fixFee + (plan.tokenIn.native ? plan.giveAmount : 0n) };
-    receipt = await signAndSend(c, { ...orderTx, ...afterApproval, ...orderGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "order", tx: hash, ...at }), { chain, signer: deps.signer, requestId: requestIdFor(entry, "order"), purpose: "evm_bridge", expect });
+    receipt = await signAndSend(c, { ...orderTx, ...gasAndNonce, ...orderGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "order", tx: hash, ...at }), { chain, signer: deps.signer, requestId: requestIdFor(entry, "order"), purpose: "evm_bridge", expect });
   } catch (thrown) {
     let err = null;
     try {
@@ -991,8 +1022,9 @@ async function executeLocked(plan, deps) {
 
   let allowance = null;
   if (approvedHere) {
-    allowance = await resetAllowance(); // none_left in the normal case; resets what DlnSource did not take
+    allowance = await resetAllowance({ block: receipt.blockNumber }); // none_left in the normal case; resets what DlnSource did not take
     if (allowance.state === "left_open") warnings.push(`an approval of ${plan.tokenIn.symbol} to DlnSource is still open: ${allowance.error}`);
+    if (allowance.unseen) warnings.push(allowance.unseen);
   }
   return {
     tx: receipt.transactionHash,

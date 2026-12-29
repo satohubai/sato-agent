@@ -13,7 +13,7 @@ import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce } from "./helpers.js
 
 /** The swap, signed by the fake client's stand-in signer (test/swap-evm-helpers.js). `evm` is loaded further down. */
 const execute = (plan, deps) => evm.executeBaseSwap(plan, withSigner(deps));
-import { SENDER, fakeChain, load, passes, satoResponseFrom, topicAddr, transferLog, withSigner } from "./swap-evm-helpers.js";
+import { SENDER, fakeChain, load, passes, satoResponseFrom, signedLimits, topicAddr, transferLog, withSigner } from "./swap-evm-helpers.js";
 
 freshHome();
 const evm = await import("../src/swap/evm.js");
@@ -309,6 +309,46 @@ test("the simulation request: block number / time overrides only where the chain
   assert.deepEqual(evm.laterBlocks("bnb"), [{ blocks: 1, seconds: 1 }, { blocks: 2, seconds: 2 }]);
 });
 
+test("defaultSimulate on Base: a node that keeps refusing the block number as out of order is asked a last time without one", async () => {
+  const mk = (errors) => {
+    const seen = [];
+    const pub = {
+      getBlock: async () => ({ baseFeePerGas: 5_000_000n, number: 100n, timestamp: 1000n, mixHash: `0x${"ab".repeat(32)}` }),
+      estimateMaxPriorityFeePerGas: async () => 1n,
+      async request({ params }) {
+        seen.push(params[0].blockStateCalls.map((b) => b.blockOverrides));
+        const err = errors[seen.length - 1];
+        if (err) throw err;
+        return [{ calls: [] }];
+      },
+    };
+    return { seen, c: { chainKey: "base", pub } };
+  };
+  const order = () => Object.assign(new Error("RPC Request failed."), { details: "block numbers must be in order: 76518448 <= 76518448" });
+  const run = (w) => evm.defaultSimulate({ taker: SENDER, calls: [{ to: SENDER, data: "0x" }, { to: SENDER, data: "0x" }], splitAt: 1, c: w.c });
+
+  const moved = mk([order(), order()]);
+  assert.deepEqual(await run(moved), [{ calls: [] }]);
+  assert.deepEqual(moved.seen.map((t) => t.map((o) => [o.number, o.time])), [[["0x65", "0x3ea"], ["0x66", "0x3ec"]], [["0x65", "0x3ea"], ["0x66", "0x3ec"]], [[undefined, undefined], [undefined, undefined]]]);
+  for (const o of moved.seen[2]) assert.deepEqual([o.baseFeePerGas, o.prevRandao], ["0x4c4b40", `0x${"ab".repeat(32)}`], "still the chain's real base fee and randomness");
+  assert.equal(moved.seen[2].length, 2, "still two blocks: the sell-back runs after the buy");
+
+  // One such refusal needs only a fresh read, and any other failure keeps the block number on every try.
+  const once = mk([order()]);
+  await run(once);
+  assert.deepEqual(once.seen.map((t) => t[0].number), ["0x65", "0x65"]);
+  // Another failure in between does not hide it (with several endpoints, only the last one's error is seen).
+  const mixed = mk([order(), new Error("fetch failed")]);
+  await run(mixed);
+  assert.deepEqual(mixed.seen.map((t) => t[0].number), ["0x65", "0x65", undefined]);
+  const down = mk([1, 2, 3].map(() => new Error("fetch failed")));
+  await assert.rejects(run(down), /fetch failed/);
+  assert.deepEqual(down.seen.map((t) => t[0].number), ["0x65", "0x65", "0x65"]);
+  const never = mk([order(), order(), order()]);
+  await assert.rejects(run(never), (err) => /must be in order/.test(err.details), "three tries in all, then the caller's refusal");
+  assert.equal(never.seen.length, 3);
+});
+
 test("defaultSimulate on BNB Chain: a zero base fee is read as legacy pricing; anywhere else it is a refusal, never a guess", async () => {
   const mk = (chainKey, baseFeePerGas) => {
     const seen = [];
@@ -400,30 +440,122 @@ test("a bare 0x address with no --chain is the bot's own EVM chain; with two it 
 
 // ------------------------------------------------------------------ gas: a cap per chain, and Arbitrum's L1 cost
 
-test("the gas cap is the chain's own: the simulation's calls carry it, and the signing limit stays within it", async () => {
+test("the gas limits are the chain's own: the first simulation carries one, and the signing limit stays within the other", async () => {
   assert.deepEqual(["base", "bnb", "arbitrum", "polygon"].map((k) => evm.simGasSwap(k)), [2_000_000n, 2_000_000n, 2_000_000n, 5_000_000n]);
   for (const key of ["bnb", "arbitrum", "polygon"]) {
     for (const name of ["stable-to-native", "tail-to-stable"]) {
       const { plan, seen } = await verifyCase(key, name);
       const calls = seen[0].calls;
-      assert.equal(calls.at(-1).gas, evm.simGasSwap(key), `${key} ${name}: the swap is simulated with the chain's cap`);
+      assert.equal(calls.at(-1).gas, evm.simGasSwap(key), `${key} ${name}: the swap is first simulated with the chain's own limit`);
       if (calls.length === 2) assert.equal(calls[0].gas, 100_000n, "an approval keeps its own");
       const used = BigInt(plan.simulation.gas_used.at(-1));
       const want = (used * 3n) / 2n + 50_000n;
-      assert.equal(evm.swapGasLimit(plan), want > evm.simGasSwap(key) ? evm.simGasSwap(key) : want, `${key} ${name}: half again plus a margin, within the cap`);
+      assert.equal(evm.swapGasLimit(plan), want > evm.maxGasSwap(key) ? evm.maxGasSwap(key) : want, `${key} ${name}: half again plus a margin, within the cap`);
     }
   }
-  // A recorded Polygon sale of AAVE (2026-10-12, tail-to-stable-heavy-*) used 2,522,648 gas, more than the 2,000,000 cap the other
-  // chains keep: with the cap Polygon had in 0.4.0 it would have been refused. With Polygon's own cap it verifies, is simulated
-  // with 5,000,000 and is signed with half again of what it used.
+  // A recorded Polygon sale of AAVE (2026-10-12, tail-to-stable-heavy-*) used 2,522,648 gas. It verifies, is simulated with Polygon's
+  // 5,000,000 and is signed with half again of what it used.
   const heavy = await verifyCase("polygon", "tail-to-stable", { fixture: "tail-to-stable-heavy" });
   assert.equal(BigInt(heavy.plan.simulation.gas_used.at(-1)), 2_522_648n);
   assert.equal(heavy.seen[0].calls.at(-1).gas, 5_000_000n);
   assert.equal(evm.swapGasLimit(heavy.plan), (2_522_648n * 3n) / 2n + 50_000n);
-  // the same heavy route on a chain capped at 2M would have been held to 2M (BNB Chain's plan shape, a made-up plan with that gas)
-  assert.equal(evm.swapGasLimit({ chain: "bnb", simulation: { gas_used: ["2522648"] } }), 2_000_000n);
-  assert.equal(evm.swapGasLimit({ chain: "polygon", simulation: { gas_used: ["2522648"] } }), 3_833_972n);
-  assert.equal(evm.swapGasLimit({ simulation: { gas_used: ["2522648"] } }), 2_000_000n, "no chain: Base's, unchanged");
+  // a route that heavy keeps its whole margin on every chain, up to the most a swap may use there
+  for (const chain of ["bnb", "polygon", "base", "optimism", "arbitrum", "ethereum"]) assert.equal(evm.swapGasLimit({ chain, simulation: { gas_used: ["2522648"] } }), 3_833_972n, chain);
+  assert.equal(evm.swapGasLimit({ simulation: { gas_used: ["2522648"] } }), 3_833_972n, "no chain: Base's");
+  assert.deepEqual(["base", "ethereum"].map((chain) => evm.swapGasLimit({ chain, simulation: { gas_used: ["7000000"] } })), [8_000_000n, 8_000_000n]);
+  assert.equal(evm.swapGasLimit({ chain: "base", simulation: { gas_used: [""] } }), 2_000_000n, "no reading: the first simulation's limit");
+  // it ran out at 2,000,000 and passed with 8,000,000, having used less than 2,000,000 once some was given back: signed with more than failed
+  const again = (used) => evm.swapGasLimit({ chain: "base", simulation: { gas_used: [used], gas_limit: 8_000_000n } });
+  assert.deepEqual([again("1250000"), again("1900000"), again("3000000")], [2_550_000n, 2_900_000n, 4_550_000n]);
+  assert.equal(evm.swapGasLimit({ chain: "base", simulation: { gas_used: ["1250000"], gas_limit: 2_000_000n } }), 1_925_000n, "passed at once: as ever");
+});
+
+test("the limit a swap is signed with is never under the simulation's, whether or not an approval was just sent", async () => {
+  const LOW = 60_000n; // the node's estimate for whatever it is asked about: under every limit our simulation gives
+  for (const key of ["bnb", "arbitrum", "polygon"]) {
+    // a sale of the chain's coin (no approval), a token whose approval is already open, and one that is approved first
+    for (const [name, open, steps] of [["native-to-stable", false, 1], ["stable-to-native", true, 1], ["stable-to-native", false, 2]]) {
+      const units = (await verifyCase(key, name)).plan.amount_in;
+      const { plan } = await verifyCase(key, name, open ? { allowance: units, editSim: (s) => [s.result].flat()[0].calls.shift() } : {});
+      assert.equal(plan.approval.needed, steps === 2, `${key} ${name}`);
+      const { c } = fakeChain({ address: SENDER, chainKey: key, allowance: open ? units : 0n, estimate: LOW, receipts: [...(steps === 2 ? ["success"] : []), { status: "success", ...(name === "stable-to-native" ? { spends: units } : {}) }], balance: 10n ** 21n, balanceAfter: 2n * 10n ** 21n });
+      const signed = signedLimits(c, LOW);
+      await execute(plan, { c, usdNotional: plan.usd, estimateRetryMs: 0 });
+      assert.equal(signed.length, steps, `${key} ${name}`);
+      assert.equal(signed.at(-1).data, plan.tx.data);
+      assert.equal(signed.at(-1).gas, evm.swapGasLimit(plan), `${key} ${name}, ${steps} transaction(s)`);
+      assert.ok(signed.at(-1).gas > BigInt(plan.simulation.gas_used.at(-1)), `${key} ${name}: more than the simulation used`);
+    }
+  }
+});
+
+test("a wallet short of the full gas margin: the swap is signed with what it covers, and no approval is paid for a swap it cannot follow", async () => {
+  const FEE = 1_000_000_000n;
+  const used = 1_900_000n; // close to the first simulation's 2,000,000: the limit wanted is 2,900,000
+  // `rise`: the network fee went up by that percent after the first check (while the approval was going through)
+  const run = async ({ gasHeld, fees = true, heavy = false, open = false, gasUsed = used, rise = 0n, again = false }) => {
+    const units = (await verifyCase("bnb", "stable-to-native")).plan.amount_in;
+    // `again`: the first simulation runs out of gas, and only the second, larger one passes
+    const [ranOut, passed] = again ? [0, 1].map(() => clone(load("bnb/stable-to-native-sim"))) : [];
+    if (again) {
+      Object.assign([ranOut.result].flat()[0].calls.at(-1), { status: "0x0", gasUsed: "0x1caf80", logs: [], error: { message: "execution reverted: Call failed" } });
+      [passed.result].flat()[0].calls.at(-1).gasUsed = `0x${gasUsed.toString(16)}`;
+    }
+    const { plan } = await verifyCase("bnb", "stable-to-native", {
+      ...(again ? { deps: { simulate: sequence([ranOut, passed], []) } } : {}),
+      ...(open ? { allowance: units } : {}),
+      editSim: (s) => {
+        const calls = [s.result].flat()[0].calls;
+        if (open) calls.shift();
+        calls.at(-1).gasUsed = `0x${(heavy ? 3_000_000n : gasUsed).toString(16)}`;
+      },
+    });
+    const { c, state } = fakeChain({ address: SENDER, chainKey: "bnb", allowance: open ? units : 0n, receipts: [...(open ? [] : ["success"]), { status: "success", spends: units }], balance: gasHeld * FEE, balanceAfter: 10n ** 21n });
+    let asked = 0;
+    if (fees) c.pub.estimateFeesPerGas = async () => ({ maxFeePerGas: asked++ ? (FEE * (100n + rise)) / 100n : FEE });
+    const signed = signedLimits(c, 60_000n); // a node's estimate under every limit of ours
+    const before = entries().length;
+    const error = await execute(plan, { c, usdNotional: plan.usd, estimateRetryMs: 0 }).then(() => null, (e) => e);
+    return { plan, error, sent: signed, rows: entries().length - before };
+  };
+  const swapGas = (r) => r.sent.at(-1).gas;
+  // plenty: the whole margin
+  const full = await run({ gasHeld: 10_000_000n });
+  assert.equal(full.error, null, full.error?.stack);
+  assert.equal(evm.swapGasLimit(full.plan), 2_900_000n);
+  assert.deepEqual([full.sent.length, swapGas(full)], [2, 2_900_000n]);
+  // a swap that only passed the second, larger simulation keeps its margin too, and the network fee the owner is shown is that limit's
+  const big = await run({ gasHeld: 10_000_000n, heavy: true });
+  assert.deepEqual([big.error, swapGas(big), evm.swapGasLimit(big.plan)], [null, 4_550_000n, 4_550_000n]);
+  // enough for the swap, not for the whole margin: signed with what it covers, an eighth kept back for a rising fee
+  const some = await run({ gasHeld: 2_600_000n });
+  assert.equal(some.error, null, some.error?.stack);
+  assert.deepEqual([some.sent.length, swapGas(some)], [2, (2_600_000n * 8n) / 9n]);
+  // the fee went up more than that during the approval: never under what the first simulation ran with
+  const least = await run({ gasHeld: 2_320_000n, rise: 20n });
+  assert.deepEqual([least.error, swapGas(least)], [null, 2_000_000n]);
+  // a swap that needed the second, larger simulation: never under what it used and a quarter (gas given back at the end), and a little more
+  const heavy = await run({ gasHeld: 4_400_000n, heavy: true, rise: 20n });
+  assert.deepEqual([heavy.error, swapGas(heavy)], [null, 3_800_000n]);
+  // it ran out at 2,000,000 and used little of the larger limit in the end: still signed with more than the limit that ran out
+  const twice = await run({ gasHeld: 3_000_000n, gasUsed: 1_250_000n, again: true, rise: 20n });
+  assert.deepEqual([twice.error, swapGas(twice)], [null, 2_550_000n]);
+  // short of that: stopped before the approval, with nothing on the ledger
+  for (const o of [{ gasHeld: 2_150_000n }, { gasHeld: 4_200_000n, heavy: true }, { gasHeld: 0n }]) {
+    const none = await run(o);
+    assert.ok(none.error instanceof Refused, none.error?.stack);
+    assert.deepEqual([none.error.refusals[0].rule, none.sent.length, none.rows], ["not_enough_bnb", 0, 0]);
+    assert.match(none.error.message, /nothing was signed/);
+  }
+  // a small swap asks for no more than its own limit
+  const small = await run({ gasHeld: 700_000n, gasUsed: 300_000n });
+  assert.deepEqual([small.error, swapGas(small)], [null, 500_000n]);
+  // with the approval already open there is one signature; it too stays inside the balance
+  const opened = await run({ gasHeld: 2_600_000n, open: true });
+  assert.deepEqual([opened.error, opened.sent.length, swapGas(opened)], [null, 1, (2_600_000n * 8n) / 9n]);
+  // a fee or a balance that cannot be read changes nothing
+  const unread = await run({ gasHeld: 0n, fees: false });
+  assert.deepEqual([unread.error, swapGas(unread)], [null, 2_900_000n]);
 });
 
 const APPROVE_SELECTOR = "0x095ea7b3";

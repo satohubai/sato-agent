@@ -45,9 +45,10 @@ import { callTool, gateTargetsText, gateView, looksLikeLink, resolveTokenViaHub,
 import { verifyHubSignature } from "../hub-signature.js";
 import { addressFor, addresses } from "../wallet.js";
 import { usdcUnits, roundUsd } from "../amount.js";
+import { nameShortfall, shortfall } from "../enough.js";
 import { clean, cleanBody, kitUpdateLine, satoPausedMessage } from "../text.js";
 import { noteKitUpdate, verifiedKitUpdate } from "../kit-update.js";
-import { clients as baseClients, reader as baseReader } from "../base.js";
+import { reader as baseReader } from "../base.js";
 import * as evm from "./evm.js";
 import { isPractice } from "../store.js";
 import { preparePracticeSwap } from "../practice/swap.js";
@@ -238,16 +239,33 @@ export function compareHubWithChain(chain, hub, info) {
   return out;
 }
 
+/** The address whose funds a swap sells: the one the planners are given (src/swap/evm.js, src/swap/solana.js), else the wallet's. */
+const sellerOf = (chain, deps) => (isEvm(chain) ? deps.baseDeps?.taker ?? deps.baseDeps?.c?.account?.address : deps.solDeps?.agent) ?? addressFor(chain);
+
 /** The wallet's whole balance of a token, read from the chain (base units). */
 async function defaultTokenBalance(chain, asset, deps) {
-  const a = addresses();
+  const owner = sellerOf(chain, deps);
   if (isEvm(chain)) {
-    const pub = (deps.baseDeps?.c ?? baseClients(undefined, chain)).pub;
-    return BigInt(await withTimeout(pub.readContract({ address: asset.id, abi: erc20Abi, functionName: "balanceOf", args: [addressFor(chain, a)] })));
+    const pub = (deps.baseDeps?.c ?? baseReader(chain)).pub;
+    return BigInt(await withTimeout(pub.readContract({ address: asset.id, abi: erc20Abi, functionName: "balanceOf", args: [owner] })));
   }
   const r = deps.solDeps?.rpc ?? solanaRpc();
-  const res = await sol.readSolanaRpc(() => r.getTokenAccountsByOwner(solAddress(a.solana), { mint: solAddress(asset.id) }, { encoding: "jsonParsed" }).send(), (why) => why, deps.solDeps ?? {});
+  const res = await sol.readSolanaRpc(() => r.getTokenAccountsByOwner(solAddress(owner), { mint: solAddress(asset.id) }, { encoding: "jsonParsed" }).send(), (why) => why, deps.solDeps ?? {});
   return res.value.reduce((s, x) => s + BigInt(x.account.data.parsed.info.tokenAmount.amount), 0n);
+}
+
+/** What src/enough.js needs to say that the wallet holds less than this swap sells. The read asks a busy or silent RPC once and never again. */
+function sellOf({ chain, fromAsset, amount }, deps) {
+  const evm = () => deps.baseDeps?.c ?? baseReader(chain, { retries: false });
+  const native = isEvm(chain) ? fromAsset.arg?.native === true : fromAsset.arg === "SOL";
+  const read = async () => {
+    const once = isEvm(chain) ? { baseDeps: { ...deps.baseDeps, c: evm() } } : { solDeps: { ...deps.solDeps, rpcWait: { left: 0 } } };
+    if (!native) return (deps.tokenBalance ?? defaultTokenBalance)(chain, fromAsset, { ...deps, ...once });
+    const owner = sellerOf(chain, deps);
+    if (isEvm(chain)) return evm().pub.getBalance({ address: owner });
+    return (await (deps.solDeps?.rpc ?? solanaRpc()).getBalance(solAddress(owner), { commitment: "confirmed" }).send()).value;
+  };
+  return { read, units: toUnits(amount, fromAsset.decimals, fromAsset.symbol), decimals: fromAsset.decimals, symbol: fromAsset.symbol, chain, does: "this swap sells" };
 }
 
 // ---------------------------------------------------------------- slippage and the reasons to stop and ask
@@ -387,6 +405,10 @@ export async function sizeSwap({ chain, from, to, amount, slippageBps }, deps = 
   // The owner's caps, before anything is quoted (the reservation re-checks under the lock).
   const early = evaluate(policy, { usd: usd ?? 0.000001, chain, kind: "swap", slippage_bps: slippage.bps }, spentLast24h());
   if (early.length) throw new Refused(early);
+
+  // Enough of it in the wallet, before a quote is asked for. `all` is the balance itself. (Practice has no Solana swap, and says so.)
+  const short = amountIsAll || (isPractice() && !isEvm(chain)) ? null : await shortfall(sellOf({ chain, fromAsset, amount: amountText }, deps));
+  if (short) throw new Refused([short]);
 
   const sized = {
     chain,
@@ -679,7 +701,11 @@ export async function prepareSwap(req, deps = {}) {
   const sized = deps.sized ?? (await sizeSwap(req, deps));
   // Practice mode: the same sizing and limits, then a simulated swap at a fixed practice price. No venue is asked.
   if (isPractice()) return preparePracticeSwap(sized);
-  return isEvm(sized.chain) ? prepareEvm(sized, deps) : prepareSolana(sized, deps);
+  try {
+    return await (isEvm(sized.chain) ? prepareEvm(sized, deps) : prepareSolana(sized, deps));
+  } catch (err) {
+    throw await nameShortfall(err, sellOf(sized, deps));
+  }
 }
 
 const baseUnits = (text, decimals) => (/^\d+(\.\d+)?$/.test(String(text)) ? evm.decimalToUnits(String(text), decimals, "minimum") : BigInt(Math.ceil(Number(text) * 10 ** decimals)));
@@ -781,10 +807,13 @@ function majorOutUsd(plan, sized, oracleUsd) {
 
 /** What a fresh quote usually gets past: the price moved between the quote and a simulation. No other stop is tried again. */
 const FRESH_TRY = new Set(["solana_swap.jupiter_sim_failed", "solana_swap.jupiter_sim_slippage", "solana_swap.sim_slippage"]);
+/** The ones that say the route paid less than quoted: two fresh tries, each around the venues that fell short, as the next best can too. */
+const SHORTFALL = new Set(["solana_swap.jupiter_sim_slippage", "solana_swap.sim_slippage"]);
+const MAX_FRESH_TRIES = 2;
 
-/** The second try's error, unchanged in kind, rule ids and code, with words that say there were two. */
-function saidTwice(err) {
-  const note = "tried twice, the second time from a fresh quote with the same slippage and fee: ";
+/** The last try's error, unchanged in kind, rule ids and code, with words that say how many there were. */
+function saidTries(err, tries) {
+  const note = tries === 2 ? "tried twice, the second time from a fresh quote with the same slippage and fee: " : "tried three times, each from a fresh quote with the same slippage and fee: ";
   if (err instanceof Refused) {
     const again = new Refused(err.refusals.map((r, i) => (i === 0 ? { ...r, message: `${note}${r.message}` } : r)));
     if (typeof err.code === "string") again.code = err.code;
@@ -816,20 +845,20 @@ async function prepareSolana(sized, deps) {
     const p = await planOnce();
     return { plan: p, verification: await (deps.verifySolanaSwapPlan ?? sol.verifySolanaSwapPlan)(p, intentFor(p), deps.solDeps ?? {}) };
   };
-  // One fresh try when the price moved, here only (never in the rebuild of `execute` below): the same amount, slippage, fee and
-  // previewed minimum, and every check again. Nothing is reserved or signed before `execute`, so there is no hold to undo. Only while
-  // the fee disclosure is inside its two minutes, counted from when Sato Hub signed it (or was asked, if that was earlier).
+  // A fresh try when the price moved (a second one when the route paid less than quoted), here only (never in the rebuild of `execute`
+  // below): the same amount, slippage, fee and previewed minimum, and every check again. Nothing is reserved or signed before
+  // `execute`, so there is no hold to undo. Only while the fee disclosure is inside its two
+  // minutes, counted from when Sato Hub signed it (or was asked, if that was earlier).
   const prepareOnce = async () => {
-    try {
-      return await planAndVerify();
-    } catch (err) {
-      const since = Number.isFinite(fee.signedAt) ? Math.min(askedAt, fee.signedAt) : askedAt;
-      if (!FRESH_TRY.has(err?.code) || !(now() - since < DISCLOSURE_MAX_AGE_MS)) throw err;
-      deps.progress?.("The simulation of this swap did not pass, and nothing was signed. Trying once more from a fresh quote.");
+    const since = Number.isFinite(fee.signedAt) ? Math.min(askedAt, fee.signedAt) : askedAt;
+    for (let tries = 1; ; tries++) {
       try {
         return await planAndVerify();
-      } catch (second) {
-        throw saidTwice(second);
+      } catch (err) {
+        const again = tries === 1 ? FRESH_TRY.has(err?.code) : tries <= MAX_FRESH_TRIES && SHORTFALL.has(err?.code);
+        if (!again || !(now() - since < DISCLOSURE_MAX_AGE_MS)) throw tries === 1 ? err : saidTries(err, tries);
+        if (SHORTFALL.has(err.code)) sol.noteShortfall(routeMemory);
+        deps.progress?.("The simulation of this swap did not pass, and nothing was signed. Trying once more from a fresh quote.");
       }
     }
   };
@@ -873,7 +902,7 @@ async function prepareSolana(sized, deps) {
     referral: fee.referral,
     ...(fee.gate ? { sato_hub_gate: fee.gate } : {}),
     ...(fee.kit_update ? { kit_update: fee.kit_update } : {}),
-    // What only the simulation shows (an account the sale opens) goes with what the plan says.
+    // What only the simulation shows (an account the swap opens) goes with what the plan says.
     disclosure: verification.one_time_cost ? [...plan.disclosure, verification.one_time_cost] : plan.disclosure,
     simulation: verification.simulated,
     oracle: oracleDisplay(sized, deviation),
@@ -958,9 +987,10 @@ async function needsApproval(intent, reasons) {
     err.fee_line = approvalFeeLine(intent.fee_tier, intent.chain);
     err.message = `${err.message}\n${err.fee_line}`;
   }
-  // The same for a cost only the simulation can show: the most it can be, for the one kind of sale that may have it.
+  // The same for a cost only the simulation can show: the most it can be, for the swaps that may have it.
   if (sol.mayCostOnce(intent)) {
-    err.one_time_cost_line = `This sale may also cost up to ${sol.formatUnits(sol.MAX_VENUE_RENT_LAMPORTS, 9)} SOL, once, to open an account the trade needs. A USDC account of your own, if you have none yet, is extra.`;
+    const [trade, own] = sol.isTokenBuy(intent) ? ["buy", "An account of your own for the token"] : ["sale", "A USDC account of your own"];
+    err.one_time_cost_line = `This ${trade} may also cost up to ${sol.formatUnits(sol.MAX_VENUE_RENT_LAMPORTS, 9)} SOL, once, to open an account the trade needs. ${own}, if you have none yet, is extra.`;
     err.message = `${err.message}\n${err.one_time_cost_line}`;
   }
   return err;

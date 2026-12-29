@@ -44,6 +44,7 @@ const GUARDED = [
   ["src/bitrefill.js", 'const second = await request(d, "POST", "/x402/connect", { body: {}, siwx: header });', 'assertNotStoppedBeforeSending("The sign-in message for Bitrefill", { counted: false });'],
   ["src/passport-join.js", 'method: "POST",', 'if (!whileStopped) assertNotStoppedBeforeSending("The passport message for Sato Hub", { counted: false });'],
   ["src/perps/hl.js", "return this.exchange(body);", "if (!goesOnWhileStopped(action, { standIn })) assertNotStoppedBeforeSending(`The Hyperliquid ${action.type} action`, action.type === \"order\" ? { explorer: \"`sato-agent perps orders` (it asks Hyperliquid by client order id)\" } : { counted: false });"],
+  ["src/rpc.js", 'await Promise.allSettled(urls.map(async (url) => rotatingTransport([url], { timeout, signal, retries: false })({ chain }).request({ method: "eth_sendRawTransaction", params: [serializedTransaction] })));', 'assertNotStoppedBeforeSending("a transaction to hand on");'],
   ["src/referral-names.js", 'method: "POST",', 'assertNotStoppedBeforeSending("The message for Sato Hub", { counted: false });'],
   ["src/exchange/client.js", 'return call("POST", `${ROOT}/orders`, { body });', "assertNotStopped();"],
   ["src/signers/external-evm.js", "return client ? client.signTransaction({ ...tx, account, chain: viemChain(tx.chainId) }) : wallet.signTransaction(tx);", ADAPTER],

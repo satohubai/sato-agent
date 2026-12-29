@@ -704,7 +704,7 @@ test("ask mode: the approval request says the fee in plain words (published rate
   }
 });
 
-test("ask mode: the approval of a token sold for USDC on Solana says what it may also cost, once; no other swap's does", async () => {
+test("ask mode: the approval of a token bought, or sold for USDC, on Solana says what it may also cost, once; no other swap's does", async () => {
   owner({ ask: true });
   try {
     const { MAX_VENUE_RENT_LAMPORTS, formatUnits } = await import("../src/swap/solana.js");
@@ -713,8 +713,13 @@ test("ask mode: the approval of a token sold for USDC on Solana says what it may
     const sale = await needs(runSwap(BONK_SELL, {}, solRig(bonkSellPlan()).deps));
     assert.equal(sale.one_time_cost_line, line);
     assert.ok(sale.message.endsWith(`${sale.fee_line}\n${line}`), sale.message);
+    const buyLine = `This buy may also cost up to ${formatUnits(MAX_VENUE_RENT_LAMPORTS, 9)} SOL, once, to open an account the trade needs. An account of your own for the token, if you have none yet, is extra.`;
+    for (const req of [BONK_BUY, { chain: "solana", from: "SOL", to: BONK, amount: "0.1" }]) {
+      const buy = await needs(runSwap(req, {}, solRig(bonkBuyPlan()).deps));
+      assert.equal(buy.one_time_cost_line, buyLine);
+      assert.ok(buy.message.endsWith(`${buy.fee_line}\n${buyLine}`), buy.message);
+    }
     const others = [
-      [BONK_BUY, solRig(bonkBuyPlan()).deps],
       [{ chain: "solana", from: BONK, to: "SOL", amount: "1000000" }, solRig(bonkSellPlan()).deps],
       [{ chain: "solana", from: "SOL", to: "USDC", amount: "0.1" }, solRig(bonkSellPlan()).deps],
       [{ chain: "solana", from: "USDC", to: "SOL", amount: "20" }, solRig(bonkSellPlan()).deps],
@@ -1315,17 +1320,28 @@ test("Solana: a swap stopped because the price moved is tried once more, from a 
   }
 });
 
-test("Solana: the fresh try happens once and only for a moved price; the second stop is the one reported, and says it was tried twice", async () => {
+test("Solana: a fresh try is only for a moved price, twice when the route paid less than quoted; the last stop is the one reported, and says how many tries there were", async () => {
   owner();
-  for (const make of [() => codedError("solana_swap.jupiter_sim_failed"), simSlippage]) {
+  for (const [make, plans, words] of [
+    [() => codedError("solana_swap.jupiter_sim_failed"), 2, /tried twice/],
+    [() => codedError("solana_swap.jupiter_sim_slippage"), 3, /tried three times/],
+    [simSlippage, 3, /tried three times/],
+  ]) {
     const rig = solRig(() => { throw make(); });
     const e = await failure(prepareSwap(BONK_SELL, rig.deps));
-    assert.equal(rig.planned.length, 2, "never a loop");
+    assert.equal(rig.planned.length, plans, "never a loop");
+    assert.ok(rig.planned.every((x) => x.a.slippageBps === rig.planned[0].a.slippageBps), "never a wider slippage");
+    assert.equal(rig.asked.length, 1, "Sato Hub is asked once");
     assert.equal(e.code, make().code);
     assert.equal(e instanceof Refused, make() instanceof Refused);
     if (e instanceof Refused) assert.deepEqual(e.refusals.map((r) => r.rule), ["solana_swap.sim_failed"]);
-    assert.match(e.message, /tried twice/);
+    assert.match(e.message, words);
   }
+  // A shortfall and then a failure with no reason known: that is the end of it.
+  let k = 0;
+  const mixed = solRig(() => { throw codedError(++k === 1 ? "solana_swap.jupiter_sim_slippage" : "solana_swap.jupiter_sim_failed"); });
+  assert.match((await failure(prepareSwap(BONK_SELL, mixed.deps))).message, /tried twice/);
+  assert.equal(mixed.planned.length, 2);
   let n = 0;
   const second = solRig(() => { throw codedError(++n === 1 ? "solana_swap.jupiter_sim_failed" : "solana_swap.jupiter_unavailable", `stop ${n}`); });
   const last = await failure(prepareSwap(BONK_SELL, second.deps));
@@ -1356,6 +1372,38 @@ test("Solana: the fresh try stays inside the two minutes of Sato Hub's fee discl
   assert.equal(await at(119_999), 2);
   assert.equal(await at(120_000), 1, "too old: no second build on it");
   assert.equal(await at(60_000, 60_000), 1, "counted from when Sato Hub signed it");
+  // The second fresh try, after two shortfalls, is held to the same two minutes.
+  const twice = async (elapsed) => {
+    const start = 1_800_000_000_000;
+    let t = start;
+    const rig = solRig(() => { t = rig.planned.length > 1 ? start + elapsed : start + 1_000; throw codedError("solana_swap.jupiter_sim_slippage"); }, { extra: { verifySignature: async () => ({ ok: true, signed_at: new Date(start).toISOString() }) } });
+    rig.deps.solDeps.now = () => t;
+    await failure(prepareSwap(BONK_SELL, rig.deps));
+    return rig.planned.length;
+  };
+  assert.equal(await twice(119_999), 3);
+  assert.equal(await twice(120_000), 2);
+});
+
+test("Solana: the fresh try after a shortfall tells the planner which venues fell short, and any other fresh try does not", async () => {
+  owner();
+  const run = async (code) => {
+    const memories = [];
+    const rig = solRig(bonkSellPlan(), {
+      extra: {
+        planSolanaSwap: async (a, d) => {
+          memories.push(structuredClone(d.routeMemory));
+          d.routeMemory.tried = { venues: [`Venue${memories.length}`], out: 19_700_000n };
+          if (memories.length < 3) throw codedError(code);
+          return bonkSellPlan()(a);
+        },
+      },
+    });
+    await prepareSwap(BONK_SELL, rig.deps).catch(() => {});
+    return memories.map((m) => m.short?.venues ?? null);
+  };
+  assert.deepEqual(await run("solana_swap.jupiter_sim_slippage"), [null, ["Venue1"], ["Venue1", "Venue2"]]);
+  assert.deepEqual(await run("solana_swap.jupiter_sim_failed"), [null, null]);
 });
 
 test("Solana: the fresh try keeps the previewed minimum, and the rebuild at execute never gets a fresh try of its own", async () => {

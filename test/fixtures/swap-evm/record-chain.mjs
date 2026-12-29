@@ -152,7 +152,7 @@ for (const k of cases) {
   const b = build.data;
   const funded = tin.native ? undefined : await balanceOverride(tin.address, SENDER, k.units * 3n);
   // The calls are the KIT's own (swapCalls / sellBackCalls in src/swap/evm.js), gas limits included: what is recorded is what the kit
-  // would send to eth_simulateV1, so a route that needs more gas than the chain's cap (`simulation.swapGas`) shows up here.
+  // would send to eth_simulateV1, so a route that needs more gas than the first simulation gives it (`simulation.swapGas`) shows up here.
   const calls = swapCalls({ intent: { chain: chainKey, tokenIn: tin, amountIn: k.units }, facts: { value: BigInt(b.transactionValue) }, tx: { to: b.routerAddress, data: b.data }, approvalNeeded: !tin.native });
   const sim = await simulate(calls, funded);
   write(`${k.name}-sim`, sim);

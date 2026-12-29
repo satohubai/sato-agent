@@ -23,6 +23,9 @@ const SI_HOLDER = process.env.SI_HOLDER || "CWJQsg766KK6BNkDHnsREP148E5Gm5q5NLmG
 // Two more large, funded public wallets, for the plain form: the first had no wrapped SOL account, the second had USDC and wrapped SOL ones.
 const WIF_HOLDER = "AC5RDfQFmDS1deWZos921JfqscXdByf8BKHs5ACWjtW2";
 const JTO_HOLDER ="H8sMJSCQxfKiFTCfDR3DUMLPwcRbM61LGFJ8N4dK3WjS";
+// A large, funded public trading wallet that already held the account the Pump.fun Amm opens for each wallet on its first buy there
+// (682,375 lamports on 2026-12-28), so these recordings carry no one-time cost.
+const TRADER = "MfDuWeqSHEqTFVYZ7LoexgAK9dxk7cy4DFJWjWMGVWa";
 // An address no one has used: a new agent's wallet. Only ever inspected.
 const FRESH = "5DcxokBQKrEhpUZfAtRPNJRxcsFLnH432KWZBtDaCs4r"; // the public half of a throwaway keypair whose secret was discarded
 const UA = "SatoHub-swap-dev/1.0";
@@ -36,6 +39,7 @@ export const WIF = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm"; // classic SP
 export const GOAT = "CzLSujWBLFsSjncfkh59rUFqvafWcY5tzedWJSuypump"; // classic SPL; three hops
 export const JTO = "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL"; // classic SPL, 9 decimals; its deepest pool is against USDC
 export const SI = "DEW9dSN6QpWyNthphCpMmAbZP1Q4cEKR9xQXAri98WDP"; // Token-2022, TransferFeeConfig 1%
+export const ONE_POOL = "4kmCA2yL9nq3CrGN3kouTZV25ewP97MRiuJXMuowpump"; // Token-2022, no transfer fee; its one pool is one Jupiter does not build with shared accounts
 
 const CASES = [
   { file: "usdc-to-sol.json", from: "USDC", to: "SOL", amount: "25", fee: 15 },
@@ -56,6 +60,12 @@ const CASES = [
   // A sale in the plain form, the last resort of a sale: its hop sits in the wallet's own account. WIF -> SOL -> USDC and JTO -> USDC -> SOL.
   { file: "wif-to-usdc-plain.json", from: WIF, to: "USDC", amount: "10", fee: 15, slippageBps: 100, plain: true, wallet: WIF_HOLDER },
   { file: "jto-to-sol-plain.json", from: JTO, to: "SOL", amount: "5", fee: 15, slippageBps: 100, plain: true, wallet: JTO_HOLDER },
+  // A buy in the plain form (`route_v2`), the last resort of a buy: one hop with SOL, and USDC -> SOL -> the token.
+  { file: "sol-to-onepool-plain-v2.json", from: "SOL", to: ONE_POOL, amount: "0.04", fee: 15, slippageBps: 200, plain: true, wallet: TRADER },
+  { file: "usdc-to-onepool-plain-v2.json", from: "USDC", to: ONE_POOL, amount: "5", fee: 15, slippageBps: 200, plain: true, wallet: TRADER },
+  // The same buy by a wallet that never traded in the Pump.fun Amm: the pool opens an account for it, at its cost. Small, so that this
+  // cost (with the wallet's account for the token) is just under what the buy spends.
+  { file: "sol-to-onepool-first-buy.json", from: "SOL", to: ONE_POOL, amount: "0.0015", fee: 15, slippageBps: 200, plain: true, wallet: WIF_HOLDER },
   // A brand-new agent: the build creates its account for the token. Decoded and inspected only.
   { file: "usdc-to-bonk-fresh.json", from: "USDC", to: BONK, amount: "5", fee: 15, wallet: FRESH, inspect: true },
   { file: "bonk-to-sol-fresh.json", from: BONK, to: "SOL", amount: "500000", fee: 15, wallet: FRESH, inspect: true },

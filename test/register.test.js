@@ -303,6 +303,7 @@ test("step one is confirmed and the ledger cannot be written: the error names th
     const { c, state } = freshClient();
     const err = await errorWithBrokenLedger({ c }, "pub", "waitForTransactionReceipt", opts);
     const [sent] = entries().filter((e) => e.kind === "register_sent");
+    assert.ok(Number.isSafeInteger(sent.tx_nonce), "its line says which nonce it holds, so no later transaction outbids it");
     assert.ok(!entries().some((e) => e.kind === "register"), "the write that was meant to fail did fail");
     assert.equal(state.sent.length, 1, "step two was not signed");
     assert.equal(state.calls, 0, "nor simulated");

@@ -88,7 +88,7 @@ export function heldUnits(spends, chain, stable) {
 export function openAllowances(actions) {
   const out = new Map();
   for (const a of actions) {
-    if ((a.kind !== "swap" && a.kind !== "bridge") || !a.approve_tx || a.allowance === "reset") continue;
+    if ((a.kind !== "swap" && a.kind !== "bridge") || !a.approve_tx || a.allowance === "reset" || a.allowance === "none_left") continue;
     if (!a.allowance && ["confirmed", "filled", "sent", "cancelled"].includes(a.status)) continue;
     const spender = a.allowance_spender ?? a.to ?? null;
     const token = a.allowance_token ?? a.token_in ?? null;

@@ -68,9 +68,19 @@ const OPEN_NOTE = "; its token approval may still be open";
  * nothing read it for this. Empty when there is nothing to say. The caller leaves out a row whose approval itself is what failed.
  */
 export function openApprovalNote({ kind, approve_tx, allowance, allowance_spender, to, token_in, asset_in, amount_in }) {
-  if ((kind !== "swap" && kind !== "bridge") || !approve_tx || allowance === "reset") return "";
+  if ((kind !== "swap" && kind !== "bridge") || !approve_tx || allowance === "reset" || allowance === "none_left") return "";
   const { left, reset } = openApproval({ kind, spender: allowance_spender ?? to, token: token_in, symbol: asset_in, amount: amount_in });
   return `${OPEN_NOTE}${left}. ${reset}.`;
+}
+
+/**
+ * For a transaction that sets an approval back to 0 and was not seen in a block, when nothing is left of the approval: the owner's
+ * warning. Empty when no such transaction can be waiting: it was never sent, or another one took its place.
+ */
+export function unseenResetNote(err, { symbol, spender, chain, explorerOf }) {
+  const { tx, sent, replaced_by } = err.details ?? {};
+  if (sent === false || replaced_by) return "";
+  return `nothing is left of the approval of ${symbol} to ${spender}, but the transaction that sets it to 0 has not been seen in a block${tx ? ` (${explorerOf(tx)})` : ""}. It moves no money; until it lands or is dropped, the next transaction from this wallet on ${chain} may have to wait for it.`;
 }
 
 /** A ledger row's reason without that note (`reconcile` writes the two together). */

@@ -17,6 +17,9 @@
 // so every failed send is "may have landed" (Pending, src/base.js). A send is also never retried by viem itself, with one endpoint or
 // several.
 //
+// The rules above are for a send whose answer matters. `repeatSend` is the other case: a transaction that a node ACCEPTED and that is
+// still in no block, so the very same signed bytes go to every endpoint and what they answer is not looked at.
+//
 // WHICH CHAIN. Before an endpoint is first used it is asked `eth_chainId` once, and one that answers with another chain is skipped
 // (a mislabelled or hijacked URL, or an owner's SATO_AGENT_<CHAIN>_RPC pointing at the wrong network). If none answers with this
 // chain's id the call is refused, whatever it was: nothing is read from, or sent to, a network that is not the one asked for.
@@ -25,6 +28,7 @@ import { createTransport, http } from "viem";
 import { evmChain, rpcUrls } from "./chains.js";
 import { userAgent } from "./version.js";
 import { isPractice } from "./store.js";
+import { assertNotStoppedBeforeSending } from "./stop.js";
 import { practiceTransport } from "./practice/chain.js";
 import { armPracticeGuard, practiceRefusal } from "./practice/guard.js";
 
@@ -132,7 +136,7 @@ class WrongNetwork extends Error {
  * A viem transport over several endpoints. `urls` in order of preference; the one that last worked is tried first next time.
  * Each endpoint is an ordinary viem http transport with no retries of its own (the next endpoint is the retry).
  */
-export function rotatingTransport(urls, { timeout = RPC_TIMEOUT_MS, headers = { "user-agent": userAgent() }, signal = null } = {}) {
+export function rotatingTransport(urls, { timeout = RPC_TIMEOUT_MS, headers = { "user-agent": userAgent() }, signal = null, retries = true } = {}) {
   if (!Array.isArray(urls) || !urls.length) throw new Error("rotatingTransport needs at least one url");
   // `signal` breaks off every request of this transport, and starts no new one (`reconcile`: nothing outlives the spend it was for).
   const fetchFn = signal ? (input, init) => fetchKeepingRateLimit(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }) : fetchKeepingRateLimit;
@@ -141,7 +145,8 @@ export function rotatingTransport(urls, { timeout = RPC_TIMEOUT_MS, headers = { 
   const checked = new Map();
   return ({ chain, retryCount: _ignored, timeout: t }) => {
     // READS: with several endpoints the next one is the retry; a single endpoint (an owner's own) keeps viem's own retries, as in v0.3.
-    const own = urls.length > 1 ? { retryCount: 0 } : {};
+    // `retries: false` turns those off too: viem waits as long as a node's Retry-After header asks, and `signal` does not cut that short.
+    const own = urls.length > 1 || !retries ? { retryCount: 0 } : {};
     const parts = urls.map((u) => http(u, { timeout: t ?? timeout, ...own, fetchFn, fetchOptions: { headers } })({ chain, ...own, timeout: t ?? timeout }));
     // SENDS never use viem's retries, whatever the number of endpoints: viem re-sends on a timeout, a 5xx or -32603, and a first send
     // that landed would then answer the second with "nonce too low" (a landed payment reported as refused). One attempt per endpoint.
@@ -223,4 +228,20 @@ export function chainTransport(chainKey, opts = {}) {
     return practiceTransport(chainKey);
   }
   return rotatingTransport(rpcUrls(chainKey), opts);
+}
+
+/**
+ * Hand a transaction that was already sent to every endpoint of its chain, once each. For one that a node accepted and that is in no
+ * block yet: a node can keep a transaction without passing it on (Optimism, 2026-12-28). The bytes are the same, so the hash is, and it
+ * can only land once. Each endpoint is asked for its chain id first, as for any send.
+ *
+ * Resolves with nothing, whatever the nodes say: "already known" and "nonce too low" are what a node says of a transaction that is doing
+ * fine, so no answer here is news of it. Only a receipt is. It throws only when the kit was stopped, and then it sends nothing.
+ */
+export async function repeatSend(chainKey, serializedTransaction, { urls = rpcUrls(chainKey), timeout = 8_000 } = {}) {
+  if (isPractice()) return;
+  const chain = evmChain(chainKey).viem;
+  const signal = AbortSignal.timeout(timeout); // for the chain id check and the send together: the caller has a receipt to look for
+  assertNotStoppedBeforeSending("a transaction to hand on");
+  await Promise.allSettled(urls.map(async (url) => rotatingTransport([url], { timeout, signal, retries: false })({ chain }).request({ method: "eth_sendRawTransaction", params: [serializedTransaction] })));
 }

@@ -717,6 +717,49 @@ test("when the sell does not fit because the second run bought a little less, th
   assert.equal(asked.length, 1);
 });
 
+test("a swap or a sell-back that ran out of gas in the simulation runs once more at the chain's cap; any other failure does not", async () => {
+  const fail = (sim, gasUsed) => {
+    const last = sim.result[0].calls.at(-1);
+    Object.assign(last, { status: "0x0", gasUsed: `0x${gasUsed.toString(16)}`, logs: [], error: { message: "execution reverted: Call failed" } });
+    return sim;
+  };
+  const buy = () => recordedSimulation("usdc-to-degen");
+  const sell = () => recordedSimulation("usdc-to-degen-sellback");
+  const run = async (sims) => {
+    const seen = [];
+    const got = await verifyLT("usdc-to-degen", { feeSide: "in", deps: { simulate: sequence(sims, seen) } }).then(({ plan }) => ({ plan }), (error) => ({ error }));
+    return { ...got, gas: seen.map((r) => r.calls.map((k) => k.gas)), seen };
+  };
+  const [APPROVE, FIRST, MOST] = [100_000n, 2_000_000n, 8_000_000n];
+  // the buy ran out (1.88M of 2M, as seen on Optimism): the same calls again with more, and the plan goes on
+  const short = await run([fail(buy(), 1_880_000), buy(), sell()]);
+  assert.equal(short.error, undefined, short.error?.stack);
+  assert.deepEqual(short.gas.slice(0, 2), [[APPROVE, FIRST], [APPROVE, MOST]]);
+  assert.equal(short.plan.simulation.gas_limit, MOST, "the plan says which run passed");
+  assert.equal(evm.swapGasLimit(short.plan), 2_550_000n, "signed with more than the limit that ran out, though little was used in the end");
+  assert.deepEqual(short.seen[1].calls.map(({ gas, ...k }) => k), short.seen[0].calls.map(({ gas, ...k }) => k), "only the gas differs");
+  // the sell-back ran out: a token that can be sold is not called unsellable
+  const back = await run([buy(), fail(sell(), 1_940_000), sell()]);
+  assert.equal(back.error, undefined, back.error?.stack);
+  assert.equal(back.plan.sell_back.checked, true);
+  assert.equal(back.plan.simulation.gas_limit, FIRST, "the swap itself passed at once");
+  assert.deepEqual(back.gas.slice(1), [[APPROVE, FIRST, APPROVE, FIRST], [APPROVE, MOST, APPROVE, MOST]]);
+  assert.deepEqual(back.seen.map((r) => r.splitAt), [undefined, 2, 2]);
+  // a failure that left plenty of gas is final at once, and one that fails at the cap too is refused after one more run
+  const revert = await run([buy(), fail(sell(), 300_000)]);
+  assert.deepEqual([revert.error.refusals[0].rule, revert.seen.length], ["cannot_sell_back", 2]);
+  const plain = await run([fail(buy(), 1_499_999)]);
+  assert.deepEqual([plain.error.refusals[0].rule, plain.seen.length], ["simulation_failed", 1]);
+  const both = await run([fail(buy(), 1_880_000), fail(buy(), 7_900_000)]);
+  assert.deepEqual([both.error.refusals[0].rule, both.seen.length], ["simulation_failed", 2]);
+  // the larger run is a real simulation: when it cannot run, nothing is signed on the strength of the first
+  let n = 0;
+  const down = await refusal(verifyLT("usdc-to-degen", { feeSide: "in", deps: { simulate: async () => { if (++n === 2) throw new Error("insufficient funds for gas * price + value"); return clone(fail(buy(), 1_880_000).result); } } }));
+  assert.deepEqual([down.refusals[0].rule, n], ["not_enough_eth", 2]);
+  // the stop is the wallet's, and its text still says what the first run showed
+  assert.match(down.message, /With 2,?000,?000 gas the simulation failed: .*Call failed/);
+});
+
 test("no route to sell it back, or no answer from KyberSwap: refused, in plain words, and never signed", async () => {
   const run = (build) => verifyLT("usdc-to-degen", { feeSide: "in", deps: { buildSellBack: build } });
   const noRoute = await refusal(run(async () => { throw new evm.SellBackError("no_route", "KyberSwap has no route to sell it back: route not found"); }));

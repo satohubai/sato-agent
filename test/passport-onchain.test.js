@@ -421,6 +421,7 @@ test("setAgentWallet: read-only checks, then the owner's approval, then the sign
   const rows = entries().filter((e) => e.kind === "set_agent_wallet");
   assert.deepEqual(rows.map((e) => e.status), ["signed", "confirmed"]);
   assert.equal(rows[0].id, rows[1].id);
+  assert.ok(Number.isSafeInteger(rows[0].tx_nonce), "the signed line says which nonce it holds");
   assert.equal(rows[0].usd, 0);
   assert.equal(rows[0].agent_id, "4242");
   const row = actions().find((a) => a.kind === "set_agent_wallet");

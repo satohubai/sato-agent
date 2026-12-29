@@ -1,5 +1,5 @@
 // No test reaches a real network. Loaded by test/approval-preload.js into every test process, and given to every process a test
-// starts (also one with a clean env of its own). A connection to any host but this computer THROWS before anything leaves, is
+// starts (also one with a clean env of its own). A connection to any host but this computer FAILS before anything leaves, is
 // written to stderr, and is appended to SATO_TEST_GUARD_LOG when a run names one and the process has that variable.
 //
 // The live runs keep working, each by the switch it already has:
@@ -54,7 +54,12 @@ net.Socket.prototype.connect = function (...args) {
   if (!to || allowed(to.host)) return connect.apply(this, args);
   const options = Array.isArray(args[0]) ? args[0][0] : args[0];
   const lookup = typeof options === "object" && options !== null ? options.lookup : undefined;
-  if (typeof lookup !== "function" || net.isIP(to.host)) throw refusal(to.host, to.port);
+  if (typeof lookup !== "function" || net.isIP(to.host)) {
+    // As a real refused connection arrives: an error on the socket. Thrown from here, it leaves some of undici's requests waiting for ever.
+    const err = refusal(to.host, to.port);
+    process.nextTick(() => this.destroy(err));
+    return this;
+  }
   // A name with a resolver of the caller's own: what it resolves to is what would be connected, so that is what is checked. The
   // caller's resolver may refuse first, with its own reason (the extension host refuses a private address this way).
   options.lookup = (hostname, opts, done) =>

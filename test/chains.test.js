@@ -554,9 +554,11 @@ test("BOT.md, README.md and SKILL.md: the bots, each chain's gas token and stabl
   assert.match(readme, /Avalanche is not supported/);
 });
 
-test("every EVM chain carries its own swap gas cap and says whether its gas needs the node's exact estimate; only Arbitrum does, only Polygon is above 2M", () => {
+test("every EVM chain carries its own swap gas cap and says whether its gas needs the node's exact estimate; only Arbitrum does, only Polygon starts above 2M", () => {
   const caps = Object.fromEntries(chains.evmChainKeys().map((k) => [k, chains.getChain(k).simulation.swapGas]));
   assert.deepEqual(caps, { base: 2_000_000n, bnb: 2_000_000n, arbitrum: 2_000_000n, polygon: 5_000_000n, ethereum: 2_000_000n, optimism: 2_000_000n });
+  const most = Object.fromEntries(chains.evmChainKeys().map((k) => [k, chains.getChain(k).simulation.swapGasMax]));
+  assert.deepEqual(most, { base: 8_000_000n, bnb: 8_000_000n, arbitrum: 8_000_000n, polygon: 8_000_000n, ethereum: 8_000_000n, optimism: 8_000_000n });
   assert.deepEqual(Object.fromEntries(chains.evmChainKeys().map((k) => [k, chains.getChain(k).simulation.exactGasEstimate])), { base: false, bnb: false, arbitrum: true, polygon: false, ethereum: false, optimism: false });
   // the keyless endpoints that answered every method (eth_simulateV1 included) come first on Polygon; the rate-limited ones after them
   const polygon = chains.rpcUrls("polygon", {});

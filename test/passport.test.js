@@ -481,7 +481,7 @@ test("the owner's answer about an unknown agent: the saved id is written and kep
   assert.deepEqual(servicesSent(include.state), [[PASSPORT_ENTRY]]);
   assert.equal(keepsPassport(r), true);
   assert.deepEqual(entries().filter((e) => e.agent_id === "99046").map(({ id, ts, tx, ...e }) => e), [
-    { kind: "register_uri", status: "signed", chain: "base", usd: 0, agent_id: "99046", passport: ID, tx_nonce: 7 },
+    { kind: "register_uri", status: "signed", chain: "base", usd: 0, agent_id: "99046", passport: ID, tx_nonce: 7, tx_max_fee: "0", tx_tip: "0" },
     { kind: "register_uri", status: "confirmed",chain: "base", usd: 0, agent_id: "99046", passport: ID },
     { kind: "register", status: "registered", chain: "base", usd: 0, agent_id: "99046" },
   ]);

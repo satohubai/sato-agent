@@ -23,16 +23,17 @@ import {
 import { usdcUnits, unitsToUsd } from "./amount.js";
 import { DEFAULT_EVM_CHAIN, defaultStable, evmChain, explorerTx, lockName, stableBySymbol } from "./chains.js";
 import { assertEstimateUnderCap, assertPreparedUnderCap, gasEstimate } from "./gas.js";
-import { chainTransport } from "./rpc.js";
+import { chainTransport, repeatSend } from "./rpc.js";
 import { CHAINS_USAGE, allowedChains, evmChainFor, loadPolicy } from "./policy.js";
 import { entries, record, release, reserve } from "./ledger.js";
 import { requestIdFor } from "./jobs.js";
+import { outbidOwnApproval, queueFields } from "./outbid.js";
 import { Pending, PlainError, Refused, afterSigning, unknownOutcome } from "./errors.js";
 import { SignerAwaiting, SignerUnknown, clientAccount, holdOpen, signAccountTyped, signEvmTx } from "./signers/sign.js";
 import { requireModules } from "./grants.js";
 import { passportNotes, passportUrl, resolveForRegister, savePassport, savedPassport, undecidedPassport, withPassportService } from "./passport.js";
 import { AGENT_WALLET_DEADLINE_S, PASSPORT_METADATA_KEY, agentWalletTypedData, builderCodeFromEnv, passportMetadata, registryPassportAbi, setAgentWalletData, withBuilderSuffix } from "./passport-onchain.js";
-import { assertNotStoppedBeforeSending } from "./stop.js";
+import { assertNotStoppedBeforeSending, stopRefusals } from "./stop.js";
 import { withLock } from "./store.js";
 import { clean, shellWord } from "./text.js";
 import { activeAddress } from "./wallet.js";
@@ -54,7 +55,7 @@ export const identityRegistryAbi = [
 const explorer = (chain, hash) => explorerTx(chain, hash);
 
 // The chain's endpoints, in order, moving on when one turns a call away (src/rpc.js): the owner's own, else the registry's list.
-const transport = (chain) => chainTransport(chain);
+const transport = (chain, opts) => chainTransport(chain, opts);
 
 /**
  * Viem clients for an EVM chain. `chainKey` rides on the object so the helpers below know which chain they are on. The account here
@@ -70,11 +71,12 @@ export function clients(account, chain = DEFAULT_EVM_CHAIN, { identity = false }
     chainKey: chain,
     pub: createPublicClient({ chain: viem, transport: t }),
     wallet: createWalletClient({ account: own, chain: viem, transport: t }),
+    repeat: (serializedTransaction) => repeatSend(chain, serializedTransaction),
   };
 }
 
-/** A client that can only read a chain. It has no account, so making it opens no wallet (`clients` loads the agent's key). */
-export const reader = (chain = DEFAULT_EVM_CHAIN) => ({ account: null, chainKey: chain, pub: createPublicClient({ chain: evmChain(chain).viem, transport: transport(chain) }) });
+/** A client that can only read a chain. It has no account, so making it opens no wallet (`clients` loads the agent's key). `opts`: src/rpc.js. */
+export const reader = (chain = DEFAULT_EVM_CHAIN, opts) => ({ account: null, chainKey: chain, pub: createPublicClient({ chain: evmChain(chain).viem, transport: transport(chain, opts) }) });
 
 /**
  * The wallet's balances on a chain: { address, <native symbol lower case>: "…", <stable symbol lower case>: "…" … }.
@@ -151,6 +153,26 @@ export async function revertFailed(entry, receipt, c, { chain, what = "transacti
   throw new Pending(`${what} reverted (${url}), but that is not final yet as far as the RPC says, so it could still change.`, { tx: receipt.transactionHash, explorer: url, reverted: true });
 }
 
+/**
+ * What is left of an approval once the spend that used it is in `block`. `read(block)` reads the allowance as of that block: a public RPC
+ * can still answer from a node that has not seen it, and "the latest" there is the amount from before the spend (most likely why a reset
+ * went out for nothing after a real sale on Optimism). Asked for the block by number, such a node says that it does not have it, so any
+ * answer is the right one and an error is asked again, for about 8 s. The last try takes the latest, for an RPC that will not read by
+ * number. `onWait` is called once, before the first wait. Throws when nothing answered.
+ */
+export async function allowanceLeft(read, c, { block, onWait } = {}) {
+  const pause = c.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  for (let i = 1; ; i++) {
+    try {
+      return BigInt(await read(i < 5 ? block : undefined));
+    } catch (err) {
+      if (i === 5) throw err;
+      if (i === 1) onWait?.();
+      await pause(2_000);
+    }
+  }
+}
+
 /** `reconcile`'s verdict on this one spend, asked again for about 12 s only while its block is seconds from final. */
 async function proofNow(entry, c) {
   const { proveNow } = await import("./reconcile.js"); // here, not at the top: it imports this file's users
@@ -160,6 +182,15 @@ async function proofNow(entry, c) {
 // A node's words for "I will not take this transaction". They are NOT proof that it can never land: the node was handed the signed bytes,
 // "nonce too low" is also the answer when this very transaction has landed, and an underpriced one can be taken by another node later.
 const REFUSAL = /insufficient funds|nonce too low|nonce has already been used|replacement transaction underpriced|intrinsic gas too low|exceeds block gas limit|invalid sender|already known/i;
+
+/** How long an accepted transaction may be in no block before it is handed to the chain's other nodes as well. */
+const REPEAT_AFTER_MS = 20_000;
+
+/** What the node said, for the owner: viem labels most refusals "Missing or invalid parameters" and keeps the node's own words apart. */
+function nodeWords(err) {
+  const said = typeof err?.code === "number" && typeof err.details === "string" ? clean(err.details.split("\n")[0], 160) : "";
+  return said || clean(err?.shortMessage || err?.message, 400);
+}
 
 /**
  * The client must be for the chain the transaction is for. A client carries its chain's key (`clients(account, chain)`); one with
@@ -178,12 +209,15 @@ export function assertClientChain(c, chain, doing = "use") {
  * (kept counted), a refusal and a replaced nonce too: `details.refused` or `details.replaced_by` says so, and the
  * caller's `sendFailed` looks for proof. Any other error means they never left this process.
  * `needs`: the modules this signature needs (src/modules.js), asked for again right before it, for a caller that reserves nothing.
+ * `gasFloor`: with no `gas` given, the node still estimates the transaction (one that would revert is not signed), and the limit signed
+ * is the larger of the two. A node's estimate is only just enough at that moment: a swap that needs a little more a block later runs out
+ * of gas and reverts (seen live, in a sale of ETH on Optimism).
  */
-export async function signAndSend(c, { to, data, value = 0n, gas, nonce }, onSigned, { counted = true, chain: chainOpt, needs = [], purpose, expect, requestId, signer } = {}) {
+export async function signAndSend(c, { to, data, value = 0n, gas, gasFloor, nonce }, onSigned, { counted = true, chain: chainOpt, needs = [], purpose, expect, requestId, signer } = {}) {
   const chain = chainOpt ?? c.chainKey ?? DEFAULT_EVM_CHAIN;
   assertClientChain(c, chain, "sign");
   const viem = evmChain(chain).viem;
-  const { hash, sentNonce, refused } = await withLock(
+  const { hash, sentNonce, refused, bytes } = await withLock(
     async () => {
       // `nonce` (and `gas`) can be given when the caller already knows them: right after
       // a transaction lands, a public RPC can still answer from a node that has not seen it.
@@ -196,6 +230,9 @@ export async function signAndSend(c, { to, data, value = 0n, gas, nonce }, onSig
         ...(nonce !== undefined ? { nonce: Number(nonce) } : {}),
         chain: viem,
       });
+      if (!gas && gasFloor && !(prepared.gas >= BigInt(gasFloor))) prepared.gas = BigInt(gasFloor);
+      // An approval of ours that never got into a block can still hold this nonce at a node: bid above it (src/outbid.js).
+      outbidOwnApproval(prepared, entries(), { chain, wallet: c.account.address });
       await assertFeeCovered(c, prepared, chain);
       // The owner's optional cap on one transaction's network fee (src/gas.js): refused here, before anything is signed.
       await assertPreparedUnderCap({ chain, prepared, c, purpose, expect, requestId });
@@ -204,18 +241,19 @@ export async function signAndSend(c, { to, data, value = 0n, gas, nonce }, onSig
       // purpose, and looks at the owner's stop itself just before it signs.
       const signedTx = await signEvmTx(c, prepared, { signer, chainId: viem.id, purpose, expect: { chain, ...expect }, requestId, counted });
       const h = keccak256(signedTx);
-      // The nonce goes on the ledger line next to the hash: `reconcile` needs it to prove that another transaction took its place.
-      onSigned?.(h, { tx_nonce: prepared.nonce });
+      // The nonce goes on the ledger line next to the hash: `reconcile` needs it to prove that another transaction took its place. The
+      // fees go with it: if this one is never put in a block, the next transaction with its nonce has to bid higher.
+      onSigned?.(h, queueFields(prepared));
       assertNotStoppedBeforeSending(`transaction ${h}`, { tx: h, explorer: explorer(chain, h), counted });
       let words = null;
       try {
         await c.pub.sendRawTransaction({ serializedTransaction: signedTx });
       } catch (err) {
         const msg = `${err.shortMessage || ""} ${err.details || ""} ${err.message || ""}`;
-        words = String(err.shortMessage || err.message);
+        words = nodeWords(err);
         if (!REFUSAL.test(msg)) throw new Pending(`broadcast of ${h} reported an error (${words}).`, { tx: h, explorer: explorer(chain, h), counted });
       }
-      return { hash: h, sentNonce: prepared.nonce, refused: words };
+      return { hash: h, sentNonce: prepared.nonce, refused: words, bytes: signedTx };
     },
     { name: lockName(chain, "nonce"), waitMs: 60_000 },
   );
@@ -239,12 +277,23 @@ export async function signAndSend(c, { to, data, value = 0n, gas, nonce }, onSig
       // no receipt, or no answer
     }
   }
+  // Accepted and still in no block after a while: the node may be keeping it to itself, so the same signed bytes go to the chain's
+  // other nodes too, once (`repeatSend`). It is the same transaction, and it can only land once.
+  let repeatAt = refused === null && c.repeat ? Date.now() + REPEAT_AFTER_MS : null;
   while (!receipt) {
+    if (repeatAt !== null && Date.now() >= repeatAt) {
+      repeatAt = null;
+      if (!stopRefusals().length) await c.repeat(bytes).catch(() => {}); // a stop that came in meanwhile holds: nothing more is sent
+    }
     try {
-      receipt = await c.pub.waitForTransactionReceipt({ hash, timeout: Math.max(1_000, deadline - Date.now()) });
+      receipt = await c.pub.waitForTransactionReceipt({ hash, timeout: Math.max(1_000, (repeatAt ?? deadline) - Date.now()) });
       if (!receipt) throw new Error("the RPC's answer could not be read");
     } catch (err) {
       const timedOut = err?.name === "WaitForTransactionReceiptTimeoutError";
+      if (timedOut && repeatAt !== null) {
+        repeatAt = Date.now(); // the short wait is over, not the whole one
+        continue;
+      }
       const rpcError = typeof (err?.code ?? err?.cause?.code) === "number" || /Rpc|Http|BlockNotFound|TransactionNotFound|^TimeoutError$/.test(err?.name ?? "");
       if (timedOut || !rpcError || Date.now() > deadline - 3_000) {
         throw new Pending(`no receipt for ${hash} yet (${err.shortMessage || err.message}).`, { tx: hash, explorer: explorer(chain, hash), counted });
@@ -549,9 +598,9 @@ export async function registerAgent({ name, description, image, services = [], x
     r1 = await signAndSend(
       c,
       { to: registry, data: registerData },
-      (hash) => {
+      (hash, at) => {
         try {
-          record({ kind: "register_sent", status: "signed", chain, usd: 0, tx: hash, ...mark });
+          record({ kind: "register_sent", status: "signed", chain, usd: 0, tx: hash, ...at, ...mark });
         } catch (err) {
           throw new Error(`the registration was not sent: it could not be recorded in this computer's ledger first (${err.shortMessage || err.message}). Nothing was sent, so no agent was registered and no gas was spent.`);
         }
@@ -797,7 +846,7 @@ export async function setAgentWallet({ agentId, chain = DEFAULT_EVM_CHAIN, dryRu
     throw new PlainError(`the registry would refuse this (${err.shortMessage || err.message}). The signed message was shown to the RPC node for this simulation; no transaction was signed or sent.`);
   }
   const ledgerId = randomUUID();
-  const receipt = await signAndSend(c, { to: registry, data }, (hash) => record({ id: ledgerId, kind: "set_agent_wallet", status: "signed", chain, usd: 0, agent_id: id.toString(), tx: hash }), { counted: false, chain, needs, requestId: ledgerId, ...registryStep(deps, registry) }).catch((err) => {
+  const receipt = await signAndSend(c, { to: registry, data }, (hash, at) => record({ id: ledgerId, kind: "set_agent_wallet", status: "signed", chain, usd: 0, agent_id: id.toString(), tx: hash, ...at }), { counted: false, chain, needs, requestId: ledgerId, ...registryStep(deps, registry) }).catch((err) => {
     if (!(err instanceof Refused)) throw err;
     // Stopped, or identity taken away, between the two signatures. The RPC node has seen the message (the simulation above); it runs out by itself.
     throw afterSigning(err, { step: "the message that names this wallet as the agent's payment wallet", rest: "No transaction was signed.", note: `That message was shown to the RPC node for a simulation; no transaction was sent. The registry takes that message for at most ${Math.round(AGENT_WALLET_DEADLINE_S / 60)} minutes.` });

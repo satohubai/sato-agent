@@ -59,15 +59,16 @@
 import { decodeFunctionData, encodeFunctionData, erc20Abi, getAddress, isAddress, parseEventLogs, toHex } from "viem";
 import { Pending, Refused, afterSigning } from "../errors.js";
 import { assertJobMinimum, requestIdFor } from "../jobs.js";
-import { assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
+import { allowanceLeft, assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
 import { DEFAULT_EVM_CHAIN, NATIVE_PLACEHOLDER, defaultStable, evmChain, explorerTx, isStableSymbol, isWrappedBtcId, kyberApiBase, lockName, majorTokens, orList, stableByAddress, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal, wrappedBtcSymbols } from "../chains.js";
 import { assertEstimateUnderCap, gasEstimate } from "../gas.js";
 import { loadPolicy } from "../policy.js";
 import { record, release, reserve } from "../ledger.js";
+import { resetQueueFields } from "../outbid.js";
 import { withLock } from "../store.js";
 import { callTool as satoCallTool, gateView } from "../satohub.js";
 import { unitsToUsd } from "../amount.js";
-import { approvalLeftOpen, approvalLeftUnsent, approvalMayLand, approvalUnsent, satoPausedMessage } from "../text.js";
+import { approvalLeftOpen, approvalLeftUnsent, approvalMayLand, approvalUnsent, satoPausedMessage, unseenResetNote } from "../text.js";
 import { verifiedKitUpdate } from "../kit-update.js";
 import { userAgent } from "../version.js";
 import { FEE_CEILING_BPS, feePercent, feeTierRefusals, pairTier } from "./fee-tier.js";
@@ -161,8 +162,10 @@ const KYBER_ALLOWED_FLAGS = 0x80n | 0x200n;
 
 /** Gas limits for the kit's own simulation: generous for an exact approval and a KyberSwap route. */
 const SIM_GAS_APPROVE = 100_000n;
-/** The gas limit a swap gets in the simulation, and the cap on what the kit signs it with: the chain's own (src/chains.js, `simulation.swapGas`). */
+/** The gas limit a swap is first simulated with: the chain's own (src/chains.js, `simulation.swapGas`). */
 export const simGasSwap = (chain = DEFAULT_EVM_CHAIN) => evmChain(chain).simulation.swapGas;
+/** The most gas a swap is simulated with, and the most the kit's own limit comes to (`simulation.swapGasMax`); a node's estimate can be higher. */
+export const maxGasSwap = (chain = DEFAULT_EVM_CHAIN) => evmChain(chain).simulation.swapGasMax;
 /** Gas for an approve(router, 0) sent right after our own transactions (no estimate from a possibly stale node). */
 const RESET_GAS = 100_000n;
 /** The reset's limit on a chain whose gas includes an L1 data cost, when the node will not estimate it (the reset must still go out). */
@@ -170,13 +173,70 @@ const RESET_GAS_L1_FALLBACK = 500_000n;
 
 /** The swap's gas limit from our own simulation: what it used, plus half again and a fixed margin, within the chain's cap. */
 export function swapGasLimit(plan) {
-  const cap = simGasSwap(chainKeyOf(plan));
+  const chain = chainKeyOf(plan);
+  const cap = maxGasSwap(chain);
   const used = plan?.simulation?.gas_used;
   const last = Array.isArray(used) && used.length ? used[used.length - 1] : null;
   const g = last !== null && /^\d+$/.test(String(last)) ? BigInt(last) : 0n;
-  if (g <= 0n) return cap;
+  if (g <= 0n) return simGasSwap(chain);
   const limit = (g * 3n) / 2n + 50_000n;
+  const least = provenGas({ chain, used: g, ranWith: plan.simulation.gas_limit });
+  if (least > simGasSwap(chain) && limit < least) return least;
   return limit > cap ? cap : limit;
+}
+
+/**
+ * The least gas a swap should be signed with, from the simulation that passed. When the first simulation passed, that is the limit it ran with. When only the second,
+ * larger one did, the first limit is known to be too low, and what the simulation says was used leaves out the gas the chain gives back
+ * at the end (at most a fifth of the whole), which the limit has to cover while the swap runs: so a quarter is added, and a little more.
+ */
+function provenGas({ chain, used, ranWith }) {
+  const first = simGasSwap(chain);
+  if (used <= first && !(typeof ranWith === "bigint" && ranWith > first)) return first;
+  const gas = ((used > first ? used : first) * 5n) / 4n + 50_000n;
+  return gas > maxGasSwap(chain) ? maxGasSwap(chain) : gas;
+}
+
+/**
+ * What the wallet can pay for right now, and the least gas this swap may be signed with (`provenGas`). The limit wanted can be higher
+ * (half again what the simulation used). A wallet short of the difference must not pay for an approval and then have its swap refused, so
+ * the limit comes down to what the balance covers, and never under `least`. Null when the balance or the fee cannot be read: then
+ * nothing changes.
+ */
+async function gasCover(plan, c) {
+  const chain = chainKeyOf(plan);
+  const want = swapGasLimit(plan);
+  const used = (plan.simulation?.gas_used ?? []).map((g) => (/^\d+$/.test(String(g)) ? BigInt(g) : 0n));
+  const enough = provenGas({ chain, used: used.at(-1) ?? 0n, ranWith: plan.simulation?.gas_limit });
+  const least = want < enough ? want : enough;
+  try {
+    const f = await c.pub.estimateFeesPerGas();
+    const fee = f?.maxFeePerGas ?? f?.gasPrice;
+    const has = await c.pub.getBalance({ address: plan.taker });
+    if (typeof fee !== "bigint" || fee <= 0n || typeof has !== "bigint") return null;
+    return { want, least, fee, left: has - BigInt(plan.tx.value ?? 0n), approvals: used.slice(0, -1).reduce((a, b) => a + b, 0n) };
+  } catch {
+    return null;
+  }
+}
+
+/** Before an approval is signed: the wallet must be able to pay for it and for the swap after it, with an eighth to spare for a rising fee. */
+async function assertSwapCovered(plan, c) {
+  const cover = await gasCover(plan, c);
+  if (!cover) return;
+  const need = ((cover.approvals + cover.least) * cover.fee * 9n) / 8n;
+  if (cover.left >= need) return;
+  const { native, label } = evmChain(chainKeyOf(plan));
+  throw new Refused([refusal(`not_enough_${native.symbol.toLowerCase()}`, `the wallet does not hold enough ${native.symbol} on ${label} for the network fees of this swap and its approval (up to ${unitsToDecimal(need, native.decimals)} ${native.symbol}); add a little ${native.symbol} on ${label} and try again (nothing was signed)`, need.toString(), cover.left.toString())]);
+}
+
+/** The gas limit to sign the swap with: the one wanted, or what the balance covers with an eighth to spare for a rising fee. */
+async function signedSwapGas(plan, c) {
+  const cover = await gasCover(plan, c);
+  if (!cover) return swapGasLimit(plan);
+  const can = (cover.left * 8n) / (cover.fee * 9n);
+  if (can >= cover.want) return cover.want;
+  return can > cover.least ? can : cover.least;
 }
 
 /**
@@ -912,21 +972,27 @@ async function simulationFees(c, chain = DEFAULT_EVM_CHAIN) {
 
 export async function defaultSimulate({ taker, calls, splitAt, c }) {
   // Up to SIMULATE_TRIES times, each on a fresh read: the node behind a public load balancer may have moved past the
-  // block that was read (Base makes one every 2 s), which fails the simulated block numbers as out of order. A last
-  // failure is the caller's simulation_unavailable.
+  // block that was read (Base makes one every 2 s), which fails the simulated block numbers as out of order. Some nodes do
+  // that to most requests, so after such a failure the last try sends no block number or time and the node counts on from its
+  // own latest block, as on every other chain. A last failure is the caller's simulation_unavailable.
   let last;
+  let movedOn = false; // any try: with several endpoints, the error of the last one tried can hide it on another
   const chain = c?.chainKey ?? DEFAULT_EVM_CHAIN;
   for (let i = 0; i < SIMULATE_TRIES; i++) {
     try {
       const fees = await simulationFees(c, chain);
-      return await c.pub.request({ method: "eth_simulateV1", params: buildSimulationRequest({ taker, calls, splitAt, chain, ...fees }) });
+      const untimed = i === SIMULATE_TRIES - 1 && movedOn ? { blockNumber: undefined, timestamp: undefined } : {};
+      return await c.pub.request({ method: "eth_simulateV1", params: buildSimulationRequest({ taker, calls, splitAt, chain, ...fees, ...untimed }) });
     } catch (err) {
       last = err;
+      movedOn ||= outOfOrder(err);
     }
   }
   throw last;
 }
 const SIMULATE_TRIES = 3;
+/** Did the node refuse the simulated block's number or time as not later than its own latest block (-38020, -38021)? */
+const outOfOrder = (err) => /must be in order|-3802[01]\b/.test([err?.details, err?.shortMessage, err?.message, err?.code, err?.cause?.code].filter((x) => x !== undefined && x !== null).join(" "));
 
 function revertNote(call) {
   const msg = call?.error?.message ?? call?.error?.data ?? null;
@@ -1015,8 +1081,32 @@ export function sellBackCalls({ chain, token, units, data }) {
   ];
 }
 
-/** Run calls through the kit's own eth_simulateV1 (or the injected one). Refuses, never guesses, when it cannot run or be read. */
-async function runSimulation({ intent, calls, splitAt, deps, getClient }) {
+/**
+ * Run calls through the kit's own eth_simulateV1 (or the injected one). A swap or a sell-back that fails with its gas nearly all used
+ * most likely ran out of it, so the same calls run once more with the most a swap may use, and that answer counts. Starting there
+ * instead would ask every wallet to hold the coin for it: the node checks the wallet can pay gas x fee. `gas` is the limit the swap ran with.
+ */
+async function runSimulation(args) {
+  const { intent, calls } = args;
+  const got = await simulateOnce(args);
+  const first = simGasSwap(chainKeyOf(intent));
+  const most = maxGasSwap(chainKeyOf(intent));
+  const ranOut = got.some((r, i) => !callOk(r) && calls[i].gas === first && (uintOf(r.gasUsed) ?? 0n) * 4n >= first * 3n);
+  if (!ranOut || most <= first) return { got, gas: first };
+  try {
+    return { got: await simulateOnce({ ...args, calls: calls.map((call) => (call.gas === first ? { ...call, gas: most } : call)) }), gas: most };
+  } catch (err) {
+    // The wallet cannot fund the second run: say what the first one showed too, as more of the coin may not be all that is missing.
+    if (err instanceof Refused && err.refusals[0]?.rule?.startsWith("not_enough_")) {
+      const failed = got.find((r) => !callOk(r));
+      throw new Refused(err.refusals.map((r, i) => (i === 0 ? { ...r, message: `${r.message}. With ${first} gas the simulation failed: ${revertNote(failed)}` } : r)));
+    }
+    throw err;
+  }
+}
+
+/** One simulation. Refuses, never guesses, when it cannot run or be read. */
+async function simulateOnce({ intent, calls, splitAt, deps, getClient }) {
   let raw;
   try {
     // `splitAt`: the calls from that index on run in a second simulated block (see buildSimulationRequest). An injected
@@ -1056,7 +1146,7 @@ function swappedOf(call, intent) {
 
 async function simulateAndCheck({ intent, facts, tx, approvalNeeded, zeroFirst, deps, getClient }) {
   const calls = swapCalls({ intent, facts, tx, approvalNeeded, zeroFirst });
-  const got = await runSimulation({ intent, calls, deps, getClient });
+  const { got, gas } = await runSimulation({ intent, calls, deps, getClient });
   for (let i = 0; i < got.length; i++) {
     if (!callOk(got[i])) {
       throw new Refused([refusal("simulation_failed", `${i === calls.length - 1 ? "the swap" : "the approval"} would fail: ${revertNote(got[i])}`, null, got[i].status ?? null)]);
@@ -1109,6 +1199,7 @@ async function simulateAndCheck({ intent, facts, tx, approvalNeeded, zeroFirst, 
     source: deps.simulate ? "injected" : "eth_simulateV1",
     calls: got.length,
     gas_used: got.map((c) => String(uintOf(c.gasUsed) ?? "")),
+    gas_limit: gas,
     in_delta: inDelta,
     out_delta: outDelta,
     fee_seen: feeSeen,
@@ -1251,7 +1342,7 @@ async function sellBackCheck({ intent, facts, tx, approvalNeeded, zeroFirst, sim
 
     const calls = [...baseCalls, ...sellBackCalls({ chain, token, units, data: built.data })];
     // The buy (and its approval) in one block, the token's approval and the sell in the NEXT one.
-    const got = await runSimulation({ intent, calls, splitAt: baseCalls.length, deps, getClient });
+    const { got } = await runSimulation({ intent, calls, splitAt: baseCalls.length, deps, getClient });
     const n = baseCalls.length;
     for (let i = 0; i < n; i++) {
       if (!callOk(got[i])) throw new Refused([refusal("simulation_failed", `${i === n - 1 ? "the swap" : "the approval"} would fail when repeated for the sell-back check: ${revertNote(got[i])}`, null, got[i].status ?? null)]);
@@ -1320,9 +1411,9 @@ function deepFreeze(o) {
   return o;
 }
 
-async function readAllowance({ token, owner, spender, deps, getClient }) {
-  if (deps.readAllowance) return deps.readAllowance({ token, owner, spender });
-  return getClient().pub.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [owner, spender] });
+async function readAllowance({ token, owner, spender, blockNumber, deps, getClient }) {
+  if (deps.readAllowance) return deps.readAllowance({ token, owner, spender, blockNumber });
+  return getClient().pub.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [owner, spender], ...(blockNumber !== undefined ? { blockNumber } : {}) });
 }
 
 /**
@@ -1597,6 +1688,8 @@ async function executeLocked(plan, deps) {
   const usd = Math.max(plan.usd, deps.usdNotional);
   if (!(usd > 0)) throw new Refused([refusal("usd_unknown", "the swap's USD value is unknown, so it cannot be held to the limits")]);
 
+  if (plan.approval.needed) await assertSwapCovered(plan, c);
+
   const display = (units, token) => unitsToDecimal(units, token.decimals);
   const entry = await reserve(deps.policy ?? loadPolicy(), {
     kind: "swap",
@@ -1629,7 +1722,7 @@ async function executeLocked(plan, deps) {
   // not seen the approval yet (nonce, allowance and gas estimates all stale). Seen live 2026-10-09:
   // the swap's gas estimate reverted with TRANSFER_FROM_FAILED and the swap was never sent.
   let nextNonce;
-  const reader = (token = plan.token_in.address) => readAllowance({ token, owner: plan.taker, spender: router, deps, getClient: () => c });
+  const reader = (blockNumber) => readAllowance({ token: plan.token_in.address, owner: plan.taker, spender: router, blockNumber, deps, getClient: () => c });
 
   /**
    * A note on a row that is signed already, so it counts. A ledger that cannot be written must not hide what is thrown or returned
@@ -1651,13 +1744,19 @@ async function executeLocked(plan, deps) {
    * written. `force`: the swap did not use it, so it is reset without reading it first (a stale read
    * says 0 and would leave the approval open).
    */
-  const resetAllowance = async ({ force = false } = {}) => {
+  const resetAllowance = async ({ force = false, block } = {}) => {
     let left = null;
     try {
       if (force) left = plan.amount_in; // what we granted; a swap that failed or never went out pulled nothing
       else {
-        left = await reader();
-        if (left === 0n) return { state: "none_left" };
+        // While it is asked again the row says so: one that is cut off here must not read as an approval that was used up.
+        let waited = false;
+        let byBlock = false;
+        left = await allowanceLeft((at) => ((byBlock = at != null), reader(at)), c, { block, onWait: () => ((waited = true), noted({ allowance: "not_checked", allowance_spender: router, allowance_token: plan.token_in.address })) });
+        if (left === 0n) {
+          if (waited && byBlock) noted({ allowance: "none_left" }); // a 0 from the last try can be an old one: `overview` reads such a row again
+          return { state: "none_left" };
+        }
       }
       const resetTx = { to: plan.token_in.address, data: approveData(0n, chain) };
       // Where the gas includes an L1 data cost (Arbitrum) the reset gets the node's estimate when it has one; a reset must still go
@@ -1668,13 +1767,18 @@ async function executeLocked(plan, deps) {
       const r = await signAndSend(
         c,
         { ...resetTx, ...(nextNonce !== undefined ? { nonce: nextNonce, gas: RESET_GAS } : {}), ...(resetGas !== undefined ? { gas: resetGas } : {}) },
-        (hash) => record({ id: entry.id, allowance: "reset_signed", allowance_tx: hash, allowance_spender: router }),
+        (hash, at) => record({ id: entry.id, allowance: "reset_signed", allowance_tx: hash, allowance_spender: router, ...resetQueueFields(at) }),
         { counted: false, chain, ...approvalSigning(requestIdFor(entry, "reset"), 0n) },
       );
       if (r.status !== "success") throw new Error(`the reset reverted: ${explorerOf(r.transactionHash)}`);
       noted({ allowance: "reset", allowance_tx: r.transactionHash, allowance_spender: router }); // it landed: 0, whatever the ledger does
       return { state: "reset", tx: r.transactionHash };
     } catch (err) {
+      // The swap went through and the reset was sent with no outcome seen: ask the chain, as it is now, before saying the approval is open.
+      if (!force && err instanceof Pending && (await allowanceLeft(() => reader(), c).catch(() => null)) === 0n) {
+        noted({ allowance: "not_checked", allowance_spender: router, allowance_token: plan.token_in.address }); // `overview` reads it again
+        return { state: "none_left", unseen: unseenResetNote(err, { symbol: plan.from, spender: "the router", chain: evmChain(chain).label, explorerOf }) };
+      }
       noted({ allowance: "left_open", allowance_left_units: left === null ? null : left.toString(), allowance_spender: router, allowance_token: plan.token_in.address, allowance_error: errText(err), ...(err.walletUnreachable ? { allowance_wallet_unreachable: true } : {}) });
       return { state: "left_open", amount: left, error: errText(err) };
     }
@@ -1761,6 +1865,11 @@ async function executeLocked(plan, deps) {
   }
 
   // --- the swap
+  // Right after our own approval, the swap takes the next nonce and the gas our simulation measured,
+  // so nothing depends on a node that may not have seen the approval yet. With no approval just sent (a sale of the chain's own coin, or
+  // an approval already open) the node estimates it first, and the limit is never under the one our simulation gives.
+  const limit = await signedSwapGas(plan, c);
+  const gasAndNonce = nextNonce !== undefined ? { nonce: nextNonce, gas: limit } : { gasFloor: limit };
   // The approval wait can take a while. Prices move, so the plan's age is checked again right before signing.
   const ageNow = clock();
   if (ageNow - plan.verified_at_ms > maxAge) {
@@ -1768,17 +1877,14 @@ async function executeLocked(plan, deps) {
     const expired = new Refused([refusal("plan_expired", "the checked plan became more than two minutes old while the approval was going through, so the swap was not signed; plan it again", "120s", plan.verified_at)]);
     throw approvedHere ? withNote(expired, await resetAllowance({ force: true }), "The swap was not signed.") : expired;
   }
-  // Right after our own approval, the swap takes the next nonce and the gas our simulation measured,
-  // so nothing depends on a node that may not have seen the approval yet.
-  const afterApproval = nextNonce !== undefined ? { nonce: nextNonce, gas: swapGasLimit(plan) } : {};
   let receipt;
   try {
     const swapTx = { to: plan.tx.to, data: plan.tx.data, value: plan.tx.value };
-    const swapGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, swapTx, swapGasLimit(plan), { deps, what: "swap", ...(approvedHere ? { unsigned: "the approval was signed, the swap was not" } : {}) }) } : {};
+    const swapGas = evmChain(chain).simulation.exactGasEstimate ? { gas: await exactGasLimit(c, chain, swapTx, limit, { deps, what: "swap", ...(approvedHere ? { unsigned: "the approval was signed, the swap was not" } : {}) }) } : {};
     assertJobMinimum(entry, plan.min_out);
     // What the signer is told: what is sold and how much, the pinned router, and what comes back. It reads the call for the receiver.
     const expect = { asset: plan.token_in.native ? "native" : plan.token_in.address, amountUnits: plan.amount_in, recipient: router, outputAsset: plan.token_out.address };
-    receipt = await signAndSend(c, { ...swapTx, ...afterApproval, ...swapGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "swap", tx: hash, ...at }), { chain, signer: deps.signer, requestId: requestIdFor(entry, "swap"), purpose: "evm_swap", expect });
+    receipt = await signAndSend(c, { ...swapTx, ...gasAndNonce, ...swapGas }, (hash, at) => record({ id: entry.id, status: "signed", step: "swap", tx: hash, ...at }), { chain, signer: deps.signer, requestId: requestIdFor(entry, "swap"), purpose: "evm_swap", expect });
   } catch (thrown) {
     let err = null;
     try {
@@ -1834,8 +1940,9 @@ async function executeLocked(plan, deps) {
 
   let allowance = null;
   if (approvedHere) {
-    allowance = await resetAllowance(); // none_left in the normal case; resets what the router did not spend
+    allowance = await resetAllowance({ block: receipt.blockNumber }); // none_left in the normal case; resets what the router did not spend
     if (allowance.state === "left_open") warnings.push(`an approval of ${plan.from} to the router is still open: ${allowance.error}`);
+    if (allowance.unseen) warnings.push(allowance.unseen);
   }
   return {
     tx: receipt.transactionHash,

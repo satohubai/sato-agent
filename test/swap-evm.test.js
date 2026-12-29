@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync } from "node:fs";
 import test from "node:test";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce } from "./helpers.js";
-import { FIXTURES, SENDER, fakeChain, passes, recordedSimulation, replay, satoResponse, sealAs, topicAddr, transferLog, withSigner } from "./swap-evm-helpers.js";
+import { FIXTURES, SENDER, fakeChain, passes, recordedSimulation, replay, satoResponse, sealAs, signedLimits, topicAddr, transferLog, withSigner } from "./swap-evm-helpers.js";
 
 freshHome();
 const evm = await import("../src/swap/evm.js");
@@ -14,6 +14,7 @@ const { Refused, Pending } = await import("../src/errors.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
 const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
 const { actions, entries, record, spentLast24h } = await import("../src/ledger.js");
+const { openAllowances } = await import("../src/overview/ledger.js");
 const { reconcile, reconcileLines } = await import("../src/reconcile.js");
 await sealAs(SENDER);
 const { decodeFunctionData, encodeFunctionData, erc20Abi } = await import("viem");
@@ -718,6 +719,18 @@ test("ETH -> USDC: no approval; the swap carries the ETH; the USDC received is r
   assert.ok(reserved() > before);
 });
 
+test("on Base, an ETH sale and a swap whose approval is already open are signed with the simulation's limit, not the node's bare estimate", async () => {
+  for (const [name, opts] of [["eth-to-usdc", {}], ["usdc-to-weth", { allowance: 500_000_000n, editSim: (s) => s.result[0].calls.shift() }]]) {
+    const plan = await planFor(name, opts);
+    const { c, state } = fakeChain({ address: SENDER, allowance: opts.allowance ?? 0n, balance: 10n ** 18n });
+    const signed = signedLimits(c, 60_000n);
+    await executeBaseSwap(plan, { c });
+    assert.equal(state.sent.length, 1, `${name}: no approval`);
+    assert.deepEqual(signed.map((t) => t.gas), [evm.swapGasLimit(plan)], name);
+    assert.ok(signed[0].gas > BigInt(plan.simulation.gas_used.at(-1)), name);
+  }
+});
+
 test("an allowance that is already enough is not approved again", async () => {
   const plan = await planFor("usdc-to-weth", { allowance: 500_000_000n, editSim: (s) => s.result[0].calls.shift() });
   const { c, state } = fakeChain({ address: SENDER, allowance: 500_000_000n, receipts: [{ status: "success", logs: [transferLog(WETH_BASE, KYBER_ROUTER_BASE, SENDER, 40_000_000_000_000_000n)] }] });
@@ -994,6 +1007,82 @@ test("a swap that went through and leaves some allowance, with a ledger that can
   assert.equal(lastSwap().allowance, undefined, "the note could not be written");
 });
 
+const saysOpen = (out) => out.warnings.some((l) => /approval of USDC to the router is still open/.test(l));
+
+/**
+ * `read` answers allowance() for the reads made once `n` transactions were sent: it gets the read's number, from 1, the real answer and
+ * the block asked for. `seen` keeps those blocks and the waits.
+ */
+function allowanceAfter({ c, state }, n, read) {
+  const real = c.pub.readContract;
+  const seen = { blocks: [], waits: [] };
+  c.sleep = async (ms) => void seen.waits.push(ms);
+  c.pub.readContract = async (q) => {
+    if (state.sent.length < n) return real(q);
+    seen.blocks.push(q.blockNumber);
+    return read(seen.blocks.length, await real(q), q.blockNumber);
+  };
+  return seen;
+}
+const notSeenYet = () => {
+  throw new Error("block not found: 0x64");
+};
+
+test("a node that has not seen the swap's block: it is asked again for that block, and no reset is sent", async () => {
+  const w = fakeChain({ address: SENDER, receipts: ["success", { status: "success", spends: 100_000_000n }] });
+  const during = [];
+  // Such a node would say the old amount if it were asked for its latest block.
+  const seen = allowanceAfter(w, 2, (i, real, block) => (during.push(lastSwap().allowance), i < 4 ? (block === undefined ? 100_000_000n : notSeenYet()) : real));
+  const out = await executeBaseSwap(await planFor("usdc-to-eth"), { c: w.c });
+  assert.deepEqual([out.allowance, saysOpen(out), w.state.sent.length], ["none_left", false, 2]);
+  assert.deepEqual([seen.blocks, seen.waits], [[100n, 100n, 100n, 100n], [2_000, 2_000, 2_000]]);
+  assert.deepEqual(during, [undefined, "not_checked", "not_checked", "not_checked"], "a run cut off while it waits leaves a row that says so");
+  assert.equal(openAllowances([{ ...lastSwap(), allowance: "not_checked" }]).length, 1);
+  assert.deepEqual([lastSwap().allowance, openAllowances([lastSwap()]).length], ["none_left", 0]);
+});
+
+test("the usual swap reads its approval once, as of the swap's block, and writes nothing about it", async () => {
+  const w = fakeChain({ address: SENDER, receipts: ["success", { status: "success", spends: 100_000_000n }] });
+  const seen = allowanceAfter(w, 2, (_i, real) => real);
+  const out = await executeBaseSwap(await planFor("usdc-to-eth"), { c: w.c });
+  assert.deepEqual([out.allowance, seen.blocks, seen.waits, lastSwap().allowance], ["none_left", [100n], [], undefined]);
+});
+
+test("an RPC that will not read as of a block is asked for its latest in the end; one that never answers leaves the approval open", async () => {
+  for (const [what, last, allowance, sent] of [["answers at last", (real) => real, "none_left", 2], ["never answers", notSeenYet, "left_open", 2]]) {
+    const w = fakeChain({ address: SENDER, receipts: ["success", { status: "success", spends: 100_000_000n }] });
+    const seen = allowanceAfter(w, 2, (_i, real, block) => (block === undefined ? last(real) : notSeenYet()));
+    const out = await executeBaseSwap(await planFor("usdc-to-eth"), { c: w.c });
+    assert.deepEqual([out.allowance, w.state.sent.length, seen.blocks, seen.waits.length], [allowance, sent, [100n, 100n, 100n, 100n, undefined], 4], what);
+    assert.deepEqual([lastSwap().allowance, openAllowances([lastSwap()]).length], [allowance === "none_left" ? "not_checked" : "left_open", 1], `${what}: overview reads it again`);
+  }
+});
+
+test("an approval that is really left after the swap is still set back to 0", async () => {
+  const w = fakeChain({ address: SENDER, receipts: ["success", { status: "success", spends: 40_000_000n }, "success"] });
+  const seen = allowanceAfter(w, 2, (_i, real) => real);
+  const out = await executeBaseSwap(await planFor("usdc-to-eth"), { c: w.c });
+  assert.deepEqual([out.allowance, w.state.sent.length, seen.blocks, w.state.allowance], ["reset", 3, [100n], 0n]);
+  assert.equal(lastSwap().allowance, "reset");
+  // The approval of 0 is on the row with a nonce of its own: the next transaction may have to bid above it, and the swap keeps its nonce.
+  const row = lastSwap();
+  assert.equal(row.allowance_tx_nonce, row.tx_nonce + 1);
+});
+
+test("a reset after a finished swap whose outcome is not seen: the chain is asked again before the approval is called open", async () => {
+  // [what the chain says once the reset is out, the answer, whether the owner is warned]
+  for (const [what, then, allowance, warned] of [["nothing is left", () => 0n, "none_left", false], ["it is still there", () => 60_000_000n, "left_open", true], ["no answer", () => { throw new Error("rpc down"); }, "left_open", true]]) {
+    const w = fakeChain({ address: SENDER, receipts: ["success", { status: "success", spends: 40_000_000n }, "nonce"] });
+    allowanceAfter(w, 2, (_i, real) => (w.state.sent.length === 3 ? then() : real));
+    const out = await executeBaseSwap(await planFor("usdc-to-eth"), { c: w.c });
+    assert.deepEqual([out.allowance, saysOpen(out), w.state.sent.length], [allowance, warned, 3], what);
+    // Nothing is open, but the owner still hears of the transaction that may hold up the next one.
+    assert.equal(out.warnings.filter((l) => l.startsWith("nothing is left of the approval of USDC to the router") && l.includes(w.state.hashes[2].hash) && l.endsWith("the next transaction from this wallet on Base may have to wait for it.")).length, warned ? 0 : 1, what);
+    const row = lastSwap();
+    assert.deepEqual([row.status, row.allowance, openAllowances([row]).length], ["confirmed", warned ? "left_open" : "not_checked", 1], what);
+  }
+});
+
 test("after a swap's nonce is proven taken, the reset takes the next one; a swap that never left this machine keeps its nonce for the reset", async () => {
   const other = `0x${"ef".repeat(32)}`;
   record({ kind: "register", status: "sent", chain: "base", tx: other, tx_nonce: 2 });
@@ -1115,6 +1204,20 @@ test("a plan that ages out while the approval goes through is refused BEFORE the
   assert.match(lastSwap().reason, /plan expired before the swap was signed/);
   assert.equal(lastSwap().allowance, "reset");
   assert.equal(reserved(), before, "the reservation is given back");
+});
+
+test("a plan that ages out while the network fee is read, after the approval, is refused before the swap is signed", async () => {
+  const plan = await planFor("usdc-to-eth");
+  const { c, state } = fakeChain({ address: SENDER, receipts: ["success", "success"], balance: 10n ** 21n });
+  let [late, asked] = [0, 0];
+  c.pub.estimateFeesPerGas = async () => {
+    if (asked++) late = 3 * 60_000; // the read right before the swap is a slow one
+    return { maxFeePerGas: 1_000_000_000n };
+  };
+  assert.deepEqual(await rules(executeBaseSwap(plan, { c, clock: () => Date.now() + late })), ["plan_expired"]);
+  assert.ok(asked >= 2);
+  assert.deepEqual(state.sent.map((t) => t.to), [USDC, USDC], "approve, then the reset; no swap");
+  assert.equal(state.allowance, 0n);
 });
 
 test("a plan that ages out before an ETH sale is signed is refused with nothing sent", async () => {

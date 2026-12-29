@@ -7,7 +7,7 @@ import test, { after } from "node:test";
 import { freshHome } from "./helpers.js";
 
 freshHome();
-const { isRetryable, rotatingTransport, chainTransport, sendAttempts } = await import("../src/rpc.js");
+const { isRetryable, rotatingTransport, chainTransport, repeatSend, sendAttempts } = await import("../src/rpc.js");
 const { rpcUrls } = await import("../src/chains.js");
 const { createPublicClient } = await import("viem");
 const { bsc } = await import("viem/chains");
@@ -15,7 +15,7 @@ const { bsc } = await import("viem/chains");
 /** What `signAndSend` is told of a transaction that sends 0 of the native coin: every signature has a purpose. */
 const NOTHING = { purpose: "evm_transfer", expect: { asset: "native", amountUnits: 0n, recipient: "0x000000000000000000000000000000000000dEaD" } };
 const servers = [];
-/** A JSON-RPC server whose answer to each method is `handle(method, params, n)` -> { status?, body?, hang?, destroy? }. */
+/** A JSON-RPC server whose answer to each method is `handle(method, params, n)` -> { status?, headers?, body?, hang?, destroy? }. */
 async function node(handle, { chain = "auto" } = {}) {
   const calls = [];
   const s = http.createServer((req, res) => {
@@ -29,7 +29,7 @@ async function node(handle, { chain = "auto" } = {}) {
       const out = (chain === "auto" && j.method === "eth_chainId" ? { result: "0x38" } : handle(j.method, j.params, calls.length)) ?? {};
       if (out.destroy) return req.socket.destroy();
       if (out.hang) return; // never answers
-      res.writeHead(out.status ?? 200, { "content-type": "application/json" });
+      res.writeHead(out.status ?? 200, { "content-type": "application/json", ...out.headers });
       res.end(JSON.stringify(out.body ?? { jsonrpc: "2.0", id: j.id, result: out.result ?? (j.method === "eth_chainId" ? "0x38" : "0x1") }));
     });
   });
@@ -70,6 +70,50 @@ test("a rate limit that comes as a JSON-RPC error on a 200, a 5xx, a timeout and
   for (const bad of [limited200, down, slow, dropped]) assert.equal(await client([bad.url, good.url], 400).getChainId(), 56, bad.url);
   // and an endpoint nothing listens on
   assert.equal(await client([await deadUrl(), good.url], 400).getChainId(), 56);
+});
+
+test("repeatSend: every endpoint of the right chain gets the same bytes once, and no answer of theirs matters", async () => {
+  const sent = [];
+  const take = (answer) => (m, params) => {
+    if (m === "eth_chainId") return { result: "0x38" };
+    sent.push([m, ...params]);
+    return answer;
+  };
+  const known = await node(take({ body: { jsonrpc: "2.0", id: 1, error: { code: -32000, message: "already known" } } }));
+  const down = await node(take({ status: 503, body: { error: "unavailable" } }));
+  const ok = await node(take({ result: `0x${"1".repeat(64)}` }));
+  const slow = await node(take({ hang: true }));
+  const other = await node((m) => (m === "eth_chainId" ? { result: "0x1" } : take({})(m, ["wrong chain"])), { chain: "handler" });
+  assert.equal(await repeatSend("bnb", "0x02aa", { urls: [known.url, down.url, ok.url, slow.url, other.url, await deadUrl()], timeout: 400 }), undefined);
+  assert.deepEqual(sent, Array(4).fill(["eth_sendRawTransaction", "0x02aa"]), "four nodes of this chain, one attempt each; none to another chain");
+  assert.deepEqual(other.calls, ["eth_chainId"]);
+
+  // An endpoint that hangs on the chain id check, or that asks to be tried again much later, holds nothing up.
+  for (const [what, answer] of [["hangs", { hang: true }], ["asks for time", { status: 503, headers: { "retry-after": "3" }, body: { error: "later" } }]]) {
+    const bad = await node(() => answer, { chain: "handler" });
+    const before = sent.length;
+    const t0 = Date.now();
+    await repeatSend("bnb", "0x02aa", { urls: [bad.url, ok.url], timeout: 300 });
+    assert.ok(Date.now() - t0 < 1_000, `${what}: ${Date.now() - t0} ms`);
+    assert.deepEqual([sent.length - before, bad.calls], [1, ["eth_chainId"]], `${what}: asked once, and the other one still got it`);
+  }
+});
+
+test("a client hands a transaction on to every endpoint its chain has set", async () => {
+  const got = [];
+  const nodes = await Promise.all([1, 2].map(() => node((m, p) => (m === "eth_sendRawTransaction" && got.push(p[0]), { result: "0x38" }))));
+  const { clients } = await import("../src/base.js");
+  const { initWallet } = await import("../src/wallet.js");
+  const before = process.env.SATO_AGENT_BNB_RPC;
+  process.env.SATO_AGENT_BNB_RPC = nodes.map((n) => n.url).join(",");
+  try {
+    initWallet();
+    await clients(undefined, "bnb").repeat("0x02bb");
+  } finally {
+    if (before === undefined) delete process.env.SATO_AGENT_BNB_RPC;
+    else process.env.SATO_AGENT_BNB_RPC = before;
+  }
+  assert.deepEqual(got, ["0x02bb", "0x02bb"]);
 });
 
 test("a node's real answer is never retried: a revert, an invalid call", async () => {
@@ -389,4 +433,13 @@ test("publicnode's 403 'Archive requests require a personal token' (-32602) on a
   const b = await node((m) => (m === "eth_getTransactionReceipt" ? { result: receipt } : {}));
   const r = await client([a.url, b.url]).getTransactionReceipt({ hash: h });
   assert.equal(r.status, "success");
+});
+
+// Last in this file: the folder stays stopped.
+test("repeatSend: a stopped kit hands nothing on", async () => {
+  const { setStop } = await import("../src/stop.js");
+  const asked = await node(() => ({ result: "0x38" }), { chain: "handler" });
+  assert.equal(setStop().recorded, true);
+  await assert.rejects(repeatSend("bnb", "0x02cc", { urls: [asked.url], timeout: 400 }), (err) => err.details?.sent === false && err.details.stopped === true);
+  assert.deepEqual(asked.calls, []);
 });

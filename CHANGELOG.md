@@ -2,6 +2,61 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
+## Unreleased
+
+### Fixed
+
+- **A sale of a chain's own coin (ETH, BNB, POL) could run out of gas and fail.** With no approval sent just before it, the swap was
+  signed with the node's bare gas estimate instead of the kit's own limit, which has room to spare. A route that needed a little more
+  by the time it landed was cancelled by the chain: nothing was sold, and the network fee was spent. Seen in a real sale on Optimism.
+  Swaps and bridge orders now always carry at least the kit's own limit, also when an approval was already open. Arbitrum's swaps
+  already did. The network fee a swap's preview shows was worked out from that limit all along.
+- **Larger swaps could be refused, and some tokens called unsellable, for want of gas.** The kit simulated every swap with at most
+  2,000,000 gas (5,000,000 on Polygon). Routes that split a trade over many pools need more, so on Base, Arbitrum and Optimism some
+  good swaps were stopped as "would fail", and some tokens as "cannot be sold back". A swap that runs out of gas in the simulation is now
+  simulated once more with up to 8,000,000, and signed with half again what it used within that cap, always more than the limit that ran
+  out. A wallet that cannot pay for that whole margin signs a lower limit, never under what the kit works out from the simulation that
+  the swap needs, and one that cannot pay for the swap itself is stopped before it pays for an approval. An owner's own network fee cap still applies.
+- **A Solana swap could stop because a venue paid less than it quoted.** Some venues quote a better price than they deliver, so
+  Jupiter picked them, the kit's simulation came out under the slippage limit, and the one fresh try could pick them again. The kit
+  now tries up to twice more, each time around the venues that fell short, with the same amount, slippage limit, fee and checks. If
+  there is no other route, or only one more than 2% worse, it asks as before.
+- **A good Base swap could stop with "this kit's own simulation could not run".** Some public Base nodes often refuse a simulation
+  that names a block number, because they have already moved past it. The kit asked the same way three times. After such a refusal the
+  last try now leaves the number and time to the node, as on the other chains. Bridges, sends and purchases on Base use the same simulation.
+- **A finished swap or bridge could wait two minutes and then say its approval was still open when it was not.** Right after the trade, a
+  public node that had not caught up could still show the old approval, so the kit sent a transaction to take it back for nothing. It now
+  reads the approval as of the trade's own block, and asks again when a node does not have that block yet. If it did have to take an
+  approval back and could not see that transaction land, it reads the approval again before it says that it is open.
+- **A token approval that never got into a block could stop every trade after it.** A public node can accept a transaction and never pass
+  it on. The next one gets the same number in the wallet's queue, and the node refuses it unless it pays more. When the one waiting is
+  the kit's own approval, or its approval of 0, the next transaction now offers a quarter more, and never over five times what the
+  network asks at that moment. An owner's network fee cap applies to it as to any other transaction.
+  Only one of the two can ever land. A payment, swap or bridge that is waiting is never replaced this way.
+- **A transaction that one node keeps to itself now reaches the others.** When a transaction was accepted but is in no block after 20 seconds,
+  the kit hands the same signed transaction to every node on the chain's list, once. It is the same transaction, so it can only land once.
+- **A refused transaction now says why.** The kit printed "Missing or invalid parameters" for most refusals; it now gives the node's own words.
+- **Some Solana tokens could be sold but not bought.** Tokens whose only pool is one Jupiter does not build with its shared accounts,
+  many newer pump.fun tokens among them, stopped on a buy with `solana_swap.no_buildable_route`. The kit now tries such a buy once more
+  through the wallet's own accounts, as it already did for a sale, with the same slippage limit and the same Sato Hub fee to the same
+  account. It asks Jupiter for its `route_v2` instruction there, because the older one cannot take the fee on these tokens. The kit reads that
+  instruction in full before it signs, refuses it anywhere else, and stops when the simulation does not show the whole fee arriving.
+- **A wallet's first buy of a pump.fun coin now goes through.** On a wallet's first trade there, pump.fun opens an account for it, at the
+  wallet's cost (about 0.0007 SOL). The kit refused a buy that paid for one (`solana_swap.sim_input_outflow`). It now allows that cost on a
+  Solana token bought with SOL or USDC, as it already did when a token is sold for USDC: only as much SOL as the simulation shows in newly
+  created accounts, and at most 0.00203928 SOL. Such a cost, the network fee and any new account of your own come to at most
+  0.00418356 SOL together. The dry run, the preview and the result show it as a one-time cost, and an approval request says the most it can be. A
+  later check that finds a higher cost than the one shown stops the buy before anything is signed (`price_changed`). The buy also stops
+  when the cost is worth more than what you spend, or, when you pay in USDC, when Jupiter's quote holds no SOL price to compare it with.
+  The minimum you receive and the Sato Hub fee are checked as before. Like network fees, this cost is not counted in the USD limits.
+- **A buy that would open an account for an unrelated token is refused**, whoever pays for that account.
+- **Selling or bridging more than the wallet holds now says so.** The kit reads the balance once, before it asks for a quote, and
+  refuses with `insufficient_balance`, naming the amount, the balance, the asset and the chain: "this swap sells 55 POL, but the wallet
+  holds 44.91 POL on Polygon; nothing was signed. If it only just arrived, try again in a few seconds". Before, this showed up as a failed simulation. It covers swaps on every EVM chain and
+  Solana, and bridges from every source chain, dry runs included. If the balance cannot be read, the trade carries on and the later
+  checks decide as before.
+- **Jupiter's list of venues is current again (2026-12-28),** so the kit can read routes through the newest ones.
+
 ## v0.7.3 (2026-12-27)
 
 - **Swaps and bridges on Ethereum and Optimism**, with the same checks, fees and receipts as on the other EVM chains. Built and

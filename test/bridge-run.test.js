@@ -6,7 +6,7 @@ import { chmodSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionData, getAddress } from "viem";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce, writeOldPolicy } from "./helpers.js";
-import { fakeChain, sealAs, topicAddr, transferLog, withSigner } from "./swap-evm-helpers.js";
+import { fakeChain, sealAs, signedLimits, topicAddr, transferLog, withSigner } from "./swap-evm-helpers.js";
 
 freshHome();
 const { addresses } = await import("../src/wallet.js");
@@ -17,6 +17,7 @@ const { Refused, NeedsApproval, Pending } = await import("../src/errors.js");
 const { PriceUnavailable } = await import("../src/price.js");
 const { NATIVE_PLACEHOLDER, evmChain } = await import("../src/chains.js");
 const { entries, actions, spentLast24h, record, VALUE_KINDS } = await import("../src/ledger.js");
+const { openAllowances } = await import("../src/overview/ledger.js");
 const B = await import("../src/bridge/run.js");
 const { reconcile, reconcileLines } = await import("../src/reconcile.js");
 
@@ -115,7 +116,7 @@ function world(o = {}) {
   const logOrder = o.logOrder ?? true;
   const orderReceipt = { status: o.orderStatus ?? "success", logs: logOrder ? [createdOrderLog({ give, take })] : [], spends: native ? undefined : give };
   const receipts = o.receipts ?? (native ? [orderReceipt] : ["success", orderReceipt]);
-  const { c, state } = fakeChain({ address: MAKER, allowance: o.allowance ?? 0n, receipts, chainKey: chain === "base" ? undefined : chain, ...(o.chainOpts ?? {}) });
+  const { c, state } = fakeChain({ address: MAKER, allowance: o.allowance ?? 0n, receipts, chainKey: chain === "base" ? undefined : chain, balance: 10n ** 21n, ...(o.chainOpts ?? {}) });
   const nativeOut = native ? give + fee : fee;
   const deps = {
     c,
@@ -705,6 +706,28 @@ test("a bridge order that was sent and leaves some allowance, with a ledger that
   record({ id: lastBridge().id, status: "filled", test: "closed" });
 });
 
+test("a bridge order that used its approval, on a node that shows it late: read again, no reset; a reset with no outcome seen is checked too", async () => {
+  // [what, what the order spends, receipts after it, allowance() by read number, transactions sent and block asked for, answer, transactions]
+  for (const [what, spends, more, read, allowance, sent] of [
+    ["late node", 1000, [], (i, n, real, block) => { if (i > 3) return real; if (block === undefined) return usdcUnits(1000); throw new Error("block not found"); }, "none_left", 2],
+    ["reset not seen, nothing left", 400, ["nonce"], (_i, n, real) => (n === 3 ? 0n : real), "none_left", 3],
+    ["reset not seen, still there", 400, ["nonce"], (_i, _n, real) => real, "left_open", 3],
+  ]) {
+    const w = world({ receipts: ["success", { status: "success", spends: usdcUnits(spends) }, ...more] });
+    const { prepared } = await B.runBridge(req(), {}, w.deps);
+    const real = w.c.pub.readContract;
+    let i = 0;
+    w.c.pub.readContract = async (q) => (w.state.sent.length < 2 ? real(q) : read(++i, w.state.sent.length, await real(q), q.blockNumber));
+    const out = await prepared.execute();
+    assert.deepEqual([out.state, out.allowance, w.state.sent.length], ["sent", allowance, sent], what);
+    assert.equal(out.warnings.some((l) => /^nothing is left of the approval of USDC to DlnSource.* on Base may have to wait for it\.$/.test(l)), what === "reset not seen, nothing left", what);
+    const row = lastBridge();
+    assert.equal(row.status, "sent", what);
+    assert.equal(openAllowances([row]).length, what === "late node" ? 0 : 1, what);
+    record({ id: row.id, status: "failed", test: "closed" }); // gives its place in the daily limit back to the tests after this one
+  }
+});
+
 test("a bridge's approval that is itself held says that it may still land and stay open", async () => {
   for (const [step, chainOpts] of [["reject", {}], ["nonce", {}], ["revert", { finalized: 99n }]]) {
     const w = world({ receipts: [step], chainOpts });
@@ -721,6 +744,7 @@ test("after an order's nonce is proven taken, the approval reset takes the next 
   await assert.rejects((await B.runBridge(req(), {}, w.deps)).prepared.execute(), /can never land.*set back to 0/s);
   assert.deepEqual(w.state.hashes.map((h) => h.nonce), [1, 2, 3]);
   assert.deepEqual([lastBridge().status, lastBridge().allowance], ["failed", "reset"]);
+  assert.deepEqual([lastBridge().tx_nonce, lastBridge().allowance_tx_nonce], [2, 3], "the reset's nonce is kept beside the order's, not over it");
 });
 
 test("a refused or reverted order that turns out to be in a block while proof is looked for: sent, still counted", async () => {
@@ -1171,4 +1195,22 @@ test("status: an order still Created after 30 minutes says it is not filled and 
   // a fresh one is just waiting
   const young = (await B.bridgeStatus({ id }, { fetch, now: Date.now() - 44 * 60_000 })).bridges[0];
   assert.equal(young.plain, "waiting for a solver to fill it");
+});
+
+test("the limit a bridge order is signed with is never under the simulation's, whether or not an approval was just sent", async () => {
+  setup({ chains: "arbitrum,base,ethereum,optimism", perDay: "none" });
+  const want = (0x30000n * 3n) / 2n + 50_000n; // 0x30000: what the stand-in simulation says the order used
+  const give = 5n * 10n ** 17n;
+  for (const chain of ["base", "arbitrum", "ethereum", "optimism"]) {
+    const chainOut = chain === "base" ? "arbitrum" : "base";
+    // ETH (no approval), USDC with its approval already open, and USDC that is approved first
+    for (const [native, open, steps] of [[true, false, 1], [false, true, 1], [false, false, 2]]) {
+      const w = world({ chain, chainOut, ...(native ? { native, give, take: usdcUnits(1240), logOrder: false } : {}), ...(open ? { allowance: usdcUnits(1000), receipts: ["success"] } : {}), chainOpts: { estimate: 60_000n } });
+      const signed = signedLimits(w.c, 60_000n);
+      const { prepared } = await B.runBridge(req({ chain, toChain: chainOut, ...(native ? { asset: "ETH", amount: "0.5", receive: "USDC" } : {}) }), {}, w.deps);
+      await prepared.execute();
+      assert.equal(signed.length, steps, `${chain} native=${native} open=${open}`);
+      assert.equal(signed.at(-1).gas, want, `${chain} native=${native} open=${open}`);
+    }
+  }
 });

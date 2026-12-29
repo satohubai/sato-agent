@@ -133,7 +133,7 @@ const REGISTRY = deepFreeze({
     debridgeChainId: 8453,
     x402: { v1Name: "base", caip2: "eip155:8453" },
     /** What the kit's own eth_simulateV1 needs to look like this chain: block time, and the tip used when the node cannot say. */
-    simulation: { blockTimeS: 2, tipFallbackWei: 1_000_000n, prevRandao: true, timedBlocks: true, zeroBaseFee: false, swapGas: 2_000_000n, maxGas: 4_000_000n, exactGasEstimate: false },
+    simulation: { blockTimeS: 2, tipFallbackWei: 1_000_000n, prevRandao: true, timedBlocks: true, zeroBaseFee: false, swapGas: 2_000_000n, swapGasMax: 8_000_000n, maxGas: 4_000_000n, exactGasEstimate: false },
     // Base is an OP-stack chain: a transaction also pays a fee for posting its data to Ethereum, which the node adds to the cost it checks the
     // balance against and which neither the gas price nor eth_simulateV1 shows. A native `send --amount all` keeps this pad on top of its
     // gas reserve: 0.00005 ETH. Measured 2026-10-12 with GasPriceOracle.getL1Fee (0x4200…000F) for a 112-byte transfer: 644,950,146 wei, so the pad
@@ -187,7 +187,7 @@ const REGISTRY = deepFreeze({
     x402: { v1Name: null, caip2: "eip155:56" },
     // Blocks come every 0.45 s, so a +1 block / +2 s override is refused (-38020); the latest block's baseFeePerGas is 0 (legacy gas
     // pricing, 0.05 gwei) and its mixHash is zero.
-    simulation: { blockTimeS: 1, tipFallbackWei: 50_000_000n, prevRandao: false, timedBlocks: false, zeroBaseFee: true, swapGas: 2_000_000n, maxGas: 4_000_000n, exactGasEstimate: false },
+    simulation: { blockTimeS: 1, tipFallbackWei: 50_000_000n, prevRandao: false, timedBlocks: false, zeroBaseFee: true, swapGas: 2_000_000n, swapGasMax: 8_000_000n, maxGas: 4_000_000n, exactGasEstimate: false },
     features: { send: true, swap: true, x402: false, giftcards: false, register: true, checkout: true, amazon: false },
   },
   arbitrum: {
@@ -234,8 +234,11 @@ const REGISTRY = deepFreeze({
     // exactGasEstimate: an Arbitrum transaction's gas includes the cost of posting its data to Ethereum, which eth_simulateV1's gasUsed
     // does not show, so a limit taken from the simulation alone can be short. Every transaction the kit signs here carries
     // max(the simulation-based limit, eth_estimateGas for that exact transaction), and one the node will not estimate is not signed.
-    // maxGas: the most any one transaction may be signed with; a node's estimate above it (a broken or hostile node) is refused, not signed.
-    simulation: { blockTimeS: 1, tipFallbackWei: 0n, prevRandao: false, timedBlocks: false, zeroBaseFee: false, swapGas: 2_000_000n, maxGas: 10_000_000n, exactGasEstimate: true },
+    // swapGasMax (every chain): the most gas a swap is simulated with, and the most the kit's own limit for it comes to (a node's estimate
+    // can be higher; here it is held to maxGas). Larger trades split over more pools: routes needing 2 to 5M gas are normal on Base, BNB
+    // Chain, Arbitrum and Optimism. A swap that needs more than this in the simulation is refused.
+    // maxGas: the most a node's own estimate may name here; one above it (a broken or hostile node) is refused, not signed.
+    simulation: { blockTimeS: 1, tipFallbackWei: 0n, prevRandao: false, timedBlocks: false, zeroBaseFee: false, swapGas: 2_000_000n, swapGasMax: 8_000_000n, maxGas: 10_000_000n, exactGasEstimate: true },
     // `send --amount all` of the native coin keeps a gas reserve. Here the data-posting cost to Ethereum moves with Ethereum's own gas
     // price between the estimate and the signing, so the reserve carries this fixed pad on top of the node's exact estimate: 0.00005 ETH.
     sendReserve: { l1DataWei: 50_000_000_000_000n },
@@ -290,9 +293,8 @@ const REGISTRY = deepFreeze({
     debridgeChainId: 137,
     x402: { v1Name: "polygon", caip2: "eip155:137" },
     // Blocks of about 1.5 s on load-balanced nodes that lag: overrides fail (-38020). Base fee about 248 gwei, tip about 30 gwei.
-    // swapGas: a recorded Polygon route (selling AAVE) used 2.52M gas, past the 2M cap the other chains keep; the cap is where a
-    // swap that would burn an unreasonable amount stops, so it sits about twice the largest route seen.
-    simulation: { blockTimeS: 2, tipFallbackWei: 30_000_000_000n, prevRandao: false, timedBlocks: false, zeroBaseFee: false, swapGas: 5_000_000n, maxGas: 10_000_000n, exactGasEstimate: false },
+    // swapGas: what a swap is first simulated with. A recorded Polygon route (selling AAVE) used 2.52M gas, so it starts higher here.
+    simulation: { blockTimeS: 2, tipFallbackWei: 30_000_000_000n, prevRandao: false, timedBlocks: false, zeroBaseFee: false, swapGas: 5_000_000n, swapGasMax: 8_000_000n, maxGas: 10_000_000n, exactGasEstimate: false },
     features: { send: true, swap: true, x402: true, giftcards: true, register: true, checkout: true, amazon: false },
   },
   // Ethereum mainnet and Optimism: balances, send, fund, overview, report, practice and (since v0.7.3) swaps and bridges. The rest is off, each with
@@ -345,7 +347,7 @@ const REGISTRY = deepFreeze({
     absent: {
       erc8004Registry: "agent registration is not switched on for this chain",
     },
-    simulation: { blockTimeS: 12, tipFallbackWei: 100_000_000n, prevRandao: true, timedBlocks: false, zeroBaseFee: false, swapGas: 2_000_000n, maxGas: 4_000_000n, exactGasEstimate: false },
+    simulation: { blockTimeS: 12, tipFallbackWei: 100_000_000n, prevRandao: true, timedBlocks: false, zeroBaseFee: false, swapGas: 2_000_000n, swapGasMax: 8_000_000n, maxGas: 4_000_000n, exactGasEstimate: false },
     features: { send: true, swap: true, x402: false, giftcards: false, register: false, checkout: false, amazon: false },
   },
   optimism: {
@@ -383,7 +385,7 @@ const REGISTRY = deepFreeze({
     absent: {
       erc8004Registry: "agent registration is not switched on for this chain",
     },
-    simulation: { blockTimeS: 2, tipFallbackWei: 1_000_000n, prevRandao: true, timedBlocks: false, zeroBaseFee: false, swapGas: 2_000_000n, maxGas: 4_000_000n, exactGasEstimate: false },
+    simulation: { blockTimeS: 2, tipFallbackWei: 1_000_000n, prevRandao: true, timedBlocks: false, zeroBaseFee: false, swapGas: 2_000_000n, swapGasMax: 8_000_000n, maxGas: 4_000_000n, exactGasEstimate: false },
     // OP stack, like Base: the L1 data fee is charged on top of the gas. getL1Fee (0x4200…000F) for a 112-byte transfer was 1,109,805,889 wei
     // on 2026-12-23; the pad a native `send --amount all` keeps is Base's 0.00005 ETH.
     sendReserve: { l1DataWei: 50_000_000_000_000n },

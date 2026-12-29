@@ -19,7 +19,7 @@ const higher = (a, b) => (a === undefined || (b !== undefined && b !== null && N
 
 // What a preview over MCP showed and an execute may not worsen (src/preview.js).
 // The minimum is the one the transaction itself enforces (the venue's rounding can put it a few base units under `minimum`).
-// The one-time cost is "0" when none was shown (every swap but a Solana sale of a token for USDC), so that any later one is refused.
+// The one-time cost is "0" when none was shown (only a Solana token sold for USDC, or bought, may have one), so that any later one is refused.
 const swapTerms = (d) => ({
   eq: { cmd: "swap", chain: d.chain, sell: d.sell.address ?? d.sell.asset, buy: d.buy.address ?? d.buy.asset },
   max: { amount: d.sell.amount, slippage_bps: d.buy.slippage_bps ?? null, sato_fee_bps: d.sato_fee?.bps ?? null, one_time_cost_lamports: d.simulation?.one_time_cost_lamports ?? "0" },

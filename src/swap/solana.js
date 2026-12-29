@@ -94,10 +94,15 @@ export const SATO_FEE_ACCOUNTS = Object.freeze({
 export const FEE_BPS_MAX = FEE_CEILING_BPS;
 /** How many times a token swap is re-quoted around venues that cannot be built with shared accounts. */
 const MAX_UNBUILDABLE_ROUNDS = 3;
-/** How many times, over all the plans of one swap, a sale in the plain form is quoted again for a route the agent's own accounts can carry. */
+/** How many times, over all the plans of one swap, a sale or a buy in the plain form is quoted again for a route the agent's own accounts can carry. */
 const MAX_OWN_ROUTE_REQUOTES = 2;
 /** Jupiter's `maxAccounts` for a small route, the last of those: fewer accounts, so fewer hops. It can pay a little less (up to 0.3% seen, 2026-12-27). */
 const SMALL_ROUTE_ACCOUNTS = 30;
+/**
+ * How much worse than the quote that fell short a route around its venues may be quoted (basis points). Past this the venues are not
+ * worth avoiding (a thin pool is what is left), and the fresh quote is the plain one.
+ */
+const SHORT_ROUTE_MAX_WORSE_BPS = 200n;
 /** Jupiter's answer when a route's AMM cannot be built with shared accounts (HTTP 400). */
 const SHARED_NOT_SUPPORTED = /HTTP 400:.*not supported with shared accounts/i;
 /** Jupiter's answer when a quote finds no route at all. */
@@ -213,8 +218,8 @@ const BASE_FEE_LAMPORTS = 5_000n;
 /** Rent of one 165-byte token account. A swap into USDC may create the agent's USDC account. */
 const TOKEN_ACCOUNT_RENT = 2_039_280n;
 /**
- * The most that counts of the SOL a token sale puts into accounts it creates (682,375 lamports seen on a wallet's first pump.fun
- * sale, 2026-12-27): as paid out by the pool in a sale for SOL, as a one-time cost to the wallet in a sale for USDC.
+ * The most that counts of the SOL a token swap puts into accounts it creates (682,375 lamports seen on a wallet's first pump.fun
+ * trade, 2026-12-27): as paid out by the pool in a sale for SOL, as a one-time cost to the wallet in a sale for USDC and in a buy.
  */
 export const MAX_VENUE_RENT_LAMPORTS = TOKEN_ACCOUNT_RENT;
 /**
@@ -228,7 +233,8 @@ const MAX_TAIL_ACCOUNT_BYTES = 512n;
 /**
  * Everything beyond `amount_in` that a swap may take from the agent's SOL: the
  * network fee (base + priority cap) plus rent for up to two new token accounts.
- * Documented cap for the SOL-input outflow check, and the most SOL in all that the sale of a token for USDC may cost.
+ * Documented cap for the SOL-input outflow check, and the most SOL in all that a token swap with a one-time
+ * cost may take (a sale for USDC, or a buy; in a buy with SOL the SOL it swaps comes on top).
  */
 export const SOL_OVERHEAD_CAP_LAMPORTS = BASE_FEE_LAMPORTS + BigInt(PRIORITY_MAX_LAMPORTS) + 2n * TOKEN_ACCOUNT_RENT;
 
@@ -250,8 +256,10 @@ const SYMBOLS = {
 };
 const MINT_SYMBOL = { [USDC_MINT]: "USDC", [WSOL_MINT]: "SOL" };
 
-/** The one kind of swap that may pay a one-time cost in SOL (`venueAllowance`): anything but SOL sold for USDC, on Solana. Takes an approval intent. */
-export const mayCostOnce = ({ chain, from_id: from, to_id: to }) => chain === "solana" && to === USDC_MINT && !MINT_SYMBOL[from];
+/** A token bought with USDC or SOL, on Solana. Takes an approval intent. */
+export const isTokenBuy = ({ chain, from_id: from, to_id: to }) => chain === "solana" && Boolean(MINT_SYMBOL[from]) && !MINT_SYMBOL[to];
+/** The swaps that may pay a one-time cost in SOL (`venueAllowance`), on Solana: a token sold for USDC, and a token bought. Takes an approval intent. */
+export const mayCostOnce = (intent) => isTokenBuy(intent) || (intent.chain === "solana" && intent.to_id === USDC_MINT && !MINT_SYMBOL[intent.from_id]);
 
 /** A plan whose blockhash is too old (or about to be) to sign. Nothing was reserved or signed. Its rule id reaches the outcome note when the rebuilt plan is stale too. */
 export class PlanStale extends Error {
@@ -652,13 +660,31 @@ async function parseIntent({ from, to, amount, slippageBps }, d) {
 //   the agent's, so the agent needs no account for them. Builds on 2026-10-09 confirmed
 //   accounts 1, 4 and 5 are exactly the derived PDA and its associated token accounts.
 //
+//   route_v2   discriminator bb64facc31c4af14 = sha256("global:route_v2")[0..8]
+//   args    in_amount u64, quoted_out_amount u64, slippage_bps u16, platform_fee_bps u16,
+//           positive_slippage_bps u16, then route_plan: Vec<RoutePlanStepV2>. A V2 step is a V1 step with
+//           its share in basis points (u16) instead of percent (u8): one byte longer.
+//   accts   0 user_transfer_authority (signer), 1 user_source_token_account,
+//           2 user_destination_token_account, 3 source_mint, 4 destination_mint,
+//           5 source_token_program, 6 destination_token_program, 7 destination_token_account
+//           (optional), 8 event_authority, 9 program, then the platform fee account when
+//           platform_fee_bps is not 0, then the venues' own accounts.
+//   The IDL names no fee account: that it is the first account after the named ten was established
+//   on 2026-12-28 with live builds, with and without a fee, and mainnet simulations of altered ones.
+//   Another wrapped-SOL account in that place received the fee, with no complaint from the program, so
+//   the check below is what holds the fee to Sato Hub's account. The account missing or moved fails, and
+//   so does a rate of 0 with the account still there, or a positive_slippage_bps other than 0 (the program
+//   then took the next account for something other than the first venue). An account in place 7 receives the output
+//   instead of the one in place 2, and a wrong destination_token_program was not noticed by the
+//   program: both are checked below too.
+//
 // api.jup.ag returned `route` for every USDC<->SOL build tried on 2026-10-09 ($1 to
 // $500 and 0.01 to 3 SOL, fee on and off, 15 builds), and `shared_accounts_route` for
-// long-tail tokens asked for with useSharedAccounts. Those two are the only variants
-// decoded, and `shared_accounts_route` only for a swap with a long-tail token (USDC <-> SOL
-// keeps the direct, non-shared path). Anything else, the *_with_token_ledger,
-// exact_out_* forms and the newer *_v2 / *_with_attestation ones included, is refused by
-// name rather than guessed at.
+// long-tail tokens asked for with useSharedAccounts. `shared_accounts_route` is accepted only
+// for a swap with a long-tail token (USDC <-> SOL keeps the direct, non-shared path), and
+// `route_v2` only for the one build that asks for it: the last resort of a token buy
+// (`unbuildable` in planSolanaSwap). Anything else, the *_with_token_ledger, exact_out_*,
+// *_with_attestation and other *_v2 forms included, is refused by name rather than guessed at.
 //
 // 2026-12-07 (v0.6.3): Solana swaps were refused as `jupiter_instruction_unrecognized`
 // from about 2026-11-18. The instruction form had NOT changed: nine read-only builds from
@@ -672,9 +698,9 @@ async function parseIntent({ from, to, amount, slippageBps }, d) {
 // tables below are re-derived from the on-chain IDL read that day, and planSolanaSwap now
 // re-quotes around a venue the kit's copy does not know (excludeDexes), so the next new
 // venue costs a slightly worse route, not a refused swap. Nothing it cannot read is signed.
-// The v2 forms (route_v2, shared_accounts_route_v2) carry the fee rate as a u16, take no
-// platform fee account and add positive_slippage_bps; they stay refused until Jupiter's
-// API returns them and their fee flow is checked against live builds.
+// Re-read on 2026-12-28: 230 Swap variants and 27 CandidateSwap (the first 221 and 23 unchanged, in the same order).
+// api.jup.ag/swap/v1 returns `route_v2` when the quote is asked for with instructionVersion=V2 and
+// the build without shared accounts. shared_accounts_route_v2 is not asked for and stays refused.
 //
 // Why the whole route plan is walked and not just the last 19 bytes: Anchor ignores
 // bytes left over after the arguments, so data can end with a harmless-looking copy of
@@ -682,8 +708,11 @@ async function parseIntent({ from, to, amount, slippageBps }, d) {
 // simulated on mainnet on 2026-10-09 (a copy of an honest tail appended after
 // quoted_out=1 and slippage 10000 runs fine). The fixed-size arguments are therefore
 // read at the position where the route plan ENDS, and the data must end there.
+// `route_v2` has its arguments in front of the plan, so there the plan itself must end the data
+// (the program refused extra bytes in that form, simulated on 2026-12-28; the kit does not rely on it).
 export const JUPITER_ROUTE_DISCRIMINATOR = "e517cb977ae3ad2a";
 export const JUPITER_SHARED_ROUTE_DISCRIMINATOR = "c1209b3341d69c81";
+export const JUPITER_ROUTE_V2_DISCRIMINATOR = "bb64facc31c4af14";
 export const JUPITER_INSTRUCTION_NAMES = {
   e517cb977ae3ad2a: "route",
   "96564774a75d0e68": "route_with_token_ledger",
@@ -699,26 +728,31 @@ export const JUPITER_INSTRUCTION_NAMES = {
   "252ef97ec9a238ca": "shared_accounts_route_with_attestation",
 };
 const JUPITER_ROUTE_ARGS_TAIL = 8 + 8 + 2 + 1;
+/** The same arguments in `route_v2`, where they come before the route plan: the fee as a u16, and positive_slippage_bps. */
+const JUPITER_ROUTE_V2_ARGS_HEAD = 8 + 8 + 2 + 2 + 2;
 /**
  * Where each form puts the accounts the kit checks, by index (from the IDL's account lists,
  * see above). `min` is how many accounts the form has before the venues' own; `source` /
  * `dest` are the user's token accounts, `authority` the signer, `fee` the optional platform fee
- * account (Jupiter's program id when absent), `program` Jupiter's own program id.
+ * account (Jupiter's program id when absent), `program` Jupiter's own program id. In `route_v2` the fee account is
+ * there only with a fee, which every build of this kit has, so `min` counts it.
  */
 export const ROUTE_ACCOUNTS = Object.freeze({
   route: Object.freeze({ min: 9, tokenProgram: 0, authority: 1, source: 2, dest: 3, destMint: 5, fee: 6, program: 8 }),
   shared_accounts_route: Object.freeze({ min: 13, tokenProgram: 0, programAuthority: 1, authority: 2, source: 3, programSource: 4, programDest: 5, dest: 6, sourceMint: 7, destMint: 8, fee: 9, token2022Program: 10, program: 12 }),
+  route_v2: Object.freeze({ min: 11, authority: 0, source: 1, dest: 2, sourceMint: 3, destMint: 4, sourceProgram: 5, destProgram: 6, secondDest: 7, program: 9, fee: 10 }),
 });
 
-// The size of one RoutePlanStep, from the IDL's types. Grammar: a number is that many
+// The size of one RoutePlanStep (and RoutePlanStepV2), from the IDL's types. Grammar: a number is that many
 // fixed bytes; ["o", T] Option<T>; ["v", T] Vec<T>; ["t", ...T] fields in order;
 // ["e", "Name"] an enum, whose payload (if any) is looked up by variant index below.
 // Generated by test/fixtures/swap-solana/idl.mjs from the on-chain IDL above, and
 // checked against that IDL variant by variant in test/swap-solana.test.js.
 const ROUTE_STEP = ["t", ["e", "Swap"], 3];
-const ROUTE_ENUMS = {"CandidateSwap":{"variants":23,"payloads":{"0":9,"1":1,"2":9,"5":1,"7":1,"8":1,"9":1,"10":["t",1,["o",["v",2]]],"12":1,"14":1,"15":57,"16":65,"17":81,"19":1,"20":1,"21":1,"22":1}},"Swap":{"variants":221,"payloads":{"8":1,"12":1,"15":1,"16":1,"17":1,"18":1,"21":1,"23":1,"24":1,"27":1,"28":1,"29":16,"33":4,"39":1,"41":4,"42":3,"43":10,"44":5,"45":5,"47":["t",1,["o",["v",2]]],"58":1,"60":1,"61":1,"64":1,"71":2,"75":["v",2],"81":8,"82":8,"85":1,"86":2,"87":9,"89":1,"94":1,"95":1,"103":["t",1,["o",["v",2]]],"104":1,"106":1,"107":1,"110":1,"111":["t",["v",["e","CandidateSwap"]],["o",1]],"116":1,"117":1,"118":9,"119":1,"120":["t",1,["v",1]],"121":1,"122":16,"123":48,"125":1,"126":17,"127":1,"129":1,"132":1,"135":10,"136":1,"141":1,"145":1,"146":["t",["v",["t",["e","CandidateSwap"],4]],2],"151":1,"152":1,"153":1,"155":2,"157":9,"159":8,"160":1,"161":5,"162":1,"164":1,"165":1,"166":1,"167":2,"168":1,"170":1,"171":1,"172":1,"174":1,"177":1,"178":1,"181":1,"182":1,"183":["t",1,["o",1]],"184":1,"185":57,"186":65,"187":2,"189":1,"190":81,"191":2,"192":1,"193":1,"194":1,"196":1,"197":1,"199":1,"203":1,"204":1,"205":1,"206":1,"207":16,"208":1,"209":1,"210":["v",2],"213":1,"215":1}}};
+const ROUTE_STEP_V2 = ["t", ["e", "Swap"], 4];
+const ROUTE_ENUMS = {"CandidateSwap":{"variants":27,"payloads":{"0":9,"1":1,"2":9,"5":1,"7":1,"8":1,"9":1,"10":["t",1,["o",["v",2]]],"12":1,"14":1,"15":57,"16":65,"17":81,"19":1,"20":1,"21":1,"22":1,"23":16,"24":60,"26":1}},"Swap":{"variants":230,"payloads":{"8":1,"12":1,"15":1,"16":1,"17":1,"18":1,"21":1,"23":1,"24":1,"27":1,"28":1,"29":16,"33":4,"39":1,"41":4,"42":3,"43":10,"44":5,"45":5,"47":["t",1,["o",["v",2]]],"58":1,"60":1,"61":1,"64":1,"71":2,"75":["v",2],"81":8,"82":8,"85":1,"86":2,"87":9,"89":1,"94":1,"95":1,"103":["t",1,["o",["v",2]]],"104":1,"106":1,"107":1,"110":1,"111":["t",["v",["e","CandidateSwap"]],["o",1]],"116":1,"117":1,"118":9,"119":1,"120":["t",1,["v",1]],"121":1,"122":16,"123":48,"125":1,"126":17,"127":1,"129":1,"132":1,"135":10,"136":1,"141":1,"145":1,"146":["t",["v",["t",["e","CandidateSwap"],4]],2],"151":1,"152":1,"153":1,"155":2,"157":9,"159":8,"160":1,"161":5,"162":1,"164":1,"165":1,"166":1,"167":2,"168":1,"170":1,"171":1,"172":1,"174":1,"177":1,"178":1,"181":1,"182":1,"183":["t",1,["o",1]],"184":1,"185":57,"186":65,"187":2,"189":1,"190":81,"191":2,"192":1,"193":1,"194":1,"196":1,"197":1,"199":1,"203":1,"204":1,"205":1,"206":1,"207":16,"208":1,"209":1,"210":["v",2],"213":1,"215":1,"225":1,"226":1,"227":60,"229":1}}};
 
-export const ROUTE_LAYOUT = Object.freeze({ step: ROUTE_STEP, enums: ROUTE_ENUMS });
+export const ROUTE_LAYOUT = Object.freeze({ step: ROUTE_STEP, step_v2: ROUTE_STEP_V2, enums: ROUTE_ENUMS });
 
 /** The route data is not something this kit can read to its end. */
 class RouteLayoutError extends Error {}
@@ -775,31 +809,47 @@ function skipValue(t, buf, pos, depth = 0) {
 }
 
 /**
- * Read a `route` or `shared_accounts_route` instruction's data: { instruction, id, steps,
- * inAmount, quotedOut, slippageBps, platformFeeBps } (`id` is the shared form's leading
- * byte, null for `route`). Throws RouteLayoutError unless the data is exactly
- * discriminator (+ id) + route plan + the 19 fixed bytes, with nothing after.
+ * Read a `route`, `shared_accounts_route` or `route_v2` instruction's data: { instruction, id, steps,
+ * inAmount, quotedOut, slippageBps, platformFeeBps, positiveSlippageBps } (`id` is the shared form's leading
+ * byte, null otherwise; `positiveSlippageBps` is there for `route_v2` only). Throws RouteLayoutError unless the
+ * data is exactly discriminator (+ id) + route plan + the 19 fixed bytes, or for `route_v2` discriminator + the
+ * 22 fixed bytes + route plan, with nothing after. Reading a form is not allowing it: checkJupiterRoute decides that.
  */
 export function decodeJupiterRoute(data) {
   const buf = data instanceof Uint8Array ? data : Uint8Array.from(data);
   const hex = Buffer.from(buf.subarray(0, 8)).toString("hex");
   const shared = hex === JUPITER_SHARED_ROUTE_DISCRIMINATOR;
-  const lead = shared ? 1 : 0; // the shared form's id byte, before the route plan
-  if (buf.length < 8 + lead + 4 + JUPITER_ROUTE_ARGS_TAIL) throw new RouteLayoutError("the instruction is too short to be a route");
-  if (hex !== JUPITER_ROUTE_DISCRIMINATOR && !shared) throw new RouteLayoutError(`not a route instruction (${hex})`);
+  const v2 = hex === JUPITER_ROUTE_V2_DISCRIMINATOR;
+  const lead = shared ? 1 : v2 ? JUPITER_ROUTE_V2_ARGS_HEAD : 0; // before the route plan: the shared form's id byte, or v2's arguments
+  const after = v2 ? 0 : JUPITER_ROUTE_ARGS_TAIL; // the arguments after it
+  if (buf.length < 8 + lead + 4 + after) throw new RouteLayoutError("the instruction is too short to be a route");
+  if (hex !== JUPITER_ROUTE_DISCRIMINATOR && !shared && !v2) throw new RouteLayoutError(`not a route instruction (${hex})`);
   const steps = new DataView(buf.buffer, buf.byteOffset + 8 + lead, 4).getUint32(0, true);
   if (steps < 1) throw new RouteLayoutError("the route has no steps");
   let pos = 12 + lead;
   for (let i = 0; i < steps; i++) {
     try {
-      pos = skipValue(ROUTE_STEP, buf, pos);
+      pos = skipValue(v2 ? ROUTE_STEP_V2 : ROUTE_STEP, buf, pos);
     } catch (err) {
       if (err instanceof UnknownVenueError && err.step === null) err.step = i;
       throw err;
     }
   }
-  if (buf.length - pos !== JUPITER_ROUTE_ARGS_TAIL) {
-    throw new RouteLayoutError(`the route plan ends at byte ${pos} of ${buf.length}, which does not leave exactly the ${JUPITER_ROUTE_ARGS_TAIL} bytes of arguments (extra or missing bytes)`);
+  if (buf.length - pos !== after) {
+    throw new RouteLayoutError(`the route plan ends at byte ${pos} of ${buf.length}, ${v2 ? "and in a route_v2 instruction nothing may follow it" : `which does not leave exactly the ${JUPITER_ROUTE_ARGS_TAIL} bytes of arguments`} (extra or missing bytes)`);
+  }
+  if (v2) {
+    const head = new DataView(buf.buffer, buf.byteOffset + 8, JUPITER_ROUTE_V2_ARGS_HEAD);
+    return {
+      instruction: "route_v2",
+      id: null,
+      steps,
+      inAmount: head.getBigUint64(0, true),
+      quotedOut: head.getBigUint64(8, true),
+      slippageBps: head.getUint16(16, true),
+      platformFeeBps: head.getUint16(18, true),
+      positiveSlippageBps: head.getUint16(20, true),
+    };
   }
   const view = new DataView(buf.buffer, buf.byteOffset + pos, JUPITER_ROUTE_ARGS_TAIL);
   return {
@@ -837,6 +887,17 @@ export function simFailureReason(err) {
     return { kind: "insufficient_funds", words: `Most likely the wallet does not hold enough of the token it is selling, or enough SOL for the network fee and a new token account (about ${Number(TOKEN_ACCOUNT_RENT) / 1e9} SOL each); check the balance (sato-agent balance) and swap a smaller amount or top up` };
   }
   return null;
+}
+
+/**
+ * After a plan whose simulation paid less than its slippage limit allows: the next plan with the same `routeMemory` asks Jupiter for a
+ * route around that plan's venues (`quoteAround` in planSolanaSwap). They add up over the tries of one swap.
+ */
+export function noteShortfall(routeMemory) {
+  const { tried, short } = routeMemory ?? {};
+  if (!tried?.venues?.length) return;
+  const out = short && short.out > tried.out ? short.out : tried.out;
+  routeMemory.short = { venues: [...new Set([...(short?.venues ?? []), ...tried.venues])], out };
 }
 
 /** A venue label from Jupiter's quote that may be sent back in excludeDexes. */
@@ -976,8 +1037,9 @@ export async function publicQuoteOut({ inputMint, outputMint, units, slippageBps
  * token, given as its mint address). USDC <-> SOL is built as before: direct routes, no
  * shared accounts. With a long-tail token Jupiter may route through other tokens, and
  * the build uses shared accounts (`shared_accounts_route`) so the intermediate tokens sit
- * in Jupiter's own accounts and the agent needs no account for them. Only a sale Jupiter will not
- * build that way is built, once, as the plain `route`. The Sato fee is
+ * in Jupiter's own accounts and the agent needs no account for them. Only a swap Jupiter will not
+ * build that way is built, once, through the agent's own accounts: a sale as the plain `route`, a buy as
+ * `route_v2`. The Sato fee is
  * always on the USDC or SOL side: the input when buying, the output when selling. For a
  * long-tail token this reads the mint from the chain (`deps.rpc`).
  *
@@ -989,7 +1051,8 @@ export async function publicQuoteOut({ inputMint, outputMint, units, slippageBps
  *     tokens: { in, out } as resolveSolanaToken returned them (decimals included),
  *     priority: { max_lamports, jupiter_estimate_lamports },
  *     usd_estimate (null when neither side is USDC), swap_transaction (base64, v0), last_valid_block_height, built_at,
- *     build: "shared" | "plain" (which of Jupiter's two route instructions was asked for; verification reads the instruction itself),
+ *     build: "shared" | "plain" | "plain_v2" (which of Jupiter's route instructions was asked for; verification reads the instruction
+ *            itself, and allows `route_v2` only with "plain_v2", on the buy of a token),
  *     disclosure: [lines to show the owner before anything is signed]
  *   }
  *
@@ -1032,13 +1095,31 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
   const q = new URLSearchParams({ inputMint: a.mint, outputMint: b.mint, amount: units.toString(), slippageBps: String(slip), swapMode: "ExactIn", restrictIntermediateTokens: "true" });
   if (!tail) q.set("onlyDirectRoutes", "true");
   if (feeBps > 0) q.set("platformFeeBps", String(feeBps));
-  const quoteWithout = async (excluded, { small = false } = {}) => {
+  const quoteWithout = async (excluded, { small = false, v2 = false } = {}) => {
     const qq = new URLSearchParams(q);
+    if (v2) qq.set("instructionVersion", "V2"); // the build that follows is then `route_v2`
     if (excluded.length) qq.set("excludeDexes", excluded.join(","));
     if (small) qq.set("maxAccounts", String(SMALL_ROUTE_ACCOUNTS));
     const got = await jupiter(`/quote?${qq}`, {}, d);
     checkQuote(got, { a, b, units, slip, feeBps });
     return got;
+  };
+  // Some venues quote a price they do not pay: Manifest and Meteora DLMM Pro were seen quoting USDC -> SOL up to 1% better than their
+  // own simulation delivered, in about half of their quotes (2026-12-28). Jupiter then picks them as the best price, and a second quote
+  // picks them again. So the fresh try after such a stop asks around the venues that fell short (`known.short`, see noteShortfall).
+  // It is a preference only: with no other route, or only a much worse one, the quote is asked for as before.
+  const quoteAround = async (left) => {
+    const short = (known.short?.venues ?? []).filter((v) => !left.includes(v));
+    if (short.length) {
+      try {
+        const other = await quoteWithout([...left, ...short]);
+        if (big(other.outAmount) * 10_000n >= known.short.out * (10_000n - SHORT_ROUTE_MAX_WORSE_BPS)) return other;
+      } catch (err) {
+        if (!NO_ROUTE.test(String(err.message))) throw err;
+      }
+      known.short = null;
+    }
+    return quoteWithout(left);
   };
   let quote;
 
@@ -1049,8 +1130,8 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
     // USDC <-> SOL: ask for the plain `route` instruction. Left to itself Jupiter sometimes
     // answers with `shared_accounts_route` (seen live on 2026-10-09, about one build in three),
     // which a USDC <-> SOL swap here would then refuse. With a long-tail token the shared form
-    // is what is wanted (it is decoded and checked, see checkJupiterRoute); the plain form is only
-    // the last resort of a sale (`unbuildable` below).
+    // is what is wanted (it is decoded and checked, see checkJupiterRoute); the plain forms are only
+    // the last resort (`unbuildable` below).
     useSharedAccounts: shared,
     dynamicComputeUnitLimit: true,
     // Capped, not "auto": Jupiter picks a level, we bound what it may cost.
@@ -1063,11 +1144,13 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
   // kit, without the fee). So the quote is asked for again WITHOUT every venue that could not be
   // built so far (a few rounds: the next best route can be another order book), and built the same
   // way, with the same fee. The last quote is what the plan shows and what verification checks.
-  // The plain `route` form is no way out of that for a BUY: with the fee in wSOL and a Token-2022
-  // token, Jupiter's own simulation fails (IncorrectTokenProgramID). For a SALE it is one: a
-  // Token-2022 token whose only pool could not be built with shared accounts sold in the plain form
-  // for USDC and for SOL, with the fee in the pinned account, and passed every check here (unsigned
-  // builds simulated on mainnet, 2026-12-27). It is tried once, when the rounds have run out.
+  // When the rounds have run out, one build through the agent's own accounts is tried, once. For a
+  // SALE that is the plain `route` form: a Token-2022 token whose only pool could not be built with
+  // shared accounts sold that way for USDC and for SOL, with the fee in the pinned account, and passed
+  // every check here (unsigned builds simulated on mainnet, 2026-12-27). For a BUY that form is no way
+  // out: with the fee in wSOL and a Token-2022 token, Jupiter's own simulation fails
+  // (IncorrectTokenProgramID). `route_v2`, which names a token program for each side, is one: such a
+  // token was bought with SOL and with USDC, with the whole fee in the pinned account (the same way, 2026-12-28).
   // Order books are excluded first (they are what Jupiter cannot build this way); only when the failing
   // route names none of them is every venue on it excluded.
   //
@@ -1103,25 +1186,25 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
   const own = new Set([tail?.mint, USDC_MINT, WSOL_MINT]);
   const inOwn = (s) => own.has(s?.swapInfo?.inputMint) && own.has(s?.swapInfo?.outputMint);
   const staysInOwn = (x) => Array.isArray(x.routePlan) && x.routePlan.length > 0 && x.routePlan.every(inOwn);
-  /** The venues of the hops that touch any other token, never one the token itself is sold through: that may be its only pool. */
+  /** The venues of the hops that touch any other token, never one the token itself is sold (or bought) through: that may be its only pool. */
   const venuesOutside = (x) => {
     const labels = (steps) => steps.map((s) => s?.swapInfo?.label).filter((l) => typeof l === "string" && VENUE_LABEL.test(l));
     const steps = Array.isArray(x.routePlan) ? x.routePlan : [];
-    const sellsToken = labels(steps.filter((s) => s?.swapInfo?.inputMint === tail.mint));
-    return [...new Set(labels(steps.filter((s) => !inOwn(s))))].filter((l) => !sellsToken.includes(l));
+    const tradesToken = labels(steps.filter((s) => (selling ? s?.swapInfo?.inputMint : s?.swapInfo?.outputMint) === tail.mint));
+    return [...new Set(labels(steps.filter((s) => !inOwn(s))))].filter((l) => !tradesToken.includes(l));
   };
   let ownRoute = null; // how the plain form's quote was narrowed to such a route, when it had to be
+  const trade = selling ? "sale" : "buy";
   /**
-   * The routes of a token swap that Jupiter will not build with shared accounts have run out. A sale is built once in the plain
-   * form, from a fresh quote with everything else the same; it sets `quote`, `built` and `form`, and what comes out is held to every
-   * check, like any other build. A buy, and a sale the plain form cannot carry, end with `code` as before. At most three quotes and
-   * one build in the first plan, and one of each in a later plan once MAX_OWN_ROUTE_REQUOTES is used.
+   * The routes of a token swap that Jupiter will not build with shared accounts have run out. It is built once in the plain form (a
+   * sale as `route`, a buy as `route_v2`), from a fresh quote with everything else the same; it sets `quote`, `built` and `form`, and
+   * what comes out is held to every check, like any other build. A swap the plain form cannot carry ends with `code` as before. At
+   * most three quotes and one build in the first plan, and one of each in a later plan once MAX_OWN_ROUTE_REQUOTES is used.
    */
   const unbuildable = async (code, what) => {
     // What to do comes first: the end of a long message can be cut where it is shown.
     const stop = (tried = "", again = NOT_AGAIN) => coded(code, [`${what}; nothing was signed.`, DO_NOT, again, tried].filter(Boolean).join(" "));
-    if (!selling) throw stop();
-    if (!known.plain) d.progress?.("Jupiter could not build this sale the usual way. Trying the one other way it offers; this can take a few seconds.");
+    if (!known.plain) d.progress?.(`Jupiter could not build this ${trade} the usual way. Trying the one other way it offers; this can take a few seconds.`);
     known.plain = { code, what };
     // Jupiter's best route often ends through a third token (coin > SOL > another > USDC). It is asked again without the venues of
     // those hops, then for a small route: both gave a route the agent's accounts can carry, at about the same price (live quotes,
@@ -1131,7 +1214,7 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
     for (;;) {
       fresh = null;
       try {
-        fresh = await quoteWithout(way.avoid, way);
+        fresh = await quoteWithout(way.avoid, { small: way.small, v2: !selling });
       } catch (err) {
         if (err?.code !== "solana_swap.no_route") throw err; // a rate limit or a timeout is that error
         if (!way.avoid.length && !way.small) throw stop();
@@ -1145,7 +1228,7 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
       if (way.small || (more.length && way.requotes < MAX_OWN_ROUTE_REQUOTES)) way.avoid = [...way.avoid, ...more];
       else Object.assign(way, { avoid: [], small: true });
     }
-    const both = (why) => `Both ways of building the sale were tried, with Jupiter's shared accounts and with the wallet's own: ${why}.`;
+    const both = (why) => `Both ways of building the ${trade} were tried, with Jupiter's shared accounts and with the wallet's own: ${why}.`;
     let got;
     try {
       got = await jupiter("/swap", { method: "POST", body: bodyFor(fresh, false) }, d);
@@ -1156,7 +1239,7 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
     const newer = typeof got?.swapTransaction === "string" ? unknownVenueStep(got.swapTransaction) : null;
     if (newer) {
       const label = Number.isInteger(newer.step) ? fresh.routePlan[newer.step]?.swapInfo?.label : undefined;
-      throw coded("solana_swap.venue_unreadable", `${what}, and the only other way to build the sale goes through a venue newer than this kit's copy of Jupiter's program interface (${typeof label === "string" && VENUE_LABEL.test(label) ? label : `variant ${newer.tag}`}), so the kit cannot check it; nothing was signed. Update the kit to its latest release; do not swap another way.`);
+      throw coded("solana_swap.venue_unreadable", `${what}, and the only other way to build the ${trade} goes through a venue newer than this kit's copy of Jupiter's program interface (${typeof label === "string" && VENUE_LABEL.test(label) ? label : `variant ${newer.tag}`}), so the kit cannot check it; nothing was signed. Update the kit to its latest release; do not swap another way.`);
     }
     if (got?.simulationError) {
       const why = simFailureReason(got.simulationError);
@@ -1165,15 +1248,15 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
     }
     quote = fresh;
     built = got;
-    form = "plain";
+    form = selling ? "plain" : "plain_v2";
     ownRoute = way.avoid.length > 0 || way.small ? way : null;
     excluded.length = 0; // what could not be built with shared accounts was not left out of this quote
     unreadable.length = 0;
   };
-  /** Quotes again around `excluded`. True when no route was left and the sale was built in the plain form instead. */
+  /** Quotes again around `excluded`. True when no route was left and the swap was built in the plain form instead. */
   const requote = async (what, code) => {
     try {
-      quote = await quoteWithout(excluded);
+      quote = await quoteAround(excluded);
       return false;
     } catch (again) {
       // Only Jupiter saying there is no route means there is none; a rate limit, a timeout or a
@@ -1186,15 +1269,24 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
     }
   };
   let done = false; // built in the plain form, and there is nothing left to try
+  /**
+   * The rounds have run out, or the route names no venue to leave out, while the quotes still went around venues that fell short: that preference must not be what stops a swap, so
+   * it is dropped, and one more quote is asked for around only what could not be built. False when there was no such preference.
+   */
+  const withoutPreference = () => {
+    if (!known.short) return false;
+    known.short = null;
+    return true;
+  };
   if (known.plain) {
     await unbuildable(known.plain.code, known.plain.what);
     done = true;
   } else if (excluded.length) {
     done = await requote(known.left.what, known.left.code);
   } else {
-    quote = await quoteWithout([]);
+    quote = await quoteAround([]);
     known.firstOut = firstOut = quote.outAmount;
-    if (selling) known.way = { avoid: venuesOutside(quote), small: false, requotes: 0 };
+    if (tail) known.way = { avoid: venuesOutside(quote), small: false, requotes: 0 };
   }
   const again = excluded.length > 0; // the first quote was asked for by an earlier plan
   for (let round = known.rounds ?? 0; !done; round++) {
@@ -1205,7 +1297,7 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
       const labels = labelsOf(quote);
       const books = labels.filter((l) => ORDER_BOOK_VENUES.test(l));
       const venues = books.length ? books : labels;
-      if (!venues.length || round >= MAX_UNBUILDABLE_ROUNDS) {
+      if ((!venues.length || round >= MAX_UNBUILDABLE_ROUNDS) && !withoutPreference()) {
         await unbuildable("solana_swap.route_unbuildable", `Jupiter cannot build this token's routes (through ${[...excluded.filter((v) => !unreadable.includes(v)), ...venues].join(", ") || "an unnamed venue"}) with the accounts this kit uses`);
         break;
       }
@@ -1218,12 +1310,13 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
     // The step's own venue when the quote names it; otherwise every venue on the route.
     const stepLabel = Number.isInteger(unknown.step) ? quote.routePlan?.[unknown.step]?.swapInfo?.label : undefined;
     const venues = typeof stepLabel === "string" && VENUE_LABEL.test(stepLabel) && !excluded.includes(stepLabel) ? [stepLabel] : labelsOf(quote);
-    if (!venues.length || round >= MAX_UNBUILDABLE_ROUNDS) {
+    if ((!venues.length || round >= MAX_UNBUILDABLE_ROUNDS) && !withoutPreference()) {
       throw coded("solana_swap.venue_unreadable", `Jupiter's routes for this swap go through venues newer than this kit's copy of Jupiter's program interface (${[...unreadable, ...venues].join(", ") || `variant ${unknown.tag}`}), so the kit cannot check them; nothing was signed. Update the kit to its latest release; do not swap another way.`);
     }
     leaveOut(venues, "unreadable", "Jupiter's routes for this swap go through venues this kit cannot read or build", "solana_swap.venue_unreadable");
     await requote(known.left.what, known.left.code);
   }
+  known.tried = { venues: labelsOf(quote), out: big(quote.outAmount) };
   if (typeof built?.swapTransaction !== "string" || !built.swapTransaction) throw coded("solana_swap.jupiter_bad_build", "Jupiter returned no transaction; nothing was signed");
   if (built.simulationError) {
     const why = simFailureReason(built.simulationError);
@@ -1263,7 +1356,7 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
   const usd = a.major === "USDC" ? unitsToUsd(units) : b.major === "USDC" ? unitsToUsd(outAmount) : null;
   const route = (quote.routePlan ?? []).map((r) => r?.swapInfo?.label).filter(Boolean);
   const impactFraction = Number(quote.priceImpactPct);
-  const solPrice = !a.major && b.major === "USDC" ? solForUsdc(quote) : null;
+  const solPrice = tail && (a.major === "USDC" || b.major === "USDC") ? solForUsdc(quote, a.major === "USDC") : null;
   const plan = {
     chain: "solana",
     venue: "jupiter",
@@ -1312,7 +1405,7 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
     // The plain form, and Jupiter's best route was not one it can carry: say so, and what that cost.
     if (ownRoute.avoid.length) plan.excluded_venues = [...ownRoute.avoid];
     plan.first_quote_out_amount = String(firstOut);
-    plan.disclosure.push(`Jupiter could not build this sale with its shared accounts, so it is built through your wallet's own, and Jupiter's best route also passes through another token. This one passes through ${a.label}, USDC and SOL only. Jupiter's estimate for its best route was ${formatUnits(big(firstOut), b.decimals)} ${b.label} when the kit first asked for this swap, a little earlier.`);
+    plan.disclosure.push(`Jupiter could not build this ${trade} with its shared accounts, so it is built through your wallet's own, and Jupiter's best route also passes through another token. This one passes through ${tail.label}, USDC and SOL only. Jupiter's estimate for its best route was ${formatUnits(big(firstOut), b.decimals)} ${b.label} when the kit first asked for this swap, a little earlier.`);
   }
   if (excluded.length) {
     // The best route could not be built with the accounts this kit uses: say what was left out and what it cost.
@@ -1333,18 +1426,20 @@ export async function planSolanaSwap({ from, to, amount, slippageBps }, deps = {
 }
 
 /**
- * What the quote's own steps from SOL to USDC pay: { lamports, usdc_units }, the one SOL price a sale for USDC holds. Null without such
- * a step. It is Jupiter's word and nothing else checks it: a dishonest quote could make a cost in SOL look small in USDC. The caps in
- * lamports are the limit, and the figure in SOL shown to the owner does not depend on it.
+ * What the quote's own steps between SOL and USDC trade: { lamports, usdc_units }, the one SOL price a token swap with USDC holds. In a
+ * sale those are the steps from SOL to USDC, in a buy (`buying`) those from USDC to SOL. Null without such a step. It is Jupiter's word
+ * and nothing else checks it: a dishonest quote could make a cost in SOL look small in USDC. The caps in lamports are the limit, and the
+ * figure in SOL shown to the owner does not depend on it.
  */
-function solForUsdc(quote) {
+function solForUsdc(quote, buying) {
+  const [input, output] = buying ? [USDC_MINT, WSOL_MINT] : [WSOL_MINT, USDC_MINT];
   let lamports = 0n;
   let usdc = 0n;
   for (const { swapInfo: s } of quote.routePlan ?? []) {
-    if (s?.inputMint !== WSOL_MINT || s.outputMint !== USDC_MINT) continue;
+    if (s?.inputMint !== input || s.outputMint !== output) continue;
     if (!/^\d+$/.test(String(s.inAmount)) || !/^\d+$/.test(String(s.outAmount))) return null;
-    lamports += BigInt(s.inAmount);
-    usdc += BigInt(s.outAmount);
+    lamports += BigInt(buying ? s.outAmount : s.inAmount);
+    usdc += BigInt(buying ? s.inAmount : s.outAmount);
   }
   return lamports > 0n && usdc > 0n ? { lamports: lamports.toString(), usdc_units: usdc.toString() } : null;
 }
@@ -1386,22 +1481,25 @@ async function derivedAta(owner, mint, tokenProgram = TOKEN_PROGRAM_ADDRESS) {
  * Check Jupiter's route instruction(s) against what was asked for and disclosed.
  * `jup` is every top-level instruction to Jupiter's program, `{ n, data, accts }`.
  * Pushes refusals; returns the decoded route, or null when there is no single
- * readable `route` instruction.
+ * readable route instruction of a form allowed here.
  */
 async function checkJupiterRoute(jup, o, ata, refusals) {
   // The shared-accounts form is read only for a swap with a long-tail token; USDC <-> SOL keeps the plain route.
   const allowShared = !!o.tail;
+  // `route_v2` only where the kit asked for it: the buy of a long-tail token, with Sato Hub's fee.
+  const allowV2 = o.routeV2 === true && !!o.tail && o.tail.mint === o.mintOut && !!o.feeAccount && o.feeBps > 0;
+  const forms = `the plain "route" instruction${allowV2 ? ", shared_accounts_route and route_v2" : allowShared ? " and shared_accounts_route" : ""}`;
   if (jup.length !== 1) refusals.push(refuse("solana_swap.jupiter_route_count", `the transaction has ${jup.length} Jupiter instructions; a swap here has exactly one route instruction`));
   let single = null;
   for (const { n, data } of jup) {
     const hex = Buffer.from(data.subarray(0, 8)).toString("hex");
-    if (hex === JUPITER_ROUTE_DISCRIMINATOR || (allowShared && hex === JUPITER_SHARED_ROUTE_DISCRIMINATOR)) {
+    if (hex === JUPITER_ROUTE_DISCRIMINATOR || (allowShared && hex === JUPITER_SHARED_ROUTE_DISCRIMINATOR) || (allowV2 && hex === JUPITER_ROUTE_V2_DISCRIMINATOR)) {
       if (jup.length === 1) single = jup[0];
       continue;
     }
     const name = JUPITER_INSTRUCTION_NAMES[hex];
     refusals.push(refuse("solana_swap.jupiter_instruction_unrecognized", name
-      ? `instruction ${n} is Jupiter's ${name}, which this kit does not read or allow (it decodes the plain "route" instruction${allowShared ? " and shared_accounts_route" : ""}, exact input, only)`
+      ? `instruction ${n} is Jupiter's ${name}, which this kit does not read or allow ${hex === JUPITER_ROUTE_V2_DISCRIMINATOR ? "here " : ""}(it decodes ${forms}, exact input, only)`
       : `instruction ${n} is a Jupiter instruction this kit does not recognise (${hex || "no data"})`));
   }
   if (!single) return null;
@@ -1417,7 +1515,7 @@ async function checkJupiterRoute(jup, o, ata, refusals) {
   }
   const L = ROUTE_ACCOUNTS[route.instruction];
   if (accts.length < L.min) {
-    refusals.push(refuse("solana_swap.jupiter_instruction_unrecognized", `instruction ${n} has ${accts.length} accounts; ${route.instruction === "route" ? "a route instruction" : "a shared_accounts_route instruction"} has at least ${L.min}`));
+    refusals.push(refuse("solana_swap.jupiter_instruction_unrecognized", `instruction ${n} has ${accts.length} accounts; a ${route.instruction} instruction ${route.instruction === "route_v2" ? "with a fee " : ""}has at least ${L.min}`));
     return route;
   }
   const at = (i) => accts[i].address;
@@ -1457,16 +1555,28 @@ async function checkJupiterRoute(jup, o, ata, refusals) {
   if (at(L.destMint) !== o.mintOut) {
     refusals.push(refuse("solana_swap.jupiter_account_mismatch", `the Jupiter instruction's destination mint is ${at(L.destMint)}, not ${o.mintOut}`));
   }
+  const progOf = (mint) => (o.tail && mint === o.tail.mint ? o.tail.program : TOKEN_PROGRAM_ADDRESS);
   const tokenPrograms = [TOKEN_PROGRAM_ADDRESS, ...(o.tail?.program === TOKEN_2022_PROGRAM ? [TOKEN_2022_PROGRAM] : [])];
-  if (!tokenPrograms.includes(at(L.tokenProgram))) {
+  if (route.instruction !== "route_v2" && !tokenPrograms.includes(at(L.tokenProgram))) {
     refusals.push(refuse("solana_swap.jupiter_account_mismatch", `the Jupiter instruction uses ${at(L.tokenProgram)} as the token program`));
   }
   if (at(L.program) !== JUPITER_PROGRAM) {
     refusals.push(refuse("solana_swap.jupiter_account_mismatch", `the Jupiter instruction names ${at(L.program)} as its own program`));
   }
-  if (route.instruction === "route") {
-    if (at(4) !== JUPITER_PROGRAM && at(4) !== ata[o.mintOut]) {
-      refusals.push(refuse("solana_swap.recipient_not_agent", `the Jupiter instruction names a second destination account (${at(4)}) that is not the agent's own ${nameOf(o.mintOut)} account`));
+  const secondDest = (i) => {
+    if (at(i) !== JUPITER_PROGRAM && at(i) !== ata[o.mintOut]) {
+      refusals.push(refuse("solana_swap.recipient_not_agent", `the Jupiter instruction names a second destination account (${at(i)}) that is not the agent's own ${nameOf(o.mintOut)} account`));
+    }
+  };
+  if (route.instruction === "route") secondDest(4);
+  else if (route.instruction === "route_v2") {
+    // The input is taken from the agent's account and the output lands in it, as in `route`; the hops run through its own accounts.
+    // This form names both mints and the token program of each, and may keep part of a better price for someone else.
+    secondDest(L.secondDest);
+    if (route.positiveSlippageBps !== 0) refusals.push(refuse("solana_swap.fee_not_as_disclosed", `the Jupiter instruction keeps ${route.positiveSlippageBps} bps of any better price (positive_slippage_bps); none was disclosed`));
+    if (at(L.sourceMint) !== o.mintIn) refusals.push(refuse("solana_swap.jupiter_account_mismatch", `the Jupiter instruction's source mint is ${at(L.sourceMint)}, not ${o.mintIn}`));
+    for (const [side, slot, mint] of [["source", L.sourceProgram, o.mintIn], ["destination", L.destProgram, o.mintOut]]) {
+      if (at(slot) !== progOf(mint)) refusals.push(refuse("solana_swap.jupiter_account_mismatch", `the Jupiter instruction uses ${at(slot)} as the ${side} token program, not the ${progOf(mint)} that owns the ${nameOf(mint)} mint`));
     }
   } else {
     // shared_accounts_route: the input goes to Jupiter's program authority, the hops run through the
@@ -1474,7 +1584,6 @@ async function checkJupiterRoute(jup, o, ata, refusals) {
     // and its two token accounts must be exactly the ones Jupiter's program derives: a swap that
     // parks the agent's tokens in any other account is refused.
     if (at(7) !== o.mintIn) refusals.push(refuse("solana_swap.jupiter_account_mismatch", `the Jupiter instruction's source mint is ${at(7)}, not ${o.mintIn}`));
-    const progOf = (mint) => (o.tail && mint === o.tail.mint ? o.tail.program : TOKEN_PROGRAM_ADDRESS);
     const [authority] = await getProgramDerivedAddress({ programAddress: address(JUPITER_PROGRAM), seeds: [new TextEncoder().encode("authority"), Uint8Array.of(route.id)] });
     if (at(1) !== authority) {
       refusals.push(refuse("solana_swap.jupiter_account_mismatch", `the Jupiter instruction's program authority is ${at(1)}, not the ${authority} that Jupiter's program derives for id ${route.id}`));
@@ -1502,7 +1611,8 @@ async function checkJupiterRoute(jup, o, ata, refusals) {
  * account or null), feeBps (disclosed), slippageBps (the most the owner allows),
  * minOut (the minimum output shown to the owner, base units), tail ({ mint, program }: the
  * long-tail token, when one side is neither USDC nor SOL; it enables the shared-accounts form
- * and one idempotent account creation for the agent's own account for that mint).
+ * and one idempotent account creation for the agent's own account for that mint), routeV2 (true
+ * only for a build this kit asked for as `route_v2`; it counts only on the buy of `tail`, with a fee).
  */
 export async function inspectSolanaSwapTransaction(swapTransaction, opts, alts) {
   const { agent, mintIn, amountIn, feeAccount } = opts;
@@ -1915,7 +2025,7 @@ export async function verifySolanaSwapPlan(plan, intent, deps = {}) {
   }
   const { refusals: staticRefusals, facts } = await inspectSolanaSwapTransaction(
     plan.swap_transaction,
-    { agent: want.agent, mintIn: want.from.mint, mintOut: want.to.mint, amountIn: want.amountIn, feeAccount, feeBps, slippageBps: slipCap, minOut, tail: tail ? { mint: tail.mint, program: tail.program } : null },
+    { agent: want.agent, mintIn: want.from.mint, mintOut: want.to.mint, amountIn: want.amountIn, feeAccount, feeBps, slippageBps: slipCap, minOut, tail: tail ? { mint: tail.mint, program: tail.program } : null, routeV2: plan.build === "plain_v2" },
     altTables,
   );
   if (staticRefusals.length) throw new Refused(staticRefusals);
@@ -1999,19 +2109,26 @@ export async function verifySolanaSwapPlan(plan, intent, deps = {}) {
   const venueRent = !sale || want.to.major !== "SOL" ? 0n : deltas.new_accounts < MAX_VENUE_RENT_LAMPORTS ? deltas.new_accounts : MAX_VENUE_RENT_LAMPORTS;
   const costsOnce = ` In plain words: opening a new account for this trade costs ${formatUnits(venueRent, 9)} SOL, and that one-time cost is what puts this sale below its minimum. It weighs less on a larger sale.`;
   const costsSol = " In plain words: this sale takes more SOL than the kit allows for, most likely for the rent of new accounts; for a very small holding that can be more than the sale returns.";
-  // The same account in a sale for USDC is paid for with the wallet's own SOL. Allowed there, and only there, and only as far as SOL
-  // really landed in new accounts: the wallet's USDC account is taken off first (`overhead` has it), then MAX_VENUE_RENT_LAMPORTS
-  // holds, then SOL_OVERHEAD_CAP_LAMPORTS for everything. Worst case for the wallet: 4,183,560 lamports in all (at most 105,000 of
-  // fees, 2,039,280 for a USDC account of its own, 2,039,280 for the venue's). An account someone else gets counts as the venue's does:
-  // the simulation cannot tell them apart, so that is what the caps are for.
+  const costsBuy = " In plain words: this buy takes more SOL than the kit allows for, most likely for the rent of new accounts.";
+  // The same account in a sale for USDC, or in a buy, is paid for with the wallet's own SOL. Allowed there, and only there, and only as
+  // far as SOL really landed in new accounts: the wallet's own USDC account and its own account for the token are taken off first
+  // (`overheadAll` has them), then MAX_VENUE_RENT_LAMPORTS holds, then SOL_OVERHEAD_CAP_LAMPORTS for everything. Worst case for the wallet
+  // in a swap with such a cost: 4,183,560 lamports in all, on top of the SOL a buy swaps (at most 105,000 of fees, 2,039,280 for the
+  // venue's account, and what is left for accounts of its own). An account someone else gets counts as the venue's does: the simulation
+  // cannot tell them apart, so that is what the caps are for.
   const min = (...n) => n.reduce((x, y) => (y < x ? y : x));
   const usdcSale = sale && want.to.major === "USDC";
-  const matched = usdcSale ? min(deltas.new_accounts - deltas.created_usdc_rent, MAX_VENUE_RENT_LAMPORTS, SOL_OVERHEAD_CAP_LAMPORTS - overhead) : 0n;
-  // No SOL price in the quote, nothing to weigh the cost against: then it is not allowed (`solForUsdc`).
+  const buy = !sale && !want.to.major;
+  const ownRent = deltas.created_usdc_rent + tailRent;
+  const matched = usdcSale || buy ? min(deltas.new_accounts - ownRent, MAX_VENUE_RENT_LAMPORTS, SOL_OVERHEAD_CAP_LAMPORTS - overheadAll) : 0n;
+  // With USDC on one side the cost is weighed at the quote's SOL price: none there, then it is not allowed (`solForUsdc`). A buy with
+  // SOL is weighed SOL against SOL and needs no price.
+  const solBuy = buy && want.from.major === "SOL";
   const solPrice = plan.quote?.sol_for_usdc;
-  const venueAllowance = matched > 0n && solPrice ? matched : 0n;
+  const venueAllowance = matched > 0n && (solBuy || solPrice) ? matched : 0n;
   const solOut = -deltas.sol.delta;
-  const venueCost = venueAllowance > 0n && solOut > overheadAll ? min(solOut - overheadAll, venueAllowance) : 0n;
+  const solBeyond = solBuy ? solOut - want.amountIn : solOut; // the SOL that is swapped is no cost
+  const venueCost = venueAllowance > 0n && solBeyond > overheadAll ? min(solBeyond - overheadAll, venueAllowance) : 0n;
 
   // Input leaves, output arrives: each by the asset's own kind of account, and only the amount swapped (plus fees and rent for SOL).
   let grossOut;
@@ -2020,8 +2137,8 @@ export async function verifySolanaSwapPlan(plan, intent, deps = {}) {
     if (out > want.amountIn) rule.push(refuse("solana_swap.sim_input_outflow", `the swap would take ${out} USDC units, more than the ${want.amountIn} being swapped`));
     if (deltas.created_usdc_rent > 0n) rule.push(refuse("solana_swap.sim_input_outflow", "a USDC swap should not create a USDC account"));
   } else if (want.from.major === "SOL") {
-    const out = -deltas.sol.delta;
-    if (out > want.amountIn + overheadAll) rule.push(refuse("solana_swap.sim_input_outflow", `the swap would take ${out} lamports, more than the ${want.amountIn} swapped plus ${overheadAll} of fees and rent`));
+    const allowed = overheadAll + venueAllowance;
+    if (solOut > want.amountIn + allowed) rule.push(refuse("solana_swap.sim_input_outflow", `the swap would take ${solOut} lamports, more than the ${want.amountIn} swapped plus ${allowed} of fees and rent${buy ? `.${costsBuy}` : ""}`));
   } else {
     const out = -deltas.tail.delta;
     if (out > want.amountIn) rule.push(refuse("solana_swap.sim_input_outflow", `the swap would take ${out} base units of the token, more than the ${want.amountIn} being swapped`));
@@ -2032,25 +2149,30 @@ export async function verifySolanaSwapPlan(plan, intent, deps = {}) {
   else grossOut = deltas.tail.delta; // the token as it lands (after any transfer fee the mint charges)
   // Whatever the asset swapped, SOL does not leave beyond the network fee and the rent of the accounts the swap creates.
   if (want.from.major !== "SOL" && want.to.major !== "SOL" && solOut > overheadAll + venueAllowance) {
-    const unpriced = ` In plain words: opening a new account for this trade costs ${formatUnits(matched, 9)} SOL, once, and this quote holds no SOL price to weigh that against what the sale returns, so the kit stops.`;
-    const why = !sale ? "" : !solPrice && matched > 0n && solOut <= overheadAll + matched ? unpriced : costsSol;
-    rule.push(refuse("solana_swap.sim_input_outflow", `the swap would take ${solOut} lamports of SOL, more than the ${overheadAll + venueAllowance} of fees and rent${why && `.${why}`}`));
+    const unpriced = ` In plain words: opening a new account for this trade costs ${formatUnits(matched, 9)} SOL, once, and this quote holds no SOL price to weigh that against what the ${buy ? "buy spends" : "sale returns"}, so the kit stops.`;
+    const why = !solPrice && matched > 0n && solOut <= overheadAll + matched ? unpriced : buy ? costsBuy : costsSol;
+    rule.push(refuse("solana_swap.sim_input_outflow", `the swap would take ${solOut} lamports of SOL, more than the ${overheadAll + venueAllowance} of fees and rent.${why}`));
   }
-  // Said to the owner wherever the swap is shown, and held against what the sale returns. That comparison is only as good as the SOL
-  // price in Jupiter's quote (`solForUsdc`); the caps above hold without it. `cost` is all the sentence names, so it is also the
-  // figure a later check of this swap is held to. The rent of a USDC account alone is not said here and counts as no cost.
+  // Said to the owner wherever the swap is shown, and held against what the sale returns or the buy spends. With USDC that comparison
+  // is only as good as the SOL price in Jupiter's quote (`solForUsdc`); the caps above hold without it. `cost` is all the sentence
+  // names, so it is also the figure a later check of this swap is held to. The rent of the wallet's own accounts alone is not said
+  // here and counts as no cost.
   let oneTimeCost = null;
-  const cost = venueCost > 0n ? venueCost + deltas.created_usdc_rent : 0n;
+  const cost = venueCost > 0n ? venueCost + ownRent : 0n;
   if (shownCost !== undefined && cost > BigInt(shownCost)) {
     const was = BigInt(shownCost) > 0n ? `more than the ${formatUnits(shownCost, 9)} SOL you were shown` : "and you were shown no such cost";
     rule.push(refuse("price_changed", `opening an account for this trade now costs ${formatUnits(cost, 9)} SOL, once, ${was}; nothing was signed. To see the new cost before anything is signed, use --dry-run or a new preview`));
   }
   if (cost > 0n) {
-    const worth = (cost * big(solPrice.usdc_units) + big(solPrice.lamports) - 1n) / big(solPrice.lamports);
-    const parts = [`${formatUnits(venueCost, 9)} SOL to open an account this trade needs`, ...(deltas.created_usdc_rent > 0n ? [`${formatUnits(deltas.created_usdc_rent, 9)} SOL to open your USDC account`] : [])];
+    const part = (lamports, what) => (lamports > 0n ? [`${formatUnits(lamports, 9)} SOL to open ${what}`] : []);
+    const parts = [...part(venueCost, `an account this ${buy ? "buy" : "trade"} needs`), ...part(tailRent, "your account for the token"), ...part(deltas.created_usdc_rent, "your USDC account")];
     const all = `${parts.join(", and ")}${parts.length > 1 ? ` (${formatUnits(cost, 9)} SOL together)` : ""}`;
-    oneTimeCost = `One-time cost: ${all}. It leaves your wallet in SOL, on top of the network fee, and is worth about ${formatUnits(worth, 6)} USDC at this quote's SOL price.`;
-    if (worth > grossOut) rule.push(refuse("solana_swap.sim_input_outflow", `this sale would cost more than it returns. In plain words: it takes ${all}, once, worth about ${formatUnits(worth, 6)} USDC, and returns ${formatUnits(grossOut > 0n ? grossOut : 0n, 6)} USDC`));
+    // In the units it is weighed in: lamports in a buy with SOL, USDC units otherwise.
+    const worth = solBuy ? cost : (cost * big(solPrice.usdc_units) + big(solPrice.lamports) - 1n) / big(solPrice.lamports);
+    oneTimeCost = `One-time cost: ${all}. It leaves your wallet in SOL, on top of ${buy ? "the amount you swap and " : ""}the network fee${solBuy ? "" : `, and is worth about ${formatUnits(worth, 6)} USDC at this quote's SOL price`}.`;
+    if (buy) {
+      if (worth > want.amountIn) rule.push(refuse("solana_swap.sim_input_outflow", `this buy would cost more, once, than it spends on the token. In plain words: it takes ${all}, once${solBuy ? "" : `, worth about ${formatUnits(worth, 6)} USDC`}, and spends ${formatUnits(want.amountIn, want.from.decimals)} ${want.from.label}`));
+    } else if (worth > grossOut) rule.push(refuse("solana_swap.sim_input_outflow", `this sale would cost more than it returns. In plain words: it takes ${all}, once, worth about ${formatUnits(worth, 6)} USDC, and returns ${formatUnits(grossOut > 0n ? grossOut : 0n, 6)} USDC`));
   }
   if (grossOut < minOut) {
     const why = venueRent > 0n && grossOut + venueRent >= minOut ? costsOnce : sale && want.to.major === "SOL" && deltas.sol.delta < 0n ? costsMore : "";
@@ -2065,9 +2187,9 @@ export async function verifySolanaSwapPlan(plan, intent, deps = {}) {
   for (const a of deltas.given_up) {
     rule.push(refuse("solana_swap.sim_other_asset", a.kept ? `the swap would take ${a.lamports} lamports of SOL out of the agent's account for ${a.mint}` : `after the swap the agent would no longer have its account for ${a.mint}, which holds ${a.lamports} lamports of SOL`));
   }
-  // An account for a token that is no part of the swap, paid for with the agent's SOL. When SOL goes in, or USDC buys, the SOL
-  // checks above refuse it; when SOL comes out, a good price would hide it, and in a sale for USDC the allowance above would pay for it.
-  if (want.to.major === "SOL" || usdcSale) {
+  // An account for a token that is no part of the swap, paid for with the agent's SOL. When SOL is swapped for USDC, the SOL
+  // check above refuses it; when SOL comes out, a good price would hide it, and in a sale for USDC or a buy the allowance above would pay for it.
+  if (want.to.major === "SOL" || usdcSale || buy) {
     for (const a of deltas.left_behind) rule.push(refuse("solana_swap.sim_input_outflow", `the swap would leave behind a new account for ${a.mint}, which costs ${a.lamports} lamports of SOL`));
   }
 
@@ -2076,6 +2198,8 @@ export async function verifySolanaSwapPlan(plan, intent, deps = {}) {
   // that a wallet's first sale in such a pool is refused for an honest fee). A build that puts more into a new account to hide a
   // larger fee gains nothing, since the same SOL is then missing from what reached the agent; new accounts paid for by someone
   // else could raise the cap, by the fee's share of MAX_VENUE_RENT_LAMPORTS at most (about 0.00002 SOL at 1%).
+  // `route_v2` does not name the fee account (it is the first account after the named ones), so there the fee must also arrive:
+  // one that went nowhere would mean that this kit reads that instruction wrongly. One base unit is left for rounding.
   let feeObserved = null;
   let maxFee = feeLeg === "input" ? maxFeeInput : null;
   if (feeAccount) {
@@ -2086,6 +2210,7 @@ export async function verifySolanaSwapPlan(plan, intent, deps = {}) {
       feeObserved = ch.post - ch.pre;
       if (feeLeg === "output") maxFee = ((grossOut + venueRent + feeObserved) * BigInt(feeBps) + 9_999n) / 10_000n + 1n;
       if (feeObserved < 0n || feeObserved > maxFee) rule.push(refuse("solana_swap.fee_account", `the simulated fee is ${feeObserved} ${feeSide.symbol} base units, outside the disclosed 0 to ${maxFee}`));
+      else if (plan.build === "plain_v2" && feeObserved < (want.amountIn * BigInt(feeBps)) / 10_000n - 1n) rule.push(refuse("solana_swap.fee_account", `the simulated fee is ${feeObserved} ${feeSide.symbol} base units, less than the ${feeBps} basis points the preview shows`));
     }
   }
   if (rule.length) throw new Refused(rule);
@@ -2113,7 +2238,7 @@ export async function verifySolanaSwapPlan(plan, intent, deps = {}) {
       min_out: minOut.toString(),
       created_usdc_rent_lamports: deltas.created_usdc_rent.toString(),
       created_token_rent_lamports: tail ? deltas.created_tail_rent.toString() : null,
-      // Only in a sale for USDC that pays it: SOL out of the wallet for a new account that is not its own.
+      // Only in a sale for USDC or a buy that pays it: SOL out of the wallet for a new account that is not its own.
       // `one_time_cost_lamports` is the total the sentence names.
       ...(oneTimeCost ? { venue_account_lamports: venueCost.toString(), one_time_cost_lamports: cost.toString() } : {}),
       fee_observed_units: feeObserved === null ? null : feeObserved.toString(),

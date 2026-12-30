@@ -15,8 +15,7 @@ const no = (rule, limit, observed, message) => ({ rule, limit, observed, message
  * @property {number} now
  * @property {import("./jobs.js").Job[]} jobs        Every job on record except the one being judged.
  * @property {boolean} [stopped]                     The owner's stop is on.
- * @property {string[]} [riskReducing]               Operations the owner delegated as exits: they go on while stopped, paused or frozen.
- * @property {string|null} [paused_until]            The pause after a repair, a restore or an upgrade.
+ * @property {string[]} [riskReducing]               Operations the owner delegated as exits: they go on while stopped or frozen.
  * @property {{rule: string, message: string}[]} [frozen]  Integrity problems with the folder.
  */
 
@@ -27,17 +26,16 @@ const no = (rule, limit, observed, message) => ({ rule, limit, observed, message
  * @returns {{rule: string, limit: *, observed: *, message: string}[]}
  */
 export function checkAgainstGrant(grant, terms, ctx) {
-  const { now, jobs, stopped = false, riskReducing = [], paused_until = null, frozen = [] } = ctx;
+  const { now, jobs, stopped = false, riskReducing = [], frozen = [] } = ctx;
   const op = terms.operation;
   // An exit pays nobody and takes nothing from the limits, so nothing holds it back: an owner can always get out.
   if (riskReducing.includes(op) && !SPEND_OPERATIONS.includes(op) && terms.payee === null) return [];
   if (stopped) return [no("kit_stopped", null, null, "the kit was stopped; only the owner can resume it")];
   if (frozen.length) return frozen.map((f) => no(f.rule, f.limit ?? null, f.observed ?? null, f.message));
-  if (paused_until !== null && now < Date.parse(paused_until)) return [no("spending_paused", paused_until, null, `spending is paused until ${paused_until}`)];
   const g = effectiveGrant(grant, now);
-  if (!g) return [no("limits_not_set", null, null, "no grant is set: the owner sets the limits first")];
+  // An owner who set no limits still has a grant, one that covers everything (grantFromPolicy). None at all = one that cannot be read.
+  if (!g) return [no("no_grant", null, null, "there is no grant to check this against")];
   if (g.expires_at !== null && !(now < Date.parse(g.expires_at))) return [no("grant_expired", g.expires_at, null, `the owner's grant ended at ${g.expires_at}`)];
-  if (!g.chains.length) return [no("chains_not_set", null, null, "the grant names no chain")];
 
   const out = [];
   if (terms.expires_at !== null && !(now < Date.parse(terms.expires_at))) out.push(no("job_expired", terms.expires_at, null, `this job could be sent until ${terms.expires_at}`));

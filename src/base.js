@@ -24,7 +24,7 @@ import { usdcUnits, unitsToUsd } from "./amount.js";
 import { DEFAULT_EVM_CHAIN, defaultStable, evmChain, explorerTx, lockName, stableBySymbol } from "./chains.js";
 import { assertEstimateUnderCap, assertPreparedUnderCap, gasEstimate } from "./gas.js";
 import { chainTransport, repeatSend } from "./rpc.js";
-import { CHAINS_USAGE, allowedChains, evmChainFor, loadPolicy } from "./policy.js";
+import { allowedChains, evmChainFor, loadPolicy } from "./policy.js";
 import { entries, record, release, reserve } from "./ledger.js";
 import { requestIdFor } from "./jobs.js";
 import { outbidOwnApproval, queueFields } from "./outbid.js";
@@ -554,8 +554,7 @@ export async function registerAgent({ name, description, image, services = [], x
   const registry = ch.erc8004Registry;
   const registryId = `${ch.caip2}:${registry}`;
   const policy = loadPolicy();
-  if (policy && !Array.isArray(policy.chains)) throw new Error("choose which chain(s) this agent works on first: `sato-agent policy set --chains <" + CHAINS_USAGE + ">`");
-  if (policy && !allowedChains(policy).includes(chain)) throw new Error(`this agent is set to work on ${allowedChains(policy).join(" and ")} only; ERC-8004 registration is on ${ch.label}`);
+  if (!allowedChains(policy).includes(chain)) throw new Error(`this agent is set to work on ${allowedChains(policy).join(" and ")} only; ERC-8004 registration is on ${ch.label}`);
   /**
    * The command that writes the registration file of an agent whose first step landed, with everything this one had. `--again`: the ledger
    * may not know that it is another agent. `--passport`: it may not show whose the saved passport is either, so the choice made here is in it.
@@ -804,8 +803,7 @@ export async function setAgentWallet({ agentId, chain = DEFAULT_EVM_CHAIN, dryRu
   const ch = evmChain(chain);
   const registry = ch.erc8004Registry;
   const policy = loadPolicy();
-  if (policy && !Array.isArray(policy.chains)) throw new Error("choose which chain(s) this agent works on first: `sato-agent policy set --chains <" + CHAINS_USAGE + ">`");
-  if (policy && !allowedChains(policy).includes(chain)) throw new PlainError(`this agent is set to work on ${allowedChains(policy).join(" and ")} only; the ERC-8004 registry meant here is on ${ch.label}. Nothing was signed.`);
+  if (!allowedChains(policy).includes(chain)) throw new PlainError(`this agent is set to work on ${allowedChains(policy).join(" and ")} only; the ERC-8004 registry meant here is on ${ch.label}. Nothing was signed.`);
   const id = BigInt(agentId);
   const wallet = c.account.address;
   // The wallet the caller approved (derived from the key) is the one this client signs as; any difference is refused before a read.

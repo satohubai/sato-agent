@@ -17,10 +17,10 @@ const POINTS = Object.freeze({ send: "send", x402: "pay", swap: "swap", bridge: 
 /**
  * The authority's refusals for one reservation the ledger just judged, from the same things it read. As in the ledger, the spend
  * must fit both the policy on disk and the one the caller planned with.
- * @param {object} seen  `{ spend, policy, policyText, rows, jobs, bad, problems, paused_until, stopped, now }`; `jobs`, when the
+ * @param {object} seen  `{ spend, policy, policyText, rows, jobs, bad, problems, stopped, now }`; `jobs`, when the
  *   authority has its own, is used in place of the ones read from `rows`.
  */
-export function shadowDecision({ spend, policy = null, policyText = null, rows = [], jobs: own = null, bad = [], problems = [], paused_until = null, stopped = false, now }) {
+export function shadowDecision({ spend, policy = null, policyText = null, rows = [], jobs: own = null, bad = [], problems = [], stopped = false, now }) {
   const frozen = [...problems];
   if (bad.length) frozen.push({ rule: "ledger_unreadable", message: "the spend ledger has unreadable lines" });
   const policies = [];
@@ -35,9 +35,9 @@ export function shadowDecision({ spend, policy = null, policyText = null, rows =
   const jobs = own ?? jobsFromRows(rows).jobs;
   const out = [];
   for (const p of policies.length ? policies : [null]) {
-    const grant = grantFromPolicy(p, now);
+    const grant = grantFromPolicy(p);
     const unusable = p && !grant ? [{ rule: "policy_invalid", message: "the limits file has fields the kit never writes" }] : [];
-    for (const r of checkAgainstGrant(grant, terms, { now, jobs, stopped, paused_until, frozen: [...frozen, ...unusable], exception })) if (!out.some((x) => x.rule === r.rule)) out.push(r);
+    for (const r of checkAgainstGrant(grant, terms, { now, jobs, stopped, frozen: [...frozen, ...unusable], exception })) if (!out.some((x) => x.rule === r.rule)) out.push(r);
   }
   return out;
 }

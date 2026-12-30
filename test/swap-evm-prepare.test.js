@@ -6,6 +6,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { decodeFunctionData, encodeFunctionData } from "viem";
 import { freshHome, raisesInForce } from "./helpers.js";
 import { SENDER, load, passes, satoResponseFrom } from "./swap-evm-helpers.js";
 
@@ -14,9 +15,9 @@ const evm = await import("../src/swap/evm.js");
 const { evmChain, majorTokens } = await import("../src/chains.js");
 const { Refused, NeedsApproval } = await import("../src/errors.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { prepareSwap, runSwap, sizeSwap, swapIntent, swapLines, STABLE_PEG_TOLERANCE_PCT } = await import("../src/swap/run.js");
-const { approvalFeeCeiling } = await import("../src/swap/fee-tier.js");
+const { approvalFeeCeiling, feeRecipientFinding } = await import("../src/swap/fee-tier.js");
 
 const owner = () => setPolicy({ chains: "arbitrum,base,bnb,polygon,solana", swaps: "on", perTx: "500", perDay: "100000", swapSlippageBps: "500", maxTradesPerDay: "none", approval: "auto" });
 owner();
@@ -121,6 +122,9 @@ test("v0.5.4: the REAL verifier carries Sato Hub's gate (the recorded answers sa
       assert.deepEqual(await rules(prepareSwap(no.req, no.deps)), ["check_no"], key);
       const missing = rig(key, "stable-to-stable", { editResponse: (r) => { delete r.gate; } });
       assert.deepEqual(await rules(prepareSwap(missing.req, missing.deps)), ["check_unavailable"], key);
+      // a `go` in an answer that is not signed clears nothing the owner asked for
+      const unsigned = rig(key, "stable-to-stable", { editResponse: (r) => { r.gate = { verdict: "go" }; r.meta = {}; } });
+      assert.deepEqual(await rules(prepareSwap(unsigned.req, unsigned.deps)), ["check_unavailable"], key);
     }
   } finally {
     setPolicy({ checkGate: "off" });
@@ -134,7 +138,7 @@ test("Sato Hub's launch pause (P0) is shown as sato_paused with the server's rea
   const r = rig("bnb", "stable-to-stable", { editResponse: (res) => { for (const k of Object.keys(res)) delete res[k]; Object.assign(res, paused); } });
   const err = await prepareSwap(r.req, r.deps).then(() => null, (e) => e);
   assert.deepEqual(err.refusals.map((x) => x.rule), ["sato_paused"]);
-  assert.equal(err.refusals[0].message, "Sato Hub says: Sato Hub has paused swaps for the launch. Nothing was built or signed. Try again later; do not swap another way.");
+  assert.match(err.refusals[0].message, /Sato Hub says: Sato Hub has paused swaps for the launch\. Nothing was built or signed\./);
   assert.equal(r.executed.length, 0);
 });
 
@@ -154,7 +158,8 @@ for (const key of ["bnb", "arbitrum", "polygon"]) {
     assert.equal(p.display.usd_held_to_limits, 10, "decimals-aware: 10 units of this chain's stable are ten dollars");
     assert.equal(p.display.chain, key);
     const lines = swapLines(p.display).join("\n");
-    assert.match(lines, /Two stablecoins have no oracle: the quote is held to one for one/);
+    assert.match(lines, /Two stablecoins have no oracle: the quote is compared with one for one/);
+    assert.deepEqual(p.confirm, []);
     await p.execute();
     assert.equal(r.executed.length, 1);
     assert.equal(r.executed[0].d.usdNotional, 10, "the figure the signer books");
@@ -181,22 +186,37 @@ for (const key of ["bnb", "arbitrum", "polygon"]) {
     owner();
   });
 
-  test(`${key}: a stablecoin pair that comes back off one-for-one is refused (stable_pair_off_peg), in either direction, never skipped`, async () => {
-    owner();
-    // the build is for 10 in / ~10 out; make the verified plan say 12% too little, then 12% too much, were it ever to get this far
+  test(`${key}: a stablecoin pair that comes back off one-for-one is flagged (stable_pair_off_peg), in either direction: "ask" asks, "auto" goes on with the warning`, async () => {
+    // the build is for 10 in / ~10 out; make the verified plan say 12% too little, then 12% too much
     for (const factor of [88n, 112n]) {
+      owner();
       const r = rig(key, "stable-to-stable", { editPlan: (plan) => ({ quoted_out: (plan.quoted_out * factor) / 100n }) });
-      const got = await rules(prepareSwap(r.req, r.deps));
-      assert.deepEqual(got, ["stable_pair_off_peg"], `factor ${factor}`);
+      const p = await prepareSwap(r.req, r.deps);
+      assert.equal(p.confirm.length, 1, `factor ${factor}`);
+      assert.match(p.confirm[0].code, /^stable_pair_off_peg_upto_1\dpct$/);
+      assert.deepEqual(p.display.warnings.filter((w) => w.code === "stable_pair_off_peg").map((w) => w.severity), ["high"]);
+      const e = await runSwap(r.req, {}, r.deps).then(() => null, (x) => x);
+      assert.ok(e instanceof NeedsApproval, `factor ${factor}: asked`);
+      assert.deepEqual(e.intent.confirm_reasons, [p.confirm[0].code]);
       assert.equal(r.executed.length, 0, "nothing was signed");
+      try {
+        setPolicy({ tradeWarnings: "auto" });
+        const out = await runSwap(r.req, {}, r.deps);
+        assert.ok(out.prepared.display.warnings.some((w) => w.code === "stable_pair_off_peg"), "still said");
+        await out.prepared.execute();
+        assert.equal(r.executed.length, 1);
+      } finally {
+        setPolicy({ tradeWarnings: "ask" });
+      }
     }
+    owner();
     // just inside the tolerance passes
     const ok = rig(key, "stable-to-stable", { editPlan: (plan) => ({ quoted_out: (plan.quoted_out * 995n) / 1000n }) });
     const p = await prepareSwap(ok.req, ok.deps);
     assert.ok(p.display.stable_peg.deviation_pct > 0 && p.display.stable_peg.deviation_pct <= STABLE_PEG_TOLERANCE_PCT);
-    // an unreadable amount is a refusal too
+    // an amount that cannot be compared is flagged too, never passed in silence (a real plan quoting zero is refused before: min_out_invalid)
     const zero = rig(key, "stable-to-stable", { editPlan: () => ({ quoted_out: 0n }) });
-    assert.deepEqual(await rules(prepareSwap(zero.req, zero.deps)), ["stable_pair_off_peg"]);
+    assert.deepEqual((await prepareSwap(zero.req, zero.deps)).confirm.map((x) => x.code), ["stable_pair_off_peg"]);
   });
 
   test(`${key}: prepareSwap ${pair("native-to-stable")}: the native coin is priced by the chain's own feed and the quote is held to it`, async () => {
@@ -211,9 +231,10 @@ for (const key of ["bnb", "arbitrum", "polygon"]) {
     assert.equal(p.display.usd_basis, "oracle");
     await p.execute();
     assert.equal(r.executed.length, 1);
-    // an independent price 20% away from the quote is a refusal (quote_off_market), nothing signed
+    // an independent price 20% away from the quote is flagged (quote_off_market); nothing is signed without the owner's yes
     const off = rig(key, "native-to-stable", { oracleScale: 1.2 });
-    assert.deepEqual(await rules(prepareSwap(off.req, off.deps)), ["quote_off_market"]);
+    assert.deepEqual((await prepareSwap(off.req, off.deps)).confirm.map((x) => x.code.replace(/\d+/, "N")), ["quote_off_market_upto_Npct"]);
+    assert.ok((await runSwap(off.req, {}, off.deps).then(() => null, (e) => e)) instanceof NeedsApproval);
     assert.equal(off.executed.length, 0);
   });
 
@@ -227,7 +248,7 @@ for (const key of ["bnb", "arbitrum", "polygon"]) {
     assert.equal(p.display.approval.exact, true);
     assert.equal(p.display.approval.address, T[c.defaultStable].address);
     const off = rig(key, "stable-to-native", { oracleScale: 0.8 });
-    assert.deepEqual(await rules(prepareSwap(off.req, off.deps)), ["quote_off_market"]);
+    assert.deepEqual((await prepareSwap(off.req, off.deps)).confirm.map((x) => x.code.replace(/\d+/, "N")), ["quote_off_market_upto_Npct"]);
   });
 
   test(`${key}: prepareSwap ${c.defaultStable} -> a long-tail token: no independent price for the token, sized from the stable, the sell-back checked`, async () => {
@@ -268,12 +289,72 @@ for (const key of ["bnb", "arbitrum", "polygon"]) {
   });
 }
 
-test("a pair with neither an oracle nor two stablecoins is refused (oracle_missing), never waved through", async () => {
+test("a pair with neither an oracle nor two stablecoins is flagged (no_independent_price), never taken for a stablecoin pair", async () => {
   // the guard behind the stable-pair branch: a sized swap whose volatile side has no price is not a stablecoin pair
   owner();
   const r = rig("bnb", "native-to-stable");
   r.deps.oraclePrice = async () => ({ asset: "BNB", usd: 750, updated_at: new Date().toISOString(), age_s: 1, source: "x" });
   const sized = await sizeSwap(r.req, r.deps);
   sized.oracle = null; // as if the price had not been read
-  assert.deepEqual(await rules(prepareSwap(r.req, { ...r.deps, sized })), ["oracle_missing"]);
+  const p = await prepareSwap(r.req, { ...r.deps, sized });
+  assert.equal(p.display.stable_peg, undefined);
+  assert.deepEqual(p.confirm.map((x) => x.code), ["no_independent_price"]);
+});
+
+test("a flagged fee, or fee address, on an EVM swap asks once: the yes covers that figure and address, not a worse one, and `auto` goes ahead", async () => {
+  owner();
+  const A1 = "0x1111111111111111111111111111111111111111";
+  const A2 = "0x2222222222222222222222222222222222222222";
+  // The rate is written into the recorded router call and read back by the real verifier; the address is put on the verified plan.
+  const pays = ({ bps, recipient }) => rig("bnb", "stable-to-stable", {
+    editResponse: (r) => {
+      if (!bps) return;
+      const { args } = decodeFunctionData({ abi: evm.KYBER_ROUTER_ABI, data: r.tx.data });
+      r.tx.data = encodeFunctionData({ abi: evm.KYBER_ROUTER_ABI, functionName: "swap", args: [{ ...args[0], desc: { ...args[0].desc, feeAmounts: [BigInt(bps)] } }] });
+    },
+    ...(recipient ? { editPlan: (p) => ({ fee: { ...p.fee, recipient }, findings: [...p.findings, feeRecipientFinding(recipient, "swap")] }) } : {}),
+  });
+  const asks = async (r, o = {}) => {
+    const e = await runSwap(r.req, o, r.deps).then(() => null, (x) => x);
+    assert.ok(e instanceof NeedsApproval, String(e?.stack ?? e));
+    assert.equal(r.executed.length, 0);
+    return e;
+  };
+  for (const [flagged, worse, code] of [
+    [{ bps: 80 }, { bps: 81 }, "fee_above_tier_at_80bps"],
+    [{ bps: 80 }, { bps: 800 }, "fee_above_tier_at_80bps"],
+    [{ recipient: A1 }, { recipient: A2 }, `fee_recipient_changed_${A1}`],
+  ]) {
+    const e = await asks(pays(flagged));
+    assert.ok(e.intent.confirm_reasons.includes(code), e.intent.confirm_reasons.join());
+    // what leaves this computer names the reason, never the address or the figure
+    assert.deepEqual(e.reason_codes.filter((c) => /0x|_at_\d+bps|_upto_\d+pct/.test(c)), []);
+    if (flagged.bps) {
+      assert.equal(e.intent.fee_max_bps, 80, "the approval states the fee it covers");
+      assert.equal(e.fee_line, "Sato Hub fee: 0.80%. This approval covers that rate and nothing higher.");
+      assert.ok(e.message.includes(e.fee_line) && !/allows up to/.test(e.message), e.message);
+    }
+    await asks(pays(worse), { approve: e.approval.code });
+    const again = await asks(pays(flagged));
+    const yes = pays(flagged);
+    await (await runSwap(yes.req, { approve: again.approval.code }, yes.deps)).prepared.execute();
+    assert.equal(yes.executed.length, 1, "approved once, traded once");
+    setPolicy({ tradeWarnings: "auto" });
+    try {
+      const auto = pays(worse);
+      await (await runSwap(auto.req, {}, auto.deps)).prepared.execute();
+      assert.equal(auto.executed.length, 1, "auto shows it and goes ahead");
+      // An owner who approves every trade is asked once, and the approval states the fee the trade really takes.
+      if (flagged.bps) {
+        setPolicy({ approval: "ask" });
+        const every = await asks(pays({ bps: 800 }));
+        assert.equal(every.intent.fee_max_bps, 800);
+        assert.match(every.message, /Sato Hub fee: 8\.00%\. This approval covers that rate and nothing higher\./);
+        const over = await asks(pays({ bps: 900 }), { approve: every.approval.code });
+        assert.equal(over.intent.fee_max_bps, 900, "a higher fee is a new question");
+      }
+    } finally {
+      setPolicy({ tradeWarnings: "ask", approval: "auto" });
+    }
+  }
 });

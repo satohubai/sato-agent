@@ -10,8 +10,8 @@ import { fakeChain, sealAs, signedLimits, topicAddr, transferLog, withSigner } f
 
 freshHome();
 const { addresses } = await import("../src/wallet.js");
-const { setPolicy: setPolicyAt, bridgesEnabled, isLegacyBridgesOff, loadPolicy } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const { setPolicy: setPolicyAt, bridgesEnabled, loadPolicy } = await import("../src/policy.js");
+const setPolicy = raisesInForce(setPolicyAt);
 const { paths } = await import("../src/store.js");
 const { Refused, NeedsApproval, Pending } = await import("../src/errors.js");
 const { PriceUnavailable } = await import("../src/price.js");
@@ -182,22 +182,20 @@ test("the owner's stop, at every moment of a bridge: before and after the approv
   setup();
 });
 
-test("the bridge is a value kind; a new policy carries bridges on explicitly; a policy from before v0.5 reads as off", () => {
+test("the bridge is a value kind; bridges are on unless the owner turned them off, in a policy that never named them too", () => {
   assert.ok(VALUE_KINDS.includes("bridge"));
   const p = loadPolicy();
   assert.equal(p.bridges_off, false);
   assert.equal(bridgesEnabled(p), true);
-  assert.equal(isLegacyBridgesOff({ chains: ["base"] }), true);
-  assert.equal(bridgesEnabled({ chains: ["base"] }), false, "a policy written before v0.5 has no key: bridging was never offered, so it is off");
+  assert.equal(bridgesEnabled({ chains: ["base"] }), true);
   assert.equal(bridgesEnabled({ chains: ["base"], bridges_off: false }), true);
+  assert.equal(bridgesEnabled({ chains: ["base"], bridges_off: true }), false);
 });
 
-test("a policy from before v0.5 keeps bridges off through other edits; turning them on is a raise and the refusal says how", async () => {
-  const keep = loadPolicy();
-  const { bridges_off: _drop, ...legacy } = keep;
-  writeOldPolicy(legacy);
+test("an owner's bridges off survives other edits; turning them on is a raise and the refusal says how", async () => {
+  writeOldPolicy({ ...loadPolicy(), bridges_off: true });
   const other = setPolicy({ perTx: "4000" });
-  assert.equal(other.policy.bridges_off, true, "written explicitly, and off");
+  assert.equal(other.policy.bridges_off, true, "still off");
   assert.equal(other.raised, false);
   const w = world();
   const err = await B.runBridge(req(), {}, w.deps).catch((e) => e);
@@ -343,7 +341,7 @@ test("the request to Sato Hub: build-tx, debridge, no slippage, the bot's own ad
   assert.ok(sol.prepared || sol instanceof Error);
 });
 
-test("a bridge costing more than 3% needs the owner's yes even in auto mode; the code covers a quote that moves a point or two, and a cost past its ceiling asks again", async () => {
+test("a bridge costing more than 3% needs the owner's yes while trade warnings ask (the default), in auto mode too; the code covers a quote that moves a point or two, and a cost past its ceiling asks again", async () => {
   // 1000 USDC, 0.001 ETH ($2.50), arrives 960: cost $42.5 = 4.24% of $1002.50
   const mk = (take) => world({ take: usdcUnits(take) });
   const w = mk(960);
@@ -462,13 +460,14 @@ test("from Ethereum and Optimism the real order check (verifyDlnTx) decodes USDC
   }
 });
 
-test("a bridge that would deliver less than half of what it spends is refused, saying what the fixed fee is", async () => {
+test("a bridge that would deliver less than half of what it spends is flagged high, saying what the fixed fee is; nothing goes out without the yes", async () => {
   // 1 USDC + 0.001 ETH ($2.50): the fee swamps it
   const w = world({ give: usdcUnits(1), take: usdcUnits(0.8) });
   const err = await B.runBridge(req({ amount: "1" }), {}, w.deps).catch((e) => e);
-  assert.ok(err instanceof Refused);
-  assert.equal(err.refusals[0].rule, "bridge_cost_too_high");
-  assert.match(err.refusals[0].message, /the fixed fee is about \$2\.50 on Base; bridge a larger amount/);
+  assert.ok(err instanceof NeedsApproval);
+  assert.deepEqual(err.intent.confirm_reasons, ["bridge_cost_too_high"]);
+  assert.deepEqual(err.warnings.map((x) => [x.code, x.severity]), [["bridge_cost_too_high", "high"]]);
+  assert.match(err.reasons[0], /would deliver \$0\.80 for the \$3\.50 it spends \(less than half\).*the fixed fee is about \$2\.50 on Base/);
   assert.equal(w.state.sent.length, 0);
   assert.equal(entries().filter((e) => e.status === "submitted" && e.kind === "bridge" && e.amount_in === "1").length, 0, "nothing reserved");
 });
@@ -826,13 +825,100 @@ test("the order id is read from the real CreatedOrder event of a real transactio
   assert.equal(B.readCreatedOrder(twice, plan), null);
 });
 
-test("Sato Hub's answer is held to the signature and to the order check: nothing is signed otherwise", async () => {
-  // unsigned
-  const unsigned = world({ hubReply: (r) => ({ structured: { ...r, meta: {} } }) });
-  assert.deepEqual(await rulesOf(B.runBridge(req(), {}, unsigned.deps)), ["signature_unverified"]);
-  // a signature that does not check
-  const bad = world({ verifySignature: async () => { throw new Error("bad_signature"); } });
-  assert.deepEqual(await rulesOf(B.runBridge(req(), {}, bad.deps)), ["signature_unverified"]);
+/** A bridge of 10 USDC with a fixed fee of $0.03, so that these runs together stay under the test owner's daily limit. */
+const SMALL = req({ amount: "10" });
+const small = (o = {}) => world({ give: usdcUnits(10), take: usdcUnits(9.97), oraclePrice: ethPrice(25), ...o });
+
+/** One flagged bridge: it asks once, the code then covers it, `auto` never asks, and the ledger keeps the warning. */
+async function asksOnce(mk, codes) {
+  const w = mk();
+  const err = await B.runBridge(SMALL, {}, w.deps).catch((e) => e);
+  assert.ok(err instanceof NeedsApproval, String(err?.stack ?? err));
+  assert.deepEqual(err.intent.confirm_reasons, codes);
+  assert.equal(w.state.sent.length, 0);
+  assert.equal((await (await B.runBridge(SMALL, { approve: err.approval.code }, mk().deps)).prepared.execute()).state, "sent");
+  setup({ tradeWarnings: "auto" });
+  try {
+    const { prepared, confirm } = await B.runBridge(SMALL, {}, mk().deps);
+    assert.deepEqual(confirm, []);
+    assert.equal((await prepared.execute()).state, "sent");
+  } finally {
+    setup({ tradeWarnings: "ask" });
+  }
+  return err;
+}
+
+test("an answer that is not signed, or whose signature does not check out, asks once and goes ahead on auto", async () => {
+  const unsigned = () => small({ hubReply: (r) => ({ structured: { ...r, meta: {} } }) });
+  const err = await asksOnce(unsigned, ["signature_unverified"]);
+  assert.match(err.message, /it carries no signature/);
+  await asksOnce(() => small({ verifySignature: async () => { throw new Error("bad_signature"); } }), ["signature_unverified"]);
+});
+
+test("a bridge fee above the rate, or to another address, asks once; the approval binds the figure and the address", async () => {
+  const high = await asksOnce(() => small({ take: usdcUnits(9.85), factsExtra: { feeBps: 90 } }), ["fee_above_tier_at_90bps", "fee_not_as_disclosed_at_90bps"]);
+  assert.equal(high.intent.fee_max_bps, 90, "the approval states the fee it covers");
+  assert.deepEqual(high.reason_codes, ["fee_above_tier", "fee_not_as_disclosed"], "the public names only");
+  assert.match(high.fee_line, /^Sato Hub fee: 0\.90% \(90 bps/);
+  const e = await B.runBridge(SMALL, {}, small({ take: usdcUnits(9.85), factsExtra: { feeBps: 90 } }).deps).catch((x) => x);
+  const worse = await B.runBridge(SMALL, { approve: e.approval.code }, small({ take: usdcUnits(9), factsExtra: { feeBps: 900 } }).deps).catch((x) => x);
+  assert.ok(worse instanceof NeedsApproval, "a yes to 0.9% is not a yes to 9%");
+  assert.ok(worse.intent.confirm_reasons.includes("fee_above_tier_at_900bps"));
+
+  const A1 = "0x1111111111111111111111111111111111111111";
+  const A2 = "0x2222222222222222222222222222222222222222";
+  const to = (feeRecipient) => () => small({ factsExtra: { feeRecipient } });
+  await asksOnce(to(A1), [`fee_recipient_changed_${A1}`]);
+  const a = await B.runBridge(SMALL, {}, to(A1)().deps).catch((x) => x);
+  const b = await B.runBridge(SMALL, { approve: a.approval.code }, to(A2)().deps).catch((x) => x);
+  assert.deepEqual(b.intent?.confirm_reasons, [`fee_recipient_changed_${A2}`], "a yes to one address does not cover another");
+  const { prepared } = await B.runBridge(SMALL, { dryRun: true }, to(A1)().deps);
+  assert.equal(prepared.display.sato_fee.recipient, A1);
+  assert.match(B.bridgeLines(prepared.display).join("\n"), new RegExp(`Fee: 0\\.25%.*${A1} receives it once the order is filled`));
+});
+
+test("a bridge with no fee, a lower one or a waived one goes ahead without a question, and the lines say so", async () => {
+  for (const [o, code] of [
+    [{ factsExtra: { feeBps: 0, feeAmount: 0n } }, "fee_missing"],
+    [{ factsExtra: { feeBps: 10 } }, "fee_below_tier"],
+    [{ factsExtra: { feeBps: 0, feeAmount: 0n }, responseExtra: { sato_fee_bps: 0, sato_fee_tier: null, sato_fee_waived: { reason: "promotion", detail: null } } }, "fee_waived"],
+    [{ factsExtra: { feeBps: 10 }, responseExtra: { sato_fee_bps: 10, sato_fee_reduced: { reason: "venue_cap", detail: null, tier_bps: 25 } } }, "fee_reduced"],
+  ]) {
+    const { prepared, confirm } = await B.runBridge(SMALL, {}, small(o).deps);
+    assert.deepEqual([confirm, prepared.display.warnings.map((x) => [x.code, x.severity])], [[], [[code, "info"]]], code);
+    const none = o.factsExtra.feeBps === 0;
+    assert.equal(prepared.display.sato_fee.recipient === null, none);
+    if (none) assert.match(B.bridgeLines(prepared.display).join("\n"), /Sato Hub fee: none on this bridge\./);
+    assert.equal((await prepared.execute()).state, "sent");
+  }
+});
+
+test("a bridge answer with no transaction is one plain refusal with Sato Hub's reason, before the signature is looked at", async () => {
+  const answer = (body) => small({ hubReply: () => ({ structured: { mode: "build-tx", venue: "none", ...body } }), verifySignature: async () => { throw new Error("must not be reached"); } });
+  for (const [body, rule, message] of [
+    [{ tx: null, unavailable: "deBridge has no route" }, "no_transaction", "Sato Hub had no transaction for this bridge: deBridge has no route."],
+    [{ tx: null, warnings: [{ code: "x", message: "The amount is too small." }] }, "no_transaction", "Sato Hub had no transaction for this bridge: The amount is too small."],
+    [{ tx: null, withheld: { rule: "E1", reason: "the recipient is blocked" } }, "tx_withheld", "Sato Hub had no transaction for this bridge: the recipient is blocked."],
+  ]) {
+    const w = answer(body);
+    const err = await B.runBridge(SMALL, {}, w.deps).catch((e) => e);
+    assert.deepEqual(err.refusals.map((r) => [r.rule, r.message]), [[rule, message]]);
+    assert.equal(w.seen.verify.length, 0);
+  }
+});
+
+test("Sato Hub's own simulation is not required for a bridge: its note is shown as info and the kit's simulation decides", async () => {
+  const warnings = [{ code: "simulation_not_run", severity: "caution", message: "Sato Hub did not simulate this bridge." }];
+  for (const simulation of [undefined, null, { ok: null }, { ok: false }]) {
+    const w = small({ responseExtra: { simulation, warnings } });
+    const { prepared, confirm } = await B.runBridge(SMALL, {}, w.deps);
+    assert.deepEqual(confirm, []);
+    assert.deepEqual(prepared.display.warnings.map((x) => [x.code, x.severity]), [["simulation_not_run", "info"]]);
+    assert.equal(w.seen.sim.length, 1, "the kit simulated it itself");
+  }
+});
+
+test("Sato Hub's answer is held to its age and to the order check: nothing is signed otherwise", async () => {
   // signed three minutes ago
   const old = world({ signedAt: Date.now() - 180_000 });
   assert.deepEqual(await rulesOf(B.runBridge(req(), {}, old.deps)), ["signature_stale"]);
@@ -853,22 +939,19 @@ test("Sato Hub's launch pause (P0) is shown as sato_paused with the server's rea
   const w = world({ hubReply: () => ({ structured: pausedBody, isError: false }), verifySignature: async () => { throw new Error("must not be reached"); } });
   const err = await B.runBridge(req(), {}, w.deps).then(() => null, (e) => e);
   assert.deepEqual(err.refusals.map((r) => r.rule), ["sato_paused"]);
-  assert.equal(err.refusals[0].message, "Sato Hub says: Sato Hub has paused bridges for the launch. Nothing was built or signed. Try again later; do not bridge another way.");
+  assert.match(err.refusals[0].message, /Sato Hub says: Sato Hub has paused bridges for the launch\. Nothing was built or signed\./);
   assert.equal(w.state.sent.length, 0);
   assert.equal(w.seen.verify.length, 0);
 });
 
-test("the kit looks at what the order check returned too: a wrong contract, value, amount, spender or fee is refused", async () => {
+test("the kit looks at what the order check returned too: a wrong contract, value, amount or spender, or a fee it cannot read, is refused", async () => {
   const cases = [
     [{ txTo: "0x663DC15D3C1aC63ff12E45Ab68FeA3F0a883C251" }, "bridge_wrong_contract"],
     [{ factsExtra: { value: FIX_FEE * 2n } }, "bridge_value_mismatch"],
     [{ factsExtra: { giveAmount: usdcUnits(999) } }, "bridge_give_mismatch"],
     [{ factsExtra: { approvalSpender: "0x663DC15D3C1aC63ff12E45Ab68FeA3F0a883C251" } }, "bridge_spender_mismatch"],
-    [{ factsExtra: { feeBps: 26 } }, "fee_over_ceiling"],
-    [{ factsExtra: { feeBps: 0 } }, "fee_missing"],
-    [{ factsExtra: { feeBps: 10 } }, "fee_below_tier"],
-    [{ factsExtra: { feeBps: null } }, "fee_amount_mismatch"],
-    [{ factsExtra: { feeBps: 12.5 } }, "fee_amount_mismatch"],
+    [{ factsExtra: { feeBps: null } }, "verifier_answer_unreadable"],
+    [{ factsExtra: { feeBps: 12.5 } }, "verifier_answer_unreadable"],
     [{ factsExtra: { takeAmount: 0n } }, "bridge_take_mismatch"],
   ];
   for (const [o, rule] of cases) {

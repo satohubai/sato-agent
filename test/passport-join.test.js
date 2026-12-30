@@ -1824,9 +1824,8 @@ test("v0.6 deleted seal: with integrity.json and ledger.jsonl deleted and wallet
     for (const args of [["join"], ["passport", "issue-claim", "--passport", ID], ["passport", "prove", "--passport", ID], ["backup"]]) {
       const r = await b.run(args);
       assert.equal(r.status, 3, args.join(" "));
-      // The commands under a module stop one step earlier: without the seal, the kit cannot tell which modules were chosen (test/modules.test.js).
-      if (args[0] === "backup") assert.match(r.stderr, /wallet_tampered.*(seal naming its wallet|belongs to)/, args.join(" "));
-      else assert.match(r.stderr, /^REFUSED modules_unreadable: /, args.join(" "));
+      // No module was ever chosen here, so what stops every one of them is the wallet file itself.
+      assert.match(r.stderr, /wallet_tampered.*(seal naming its wallet|belongs to)/, args.join(" "));
     }
   }
   assert.equal(existsSync(b.file("approvals.json")), false);
@@ -1920,15 +1919,15 @@ test("a claim link on a host other than satohub.ai is flagged: the card of join 
   assert.deepEqual(pj.claimLinkHostWarning("http://satohub.ai/agents/claim#code=SATO-AGPV-39FD-KSY6"), ["⚠ This link opens satohub.ai over plain http, not https."], "plain http to satohub.ai warns");
 });
 
-test("v0.6 pause: after a repair pauses spending, join, issue-claim and prove (which spend nothing) still work; and an approval code works only from 10 seconds after it was asked for", async () => {
+test("after a repair nothing is paused: join, issue-claim and prove work; and an approval code works only from 10 seconds after it was asked for", async () => {
   const hub = await newHub();
   const b = await bot(hub.origin);
-  // A line appended by hand freezes the folder; `repair` (only when the owner asks) puts it right and pauses spending for 24 hours.
+  // A line appended by hand freezes the folder; `repair` (only when the owner asks) puts it right.
   appendFileSync(b.file("ledger.jsonl"), '{"id":"x","kind":"check","status":"skipped"}\n');
   const status = await b.run(["status"]);
   assert.match(status.stdout, /FROZEN \(ledger_tampered\)/);
   assert.equal((await b.run(["repair"])).status, 0);
-  assert.match((await b.run(["status"])).stdout, /spending paused until/);
+  assert.doesNotMatch((await b.run(["status"])).stdout, /FROZEN|spending paused/);
   const { second } = await b.approved(["join"]);
   assert.equal(second.status, 0, second.stderr);
   const { second: again } = await b.approved(["passport", "issue-claim"]);
@@ -2062,7 +2061,7 @@ test("CLI passport pending: a READ: exit 0 with no approval code, one signed rea
   assert.equal(hub.state.actions.length, actionsBefore + 1, "one signed request (the fake hub checked the signature)");
   assert.equal(hub.state.actions.at(-1).action, "read_pending");
   assert.equal(hub.state.actions.at(-1).passport_id, PID);
-  assert.match(hub.state.requests.at(-1).ua, /^sato-agent\/0\.7\.4$/, "the kit's own User-Agent");
+  assert.match(hub.state.requests.at(-1).ua, /^sato-agent\/0\.8\.0$/, "the kit's own User-Agent");
   assert.equal(approvals(), approvalsBefore, "no approval code was asked for or used");
   assert.equal(b.ledger().length, rowsBefore, "a read writes no ledger line");
   assert.match(r.stdout, new RegExp(`What is waiting on ${PID} \\(read with a signature from evm:${evm}\\):`));
@@ -2289,20 +2288,20 @@ test("v0.6 seal: passport pending, keep and cancel-claim refuse (exit 3) when wa
   assert.equal((await b.run(["passport", "cancel-claim"])).status, 5);
 });
 
-test("v0.6 pause: a spending pause does not stop passport pending, keep or cancel-claim (they spend nothing); an approval code works only from 10 seconds after it was asked for", async () => {
+test("after a repair, passport pending, keep and cancel-claim work; an approval code works only from 10 seconds after it was asked for", async () => {
   const hub = await newHub();
   const b = await bot(hub.origin);
   const evm = b.wallet().evm.address.toLowerCase();
   const sol = b.wallet().solana.address;
-  // A line appended by hand freezes the folder; `repair` puts it right and pauses spending for 24 hours.
+  // A line appended by hand freezes the folder; `repair` puts it right.
   appendFileSync(b.file("ledger.jsonl"), '{"id":"x","kind":"check","status":"skipped"}\n');
   assert.match((await b.run(["status"])).stdout, /FROZEN \(ledger_tampered\)/);
   assert.equal((await b.run(["repair"])).status, 0);
-  assert.match((await b.run(["status"])).stdout, /spending paused until/);
+  assert.doesNotMatch((await b.run(["status"])).stdout, /FROZEN|spending paused/);
   assert.equal((await b.approved(["join"])).second.status, 0);
   hub.state.removals.set(sol, { requested_by: "wallet", effective_at: "2026-11-03T12:00:00.000Z" });
   hub.state.waitingClaim = { sha: "x", by: `evm:${evm}`, start: "2026-11-03T12:00:00.000Z" };
-  assert.equal((await b.run(["passport", "pending"])).status, 0, "a read works while spending is paused");
+  assert.equal((await b.run(["passport", "pending"])).status, 0);
   const kept = await b.approved(["passport", "keep", "--wallet", sol]);
   assert.equal(kept.second.status, 0, kept.second.stderr);
   const cancelled = await b.approved(["passport", "cancel-claim"]);
@@ -2334,7 +2333,7 @@ test("help documents passport pending, keep and cancel-claim in plain words, and
   assert.match(h, /only the primary wallet may/i);
   assert.match(h, /passport cancel-claim \[--passport <id>\] \[--chain base\|solana\] \[--approve <code>\]/);
   assert.match(h, /waits 72 hours before it works/);
-  assert.match(h, /sato-agent 0\.7\.4:/);
+  assert.match(h, /sato-agent 0\.8\.0:/);
   const start = h.indexOf("  passport status");
   const end = h.indexOf('  check "<install command>"');
   assert.ok(start > 0 && end > start);

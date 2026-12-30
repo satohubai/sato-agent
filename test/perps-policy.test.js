@@ -1,5 +1,4 @@
-// Perps limits in the policy (slice 4): no defaults, turning perps on and every raise wait 24 hours, a tightening is instant, and
-// the seal over policy.json covers the perps parts.
+// Perps in the policy: one switch, every limit optional, every change is in force at once and a raise is logged as one, and the seal over policy.json covers the perps parts.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -8,125 +7,141 @@ import { join } from "node:path";
 import { freshHome } from "./helpers.js";
 
 freshHome();
-const { RAISE_DELAY_MS, fold, loadPolicy, perpPartsMissing, perpsEnabled, perpsOn, perpsRefusals, policyShapeProblems, raisesBetween, setPolicy } = await import("../src/policy.js");
+const { loadPolicy, perpPartsMissing, perpsEnabled, perpsOn, perpsRefusals, policyShapeProblems, raisesBetween, setPolicy } = await import("../src/policy.js");
 const { initWallet } = await import("../src/wallet.js");
 const { paths } = await import("../src/store.js");
+const { read } = await import("../src/ledger.js");
 
-const DAY = RAISE_DELAY_MS + 1000;
 const ALL = { perpMarkets: "BTC,ETH", perpMaxOrder: "100", perpMaxDay: "300", perpMaxLeverage: "3", perpMaxOrdersPerDay: "10" };
-const rules = (p, o) => perpsRefusals(p, o).map((r) => r.rule);
+const rules = (p) => perpsRefusals(p).map((r) => r.rule);
 const newHome = () => {
   process.env.SATO_AGENT_HOME = join(mkdtempSync(join(tmpdir(), "sato-agent-perps-")), "agent");
   initWallet();
 };
 
-test("no defaults: a policy that never chose perps has them off and every part unset, and is unchanged on disk", () => {
+test("perps are on unless the owner turned them off: with no policy, and with one that never mentioned them; every limit stays unset, and the file is unchanged", () => {
   newHome();
+  assert.equal(loadPolicy(), null);
+  assert.equal(perpsOn(null), true);
+  assert.deepEqual(rules(null), []);
   setPolicy({ chains: "base", perTx: "10", perDay: "20" });
   const p = loadPolicy();
-  assert.equal(perpsOn(p), false);
+  assert.equal(perpsOn(p), true);
   assert.equal(Object.hasOwn(JSON.parse(readFileSync(paths.policy(), "utf8")), "perps_off"), false);
   assert.deepEqual(perpPartsMissing(p), ["--perp-markets", "--perp-max-order", "--perp-max-day", "--perp-max-leverage", "--perp-max-orders-per-day"]);
-  assert.deepEqual(rules(p), ["perps_not_enabled", "perp_limits_not_set"]);
-  assert.deepEqual(rules(null), ["perps_not_enabled", "perp_limits_not_set"]);
+  assert.deepEqual(rules(p), []);
+  // Off stays off, also through a later change of something else.
+  setPolicy({ perps: "off" });
+  setPolicy({ perTx: "5" });
+  assert.deepEqual(rules(loadPolicy()), ["perps_not_enabled"]);
+  // A value the kit cannot read is not taken for a choice: the policy is unreadable, and nothing is spent or opened under it.
+  assert.deepEqual(policyShapeProblems({ ...loadPolicy(), perps_off: "yes" }), ["perps_off"]);
 });
 
-test("--perps on is refused until every perps part is chosen; leverage can never be none; the USD caps and the order count can", () => {
+test("--perps on needs no limit; each limit is set or none on its own, and a value that is no limit at all is refused", () => {
   newHome();
   setPolicy({ chains: "base", perTx: "10", perDay: "20" });
-  assert.throws(() => setPolicy({ perps: "on" }), /needs every perps limit set first.*--perp-markets --perp-max-order --perp-max-day --perp-max-leverage --perp-max-orders-per-day/);
-  for (const drop of Object.keys(ALL)) {
-    const some = { ...ALL };
-    delete some[drop];
-    assert.throws(() => setPolicy({ perps: "on", ...some }), /needs every perps limit set first/, `missing ${drop}`);
-  }
-  assert.throws(() => setPolicy({ ...ALL, perpMaxLeverage: "none" }), /can never be "none"/);
-  assert.throws(() => setPolicy({ ...ALL, perpMaxLeverage: "0" }), /whole number from 1 to 100/);
-  assert.throws(() => setPolicy({ ...ALL, perpMaxLeverage: "2.5" }), /whole number from 1 to 100/);
+  const alone = setPolicy({ perps: "on" });
+  assert.deepEqual(alone.raises, [], "they were on already");
+  assert.equal(perpsOn(loadPolicy()), true);
+  assert.deepEqual(rules(loadPolicy()), []);
+  assert.equal(perpPartsMissing(loadPolicy()).length, 5, "no limit was made up");
+  // A bad value is refused and nothing of the change is written.
+  const before = readFileSync(paths.policy(), "utf8");
+  assert.throws(() => setPolicy({ ...ALL, perpMaxLeverage: "0" }), /--perp-max-leverage must be a whole number/);
+  assert.throws(() => setPolicy({ ...ALL, perpMaxLeverage: "2.5" }), /--perp-max-leverage must be a whole number/);
+  assert.throws(() => setPolicy({ ...ALL, perpMaxOrdersPerDay: "0" }), /--perp-max-orders-per-day must be a whole number/);
   assert.throws(() => setPolicy({ ...ALL, perpMarkets: "" }), /--perp-markets must be/);
   assert.throws(() => setPolicy({ ...ALL, perpMarkets: "BTC,xyz:TSLA" }), /--perp-markets must be/);
   assert.throws(() => setPolicy({ ...ALL, perpMaxOrder: "0" }), /positive USD amount/);
-  // "none" for both USD caps and the order count is the owner's explicit choice.
-  const r = setPolicy({ perps: "on", ...ALL, perpMaxOrder: "none", perpMaxDay: "none", perpMaxOrdersPerDay: "none" });
-  assert.equal(r.raised, true);
-  const asked = fold(loadPolicy(), Date.now() + DAY);
-  assert.equal(asked.max_perp_notional_per_order, null);
-  assert.equal(asked.max_perp_notional_per_day, null);
-  assert.equal(asked.max_perp_orders_per_day, null);
-  assert.equal(perpsEnabled(asked), true);
+  assert.equal(readFileSync(paths.policy(), "utf8"), before);
+  // The kit has no leverage cap of its own (Hyperliquid's own maximum is read per market), and "none" is every limit's choice.
+  setPolicy({ ...ALL, perpMaxLeverage: "150" });
+  assert.equal(loadPolicy().max_perp_leverage, 150);
+  setPolicy({ perpMarkets: "any", perpMaxOrder: "none", perpMaxDay: "none", perpMaxLeverage: "none", perpMaxOrdersPerDay: "none" });
+  const open = loadPolicy();
+  for (const k of ["perp_markets", "max_perp_notional_per_order", "max_perp_notional_per_day", "max_perp_leverage", "max_perp_orders_per_day"]) assert.equal(open[k], null, k);
+  assert.equal(perpsEnabled(open), true);
 });
 
-test("turning perps on waits 24 hours, also in a brand-new folder's first policy; setup may run while it waits", () => {
-  newHome();
-  const first = setPolicy({ chains: "base", perTx: "10", perDay: "20", perps: "on", ...ALL });
-  assert.equal(first.first, true);
-  assert.deepEqual(first.queued.map((q) => q.part).sort(), ["perp_day", "perp_leverage", "perp_markets", "perp_order", "perp_orders", "perps"]);
-  const now = loadPolicy();
-  assert.equal(perpsOn(now), false);
-  assert.equal(now.max_usd_per_tx, 10); // the rest of a first policy takes effect at once
-  assert.deepEqual(rules(now), ["perps_not_enabled", "perp_limits_not_set"]);
-  assert.match(perpsRefusals(now)[0].message, /takes effect at/);
-  // What the owner ASKED for is complete (perps enable reads this), and in force once the day has passed.
-  assert.deepEqual(rules(now, { requested: true }), []);
-  assert.deepEqual(rules(now, { now: Date.now() + DAY }), []);
-  assert.equal(perpsEnabled(fold(now, Date.now() + DAY)), true);
+test("turning perps on with every limit is in force at once, also in a brand-new folder's first policy, and with no other limit set", () => {
+  for (const other of [{ chains: "base", perTx: "10", perDay: "20" }, {}]) {
+    newHome();
+    const first = setPolicy({ ...other, perps: "on", ...ALL });
+    assert.equal(first.first, true);
+    // Perps were on already, and a limit set for the first time narrows: neither is a raise.
+    assert.deepEqual(first.raises, []);
+    const now = loadPolicy();
+    assert.equal(perpsOn(now), true);
+    assert.equal(now.max_usd_per_tx, other.perTx ? 10 : null);
+    assert.deepEqual(rules(now), []);
+    assert.equal(perpsEnabled(now), true);
+    // Off, with the limits kept: refused, and the refusal names the command.
+    setPolicy({ perps: "off" });
+    assert.deepEqual(rules(loadPolicy()), ["perps_not_enabled"]);
+    assert.match(perpsRefusals(loadPolicy())[0].message, /the owner turned perps off for this agent.*sato-agent perps enable/);
+  }
 });
 
-test("each perps raise waits 24 hours: on, a new market, a higher cap, none, a higher order count", () => {
+test("each perps raise is in force at once and logged as a raise: a new market, a higher cap, none, a higher order count", () => {
   newHome();
   setPolicy({ chains: "base", perTx: "10", perDay: "20" });
   setPolicy({ perps: "on", ...ALL });
-  const later = Date.now() + DAY;
-  // One day later, all in force.
-  assert.equal(perpsEnabled(loadPolicy({ now: later })), true);
-  const raise = (opts, part, field, value) => {
-    const r = setPolicy(opts, { now: later });
-    assert.deepEqual(r.queued.map((q) => q.part), [part], JSON.stringify(opts));
-    const inForce = loadPolicy({ now: later + 1 });
-    assert.notDeepEqual(inForce[field], value, `${field} must not be in force yet`);
-    assert.deepEqual(loadPolicy({ now: later + DAY })[field], value);
+  assert.equal(perpsEnabled(loadPolicy()), true);
+  const raise = (opts, line, field, value) => {
+    const r = setPolicy(opts);
+    assert.equal(r.raised, true);
+    assert.deepEqual(r.raises, [line], JSON.stringify(opts));
+    assert.deepEqual(loadPolicy()[field], value);
+    const row = read().rows.at(-1);
+    assert.deepEqual([row.kind, row.status, row.raises], ["policy", "raised", [line]]);
   };
-  raise({ perpMarkets: "BTC,ETH,SOL" }, "perp_markets", "perp_markets", ["BTC", "ETH", "SOL"]);
-  raise({ perpMaxOrder: "200" }, "perp_order", "max_perp_notional_per_order", 200);
-  raise({ perpMaxDay: "none" }, "perp_day", "max_perp_notional_per_day", null);
-  raise({ perpMaxLeverage: "5" }, "perp_leverage", "max_perp_leverage", 5);
-  raise({ perpMaxOrdersPerDay: "none" }, "perp_orders", "max_perp_orders_per_day", null);
-  // A new market waits, but the markets already allowed stay allowed while it does.
-  assert.deepEqual(loadPolicy({ now: later + 1 }).perp_markets, ["BTC", "ETH"]);
+  raise({ perpMarkets: "BTC,ETH,SOL" }, "perp_markets widened", "perp_markets", ["BTC", "ETH", "SOL"]);
+  raise({ perpMaxOrder: "200" }, "max_perp_notional_per_order", "max_perp_notional_per_order", 200);
+  raise({ perpMaxDay: "none" }, "max_perp_notional_per_day", "max_perp_notional_per_day", null);
+  raise({ perpMaxLeverage: "5" }, "max_perp_leverage", "max_perp_leverage", 5);
+  raise({ perpMaxOrdersPerDay: "none" }, "max_perp_orders_per_day", "max_perp_orders_per_day", null);
+  raise({ perpMaxLeverage: "none" }, "max_perp_leverage", "max_perp_leverage", null);
+  raise({ perpMarkets: "any" }, "perp_markets widened", "perp_markets", null);
 });
 
-test("a tightening is instant and drops a waiting raise of the same part; perps off is instant", () => {
+test("a tightening is instant and is not a raise; perps off is instant", () => {
   newHome();
   setPolicy({ chains: "base", perTx: "10", perDay: "20" });
   setPolicy({ perps: "on", ...ALL });
-  const t = Date.now() + DAY;
-  setPolicy({ perpMaxLeverage: "8" }, { now: t }); // a raise, waiting
-  const r = setPolicy({ perpMaxLeverage: "2", perpMarkets: "BTC", perpMaxOrder: "50", perpMaxDay: "100", perpMaxOrdersPerDay: "3" }, { now: t });
+  setPolicy({ perpMaxLeverage: "8" });
+  const r = setPolicy({ perpMaxLeverage: "2", perpMarkets: "BTC", perpMaxOrder: "50", perpMaxDay: "100", perpMaxOrdersPerDay: "3" });
   assert.equal(r.raised, false);
-  assert.deepEqual(r.queued, []);
-  const p = loadPolicy({ now: t });
+  assert.deepEqual(r.raises, []);
+  const p = loadPolicy();
   assert.equal(p.max_perp_leverage, 2);
   assert.deepEqual(p.perp_markets, ["BTC"]);
   assert.equal(p.max_perp_notional_per_order, 50);
   assert.equal(p.max_perp_notional_per_day, 100);
   assert.equal(p.max_perp_orders_per_day, 3);
-  assert.equal(p.pending?.perp_leverage, undefined);
-  const off = setPolicy({ perps: "off" }, { now: t });
+  const off = setPolicy({ perps: "off" });
   assert.equal(off.raised, false);
-  assert.equal(perpsOn(loadPolicy({ now: t })), false);
-  assert.deepEqual(rules(loadPolicy({ now: t }), { now: t }), ["perps_not_enabled"]);
+  assert.equal(perpsOn(loadPolicy()), false);
+  assert.deepEqual(rules(loadPolicy()), ["perps_not_enabled"]);
   // Back on is a raise again.
-  assert.deepEqual(setPolicy({ perps: "on" }, { now: t }).queued.map((q) => q.part), ["perps"]);
+  assert.deepEqual(setPolicy({ perps: "on" }).raises, ["perps turned on"]);
+  assert.equal(perpsOn(loadPolicy()), true);
 });
 
-test("raisesBetween: never set reads as nothing allowed; none is above any number; leverage never none", () => {
+test("raisesBetween: a limit never set is no limit, so setting one is no raise and removing or widening one is", () => {
   const base = { max_usd_per_tx: 1, max_usd_per_day: 1, allow_recipients: null, chains: ["base"] };
   assert.deepEqual(raisesBetween(base, { ...base, perps_off: true }), []);
-  assert.deepEqual(raisesBetween(base, { ...base, max_perp_leverage: 2 }), ["max_perp_leverage"]);
-  assert.deepEqual(raisesBetween({ ...base, max_perp_notional_per_day: 500 }, { ...base, max_perp_notional_per_day: null }), ["max_perp_notional_per_day"]);
-  assert.deepEqual(raisesBetween({ ...base, max_perp_notional_per_day: null }, { ...base, max_perp_notional_per_day: 500 }), []);
+  for (const [k, v] of [["max_perp_leverage", 2], ["max_perp_notional_per_order", 100], ["max_perp_notional_per_day", 500], ["max_perp_orders_per_day", 3], ["perp_markets", ["BTC"]]]) {
+    assert.deepEqual(raisesBetween(base, { ...base, [k]: v }), [], `setting ${k}`);
+    const line = k === "perp_markets" ? "perp_markets widened" : k;
+    assert.deepEqual(raisesBetween({ ...base, [k]: v }, { ...base, [k]: null }), [line], `removing ${k}`);
+    assert.deepEqual(raisesBetween({ ...base, [k]: v }, base), [line], `dropping ${k}`);
+  }
   assert.deepEqual(raisesBetween({ ...base, perp_markets: ["BTC"] }, { ...base, perp_markets: [] }), []);
-  assert.deepEqual(policyShapeProblems({ ...base, max_perp_leverage: null }), ["max_perp_leverage"]);
+  assert.deepEqual(raisesBetween({ ...base, perp_markets: [] }, { ...base, perp_markets: ["BTC"] }), ["perp_markets widened"]);
+  assert.deepEqual(policyShapeProblems({ ...base, max_perp_leverage: null, perp_markets: null }), []);
+  assert.deepEqual(policyShapeProblems({ ...base, max_perp_leverage: "3" }), ["max_perp_leverage"]);
+  assert.deepEqual(policyShapeProblems({ ...base, max_perp_leverage: 2.5 }), ["max_perp_leverage"]);
   assert.deepEqual(policyShapeProblems({ ...base, perp_markets: "BTC" }), ["perp_markets"]);
   assert.deepEqual(policyShapeProblems({ ...base, max_perp_notional_per_order: "100" }), ["max_perp_notional_per_order"]);
   assert.deepEqual(policyShapeProblems({ ...base, perps_off: "no" }), ["perps_off"]);
@@ -137,6 +152,7 @@ test("the seal covers the perps parts: a hand edit of any of them freezes (polic
     newHome();
     setPolicy({ chains: "base", perTx: "10", perDay: "20" });
     setPolicy({ perps: "on", ...ALL });
+    if (field === "perps_off") setPolicy({ perps: "off" }); // so the hand edit is the one that turns them on
     const file = paths.policy();
     const p = JSON.parse(readFileSync(file, "utf8"));
     p[field] = value;
@@ -163,40 +179,50 @@ test("CLI: policy set takes the perps flags (a raise, announced), policy show li
   assert.equal(run("init").status, 0);
   assert.equal(run("policy", "set", "--chains", "base", "--per-tx", "10", "--per-day", "20").status, 0);
   const show0 = run("policy", "show");
-  assert.doesNotMatch(show0.stdout, /perps/, "an agent that never chose perps hears nothing of them");
-  const bad = run("policy", "set", "--perps", "on");
+  assert.match(show0.stdout, /perps: {11}on /, "perps are on, and the owner sees that they are there");
+  const openFirst =run("perps", "open", "--market", "BTC", "--side", "buy", "--size", "0.001", "--leverage", "2");
+  const bad = run("policy", "set", "--perps", "on", "--perp-max-leverage", "0");
   assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /needs every perps limit set first/);
+  assert.match(bad.stderr, /--perp-max-leverage must be a whole number/);
+  assert.equal(run("policy", "show").stdout, show0.stdout, "the refused change changed nothing");
+  assert.equal(run("policy", "set", "--perps", "off").status, 0);
+  const openWhileOff = run("perps", "open", "--market", "BTC", "--side", "buy", "--size", "0.001", "--leverage", "2");
   const set = run("policy", "set", "--perps", "on", "--perp-markets", "BTC,ETH", "--perp-max-order", "100", "--perp-max-day", "none", "--perp-max-leverage", "3", "--perp-max-orders-per-day", "10", "--json");
   assert.equal(set.status, 0, set.stderr);
   const j = JSON.parse(set.stdout);
-  assert.deepEqual(j.queued.map((q) => q.part).sort(), ["perp_day", "perp_leverage", "perp_markets", "perp_order", "perp_orders", "perps"]);
-  assert.match(j.announce, /perps: off → on/);
-  assert.match(run("policy", "show").stdout, /perps: {11}off \(Hyperliquid/);
+  assert.equal(j.raised, true);
+  assert.ok(j.raises.includes("perps turned on"), j.raises.join());
+  assert.match(run("policy", "show").stdout, /perps: {11}on /);
   assert.deepEqual(tried(), [], "init and policy reach no network");
   const en = run("perps", "enable", "--key-days", "30");
   const open = run("perps", "open", "--market", "BTC", "--side", "buy", "--size", "0.001", "--leverage", "2");
-  const close = run("perps", "close-all");
   if (HL_MAINNET_ENABLED) {
     // enable: step 1 asks the owner for the MAINNET jurisdiction confirmation (exit 5) before anything is read.
     assert.equal(en.status, 5, en.stderr);
-    assert.match(en.stdout + en.stderr, /Perps on Hyperliquid mainnet, step 1 of 3/);
-    // open: the perps limits are still waiting their 24 hours, so it stops on this computer (exit 3) before any read.
+    assert.match(en.stdout + en.stderr, /Perps on Hyperliquid mainnet: the owner's confirmation, Sato Hub's builder fee/);
+    // open: perps are on but `perps enable` was never finished, so it stops on this computer (exit 3) before any read.
     assert.equal(open.status, 3, open.stderr);
-    assert.match(open.stderr, /perps_not_enabled/);
+    assert.match(open.stderr, /jurisdiction_not_confirmed/);
+    assert.equal(openWhileOff.status, 3, openWhileOff.stderr);
+    assert.match(openWhileOff.stderr, /perps_not_enabled/);
+    // A first order in a folder that never ran the setup: one message says everything that is left and the one command for it.
+    assert.equal(openFirst.status, 3, openFirst.stderr);
+    for (const part of [/Restricted Person/, /builder fee \(0\.05%\)/, /trading key/, /`sato-agent perps enable`/, /funds in the Hyperliquid account of 0x[0-9a-fA-F]{40}/]) assert.match(openFirst.stderr, part);
+    assert.equal(openFirst.stderr.match(/sato-agent perps enable/g).length, 1);
     assert.deepEqual(tried(), [], "enable and open stop before any request");
-    // close-all: never stopped by the limits. With no price band chosen it stops before any read (exit 3).
-    assert.equal(close.status, 3, close.stderr);
-    assert.match(close.stderr, /perp_price_band/);
-    assert.deepEqual(tried(), [], "close-all stops before any request");
-    // With a band it goes on to read Hyperliquid mainnet: the stub refuses the read, and nothing is signed or sent.
+    const close = run("perps", "close-all");
+    // close-all: never stopped by the limits, and needs no price band chosen. It goes on to read Hyperliquid mainnet: the stub
+    // refuses the read, and nothing is signed or sent.
+    assert.equal(close.status, 1, close.stderr);
+    assert.match(close.stderr, /could not be read.*Nothing was sent/);
+    assert.ok(tried().length > 0 && tried().every((u) => u === "https://api.hyperliquid.xyz/info"), tried().join(", "));
     const banded = run("perps", "close-all", "--slippage-bps", "50");
     assert.equal(banded.status, 1, banded.stderr);
     assert.match(banded.stderr, /could not be read.*Nothing was sent/);
     assert.ok(tried().length > 0 && tried().every((u) => u === "https://api.hyperliquid.xyz/info"), tried().join(", "));
   } else {
     // Slice 5: `perps open` exists; on mainnet it is refused before anything is read (close too).
-    for (const r of [en, open, close]) {
+    for (const r of [en, open, run("perps", "close-all")]) {
       assert.equal(r.status, 3);
       assert.match(r.stderr, /hl_mainnet_disabled/);
     }
@@ -204,5 +230,5 @@ test("CLI: policy set takes the perps flags (a raise, announced), policy show li
   }
   // Unknown subcommands are usage.
   assert.equal(run("perps", "trade").status, 2);
-  assert.match(run("help").stdout, /perps enable --key-days <1-180>/);
+  assert.match(run("help").stdout, /perps enable \[--key-days <1-180>\]/);
 });

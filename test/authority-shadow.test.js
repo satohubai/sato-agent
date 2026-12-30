@@ -61,14 +61,14 @@ test("send, pay and swap: both decide the same, allowed and refused", async () =
   assert.match(doctorLines(doctorReport()).join("\n"), /authority: +shadow/);
 });
 
-test("the stop, the pause, a module not chosen, no limits and a frozen folder agree", async () => {
+test("the stop, a module not chosen, no limits and a frozen folder agree", async () => {
   setup();
   setStop();
   assert.match(await outcome(send(1)), /kit_stopped/);
   setup({ modules: "research" });
   assert.notEqual(await outcome(send(1)), "allow");
   freshHome();
-  assert.equal(await outcome(send(1)), "limits_not_set");
+  assert.equal(await outcome(send(1)), "allow");
   assert.equal(log().at(-1).agree, true);
   setup();
   const edited = fs.readFileSync(paths.policy(), "utf8").replace(/("max_usd_per_day":\s*)25/, "$19999");

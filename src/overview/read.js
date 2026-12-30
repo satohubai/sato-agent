@@ -7,15 +7,15 @@
 import { formatUnits, isAddress } from "viem";
 import { roundUsd } from "../amount.js";
 import { explorerAddress, getChain, isEvm, isKnownChain, labelOf } from "../chains.js";
-import { peekSeal } from "../integrity.js";
+import { limitsMissing, peekSeal } from "../integrity.js";
 import { activeSealed } from "../wallet-choice.js";
 import { notedStore } from "../keystore/index.js";
 import { notedTradingKeys } from "../perps/agent-key.js";
-import { read, spentUsdIn } from "../ledger.js";
+import { read, spentUsdIn, unpricedIn } from "../ledger.js";
 import { hlClient } from "../perps/hl.js";
 import { perpsOrders, perpsPositions } from "../perps/run.js";
 import { perpsNetwork } from "../perps/setup.js";
-import { allowedChains, loadPolicy, pendingRaises, perpsEnabled } from "../policy.js";
+import { allowedChains, loadPolicy, perpsEnabled } from "../policy.js";
 import { describeSigners } from "../signers/sign.js";
 import { stopShown } from "../stop.js";
 import { clean } from "../text.js";
@@ -76,7 +76,7 @@ export async function readOverview({ chain = null, now = Date.now() } = {}) {
           passport: passportState(rows),
         }
       : null,
-    perps: await perpsView({ policy, wallet, now, read_at, note }),
+    perps: await perpsView({ policy, setUp: seal?.perps_set_up === true, wallet, now, read_at, note }),
     trading_keys: ledger ? notedTradingKeys(rows) : null, // where the ledger says each Hyperliquid trading key is kept
     notes,
   };
@@ -169,16 +169,16 @@ function spending({ policy, policyRead, seal, ledger, spends, now, read_at }) {
     stopped: stopShown(),
     // The ledger and policy.json against the seal; the wallet file is not opened here (`status` checks it). Null: nothing to check against.
     frozen: seal && (seal.sealed || seal.problems.length) ? seal.problems.map((p) => ({ rule: p.rule, message: clean(p.message, 600) })) : null,
-    paused_until: seal?.paused_until ?? null,
-    pause_cause: seal?.pause_cause ?? null,
-    limits_set: policyRead ? policy !== null : null,
-    // With limits set, null means the owner set no limit.
+    // Null also when the owner's file went missing (frozen): that is not "none set".
+    limits_set: policyRead && !(policy === null && limitsMissing(seal?.problems ?? [])) ? policy !== null : null,
+    // When the policy was read, null means the owner set no limit.
     max_usd_per_tx: max("max_usd_per_tx"),
     max_usd_per_day: day,
     used_24h_usd: used,
+    // Spends in that window with no known price: they add nothing to the figure above.
+    unpriced_24h: ledger ? unpricedIn(ledger.rows, now) : null,
     remaining_24h_usd: day === null || used === null ? null : roundUsd(Math.max(0, day - used)),
     unreadable_ledger_lines: ledger?.bad ?? null,
-    pending_raises: pendingRaises(policy),
     reservations: spends ? spends.reservations.map(spendLine) : null,
     held: spends ? spends.held.map(spendLine) : null,
     source: "policy.json, integrity.json, stop.json and this folder's ledger",
@@ -187,8 +187,11 @@ function spending({ policy, policyRead, seal, ledger, spends, now, read_at }) {
 }
 
 /** Perps of the one network this run is set to (mainnet, or testnet with SATO_AGENT_HL_TESTNET=1), by the reads `perps positions` and `perps orders` use. */
-async function perpsView({ policy, wallet, now, read_at, note }) {
+async function perpsView({ policy, setUp, wallet, now, read_at, note }) {
   if (!perpsEnabled(policy)) return { enabled: false };
+  // Perps are on unless the owner turned them off, so "on" does not mean used. Never set up here: Hyperliquid is not asked, and this
+  // wallet's address goes nowhere.
+  if (!setUp) return { enabled: true, set_up: false, status: "not_set_up" };
   const network = perpsNetwork();
   const out = { enabled: true, network, source: `Hyperliquid ${network} info endpoint`, read_at };
   if (!wallet) return { ...out, status: "unread", account_value: null, margin_used: null, positions: null, open_orders: null, kit_orders: null };

@@ -19,6 +19,7 @@ import { freshHome } from "./helpers.js";
 const { COMMANDS, findCommand } = await import("../src/commands.js");
 const { COMMAND_MODULES, LOOKS, LOWERS, modulesFor } = await import("../src/modules.js");
 const { TOOLS, STATUS_TOOL, WORD } = await import("../src/mcp/tools.js");
+const { ACTION_TOOLS } = await import("../src/mcp/actions.js");
 const { commandLine, createInvoker, inputProblem } = await import("../src/mcp/invoke.js");
 const { TEXT_MAX_CHARS, textOf } = await import("../src/mcp/server.js");
 const { VERSION } = await import("../src/version.js");
@@ -158,6 +159,9 @@ const MORE = {
 };
 const BOUND = TOOLS.filter((t) => t.command);
 const toolNamed = (name) => TOOLS.find((t) => t.name === name);
+const actionNames = () => ACTION_TOOLS.map((t) => t.name);
+/** The action tools that only lower what is at risk: they need no module, so they are listed whenever action tools are on. */
+const LOWERING = ["perps_close", "exchange_cancel", "auto_pause"];
 /** Every text field a caller writes freely: [tool, field]. */
 const TEXT_FIELDS = BOUND.flatMap((t) => Object.entries(t.inputSchema.properties).filter(([, s]) => s.type === "string" && !s.enum).map(([field]) => [t, field]));
 
@@ -285,10 +289,12 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
   assert.match(s.client.getInstructions(), /None of them signs, sends, spends or approves anything\. Only `reconcile` writes/);
 
   const { tools } = await s.client.listTools();
-  assert.deepEqual(tools.map((x) => x.name), TOOLS.map((x) => x.name), "with only the research module, every tool is there");
+  assert.deepEqual(tools.map((x) => x.name), [...TOOLS.map((x) => x.name), ...LOWERING], "with only the research module, every read tool is there, and the action tools that only lower");
   for (const x of tools) {
-    assert.deepEqual(x.inputSchema, JSON.parse(JSON.stringify(toolNamed(x.name).inputSchema)));
-    assert.deepEqual([x.annotations.readOnlyHint, x.annotations.destructiveHint, x.annotations.idempotentHint], [x.name !== "reconcile", false, true], x.name);
+    const lowering = LOWERING.includes(x.name);
+    const tool = lowering ? ACTION_TOOLS.find((t) => t.name === x.name) : toolNamed(x.name);
+    assert.deepEqual(x.inputSchema, JSON.parse(JSON.stringify(tool.inputSchema)));
+    assert.deepEqual([x.annotations.readOnlyHint, x.annotations.destructiveHint, x.annotations.idempotentHint], [!lowering && x.name !== "reconcile", false, true], x.name);
   }
 
   for (const [name, [input, line, asked]] of Object.entries(GOOD)) {
@@ -331,11 +337,12 @@ test("initialize, list and every tool, in a folder with a wallet: exact commands
 test("reconcile is served without the action tools: it runs the command, and a spend with no proof stays counted", async (t) => {
   const home = freshHome();
   initWallet();
-  setPolicy({ chains: "base", perTx: "5", perDay: "20" });
+  setPolicy({ chains: "base", perTx: "5", perDay: "20", mcpActions: "off" });
   await reserve(loadPolicy(), { kind: "send", chain: "base", asset: "USDC", usd: 1, to: "0x00000000000000000000000000000000000000bb", job_id: "job_one" });
   const ledger = () => snapshot(home).find(([f]) => f.endsWith("ledger.jsonl"))[3];
   const before = ledger();
-  const s = await connect(t, { home, args: ["--read-only"] });
+  const s = await connect(t, { home });
+  assert.deepEqual((await s.names()).filter((n) => actionNames().includes(n)), [], "the owner turned the action tools off");
   const ran = s.lines("run").length;
   const d = await s.call("reconcile", {});
   assert.equal(d.sato_agent.ok, true, JSON.stringify(d.sato_agent));
@@ -364,7 +371,7 @@ test("the recorder sees a wallet that is opened: `address` in the same folder", 
 
 test("no wallet, no folder: the server starts, answers, and makes no file", async (t) => {
   const s = await connect(t);
-  assert.deepEqual(await s.names(), TOOLS.map((x) => x.name));
+  assert.deepEqual(await s.names(), [...TOOLS.map((x) => x.name), ...actionNames()], "an owner who chose nothing has the action tools");
   for (const name of [STATUS_TOOL, "research_chain", "recommend", "token", "check", "price"]) assert.equal((await s.call(name, GOOD[name]?.[0])).sato_agent.ok, true, name);
   await s.client.close();
   assert.equal(fs.existsSync(s.home), false);
@@ -554,12 +561,21 @@ test("kit_status: the version, the modules, every command that is not offered, a
   assert.equal(d.kit.version, VERSION);
   assert.deepEqual([d.modules.in_force, d.modules.chosen_by_owner, d.modules.unreadable], [["research", "trading"], true, false]);
   assert.deepEqual([d.modules.change.by, d.modules.change.command], ["owner", "sato-agent policy set --modules <list>"]);
-  const left = [...Object.values(d.not_offered.by_module).flat(), ...d.not_offered.always_on_the_command_line];
-  const offered = BOUND.map((x) => x.command.join(" "));
-  assert.deepEqual([...left, ...offered, "mcp"].sort(), COMMANDS.map((c) => c.name).sort(), "every command is either a tool or named as left out");
+  const commandsIn = (doc) => [...Object.values(doc.not_offered.by_module).flat(), ...doc.not_offered.always_on_the_command_line];
+  const everyCommand = COMMANDS.map((c) => c.name).sort();
+  // The action tools are on: those of the chosen modules, and those that only lower, are tools too.
+  const acting = ACTION_TOOLS.filter((x) => d.tools.includes(x.name));
+  assert.deepEqual(acting.map((x) => x.name).sort(), ["auto_pause", "bridge", "exchange_cancel", "exchange_order", "perps_close", "perps_open", "swap"]);
+  const offered = [...BOUND, ...acting].map((x) => x.command.join(" "));
+  assert.deepEqual([...commandsIn(d), ...offered, "mcp"].sort(), everyCommand, "every command is either a tool or named as left out");
+  const owners = ["init", "policy set", "stop", "resume", "repair"];
+  assert.ok(owners.every((c) => d.not_offered.always_on_the_command_line.includes(c)), "the owner's commands are never tools");
   assert.doesNotMatch(JSON.stringify(d), /0x[0-9a-f]{40}|perTx|perDay|balance"\s*:/i);
   setPolicy({ modules: "research" });
   assert.deepEqual((await s.call(STATUS_TOOL)).modules.in_force, ["research"], "read again at each call");
+  setPolicy({ mcpActions: "off" });
+  const off = await s.call(STATUS_TOOL);
+  assert.deepEqual([...commandsIn(off), ...BOUND.map((x) => x.command.join(" ")), "mcp"].sort(), everyCommand, "turned off: no action command is a tool");
 });
 
 // ---------- failures ----------

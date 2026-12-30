@@ -16,7 +16,7 @@ import { ata, buildTx, fakeRpc, usdcSim, usdcTransferIx } from "./purchase-solan
 const home = freshHome();
 const { initWallet, addresses } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { Refused, NeedsApproval } = await import("../src/errors.js");
 const { USDC_BASE } = await import("../src/base.js");
 const { setShipTo, loadSettings } = await import("../src/settings.js");

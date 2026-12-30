@@ -32,44 +32,45 @@ export const HL_AGENT_NAME = "sato";
 /** How long the stand-in key `perps revoke` approves (to push the real one off Hyperliquid) stays valid. Its key is erased at once. */
 export const REVOKE_STANDIN_MS = 10 * 60 * 1000;
 
-/** `perps setup`, typed in full: the help, the usage error and the message that names a missing value all use this one line. */
-export const PERPS_SETUP_USAGE = "perps setup --perp-markets <BTC,ETH,...> --perp-max-order <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day <n|none> --swap-slippage-bps <1-500> --key-days <1-180> [--approve <code>]";
+/** `perps setup`, typed in full: the help and the usage error use this one line. */
+export const PERPS_SETUP_USAGE = "perps setup [--perp-markets <BTC,ETH,...|any>] [--perp-max-order <usd|none>] [--perp-max-day <usd|none>] [--perp-max-leverage <n|none>] [--perp-max-orders-per-day <n|none>] [--swap-slippage-bps <1-9999|none>] [--key-days <1-180>] [--approve <code>]";
 
 /** The perps lines of `sato-agent help`. */
-export const PERPS_HELP = `  perps setup --perp-markets <BTC,ETH> --perp-max-order <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n>
-              --perp-max-orders-per-day <n|none> --swap-slippage-bps <1-500> --key-days <1-180> [--approve <code>]
-                                         Perps on Hyperliquid: one setup command (${PERPS_NETWORK_TEXT}). Saves the owner's
-                                         perps limits and price band (as policy set does), then runs perps enable's three owner
-                                         steps. Run the same command again with each code. Needs spending limits set first.
-  perps enable --key-days <1-180> [--approve <code>]
-                                         perps on Hyperliquid (${PERPS_NETWORK_TEXT}). Perps need the owner's
-                                         one-time perps setup (above); this is its owner steps alone, for limits already set
-                                         with policy set --perps on --perp-markets <BTC,ETH> --perp-max-order <usd|none>
-                                         --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day <n|none>
-                                         (no defaults; turning perps on and any raise wait 24 hours). Three owner steps,
-                                         each stopping with exit 5 and a code: the owner confirms they are not a
-                                         Restricted Person (and Hyperliquid's legalCheck must allow the wallet), says yes to
-                                         Sato Hub's builder fee (${HL_BUILDER_MAX_FEE_RATE} of notional on every perp order the kit places), and says
-                                         yes to a new trading key valid --key-days days. The trading key cannot withdraw or
-                                         send funds out, but it can move Hyperliquid funds into a vault: deposit on
-                                         Hyperliquid only what perps may use. A perp position can lose everything put
-                                         into it, and can be closed automatically (liquidated).
-  perps status                           perps limits, on/off/waiting, the jurisdiction confirmation, Hyperliquid's legalCheck,
+export const PERPS_HELP = `  perps enable [--key-days <1-180>] [--approve <code>]
+                                         set up perps on Hyperliquid (${PERPS_NETWORK_TEXT}). No limits are
+                                         needed: the owner can add any later with policy set. It asks the owner once for each
+                                         signature Hyperliquid takes (exit 5 and a code; run it again with the code). First:
+                                         the owner's confirmation that they are not a Restricted Person (then
+                                         Hyperliquid's legalCheck must allow the wallet), and Sato Hub's builder fee
+                                         (${HL_BUILDER_MAX_FEE_RATE} of notional on every perp order the kit places). Second: a new trading key,
+                                         valid --key-days days (180 when left out, Hyperliquid's maximum). The trading key
+                                         cannot withdraw or send funds out, but it can move Hyperliquid funds into a vault:
+                                         deposit on Hyperliquid only what perps may use. A perp position can lose everything
+                                         put into it, and can be closed automatically (liquidated).
+  perps setup [--perp-markets <BTC,ETH|any>] [--perp-max-order <usd|none>] [--perp-max-day <usd|none>]
+              [--perp-max-leverage <n|none>] [--perp-max-orders-per-day <n|none>] [--swap-slippage-bps <1-9999|none>]
+              [--key-days <1-180>] [--approve <code>]
+                                         perps enable with limits in the same command: saves the ones given (as policy set
+                                         does), then does the same setup. Every limit is optional.
+  perps status                           perps on or off, the owner's perps limits, the jurisdiction confirmation, Hyperliquid's legalCheck,
                                          the approved builder fee and the trading key's address and expiry (never the key)
   perps revoke                           at once: perps off, every trading key retired, the builder fee set to 0% on Hyperliquid.
                                          Closing still works afterwards (see perps close)
   perps open --market <BTC> --side <buy|sell> --size <coin units> --leverage <n> [--slippage-bps <n>] [--approve <code>] [--dry-run]
                                          one immediate-or-cancel order on Hyperliquid, isolated margin, inside the owner's perps
-                                         limits: a signed plan from Sato Hub (needed to open), checked here, then signed with the
-                                         trading key. The price band is the owner's --swap-slippage-bps (--slippage-bps may only
-                                         be lower). An outcome that cannot be read stays counted (exit 4); never run it again
+                                         limits, if any: a signed plan from Sato Hub (needed to open), checked here, then signed
+                                         with the trading key. It shows the most the order can lose and an estimated liquidation
+                                         price. --slippage-bps is how far past Hyperliquid's price it may fill (1 to 9999): up to
+                                         the owner's slippage cap, if there is one. Left out: that cap, at most 500, or 100
+                                         with no cap. Above 500 the order carries a warning, and the owner is asked first unless
+                                         trade warnings are on auto (policy set --trade-warnings). An outcome that cannot be read stays counted (exit 4); never run it again
                                          blindly: \`perps orders\` shows what Hyperliquid has. ${HL_BUILDER_MAX_FEE_RATE} builder fee on every perp order.
                                          --dry-run builds the order and checks the limits; it signs, sends and saves nothing,
                                          and does not ask Sato Hub for the plan.
   perps close --market <BTC> [--slippage-bps <n>] [--dry-run]
                                          close that position with a reduce-only order (--dry-run shows it and sends nothing). Needs no Sato Hub and is never stopped
-                                         by the opening limits. The band is the owner's --swap-slippage-bps or a lower
-                                         --slippage-bps; with no owner band, --slippage-bps is required. Signed with the
+                                         by the opening limits. The band works as in perps open; a wide one is shown as a warning
+                                         and never asks. Signed with the
                                          trading key; with none (perps revoked, or the key expired) the kit uses the
                                          wallet's own key to sign the close. When this wallet's approval of Sato Hub's
                                          builder fee reads 0% on Hyperliquid, the close is sent without the fee.

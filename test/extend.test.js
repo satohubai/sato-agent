@@ -16,9 +16,13 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { launchProblem } from "../src/extend/session.js";
 import { guardedFetch, isPrivate } from "../src/extend/transport.js";
+import { ACTION_TOOLS } from "../src/mcp/actions.js";
 import { TOOLS } from "../src/mcp/tools.js";
 import { HOSTILE, makeServer } from "./ext-server-worker.js";
 import { codeAsked } from "./helpers.js";
+
+// What `mcp` offers a new agent: the reading tools, then the action tools, which are on until the owner turns them off.
+const OFFERED = [...TOOLS, ...ACTION_TOOLS].map((x) => x.name);
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const BIN = here("../bin/sato-agent.js");
@@ -445,7 +449,7 @@ test("the MCP server offers granted tools under ext_ names, wraps their answers 
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [BIN, "mcp"], env: p.env, cwd: p.work }));
   t.after(() => client.close());
   const names = async () => (await client.listTools()).tools.map((x) => x.name);
-  assert.deepEqual(await names(), [...TOOLS.map((x) => x.name), "ext_fake_lookup"]);
+  assert.deepEqual(await names(), [...OFFERED, "ext_fake_lookup"]);
   assert.deepEqual(TOOLS.filter((x) => x.name.startsWith("ext_")), []);
   const r = await client.callTool({ name: "ext_fake_lookup", arguments: { q: "eth" } });
   assert.equal(r.isError, undefined, JSON.stringify(r));
@@ -456,14 +460,14 @@ test("the MCP server offers granted tools under ext_ names, wraps their answers 
   const written = fs.readFileSync(file);
   fs.appendFileSync(file, " ");
   fs.rmSync(`${p.state}.started`);
-  assert.deepEqual(await names(), TOOLS.map((x) => x.name));
+  assert.deepEqual(await names(), OFFERED);
   assert.equal((await client.callTool({ name: "ext_fake_lookup", arguments: {} })).isError, true);
   notStarted(p);
   fs.writeFileSync(file, written);
   p.serve("changed");
   const changed = await client.callTool({ name: "ext_fake_lookup", arguments: { q: "eth" } });
   assert.equal(changed.isError, true);
-  assert.deepEqual(await names(), TOOLS.map((x) => x.name));
+  assert.deepEqual(await names(), OFFERED);
 });
 
 // ---------- local programs are off by default ----------
@@ -509,7 +513,7 @@ test("an added local program stays listed with the switch off, and is not starte
   const client = new Client({ name: "test", version: "0" }, { capabilities: {} });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [BIN, "mcp"], env: { ...p.env, ...OFF }, cwd: p.work }));
   t.after(() => client.close());
-  assert.deepEqual((await client.listTools()).tools.map((x) => x.name), TOOLS.map((x) => x.name));
+  assert.deepEqual((await client.listTools()).tools.map((x) => x.name), OFFERED);
   assert.equal((await client.callTool({ name: "ext_fake_lookup", arguments: {} })).isError, true);
   notStarted(p);
   // Narrowing, turning off and removing start nothing, so they keep working.

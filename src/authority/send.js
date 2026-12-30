@@ -143,11 +143,11 @@ function importOnce(authority) {
   return [];
 }
 
-/** The grant is what policy.json says now. */
-function refreshGrant(authority, policyText, now) {
+/** The grant is what policy.json says now (no file = no limits). False when the file cannot be read as limits. */
+function refreshGrant(authority, policyText) {
   let grant = null;
   try {
-    grant = policyText === null ? null : grantFromPolicy(JSON.parse(policyText), now);
+    grant = grantFromPolicy(policyText === null ? null : JSON.parse(policyText));
   } catch {
     /* unreadable: the ledger refuses it too */
   }
@@ -172,7 +172,7 @@ export function authorizeSend({ spend, policyText, ledgerRefusals, rows, now = D
     if (blocked.length) return { refusals: blocked, job_id };
     // Nothing is written from a ledger that does not check out: a line added by hand would end a hold.
     if (!ledgerRefusals.some((r) => r.rule === "ledger_tampered" || r.rule === "ledger_unreadable")) syncJobs(authority, rows);
-    if (!refreshGrant(authority, policyText, now)) return { refusals: [refusal("limits_not_set", "the spending authority has no grant: the owner sets limits with `sato-agent policy set`")], job_id };
+    if (!refreshGrant(authority, policyText)) return { refusals: [refusal("policy_unreadable", "the limits file (policy.json) cannot be read; `sato-agent repair` puts back the last limits the owner set")], job_id };
 
     const { terms, exception } = sendTerms(spend);
     // Spends made with the switch off are in the ledger only: they count here too. Nothing is written from a ledger that refuses.
@@ -182,7 +182,7 @@ export function authorizeSend({ spend, policyText, ledgerRefusals, rows, now = D
       // The ledger refuses already: nothing is reserved. Ask the authority the same, to write down a difference.
       const s = authority.state();
       const jobs = [...Object.values(s.jobs), ...missingJobs(Object.values(s.jobs), rows, now)];
-      const theirs = checkAgainstGrant(s.grant, terms, { now, jobs, stopped: s.stop !== null, paused_until: s.paused_until, exception });
+      const theirs = checkAgainstGrant(s.grant, terms, { now, jobs, stopped: s.stop !== null, exception });
       if (!theirs.length) disagreement(spend, now, rules(ledgerRefusals), []);
       return { refusals: [], job_id };
     }

@@ -122,11 +122,12 @@ test("the docs' setup commands are found (the extractor is not silently empty)",
   has("README.md", /^sato-agent policy set --chains <.*> --per-tx <owner's amount> --per-day <owner's amount>$/);
   has("README.md", /^sato-agent policy set --approval ask --check-gate no --on-check-unavailable refuse$/);
   // Perps setup is one command (`perps setup`); the two-step form stays documented under it, and is checked like the rest.
-  assert.match(read("README.md"), /^sato-agent perps setup --perp-markets /m);
-  has("README.md", /^sato-agent policy set --perps on /);
+  // The limits are optional, so the documented command needs none of them.
+  assert.match(read("README.md"), /^sato-agent perps setup --key-days 30$/m);
+  for (const to of ["on", "off"]) has("README.md", new RegExp(`^policy set --perps ${to}$`));
   has("BOT.md", /^~\/sato-agent-NAME policy set --chains CHAIN --per-tx <answer> --per-day <answer>$/);
   has("BOT.md", /^policy set --check-gate no --on-check-unavailable refuse$/);
-  has("BOT.md", /^~\/sato-agent-NAME policy set --perps on /);
+  has("BOT.md", /^~\/sato-agent-NAME policy set --perp-markets /);
   assert.ok(runnable.length >= 15, `only ${runnable.length} complete commands found:\n${raws.join("\n")}`);
 });
 

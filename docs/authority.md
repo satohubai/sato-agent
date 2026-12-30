@@ -53,15 +53,16 @@ or unreadable), and `holds clear` adopts nothing from such a ledger either.
 
 **No new approval.** An action the policy allows is not asked about. For a token with no price:
 
-- the owner's yes for that send (the approval code `send --asset` already asks for) is recorded on the job as a one-time exception
-  for exactly that chain, asset, recipient and number of units (`grant_exception`); or
+- the owner's yes for that send (with the switch on, `send --asset` asks for it when no cap covers the token, also with
+  `--trade-warnings auto`) is recorded on the job as a one-time exception for exactly that chain, asset, recipient and number of
+  units (`grant_exception`); or
 - a standing cap, `policy set --unit-cap <chain>:<token>:<per_tx_units|none>:<per_24h_units>` (smallest units), needs no approval
-  while its 24 hours have room. Adding or widening one waits 24 hours, like any raise.
+  while its 24 hours have room. Adding or widening one applies at once and is logged as a raise.
 
 Without either it is refused. The standing cap only matters with the switch on.
 
 `holds` lists every spend counted because its outcome is not known, held by the ledger, the authority or both, with what resolves
-each. `holds clear <job-id>` takes the owner's approval code, the same way `unpause` does. It stops the spend counting in both:
+each. `holds clear <job-id>` takes the owner's approval code. It stops the spend counting in both:
 it writes a `failed` line marked as released by the owner in the ledger, and clears the authority's hold. It does not prove the
 spend failed. A ledger that does not match its seal gets no line, so the spend goes on counting there.
 A signed x402 payment that can still be used is refused (`payment_still_redeemable`, exit 3) before the owner is asked, and
@@ -71,7 +72,8 @@ the next check, from the time the spend was made.
 
 ## In plain words
 
-- The owner sets a **grant** once: chains, kinds of spend, recipients, per-transaction and 24-hour limits, and the other caps.
+- A **grant** says what may be spent: chains, kinds of spend, recipients, per-transaction and 24-hour limits, and the other caps.
+  Every limit is optional; one the owner did not set does not hold a spend back.
 - A client (the command line, an MCP server, a library) asks to do a **job**. Inside the grant the answer is `allow`, with no
   question to anyone. Outside it the answer is `refuse`, with the reason. There is no third "ask the owner" answer. A missing price
   or a fact that cannot be checked is a refusal.
@@ -151,7 +153,7 @@ makes room that was not there. `settled_at` is kept between the time the job was
   when `payee` is set. `per_24h_units` is counted over the same rolling 24 hours as the dollar limit: a settled spend counts for
   24 hours, and a held one until it is resolved.
 - `payees` does not apply to swaps and bridges (they come back to the agent), as today.
-- `scheduled` carries raises that wait for their time.
+- `scheduled` holds changes that start at a later time. The kit's own settings make none: every change applies at once.
 
 ## Jobs
 
@@ -230,7 +232,7 @@ in that order. A crash between any two steps reads the same state. A damaged `ba
 ## Importing from today's ledger
 
 `authority.importFromLedger()` works once, on an empty authority. It reads `policy.json`, `ledger.jsonl` and the seal, and writes
-none of them: limits, waiting raises, the pause, the history and the open spends carry over. A reservation with a finished status
+none of them: limits, the history and the open spends carry over. A reservation with a finished status
 is `settled`, one with `failed` is released, and everything else is `held`. A folder that is frozen (a file that does not match
 its seal, an unreadable ledger line) is not imported. Perp orders are not imported (they are in no dollar total).
 

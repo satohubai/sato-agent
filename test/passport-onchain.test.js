@@ -652,7 +652,7 @@ test("CLI passport set-wallet: with the owner acting on its own (approval auto) 
   assert.equal(chain.state.sent.length, 1, "only the one that was allowed");
 });
 
-test("CLI passport set-wallet (v0.6): a frozen folder and a pause stop it like any spend before a single read; a dry run signs and sends nothing, so it still reports", async () => {
+test("CLI passport set-wallet: a frozen folder stops it like any spend before a single read; a dry run signs and sends nothing, so it still reports", async () => {
   const chain = await fakeChain();
   chains.push(chain);
   const b = await walletBot(chain, ["--approval", "auto"]);
@@ -664,14 +664,12 @@ test("CLI passport set-wallet (v0.6): a frozen folder and a pause stop it like a
   const dry = await b.run(["passport", "set-wallet", "--agent-id", "90", "--dry-run"]);
   assert.equal(dry.status, 0, dry.stderr);
   assert.equal(chain.state.sent.length, 0);
-  // repair pauses spending for 24 hours: set-wallet (gas) stays stopped, like register.
+  // After the repair nothing waits: the same command goes on to the chain.
   assert.equal((await b.run(["repair"])).status, 0);
   chain.state.reads.length = 0;
-  const paused = await b.run(["passport", "set-wallet", "--agent-id", "90"]);
-  assert.equal(paused.status, 3, paused.stderr);
-  assert.match(paused.stderr, /spending_paused/);
-  assert.equal(chain.state.reads.length, 0);
-  assert.equal(chain.state.sent.length, 0);
+  const after = await b.run(["passport", "set-wallet", "--agent-id", "90"]);
+  assert.doesNotMatch(after.stderr, /spending_paused|ledger_tampered/);
+  assert.ok(chain.state.reads.length > 0, after.stderr);
 });
 
 test("CLI passport set-wallet (v0.6 seal): a wallet file with another wallet's EVM key (addresses untouched) is refused before a read; the approval binds the address derived from the key", async () => {
@@ -714,7 +712,7 @@ test("CLI passport set-wallet: usage errors are exit 2 before any read; a chain 
   }
   const notChosen = await b.run(["passport", "set-wallet", "--agent-id", "5", "--chain", "polygon"]);
   assert.equal(notChosen.status, 3, notChosen.stderr);
-  assert.match(notChosen.stderr, /this agent is set to work on base only/);
+  assert.match(notChosen.stderr, /the owner set this agent to work on base only; to add polygon: `sato-agent policy set --chains base,polygon`/);
   assert.equal(chain.state.reads.length, 0, "no read for any of them");
   assert.equal(existsSync(join(b.dir, "approvals.json")), false);
 });

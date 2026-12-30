@@ -163,7 +163,7 @@ test("send --asset of an ordinary token in ask mode: exit 5 with the plain card,
   const hist = await run("history");
   assert.match(hist.stdout, /send\s+confirmed\s+base\s+no price \(1000 PEPE 0x6982…1933\) 0x1111/);
   const status = await run("status");
-  assert.match(status.stdout, /spent in the last 24 hours: \$0\n/);
+  assert.match(status.stdout, /spent in the last 24 hours: \$0 \(plus 1 with no known price, not counted\)\n/);
   const j = JSON.parse((await run("history", "--json")).stdout);
   const row = j.actions.find((a) => a.kind === "send");
   assert.deepEqual([row.usd, row.unpriced, row.asset_address, row.amount], [null, true, PEPE, "1000"]);
@@ -307,19 +307,22 @@ test("the v0.4.0 Solana USDC dry run (no --asset) sends the node an unsigned tra
   assert.equal(cfg.sigVerify, false);
 });
 
-test("auto mode: a token with NO price still stops for the owner's yes (exit 5); a priced stablecoin does not (owner ruling 2026-10-15)", async () => {
-  assert.equal((await run("policy", "set", "--approval", "auto")).status, 0);
-  raisesTakeEffect(); // a raise waits a day; these tests let it pass
+const authorityOn = process.env.SATO_AGENT_AUTHORITY === "on";
+test("auto mode with a limit in dollars: a token with NO price stops for the owner's yes (exit 5) while trade warnings ask; a priced stablecoin does not", async () => {
+  assert.equal((await run("policy", "set", "--approval", "auto", "--per-tx", "100")).status, 0);
   const before = sent.length;
   const asked = await run("send", "--chain", "base", "--to", TO, "--amount", "10", "--asset", PEPE, "--skip-check");
   assert.equal(asked.status, 5, asked.stderr);
   assert.match(asked.stdout, /Not counted against your USD limits \(no price\)\./);
+  assert.match(asked.stdout, /Warning \(caution\): This send cannot be counted against your limits in dollars: the kit has no price for PEPE 0x6982…1933\./);
+  // The way to stop being asked is named only where it works: the authority's own rule for a token with no price does not follow it.
+  assert.match(asked.stdout + asked.stderr, authorityOn ? /policy set --unit-cap/ : /policy set --trade-warnings auto/);
   assert.equal(sent.length, before, "nothing was sent");
   const code = /--approve ([0-9a-f]{8})/.exec(asked.stderr)[1];
   const dry = JSON.parse((await run("send", "--chain", "base", "--to", TO, "--amount", "10", "--asset", PEPE, "--skip-check", "--dry-run", "--json")).stdout);
   assert.equal(dry.would_need_approval, true);
   const human = await run("send", "--chain", "base", "--to", TO, "--amount", "10", "--asset", PEPE, "--skip-check", "--dry-run");
-  assert.match(human.stdout, /it will stop for the owner's yes \(exit 5\): a token with no price always does/);
+  assert.match(human.stdout, authorityOn ? /it will stop for the owner's yes \(exit 5\): it has no known price/ : /it will stop for the owner's yes \(exit 5\): This send cannot be counted against your limits in dollars/);
   const done = await run("send", "--chain", "base", "--to", TO, "--amount", "10", "--asset", PEPE, "--skip-check", "--approve", code);
   assert.equal(done.status, 0, done.stderr);
   assert.equal(sent.length, before + 1, "sent once, after the yes");
@@ -328,4 +331,27 @@ test("auto mode: a token with NO price still stops for the owner's yes (exit 5);
   assert.equal(usdc.status, 0, usdc.stderr);
   assert.equal(sent.length, before + 2);
   assert.equal((await run("policy", "set", "--approval", "ask")).status, 0);
+});
+
+// Under SATO_AGENT_AUTHORITY=on such a send needs a standing unit cap or the owner's yes whatever this setting says (docs/authority.md).
+const skip = authorityOn ? "the authority has its own rule for a token with no price" : false;
+test("a token with NO price goes out unasked, once, with trade warnings on auto (flagged and recorded) or with no limit in dollars (nothing to flag)", { skip }, async () => {
+  const args = ["send", "--chain", "base", "--to", TO, "--amount", "11", "--asset", PEPE, "--skip-check", "--json"];
+  const lastSend = async () => JSON.parse((await run("history", "--json")).stdout).actions.filter((a) => a.kind === "send").at(-1);
+  assert.equal((await run("policy", "set", "--approval", "auto", "--per-tx", "100", "--trade-warnings", "auto")).status, 0);
+  let before = sent.length;
+  const told = await run(...args);
+  assert.equal(told.status, 0, told.stdout + told.stderr);
+  assert.equal(sent.length, before + 1, "sent once");
+  assert.deepEqual(JSON.parse(told.stdout).warnings.map((w) => [w.code, w.severity]), [["not_counted_in_limits", "caution"]]);
+  const row = await lastSend();
+  assert.deepEqual([row.usd, row.unpriced, row.warnings.map((w) => w.code)], [null, true, ["not_counted_in_limits"]]);
+
+  assert.equal((await run("policy", "set", "--per-tx", "none", "--per-day", "none", "--trade-warnings", "ask")).status, 0);
+  before = sent.length;
+  const quiet = await run(...args);
+  assert.equal(quiet.status, 0, quiet.stdout + quiet.stderr);
+  assert.equal(sent.length, before + 1, "sent once");
+  assert.deepEqual(JSON.parse(quiet.stdout).warnings, []);
+  assert.equal((await lastSend()).warnings, undefined);
 });

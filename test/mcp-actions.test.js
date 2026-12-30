@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
@@ -12,7 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { keccak256 } from "viem";
-import { freshHome, raisesTakeEffect } from "./helpers.js";
+import { codeAsked, freshHome } from "./helpers.js";
 
 const { chainKeys } = await import("../src/chains.js");
 const { reasonFor } = await import("../src/coverage/chains.js");
@@ -103,14 +103,16 @@ async function approved(...args) {
   return ran(...args, "--approve", /--approve ([0-9a-f]{8})/.exec(asked.stderr)[1]);
 }
 
-async function agent() {
+/** A wallet with limits and, unless a test leaves it out, `--approval auto`. */
+async function agent(...choices) {
   freshHome();
   await ran("init");
-  await ran("policy", "set", "--chains", "base", "--per-tx", "70", "--per-day", "100", "--approval", "auto", "--check-gate", "off");
+  await ran("policy", "set", "--chains", "base", "--per-tx", "70", "--per-day", "100", "--check-gate", "off", ...(choices.length ? choices : ["--approval", "auto"]));
 }
+/** The action tools turned on by the owner's own approval (they are on anyway until the owner turns them off). */
 async function turnOn() {
+  await ran("mcp", "actions", "off");
   await approved("mcp", "actions", "on");
-  raisesTakeEffect();
 }
 
 async function connect(t, options) {
@@ -132,8 +134,9 @@ async function connect(t, options) {
 const SPENDING = ["send", "swap", "bridge", "pay", "checkout", "giftcard_buy", "perps_open", "perps_close", "exchange_order", "exchange_cancel", "auto_pause"];
 const SEND = { chain: "base", to: TO, amount: "1" };
 
-test("off (the default): no action tool is listed, a call by name is refused, and nothing is sent", async (t) => {
+test("turned off by the owner: no action tool is listed, a call by name is refused, and nothing is sent", async (t) => {
   await agent();
+  await ran("mcp", "actions", "off");
   const s = await connect(t);
   const names = await s.names();
   assert.deepEqual(names.filter((n) => SPENDING.includes(n)), []);
@@ -149,19 +152,68 @@ test("off (the default): no action tool is listed, a call by name is refused, an
   assert.match(status.signers.evm.address, /^0x[0-9a-fA-F]{40}$/);
 });
 
-test("turning them on waits 24 hours after the owner's approval; turning off is at once", async (t) => {
+test("turning them on again takes the owner's approval and is in force at once; turning off is at once", async (t) => {
   await agent();
   const s = await connect(t);
-  await approved("mcp", "actions", "on");
-  assert.deepEqual((await s.names()).filter((n) => SPENDING.includes(n)), [], "still waiting");
-  const waiting = await s.call("mcp_status");
-  assert.equal(waiting.actions.on, false);
-  assert.ok(Date.parse(waiting.actions.starts_at) > Date.now() + 23 * 3_600_000);
-  raisesTakeEffect();
+  await ran("mcp", "actions", "off");
+  const asked = await cli("mcp", "actions", "on");
+  assert.equal(asked.status, 5, asked.stderr + asked.stdout);
+  assert.deepEqual((await s.names()).filter((n) => SPENDING.includes(n)), [], "not on without the owner's code");
+  const off = await s.call("mcp_status");
+  assert.equal(off.actions.on, false);
+  assert.ok(!JSON.stringify(off).includes(codeAsked()), "no tool result holds the code");
+  await ran("mcp", "actions", "on", "--approve", codeAsked());
   const names = await s.names();
   assert.deepEqual(SPENDING.filter((n) => !names.includes(n)), []);
+  assert.equal((await s.call("mcp_status")).actions.on, true);
   await ran("mcp", "actions", "off");
   assert.deepEqual((await s.names()).filter((n) => SPENDING.includes(n)), []);
+});
+
+test("on by default: a spend asks until the owner chooses auto or turns the tools on themselves; automated purchases stay automated", async (t) => {
+  await agent("--chains", "base"); // no `--approval` choice
+  const s = await connect(t);
+  const names = await s.names();
+  assert.deepEqual(SPENDING.filter((n) => !names.includes(n)), [], "on with nothing chosen about them");
+  const before = sent.length;
+  const asked = await s.call("send", { ...SEND, dry_run: false, job_id: "default-1" });
+  assert.deepEqual([asked.sato_agent.result, asked.sato_agent.exit_code, asked.sato_agent.next.by], ["needs_approval", 5, "owner"], JSON.stringify(asked));
+  assert.ok(!JSON.stringify(asked).includes(codeAsked()));
+  assert.equal(sent.length, before);
+  // Practice is play money, so this default does not ask there. An owner's own "ask" is not this default.
+  const { mcpAsks } = await import("../src/policy.js");
+  const was = process.env.SATO_AGENT_PRACTICE;
+  process.env.SATO_AGENT_PRACTICE = "1";
+  assert.equal(mcpAsks({}), false);
+  if (was === undefined) delete process.env.SATO_AGENT_PRACTICE;
+  else process.env.SATO_AGENT_PRACTICE = was;
+
+  // Purchases the owner automated go ahead, though every other spend here still asks.
+  await ran("policy", "set", "--purchases", "auto");
+  const bought = await s.call("checkout", { to: TO, amount: "1", chain: "base", dry_run: false, job_id: "default-buy" });
+  assert.equal(bought.sato_agent.ok, true, JSON.stringify(bought));
+  assert.equal(sent.length, before + 1);
+  assert.equal((await s.call("send", { ...SEND, dry_run: false, job_id: "default-2" })).sato_agent.exit_code, 5);
+  assert.equal(sent.length, before + 1);
+
+  // Their own `mcp actions on`, approved, acts inside the limits with no `--approval` choice.
+  await turnOn();
+  const done = await s.call("send", { ...SEND, dry_run: false, job_id: "default-3" });
+  assert.equal(done.sato_agent.ok, true, JSON.stringify(done));
+  assert.equal(sent.length, before + 2);
+});
+
+test("a limits file changed outside the kit: whether the tools are on cannot be told, so they refuse", async (t) => {
+  await agent();
+  const file = join(process.env.SATO_AGENT_HOME, "policy.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), mcp_actions: true, max_usd_per_tx: 1_000_000 }));
+  const s = await connect(t);
+  assert.deepEqual((await s.names()).filter((n) => SPENDING.includes(n)), []);
+  const before = sent.length;
+  const d = await s.call("send", { ...SEND, dry_run: false, job_id: "tampered-1" });
+  assert.deepEqual([d.sato_agent.ok, d.refused?.[0]?.rule], [false, "mcp_actions_unknown"], JSON.stringify(d));
+  assert.equal((await s.call("mcp_status")).actions.on, null);
+  assert.equal(sent.length, before);
 });
 
 test("on: dry run, then execute by job_id sends once; a replay is `existing`; other terms conflict; no job_id is refused", async (t) => {
@@ -290,7 +342,10 @@ test("on: where the owner asks to be asked, the answer says so, carries no code,
   const d = await s.call("send", { ...SEND, dry_run: false, job_id: "ask-1" });
   assert.deepEqual([d.sato_agent.result, d.sato_agent.exit_code, d.sato_agent.next.by], ["needs_approval", 5, "owner"], JSON.stringify(d));
   assert.match(d.sato_agent.next.message, /Do not ask them for a code/);
-  assert.doesNotMatch(JSON.stringify(d), /--approve [0-9a-f]{8}/);
+  assert.doesNotMatch(JSON.stringify(d), /--approve[ =][0-9a-f]{8}/);
+  assert.ok(!JSON.stringify(d).includes(codeAsked()), "the code is in no part of the answer");
+  assert.match(d.needs_approval.owner_command, /^sato-agent send /);
+  assert.doesNotMatch(d.needs_approval.owner_command, /--approve/);
   assert.equal(sent.length, before);
 });
 
@@ -325,10 +380,15 @@ const reserved = (id) =>
 test("on: pay, checkout and giftcard_buy each run dry, execute once by job_id, and a replay is `existing`", async (t) => {
   await agent();
   await turnOn();
-  await ran("policy", "set", "--purchases", "auto");
-  raisesTakeEffect();
   preload(t, "swap-hub-preload.mjs");
   const s = await connect(t);
+  // Purchases ask until the owner automates them, also where every other spend goes ahead.
+  const unsent = sent.length;
+  const asked = await s.call("checkout", { to: TO, amount: "1", chain: "base", dry_run: false, job_id: "ask-first-1" });
+  assert.deepEqual([asked.sato_agent.result, asked.sato_agent.exit_code], ["needs_approval", 5], JSON.stringify(asked));
+  assert.ok(!JSON.stringify(asked).includes(codeAsked()));
+  assert.equal(sent.length, unsent);
+  await ran("policy", "set", "--purchases", "auto"); // in force at once
   const calls = {
     pay: { url: "https://x402.test/evm", chain: "base" },
     checkout: { to: TO, amount: "1", chain: "base" },

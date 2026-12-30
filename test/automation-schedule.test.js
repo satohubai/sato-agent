@@ -27,6 +27,12 @@ test("every <n>m|h|d counts from the rule's start, and the start is the first ru
   assert.equal(parseSchedule("every 2d").ms, 172_800_000);
 });
 
+test("an interval may be as short or as long as the owner likes: how often the runner looks is the only floor", () => {
+  assert.deepEqual(["every 10s", "every 1m", "every 400d"].map((s) => parseSchedule(s).ms), [10_000, 60_000, 400 * 86_400_000]);
+  const anchor = at("2027-01-01T00:00:00Z");
+  assert.equal(next(parseSchedule("every 10s"), anchor + 1, anchor), anchor + 10_000);
+});
+
 test("daily at a local time keeps the local time across both daylight-saving changes", () => {
   // New York jumps forward on 2027-03-14 and back on 2027-11-07.
   assert.deepEqual(following("daily at 09:00 America/New_York", "2027-03-12T15:00:00Z", 3), ["2027-03-13T14:00:00Z", "2027-03-14T13:00:00Z", "2027-03-15T13:00:00Z"]);
@@ -60,7 +66,7 @@ test("between counts what fell due in a gap, and a very long gap stays bounded",
 });
 
 test("what is not a schedule, or never happens, is refused", () => {
-  for (const bad of ["", "soon", "every 10s", "every 0m", "daily at 25:00", "daily at 09:00 Mars/Olympus", "weekly on funday at 09:00", "61 * * * *", "0 0 31 2 *", "* * * *"]) {
+  for (const bad of ["", "soon", "every 0s", "every 0m", "daily at 25:00", "daily at 09:00 Mars/Olympus", "weekly on funday at 09:00", "61 * * * *", "0 0 31 2 *", "* * * *"]) {
     assert.throws(() => parseSchedule(bad), /--schedule/, bad);
   }
 });

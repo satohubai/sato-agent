@@ -14,7 +14,7 @@ import { getBase58Decoder, getBase58Encoder } from "@solana/kit";
 import { home, isPractice, paths, readJson, writePrivate } from "./store.js";
 import { isEvm } from "./chains.js";
 import { PlainError, Refused } from "./errors.js";
-import { PAUSE_MS, SEALED_WALLET_VERSION, commitWallet, expectedWallet, inspect, sameWallet, sealedWallet, withLedgerLock, withoutKeys } from "./integrity.js";
+import { SEALED_WALLET_VERSION, commitWallet, expectedWallet, inspect, sameWallet, sealedWallet, withLedgerLock, withoutKeys } from "./integrity.js";
 import { accountFor, keychainKeys, keysIn, KeystoreError, markStore, packKeys, storeForNewWallet, storeOf, STORES } from "./keystore/index.js";
 import * as keychain from "./keystore/keychain.js";
 import { outsideAddress } from "./wallet-choice.js";
@@ -292,8 +292,8 @@ function otherFolderWith(a) {
 
 /**
  * Put a wallet back from the owner's backup. In a folder that had this very wallet (its seal names it), the file is put back and
- * the spend record carries on. In a new folder, the wallet comes in and spending is paused for 24 hours: the kit cannot see
- * what it spent before (a Grok Reset loses those lines too). A folder that holds or held a DIFFERENT wallet never takes this
+ * the spend record carries on. In a new folder the wallet comes in with an empty record: the kit cannot see what it spent before
+ * (a Grok Reset loses those lines too), so a daily limit counts from here. A folder that holds or held a DIFFERENT wallet never takes this
  * one, and a wallet another bot folder on this computer already uses is refused. Returns the addresses, never a key.
  */
 export function restoreWallet(text, { now = Date.now() } = {}) {
@@ -308,28 +308,25 @@ export function restoreWallet(text, { now = Date.now() } = {}) {
     }
     if (here) {
       if (sameWallet({ evm: here.evm?.address, solana: here.solana?.address }, a)) {
-        if (storeOf(here) === "file" || keychainHolds(here)) return { restored: false, already: true, base: a.evm, solana: a.solana, paused_until: null };
+        if (storeOf(here) === "file" || keychainHolds(here)) return { restored: false, already: true, base: a.evm, solana: a.solana };
         // The same wallet, whose keychain entry is gone or cannot be read: the owner's backup puts the keys back. The spend record is still here.
         // It goes back where this wallet's keys were kept, unless SATO_AGENT_KEYSTORE says otherwise.
         const store = process.env.SATO_AGENT_KEYSTORE ? storeForNewWallet() : storeOf(here);
         writeWallet(here, a, { private_key: k.evmKey, secret_key_b64: k.solSecret.toString("base64") }, store, { atomic: true });
         commitWallet(a, { id: randomUUID(), ts: new Date(now).toISOString(), kind: "wallet", status: "restored", evm: a.evm, solana: a.solana });
-        return { restored: true, already: false, base: a.evm, solana: a.solana, paused_until: null };
+        return { restored: true, already: false, base: a.evm, solana: a.solana };
       }
       throw new PlainError(`This folder already holds a different wallet (${here.evm?.address} / ${here.solana?.address}). A restore never replaces a wallet. To bring back ${a.evm} / ${a.solana}, use a new NAME (a new launcher and folder) and restore there.`);
     }
     const held = expectedWallet();
     if (held && !sameWallet(held, a)) throw new PlainError(`This folder belonged to another wallet (${held.evm} / ${held.solana}). A folder that had a wallet never takes another one: use a new NAME (a new launcher and folder) and restore there.`);
     if (!held) assertRecordIntact();
-    const sealed = sealedWallet();
     const other = otherFolderWith(a);
     if (other) throw new PlainError(`This wallet is already in use on this computer, in ${other}. Two bots must never share a wallet: each would keep its own limits, so together they could spend twice as much. Use that bot, or ask the owner.`);
-    // Only a folder whose readable seal names this very wallet still holds its spend record.
-    const pausedUntil = sealed && sameWallet(sealed, a) ? null : new Date(now + PAUSE_MS).toISOString();
     const at = new Date(now).toISOString();
     writeWallet({ version: SEALED_WALLET_VERSION, created_at: at, restored: true }, a, { private_key: k.evmKey, secret_key_b64: k.solSecret.toString("base64") }, storeForNewWallet(), { exclusive: true });
-    commitWallet(a, { id: randomUUID(), ts: at, kind: "wallet", status: "restored", evm: a.evm, solana: a.solana, ...(pausedUntil ? { paused_until: pausedUntil } : {}) });
-    return { restored: true, already: false, base: a.evm, solana: a.solana, paused_until: pausedUntil };
+    commitWallet(a, { id: randomUUID(), ts: at, kind: "wallet", status: "restored", evm: a.evm, solana: a.solana });
+    return { restored: true, already: false, base: a.evm, solana: a.solana };
   });
 }
 

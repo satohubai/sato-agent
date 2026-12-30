@@ -184,13 +184,13 @@ const CASES = {
   "giftcard status": { run: ["giftcard", "status", "abcdef123456"], exit: 0, bad: ["giftcard", "status"] },
   order: { run: ["order", "https://www.amazon.com/dp/B000000000"], exit: 1, bad: ["order"] },
   orders: { run: ["orders"], exit: 0, bad: ["orders", "--nope"] },
-  "perps setup": { run: ["perps", "setup"], exit: 1, bad: ["perps", "setup", "--nope"] },
-  "perps enable": { run: ["perps", "enable"], exit: 3, bad: ["perps", "enable", "--nope"] },
+  "perps setup": { run: ["perps", "setup"], exit: 5, bad: ["perps", "setup", "--nope"] },
+  "perps enable": { run: ["perps", "enable"], exit: 5, bad: ["perps", "enable", "--nope"] },
   "perps status": { run: ["perps", "status"], exit: 0, bad: ["perps", "nope"], badCommand: null },
   "perps revoke": { run: ["perps", "revoke"], exit: 0, result: "unknown", bad: ["perps", "revoke", "--nope"] },
   "perps open": { run: ["perps", "open", "--market", "BTC", "--side", "buy", "--size", "0.001", "--leverage", "1"], exit: 3, bad: ["perps", "open", "--nope"] },
-  "perps close": { run: ["perps", "close", "--market", "BTC"], exit: 3, bad: ["perps", "close", "--nope"] },
-  "perps close-all": { run: ["perps", "close-all"], exit: 3, bad: ["perps", "close-all", "--nope"] },
+  "perps close": { run: ["perps", "close", "--market", "BTC"], exit: 1, bad: ["perps", "close", "--nope"] },
+  "perps close-all": { run: ["perps", "close-all"], exit: 1, bad: ["perps", "close-all", "--nope"] },
   "perps orders": { run: ["perps", "orders"], exit: 0, bad: ["perps", "orders", "--nope"] },
   "perps positions": { run: ["perps", "positions"], exit: 1, bad: ["perps", "positions", "--nope"] },
   doctor: { run: ["doctor"], exit: 0, bad: ["doctor", "--nope"] },
@@ -217,7 +217,7 @@ const CASES = {
   "exchange order-status": { run: ["exchange", "order-status", "nope"], exit: 0, bad: ["exchange", "order-status"] },
   "exchange cancel": { run: ["exchange", "cancel", "--all"], exit: 1, bad: ["exchange", "cancel"] },
   "exchange reconcile": { run: ["exchange", "reconcile"], exit: 1, bad: ["exchange", "reconcile", "--nope"] },
-  "exchange enable": { run: ["exchange", "enable", "--per-order", "5", "--per-day", "10"], exit: 1, bad: ["exchange", "enable"] },
+  "exchange enable": { run: ["exchange", "enable", "--per-order", "5", "--per-day", "10"], exit: 1, bad: ["exchange", "enable", "--nope"] },
   "exchange limits": { run: ["exchange", "limits"], exit: 0, bad: ["exchange", "limits", "--nope"] },
   "exchange disable": { run: ["exchange", "disable"], exit: 0, bad: ["exchange", "disable", "--nope"] },
   job: { run: ["job", "none"], exit: 1, bad: ["job"] },
@@ -468,13 +468,12 @@ test("without --json, a command and an error print what they printed before --js
     assert.deepEqual([r.status, r.stdout, r.stderr], [exit, stdout, stderr], args.join(" "));
   };
   assert.equal(cli(dir, ["init"]).status, 0);
-  same(["policy", "cancel"], 0, "No raise is pending.\n", "");
+  same(["policy", "cancel"], 0, "No change is waiting: every change to the limits takes effect at once. To undo one, set the value the owner wants with `policy set`.\n", "");
   same(["referral", "share-text"], 1, "", "Run referral create first.\n");
-  same(SEND, 3, "", "REFUSED limits_not_set: no spending limits are set yet: the owner runs `sato-agent policy set --chains <base|bnb|arbitrum|polygon|ethereum|optimism|solana|base,bnb,arbitrum,polygon,ethereum,optimism,solana> --per-tx <usd|none> --per-day <usd|none>`\n");
   same(["address", "--nope"], 2, "", "usage error: Unknown option '--nope'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--nope\"\nRun `sato-agent help`.\n");
   assert.equal(cli(dir, ["policy", "set", "--chains", "base", "--per-tx", "5", "--per-day", "50", "--approval", "ask"]).status, 0);
   same([...SEND, "--approve", "deadbeef"], 1, "", "error: approval deadbeef not found (it may have been used already or expired)\nThis code may already have been used: an earlier run of this command may have gone through. Do not ask the owner for a new code yet. Look first: `sato-agent history --since 24h`. That command only looks. Tell the owner what it shows; the owner decides.\n");
-  same(SEND.map((a) => (a === "1" ? "20" : a)), 3, "", "REFUSED max_usd_per_tx: over the per-transaction limit of $5\n");
+  same(SEND.map((a) => (a === "1" ? "20" : a)), 3, "", "REFUSED max_usd_per_tx: $20 is over the owner's limit of $5 per transaction. The owner set this limit, and only the owner decides whether it changes. To change it: `sato-agent policy set --per-tx <usd>`. To remove it: `sato-agent policy set --per-tx none`\n");
 });
 
 test("an unknown outcome is `unknown`, and the next step only looks", () => {
@@ -708,7 +707,7 @@ test("what an error becomes: known or not, and who acts", () => {
     const refused = rules.map((rule) => ({ rule }));
     return of(["send"], new Refused(refused), { extra: { refused } }).next;
   };
-  assert.deepEqual([refusal("plan_expired").by, refusal("plan_expired", "max_usd_per_tx").by, refusal("max_usd_per_tx").by, refusal("spending_paused").action, refusal("wallet_tampered").action, refusal("token_unreadable").action], ["agent", "owner", "owner", "wait_or_decide", "decide_repair", "read_refusal"]);
+  assert.deepEqual([refusal("plan_expired").by, refusal("plan_expired", "max_usd_per_tx").by, refusal("max_usd_per_tx").by, refusal("wallet_tampered").action, refusal("token_unreadable").action], ["agent", "owner", "owner", "decide_repair", "read_refusal"]);
 });
 
 test("a refusal after something was signed: it says what was signed, the next step looks, and an open allowance goes to the owner", () => {

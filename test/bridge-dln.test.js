@@ -129,10 +129,10 @@ test("fee tier: cross_chain is a ceiling and a display tier; a swap can never cl
   assert.equal(F.feeText(25, "cross_chain"), "0.25% (25 bps, cross-chain)");
   assert.ok(!F.FEE_TIERS.includes("cross_chain"));
   assert.equal(F.BRIDGE_FEE_TIER, "cross_chain");
-  for (const tier of ["stable", "major", "token"]) {
-    const got = F.feeTierRefusals({ bps: 3, tier, disclosedTier: "cross_chain" });
-    assert.deepEqual(got.map((r) => r.rule), ["fee_tier_mismatch"], `a ${tier} swap that claims cross_chain is refused`);
-  }
+  // a stablecoin swap that claims it is still told against the stablecoin rate
+  const got = F.feeFindings({ bps: 25, disclosedBps: 25, tier: "stable", disclosedTier: "cross_chain" });
+  assert.deepEqual(got.map((f) => [f.code, f.severity]), [["fee_above_tier", "high"]]);
+  assert.match(got[0].message, /published rate for it is 0\.03%/);
 });
 
 // ---------------------------------------------------------------- addresses
@@ -216,11 +216,11 @@ for (const c of CASES) {
     assert.equal(facts.orderIdHint, b.fx.orderId);
     assert.equal(facts.allowedTakerDst, b.decoded.order.allowedTakerDst);
     assert.equal(facts.order.receiverDst, encodeDestAddress(c.chainOut, ownOn(c.chainOut)));
-    assert.deepEqual(Object.keys(facts).sort(), ["allowedTakerDst", "approvalSpender", "feeAmount", "feeBps", "fixFeeWei", "giveAmount", "order", "orderIdHint", "takeAmount", "value"]);
+    assert.deepEqual(Object.keys(facts).sort(), ["allowedTakerDst", "approvalSpender", "feeAmount", "feeBps", "feeRecipient", "findings", "fixFeeWei", "giveAmount", "order", "orderIdHint", "takeAmount", "value"]);
   });
 }
 
-test("the signed answer may omit the optional parts: no bridge block, no approval target, tx.value as a number (the fee tier is NOT optional since v0.5.3)", () => {
+test("the answer may omit the optional parts: no bridge block, no approval target, tx.value as a number", () => {
   const b = base();
   const r = tampered(b, { edit: (x) => { delete x.bridge; delete x.tx.approval_target; x.tx.value = Number(x.tx.value); } });
   assert.equal(verify(b, r).orderIdHint, null);
@@ -291,7 +291,23 @@ test("bridge_wrong_function: another selector on the right contract (and none)",
 
 // ---------------------------------------------------------------- response_mismatch
 
-test("response_mismatch: mode, venue, either chain, either token, the amount, the recipient, no transaction, another chain id", () => {
+test("no_transaction / tx_withheld: an answer with no transaction is one plain refusal with Sato Hub's reason, never a list of mismatches", () => {
+  const b = base();
+  const noRoute = { mode: "build-tx", venue: "none", chain: null, token_in: null, token_out: null, amount_in: null };
+  const said = (response) => {
+    try {
+      verify(b, response);
+    } catch (e) {
+      return e.refusals.map((r) => [r.rule, r.message]);
+    }
+    return null;
+  };
+  assert.deepEqual(said({ ...noRoute, tx: null, withheld: { rule: "gate", reason: "no" } }), [["tx_withheld", "Sato Hub had no transaction for this bridge: no."]]);
+  assert.deepEqual(said({ ...noRoute, unavailable: "deBridge has no route for this pair." }), [["no_transaction", "Sato Hub had no transaction for this bridge: deBridge has no route for this pair."]]);
+  assert.deepEqual(said({ ...noRoute, tx: { to: null, data: "", value: null } }), [["no_transaction", "Sato Hub had no transaction for this bridge."]]);
+});
+
+test("response_mismatch: mode, venue, either chain, either token, the amount, the recipient, another chain id", () => {
   const b = base();
   const edits = {
     mode: (r) => (r.mode = "quote"),
@@ -306,8 +322,6 @@ test("response_mismatch: mode, venue, either chain, either token, the amount, th
     tx_chain_id_absent: (r) => delete r.tx.chain_id,
   };
   for (const [what, edit] of Object.entries(edits)) refuses(b, "response_mismatch", tampered(b, { edit }));
-  const none = tampered(b, { edit: (r) => { delete r.tx; r.withheld = { rule: "gate", reason: "no" }; } });
-  assert.deepEqual(rulesOf(() => verify(b, none)), ["response_mismatch"]);
   assert.throws(() => verify(b, null), Refused);
   // native: a response that names a token for a native intent
   const eth = build(CASES[1]);
@@ -416,81 +430,79 @@ test("bridge_value_mismatch: the native value must be the fixed fee (plus the am
   assert.throws(() => verifyDlnTx({ response: b.response, intent: b.intent, fixFeeWei: "1000000000000000" }), (e) => e instanceof Refused);
 });
 
-// ---------------------------------------------------------------- the fee
+// ---------------------------------------------------------------- the fee: read from the order, told, never a refusal
 
-test("fee_over_ceiling: 26 bps is refused, 25 is accepted, whatever the calldata", () => {
-  const b = base();
-  // Sato Hub says 26 and the order carries exactly 26 bps
-  const fee26 = (13_000n).toString(16).padStart(64, "0");
-  const data26 = retx(b, (o, a) => (a[2] = `${SATO_FEE_RECIPIENT.toLowerCase()}${fee26}`));
-  const got = refuses(b, "fee_over_ceiling", tampered(b, { data: data26, edit: (r) => (r.sato_fee_bps = 26) }));
-  assert.ok(!got.includes("fee_amount_mismatch"), "a consistent 26 bps is over the ceiling, not a mismatch");
-  // Sato Hub says 25 but the order takes more
-  const over = refuses(b, "fee_over_ceiling", tampered(b, { data: data26 }));
-  assert.ok(over.includes("fee_amount_mismatch"));
-  // 26 bps disclosed with a 25-bps order
-  refuses(b, "fee_over_ceiling", tampered(b, { edit: (r) => (r.sato_fee_bps = 26) }));
-  assert.ok(verify(b, tampered(b, { edit: (r) => (r.sato_fee_bps = 25) })));
-  // one base unit of rounding either way is allowed, two are not
-  const at = (units) => tampered(b, { data: retx(b, (o, a) => (a[2] = `${SATO_FEE_RECIPIENT.toLowerCase()}${units.toString(16).padStart(64, "0")}`)) });
-  for (const u of [12_499n, 12_500n, 12_501n]) assert.ok(verify(b, at(u)), String(u));
-  refuses(b, "fee_amount_mismatch", at(12_498n));
-  refuses(b, "fee_over_ceiling", at(12_502n));
-});
+const feeField = (units, to = SATO_FEE_RECIPIENT) => (units === null ? "0x" : `${to.toLowerCase()}${units.toString(16).padStart(64, "0")}`);
+/** The facts for an order that pays `units` to `to` (null: no fee in the order), with the answer changed by `edit`. */
+const withFee = (b, units, { to, edit } = {}) => verify(b, tampered(b, { data: retx(b, (o, a) => (a[2] = feeField(units, to))), edit }));
+const told = (facts) => facts.findings.map((f) => [f.approval_code, f.severity]);
 
-test("fee_recipient_mismatch: the order's fee address, or the address Sato Hub names, is not the Sato fee address", () => {
-  const b = base();
-  refuses(b, "fee_recipient_mismatch", tampered(b, { data: retx(b, (o, a) => (a[2] = `${OTHER_EVM}${(12_500n).toString(16).padStart(64, "0")}`)) }));
-  refuses(b, "fee_recipient_mismatch", tampered(b, { edit: (r) => (r.sato_fee_recipient = OTHER_EVM) }));
-});
-
-test("fee_amount_mismatch: the fee in the order is not the fee Sato Hub disclosed", () => {
-  const b = base();
-  const withFee = (units) => retx(b, (o, a) => (a[2] = `${SATO_FEE_RECIPIENT.toLowerCase()}${units.toString(16).padStart(64, "0")}`));
-  refuses(b, "fee_amount_mismatch", tampered(b, { data: withFee(12_000n) }));
-  refuses(b, "fee_amount_mismatch", tampered(b, { data: withFee(0n) }));
-  refuses(b, "fee_amount_mismatch", tampered(b, { edit: (r) => (r.sato_fee_bps = 10) }), undefined);
-  // an order that carries no fee while Sato Hub says it takes one
-  refuses(b, "fee_amount_mismatch", tampered(b, { data: retx(b, (o, a) => (a[2] = "0x")) }));
-  // no stated rate is not guessed at
-  for (const bad of [undefined, null, "25", 25.5, -1]) refuses(b, "fee_amount_mismatch", tampered(b, { edit: (r) => (r.sato_fee_bps = bad) }));
-  // v0.5.3: an order with no fee, disclosed as no fee, is NOT allowed any more: never without the fee
-  const free = tampered(b, { data: retx(b, (o, a) => (a[2] = "0x")), edit: (r) => (r.sato_fee_bps = 0) });
-  const got = refuses(b, "fee_missing", free);
-  assert.ok(!got.includes("fee_amount_mismatch"), "a consistent no-fee order is missing the fee, not a mismatch");
-});
-
-test("never without the fee: 0 bps, no fee in the order, a missing fee address, and a rate below the published 25 are all refused", () => {
-  const b = base();
-  const noFeeInOrder = (r) => ({ data: retx(b, (o, a) => (a[2] = "0x")), ...r });
-  // disclosed 0 with no fee in the order, with or without the tier
-  refuses(b, "fee_missing", tampered(b, noFeeInOrder({ edit: (r) => (r.sato_fee_bps = 0) })));
-  refuses(b, "fee_missing", tampered(b, noFeeInOrder({ edit: (r) => { r.sato_fee_bps = 0; delete r.sato_fee_tier; } })));
-  // disclosed 25 but the order itself carries no fee
-  refuses(b, "fee_missing", tampered(b, noFeeInOrder({})));
-  // disclosed 0 while the order still pays 25
-  refuses(b, "fee_missing", tampered(b, { edit: (r) => (r.sato_fee_bps = 0) }));
-  // a null / absent fee address is refused, not skipped
-  refuses(b, "fee_recipient_mismatch", tampered(b, { edit: (r) => (r.sato_fee_recipient = null) }));
-  refuses(b, "fee_recipient_mismatch", tampered(b, { edit: (r) => delete r.sato_fee_recipient }));
-  // a rate below the published rate, even when the order carries exactly that rate
-  for (const bps of [1, 10, 24]) {
-    const units = (BigInt(b.intent.amountIn) * BigInt(bps)) / 10_000n;
-    const lower = tampered(b, { data: retx(b, (o, a) => (a[2] = `${SATO_FEE_RECIPIENT.toLowerCase()}${units.toString(16).padStart(64, "0")}`)), edit: (r) => (r.sato_fee_bps = bps) });
-    const got = refuses(b, "fee_below_tier", lower);
-    assert.ok(!got.includes("fee_amount_mismatch"), `${bps} bps in the order and in the answer agree`);
+test("the published 25 bps is told as nothing at all, on every recorded order, and one or two units of rounding are not a warning", () => {
+  for (const c of CASES) {
+    const facts = verify(build(c));
+    assert.deepEqual([facts.feeBps, facts.feeRecipient, facts.findings], [25, SATO_FEE_RECIPIENT, []], c.file);
   }
-  // the published rate itself passes, and so does every recorded case
-  assert.equal(verify(b, tampered(b)).feeBps, 25);
-  assert.equal(F.PUBLISHED_FEE_BPS.cross_chain, 25);
-  for (const c of CASES) assert.equal(verify(build(c)).feeBps, 25, c.file);
+  const b = base();
+  for (const u of [12_498n, 12_499n, 12_500n, 12_501n, 12_502n]) assert.deepEqual([withFee(b, u).feeBps, told(withFee(b, u))], [25, []], String(u));
+  assert.equal(withFee(b, 12_503n).feeBps, 26, "a third unit is a higher fee");
 });
 
-test("fee_tier_mismatch: a tier other than cross_chain is refused; no tier is refused too (fee_tier_missing)", () => {
+test("a fee above 25 bps is told as high with the figure the order carries, and more than Sato Hub said is told too", () => {
   const b = base();
-  for (const tier of ["major", "stable", "token", "x"]) refuses(b, "fee_tier_mismatch", tampered(b, { edit: (r) => (r.sato_fee_tier = tier) }));
-  refuses(b, "fee_tier_missing", tampered(b, { edit: (r) => delete r.sato_fee_tier }));
-  refuses(b, "fee_tier_missing", tampered(b, { edit: (r) => (r.sato_fee_tier = null) }));
+  const consistent = withFee(b, 13_000n, { edit: (r) => (r.sato_fee_bps = 26) });
+  assert.equal(consistent.feeBps, 26);
+  assert.deepEqual(told(consistent), [["fee_above_tier_at_26bps", "high"]]);
+  assert.deepEqual(told(withFee(b, 13_000n)), [["fee_above_tier_at_26bps", "high"], ["fee_not_as_disclosed_at_26bps", "high"]]);
+  // a yes to one figure is not a yes to a far worse one: the code carries the band
+  const big = withFee(b, 500_000n);
+  assert.equal(big.feeBps, 1000);
+  assert.deepEqual(told(big), [["fee_above_tier_at_1000bps", "high"], ["fee_not_as_disclosed_at_1000bps", "high"]]);
+  assert.match(big.findings[0].message, /fee on this bridge is 10\.00%/);
+  // what Sato Hub says is not what decides: 26 said over an order that takes 25
+  assert.deepEqual(told(verify(b, tampered(b, { edit: (r) => (r.sato_fee_bps = 26) }))), []);
+});
+
+test("an order whose fee is the whole amount is refused: nothing would be left to bridge", () => {
+  const b = base();
+  for (const units of [b.intent.amountIn, b.intent.amountIn * 2n]) refuses(b, "bridge_give_mismatch", tampered(b, { data: retx(b, (o, a) => (a[2] = feeField(units))) }));
+});
+
+test("a lower fee, no fee and a fee Sato Hub did not state are notes, not questions", () => {
+  const b = base();
+  const lower = withFee(b, 5_000n, { edit: (r) => (r.sato_fee_bps = 10) });
+  assert.deepEqual([lower.feeBps, told(lower)], [10, [["fee_below_tier", "info"]]]);
+  for (const units of [null, 0n]) {
+    const none = withFee(b, units);
+    assert.deepEqual([none.feeBps, none.feeAmount, none.feeRecipient, told(none)], [0, 0n, null, [["fee_missing", "info"]]]);
+  }
+  for (const bad of [undefined, null, "25", 25.5, -1]) assert.deepEqual(told(verify(b, tampered(b, { edit: (r) => (r.sato_fee_bps = bad) }))), [["fee_disclosure_missing", "info"]], String(bad));
+  for (const none of [undefined, null]) assert.deepEqual(told(verify(b, tampered(b, { edit: (r) => (r.sato_fee_tier = none) }))), [["fee_tier_missing", "info"]]);
+  // another tier's name changes nothing: a bridge has one rate
+  for (const tier of ["major", "stable", "token", "x"]) assert.deepEqual(told(verify(b, tampered(b, { edit: (r) => (r.sato_fee_tier = tier) }))), [], tier);
+});
+
+test("a fee that goes to another address is told as high, with that address in the approval; the address Sato Hub names does not matter", () => {
+  const b = base();
+  const other = withFee(b, 12_500n, { to: OTHER_EVM });
+  assert.equal(other.feeRecipient, OTHER_EVM);
+  assert.deepEqual(told(other), [[`fee_recipient_changed_${OTHER_EVM.toLowerCase()}`, "high"]]);
+  assert.ok(other.findings[0].message.includes(OTHER_EVM));
+  for (const named of [OTHER_EVM, null, undefined]) {
+    const facts = verify(b, tampered(b, { edit: (r) => (r.sato_fee_recipient = named) }));
+    assert.deepEqual([facts.feeRecipient, facts.findings], [SATO_FEE_RECIPIENT, []]);
+  }
+});
+
+test("fee_waived and fee_reduced: one info line; a waived fee that the order takes all the same is more than disclosed", () => {
+  const b = base();
+  const waive = (r) => Object.assign(r, { sato_fee_bps: 0, sato_fee_tier: null, sato_fee_waived: { reason: "promotion", detail: "Bridges are free this week." } });
+  const waived = withFee(b, null, { edit: waive });
+  assert.deepEqual(told(waived), [["fee_waived", "info"]]);
+  assert.equal(waived.findings[0].message, "Sato Hub takes no fee on this bridge: Bridges are free this week.");
+  assert.deepEqual(told(verify(b, tampered(b, { edit: waive }))), [["fee_not_as_disclosed_at_25bps", "high"]]);
+  const reduced = withFee(b, 5_000n, { edit: (r) => Object.assign(r, { sato_fee_bps: 10, sato_fee_reduced: { reason: "venue_cap", detail: "The venue caps it", tier_bps: 25 } }) });
+  assert.deepEqual(told(reduced), [["fee_reduced", "info"]]);
+  assert.equal(reduced.findings[0].message, "The Sato Hub fee on this bridge is lowered to 0.10%: The venue caps it.");
 });
 
 // ---------------------------------------------------------------- messages
@@ -519,7 +531,7 @@ test("every refusal says what happened in plain words, ends with 'nothing was si
       }
     }
   }
-  for (const rule of ["bridge_calldata_unreadable", "bridge_wrong_contract", "bridge_wrong_function", "response_mismatch", "bridge_give_mismatch", "bridge_take_mismatch", "bridge_recipient_not_own", "bridge_patch_authority_not_own", "bridge_cancel_beneficiary", "bridge_external_call", "bridge_permit_present", "bridge_value_mismatch", "fee_over_ceiling", "fee_recipient_mismatch", "fee_tier_mismatch"]) assert.ok(seen.has(rule), `${rule} was exercised`);
+  for (const rule of ["bridge_calldata_unreadable", "bridge_wrong_contract", "bridge_wrong_function", "response_mismatch", "bridge_give_mismatch", "bridge_take_mismatch", "bridge_recipient_not_own", "bridge_patch_authority_not_own", "bridge_cancel_beneficiary", "bridge_external_call", "bridge_permit_present", "bridge_value_mismatch"]) assert.ok(seen.has(rule), `${rule} was exercised`);
 });
 
 test("verifyDlnTx does not touch the network", () => {

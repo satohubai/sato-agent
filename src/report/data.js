@@ -162,7 +162,7 @@ function salesSince(since, now) {
 function exchangeSince(since, now) {
   if (!existsSync(exchangePaths.ledger()) && !existsSync(exchangePaths.seal())) return null;
   const L = readExchangeLedger();
-  const { active, pending } = settingsFrom(L.rows, now);
+  const { active } = settingsFrom(L.rows);
   const orders = ordersFrom(L.rows);
   const listed = [...orders.values()].filter((o) => !CLOSED.includes(o.status) || Date.parse(o.updated_at) >= since);
   const use = L.damaged ? null : dayUse(orders, now);
@@ -171,7 +171,6 @@ function exchangeSince(since, now) {
     venue: "Coinbase Advanced Trade",
     damaged: L.damaged ? clean(L.damaged, 200) : null,
     limits: limits(active),
-    pending_limits: pending ? { ...limits(pending.limits), effective_at: pending.effective_at } : null,
     filled_24h_usd: use ? str(use.filled) : null,
     set_aside_usd: use ? str(use.held) : null,
     total: listed.length,
@@ -204,8 +203,6 @@ function openItems({ spending, approvals, held, bought, allowances, soldList, ex
   for (const o of exchange?.orders ?? []) if (o.status === "unknown") items.push(`Exchange order ${o.job} (${o.side} ${o.size} ${o.market}): the outcome is not known. \`sato-agent exchange reconcile\` looks it up.`);
   if (spending?.stopped) items.push("The kit is stopped. Nothing is spent until you run `sato-agent resume` and approve it.");
   for (const f of spending?.frozen ?? []) items.push(`Spending is frozen (${clean(f.rule, 40)}): ${clean(f.message, 300)}`);
-  if (spending?.paused_until && Date.parse(spending.paused_until) > Date.now()) items.push(`Spending is paused until ${spending.paused_until}.`);
-  if (spending?.limits_set === false) items.push("No spending limits are set, so the agent cannot spend.");
   for (const a of approvals) items.push(`An approval was asked for (${a.for ?? "a command"}) at ${a.asked_at}; it expires at ${a.expires_at}.`);
   for (const h of held) items.push(`Outcome unknown: ${h.kind} on ${h.chain ?? "an unnamed chain"}, status ${h.status}, since ${h.since}. It stays counted against the limits. Check it before anything is sent again.`);
   for (const p of bought) if (p.state !== "delivered") items.push(`Purchase ${p.title ?? p.job}: ${p.state.replaceAll("_", " ")}.`);
@@ -271,7 +268,7 @@ export async function readReport({ since = 0, now = Date.now(), balances = true,
       : null,
     spending,
     actions,
-    perps: { orders: perps, account: view?.perps?.enabled ? { network: short(view.perps.network, 20), status: short(view.perps.status, 40), account_value: view.perps.account_value ?? null } : null },
+    perps: { orders: perps, account: view?.perps?.enabled && view.perps.set_up !== false ? { network: short(view.perps.network, 20), status: short(view.perps.status, 40), account_value: view.perps.account_value ?? null } : null },
     by_chain_kind: byChainKind(actions, perps),
     refusals: refusalsSince(since),
     held,

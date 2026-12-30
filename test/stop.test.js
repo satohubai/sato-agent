@@ -231,7 +231,7 @@ test("a code the owner gave before the stop is refused while stopped and after r
   assert.ok(next, "a new approval can be asked for");
 });
 
-test("stop works with no wallet, no limits, a bad policy, a damaged ledger, a frozen folder and a pause; resume says what remains", () => {
+test("stop works with no wallet, no limits, a bad policy, a damaged ledger and a frozen folder; resume says what remains", () => {
   freshHome();
   const none = cli(["stop"]);
   assert.equal(none.status, 0, said(none));
@@ -258,11 +258,10 @@ test("stop works with no wallet, no limits, a bad policy, a damaged ledger, a fr
   fs.appendFileSync(at("ledger.jsonl"), "{}\n");
   const did = cli(["repair"]);
   assert.equal(did.status, 0, said(did));
-  assert.ok(I.inspect().paused, "paused for 24 hours after the repair");
+  assert.deepEqual(I.inspect().problems, [], "repaired, and nothing pauses afterwards");
   assert.equal(cli(["stop"]).status, 0);
   const { r } = resume();
-  assert.match(r.stdout, /still paused: +until .*`resume` does not end a pause/s);
-  assert.ok(I.inspect().paused, "resume did not end the pause");
+  assert.doesNotMatch(r.stdout, /paused/);
 });
 
 test("unpause and repair do not end a stop, and say it is still on", () => {
@@ -274,9 +273,9 @@ test("unpause and repair do not end a stop, and say it is still on", () => {
   assert.equal(repaired.status, 0, said(repaired));
   assert.match(repaired.stdout, /STILL STOPPED/);
   assert.ok(readStop().stopped);
-  const un = cli(["unpause"]);
-  const done = cli(["unpause", "--approve", codeOf(un)]);
+  const done = cli(["unpause"]);
   assert.equal(done.status, 0, said(done));
+  assert.match(done.stdout, /Nothing to unpause/);
   assert.match(done.stdout, /STILL STOPPED/);
   assert.ok(readStop().stopped);
   refusedByStop(cli(SEND));

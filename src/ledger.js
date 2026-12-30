@@ -105,7 +105,10 @@ export function entries() {
 /**
  * USD the 24-hour limit counts at `now`: what was reserved in the last 24 hours and every unfinished spend whatever its age, minus
  * spends that provably never went out or that the owner released. `frozen` lists what stops every spend (a ledger, policy or wallet
- * that does not match its seal) and `paused_until` a pause after a repair or a restore: evaluate() refuses on either.
+ * that does not match its seal): evaluate() refuses on it. `recent` and `recent_swaps` are the counted spends of the last 24 hours,
+ * oldest first (in micro-dollars, and one a swap), from which evaluate() says when room frees up; an unfinished one is left out, since
+ * it counts until its outcome is known. `unpriced_spends` is how many of the counted spends have no known dollar value: they add $0 to
+ * `usd`, so whoever shows the total says how many are missing from it. No limit compares it.
  */
 export function spentLast24h(now = Date.now(), ledger) {
   // One read: the totals come from the same lines the seal check looked at (unless the caller hands its own rows).
@@ -129,6 +132,14 @@ const usdOfRows = (rows) => rows.reduce((sum, e) => sum + Math.round((Number(e.u
 /** The dollars the 24-hour limit counts in `rows`, without reading anything else (spentLast24h also checks, and may seal, the folder). */
 export const spentUsdIn = (rows, now = Date.now()) => usdOfRows(liveRows(rows, now));
 
+const unpricedOf = (live) => live.filter((e) => e.unpriced === true).length;
+
+/** How many of them have no known dollar value, and so add nothing to those dollars. */
+export const unpricedIn = (rows, now = Date.now()) => unpricedOf(liveRows(rows, now));
+
+/** What a line that shows the total says of them. */
+export const notCounted = (n) => `(plus ${n} with no known price, not counted)`;
+
 function totals(ledger, now, s) {
   const live = liveRows(ledger.rows, now);
   const usd = usdOfRows(live);
@@ -136,8 +147,19 @@ function totals(ledger, now, s) {
   const swaps = live.filter((e) => e.kind === "swap").length;
   // The part of the two that is older than 24 hours: in the total only because its outcome is not known.
   const older = live.filter((e) => !(now - Date.parse(e.ts) < DAY_MS));
-  const paused = s.paused_until !== null && now < Date.parse(s.paused_until);
-  return { usd, swaps, older_unfinished_usd: usdOfRows(older), older_unfinished_swaps: older.filter((e) => e.kind === "swap").length, unreadable: ledger.bad, frozen: s.problems, paused_until: paused ? s.paused_until : null, pause_cause: paused ? s.pause_cause : null };
+  const open = new Set(unfinishedSpends(ledger).map((o) => o.id));
+  const done = live.filter((e) => !open.has(e.id)).map((e) => ({ at: Date.parse(e.ts), amount: Math.round((Number(e.usd) || 0) * 1e6), swap: e.kind === "swap" })).sort((a, b) => a.at - b.at);
+  return {
+    usd,
+    unpriced_spends: unpricedOf(live),
+    swaps,
+    older_unfinished_usd: usdOfRows(older),
+    older_unfinished_swaps: older.filter((e) => e.kind === "swap").length,
+    recent: done.map(({ at, amount }) => ({ at, amount })),
+    recent_swaps: done.filter((e) => e.swap).map(({ at }) => ({ at, amount: 1 })),
+    unreadable: ledger.bad,
+    frozen: s.problems,
+  };
 }
 
 /**
@@ -165,7 +187,7 @@ export async function reserve(policy, spend, also = null) {
       const spent = totals(ledger, now, s);
       let onDisk = null;
       try {
-        onDisk = s.policyText === null ? null : fold(JSON.parse(s.policyText), now);
+        onDisk = s.policyText === null ? null : fold(JSON.parse(s.policyText));
       } catch {
         throw new Refused([{ rule: "policy_unreadable", limit: null, observed: null, message: "the limits file (policy.json) cannot be read; nothing is spent until the owner looks" }]);
       }
@@ -178,7 +200,7 @@ export async function reserve(policy, spend, also = null) {
       noteReserve();
       const mode = authorityMode();
       const decides = mode === "on" && spend.kind === "send";
-      if (mode !== "off" && !decides) seen = { spend, policy, policyText: s.policyText, rows: ledger.rows, bad: ledger.bad, problems: s.problems, paused_until: s.paused_until, refusals: [...refusals], repeated, now };
+      if (mode !== "off" && !decides) seen = { spend, policy, policyText: s.policyText, rows: ledger.rows, bad: ledger.bad, problems: s.problems, refusals: [...refusals], repeated, now };
       refusals.push(...repeated);
       // The stricter answer wins: a refusal of either one refuses, and the job is reserved only when both allow.
       const theirs = decides ? authorizeSend({ spend, policyText: s.policyText, ledgerRefusals: refusals, rows: ledger.rows, now }) : null;
@@ -349,7 +371,7 @@ export function perpOrders(ledger = read()) {
  *                        not; an unresolved order counts whatever its age, until it is known;
  *   orders               opening orders reserved in the last 24 hours, except ones released before anything was sent;
  *   pending              every unresolved order (opening or closing);
- * plus `unreadable`, `frozen` and `paused_until`, as spentLast24h gives them. Reduce-only (closing) orders never count.
+ * plus `unreadable` and `frozen`, as spentLast24h gives them. Reduce-only (closing) orders never count.
  * With `network` ("testnet" | "mainnet"), only that network's orders count (an order with no network recorded counts for
  * every network: the stricter reading). Testnet notional never uses up mainnet limits, and the other way round.
  */
@@ -371,6 +393,5 @@ export function perpTotals(now = Date.now(), ledger, network = null) {
     const n = unresolved || typeof o.opened_notional_usd !== "number" ? Number(o.notional_usd) : o.opened_notional_usd;
     micro += Math.round((Number.isFinite(n) && n > 0 ? n : 0) * 1e6);
   }
-  const paused = s.paused_until !== null && now < Date.parse(s.paused_until);
-  return { opened_notional_usd: micro / 1e6, orders, pending, unreadable: L.bad, frozen: s.problems, paused_until: paused ? s.paused_until : null };
+  return { opened_notional_usd: micro / 1e6, orders, pending, unreadable: L.bad, frozen: s.problems };
 }

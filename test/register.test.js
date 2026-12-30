@@ -16,7 +16,8 @@ import { NOTHING_HAPPENED, freshHome, jsonOf, raisesInForce, raisesTakeEffect } 
 freshHome();
 const { initWallet, addresses } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
+const { noCarriedLimits } = await import("../src/carried-limits.js");
 const { registerAgent, IDENTITY_REGISTRY, identityRegistryAbi } = await import("../src/base.js");
 
 const { paths } = await import("../src/store.js");
@@ -636,7 +637,7 @@ test("the CLI: the two printed commands run as they are, and the ledger then say
   for (const rows of [ONLY_99047, STALE_AGAIN]) {
     for (const choice of ["include", "leave_out"]) {
       const label = `${rows.length} ${choice}`;
-      const refused = await registerCli(["--resume", "99046", "--json", "--image", "https://x.example/a.png", "--service", "web=https://x.example/?a=1&b=2"], { seed: seedPassport(rows) });
+      const refused = await registerCli(["--resume", "99046", "--json", "--image", "https://x.example/a.png", "--service", "web=https://x.example/?a=1&b=2"], { seed: () => (seedPassport(rows)(), noCarriedLimits()) });
       const r = await registerCli([], { home: true, words: JSON.parse(refused.stdout).refused[0].choices[choice].args });
       assert.equal(r.status, 0, `${label}: ${r.stdout}${r.stderr}`);
       const doc = JSON.parse(r.stdout);
@@ -665,7 +666,7 @@ test("the CLI: what is known is said before the first request to the node: anoth
   assert.equal(text.status, 0, text.stderr);
   assert.equal(text.stdout.split("\n")[0], line);
   assert.doesNotMatch(text.stdout, /--again/);
-  const json = await registerCli(["--resume", "99046", "--json"], { seed: seedPassport(known) });
+  const json = await registerCli(["--resume", "99046", "--json"], { seed: () => (seedPassport(known)(), noCarriedLimits()) });
   assert.equal(json.stderr.trim(), line, "with --json on standard error");
   assert.equal(JSON.parse(json.stdout).passport_skipped, PASS);
   // In "ask" mode the owner reads it, and the approval names what is left out, before the node is asked anything.

@@ -23,7 +23,7 @@ import { reasonFor } from "./coverage/chains.js";
 import { HubSignatureError, PINNED_HUB_KEYS, verifyHubSignature } from "./hub-signature.js";
 import { MCP_URL } from "./satohub.js";
 import { clean } from "./text.js";
-import { userAgent } from "./version.js";
+import { hubHeaders } from "./version.js";
 
 export const PREVIEW_PATH = "/api/swap/preview";
 /** The one chain Sato Hub previews. */
@@ -189,6 +189,7 @@ function signatureRefusal(err, body, pinned, now) {
   if (err.code === "missing_signature") why = "it carries no signature";
   else if (err.code === "unknown_kid" && Object.hasOwn(pinned, kid)) why = `Sato Hub's published list of keys does not match what this version of the kit holds for key ${shown ?? "it names"}`;
   else if (err.code === "unknown_kid") why = `it names ${shown ? `signing key ${shown}, which` : "a signing key that"} this version of the kit does not know. If Sato Hub has changed its key, a newer version of the kit will know it`;
+  else if (err.code === "key_revoked") why = "Sato Hub has revoked the key that signed it. A newer version of the kit knows the current key";
   else if (Number.isNaN(at)) why = "its signature, or the date on it, cannot be read";
   return noPrice(3, "signature_unverified", `the answer could not be shown to come from Sato Hub, so it is not shown: ${why}.`, { signature_problem: err.code });
 }
@@ -391,7 +392,7 @@ async function run(input, deps) {
   try {
     res = await fetchImpl(`${deps.origin ?? new URL(MCP_URL).origin}${PREVIEW_PATH}?${query}`, {
       method: "GET",
-      headers: { accept: "application/json", "user-agent": userAgent() },
+      headers: { accept: "application/json", ...hubHeaders() },
       redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
     });

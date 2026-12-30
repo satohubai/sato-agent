@@ -81,24 +81,17 @@ export function setAsideDamaged() {
   for (const path of [exchangePaths.ledger(), exchangePaths.seal()]) if (fs.existsSync(path)) fs.renameSync(path, `${path}.${suffix}`);
 }
 
-/** The limits in force and the ones waiting: { active, pending }. Each is { per_order_usd, per_day_usd, products } or null. */
-export function settingsFrom(rows, now = Date.now()) {
+/**
+ * The limits in force: { active }, which is { per_order_usd, per_day_usd, products } or null. The latest line wins. A `raise` was
+ * approved by the owner, so it counts from its line: the `effective_at` an older kit wrote for its 24-hour wait is not read.
+ */
+export function settingsFrom(rows) {
   let active = null;
-  let pending = null;
-  const promote = (at) => {
-    if (pending && Date.parse(pending.effective_at) <= at) {
-      active = pending.limits;
-      pending = null;
-    }
-  };
   for (const r of rows) {
-    promote(Date.parse(r.t));
-    if (r.kind === "raise") pending = { limits: r.limits, effective_at: r.effective_at };
-    else if (r.kind === "lower") [active, pending] = [r.limits, null];
-    else if (r.kind === "disable") [active, pending] = [null, null];
+    if (r.kind === "raise" || r.kind === "lower") active = r.limits;
+    else if (r.kind === "disable") active = null;
   }
-  promote(now);
-  return { active, pending };
+  return { active };
 }
 
 /**

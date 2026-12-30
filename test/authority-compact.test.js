@@ -7,8 +7,7 @@ import test from "node:test";
 import { createAuthority } from "../src/authority/index.js";
 import { AuthorityDamaged, baseFile, compact, journalFile, load } from "../src/authority/journal.js";
 import { assertJobMinimum } from "../src/jobs.js";
-import { fold, raisesBetween, setPolicy } from "../src/policy.js";
-import { RAISE_DELAY_MS } from "../src/facts.js";
+import { loadPolicy, raisesBetween, setPolicy } from "../src/policy.js";
 import { freshHome } from "./helpers.js";
 
 test("compaction: stopped after any step, the state reads the same and the journal goes on", () => {
@@ -41,15 +40,15 @@ test("a swap is dispatched only with the minimum it was reserved with", () => {
   }
 });
 
-test("a standing unit cap is set by the owner; adding or widening one waits 24 hours, lowering one does not", () => {
+test("a standing unit cap is set by the owner and in force at once; adding or widening one is a raise, lowering one is not", () => {
   freshHome();
   const token = "0x6982508145454Ce325dDbE47a25d4ec3d2311933";
   const first = setPolicy({ perTx: "5", perDay: "50", chains: "base" });
   assert.equal(first.policy.unit_caps, undefined);
   const added = setPolicy({ unitCaps: [`base:${token}:10:100`] });
-  assert.deepEqual(added.policy.unit_caps ?? [], []);
-  const later = fold(added.policy, Date.now() + RAISE_DELAY_MS + 1000);
-  assert.deepEqual(later.unit_caps, [{ chain: "base", asset: token, per_tx_units: "10", per_24h_units: "100" }]);
+  assert.deepEqual(added.raises, ["unit_caps widened"]);
+  const later = loadPolicy();
+  assert.deepEqual(later.unit_caps,[{ chain: "base", asset: token, per_tx_units: "10", per_24h_units: "100" }]);
   assert.deepEqual(raisesBetween(later, { ...later, unit_caps: [{ ...later.unit_caps[0], per_24h_units: "50" }] }), []);
   assert.deepEqual(raisesBetween(later, { ...later, unit_caps: [{ ...later.unit_caps[0], per_24h_units: "101" }] }), ["unit_caps widened"]);
   assert.deepEqual(raisesBetween(later, { ...later, unit_caps: [{ ...later.unit_caps[0], per_tx_units: null }] }), ["unit_caps widened"]);

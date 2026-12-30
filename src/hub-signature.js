@@ -26,18 +26,21 @@
 // Only node:crypto is used. Every network call has a timeout and names itself.
 
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { userAgent } from "./version.js";
+import { hubHeaders } from "./version.js";
 
 export const JWKS_URL = "https://satohub.ai/.well-known/jwks.json";
 /**
- * The Sato Hub signing keys THIS version of the kit trusts, by kid, each with its raw public key (the JWK `x`). The live JWKS is
- * only ever used to FETCH one of these: a signature under any other kid, or a published key whose bytes differ from the pinned
- * ones, is refused, so a changed JWKS (a hijacked response, a cache, a proxy) cannot make the kit trust a new key. A kid is only
+ * The Sato Hub signing keys THIS version of the kit trusts, by kid, each with its raw public key (the JWK `x`). The published list
+ * can never ADD a key: a signature under any other kid, or a published key whose bytes differ from the pinned ones, does not verify,
+ * so a changed list (a hijacked response, a cache, a proxy) cannot make the kit trust a new key. It can only take one away, by
+ * saying so (`isRevoked` below). A list that is down, empty, or simply lacks the key says nothing about it: the answer is then
+ * checked against the pinned key (v0.8.0; an empty list used to stop every swap). A kid is only
  * 8 hex characters of the key's hash, so the key itself is pinned too. When Sato Hub rotates its key, a new kit release adds the
  * new kid here (keep the old one while answers signed with it can still be in flight); an older kit refuses, and says to upgrade.
  * ROTATION ORDER (Sato Hub side): 1. ship a kit release that pins the new kid (and keeps the old); 2. publish the new key in the JWKS
  * beside the old one, signing with the old; 3. switch `active_kid` to the new key only after bots have had time to upgrade (a kit that
- * does not know the new kid refuses its answers with the upgrade message). README: "Sato Hub signing-key rotation".
+ * does not know the new kid refuses its answers with the upgrade message). To retire a key that leaked, publish it marked as revoked;
+ * taking it out of the list does not retire it. README: "Sato Hub signing-key rotation".
  * Checked 2026-10-19 against https://satohub.ai/.well-known/jwks.json (active_kid in sato-signing.json: b04bd38b).
  */
 export const PINNED_HUB_KEYS = Object.freeze({
@@ -112,7 +115,7 @@ async function fetchJwks(fetchImpl, now) {
   let res;
   try {
     // A redirect is not followed: the keys come from Sato Hub's own address or from the pinned set above.
-    res = await fetchImpl(JWKS_URL, { redirect: "error", headers: { "user-agent": userAgent(), accept: "application/json" }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    res = await fetchImpl(JWKS_URL, { redirect: "error", headers: { ...hubHeaders(), accept: "application/json" }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   } catch (err) {
     throw new HubSignatureError("jwks_unavailable", `could not fetch Sato Hub's signing keys (${err.message}); nothing was signed`);
   }
@@ -124,18 +127,24 @@ async function fetchJwks(fetchImpl, now) {
     throw new HubSignatureError("jwks_unavailable", `Sato Hub's signing keys were not valid JSON, broke off, or were larger than ${MAX_JWKS_BYTES / 1024} KB; nothing was signed`);
   }
   if (!json || !Array.isArray(json.keys)) throw new HubSignatureError("jwks_unavailable", "Sato Hub's signing keys had no `keys` list; nothing was signed");
-  cache = { keys: json.keys, fetchedAt: now };
-  return json.keys;
+  cache = { list: json, fetchedAt: now };
+  return json;
 }
 
+/** Whether a key list says, in so many words, that `kid` is revoked: `revoked: true` on the key itself, or the kid in a `revoked` list. */
+const isRevoked = (list, kid) => (Array.isArray(list?.revoked) && list.revoked.some((r) => r === kid || r?.kid === kid)) || (list?.keys ?? []).some((k) => k?.kid === kid && k.revoked === true);
+
 async function findJwk(kid, { jwks, fetchImpl, now }) {
-  const pick = (keys) => keys.find((k) => k && k.kid === kid);
-  if (jwks) return pick(Array.isArray(jwks) ? jwks : jwks.keys ?? []);
-  let keys = cache && now - cache.fetchedAt < JWKS_TTL_MS ? cache.keys : await fetchJwks(fetchImpl, now);
-  let jwk = pick(keys);
+  const pick = (l) => {
+    if (isRevoked(l, kid)) throw new HubSignatureError("key_revoked", `Sato Hub has revoked key ${kid}, which signed this response. A newer version of the kit knows the current key. Nothing was signed`);
+    return (l.keys ?? []).find((k) => k && k.kid === kid);
+  };
+  if (jwks) return pick(Array.isArray(jwks) ? { keys: jwks } : jwks);
+  let list = cache && now - cache.fetchedAt < JWKS_TTL_MS ? cache.list : await fetchJwks(fetchImpl, now);
+  let jwk = pick(list);
   if (!jwk && cache.fetchedAt !== now && now - cache.fetchedAt >= REFETCH_MIN_INTERVAL_MS) {
-    keys = await fetchJwks(fetchImpl, now); // a key may have rotated since we cached
-    jwk = pick(keys);
+    list = await fetchJwks(fetchImpl, now); // the list may have been corrected since we cached it
+    jwk = pick(list);
   }
   return jwk;
 }
@@ -144,7 +153,7 @@ async function findJwk(kid, { jwks, fetchImpl, now }) {
  * Verify `body` (a parsed swap/quote response, or an MCP `structuredContent`)
  * against Sato Hub's published key. Returns { ok: true, kid, signed_at } or
  * throws HubSignatureError (codes: missing_signature, unknown_kid,
- * bad_signature, stale, future, jwks_unavailable).
+ * key_revoked, bad_signature, stale, future).
  *
  * `jwks` (a { keys } object) skips the network entirely; `now` and `fetchImpl`
  * exist so tests are offline and deterministic.
@@ -171,9 +180,9 @@ export async function verifyHubSignature(body, { fetchImpl = fetch, now = Date.n
     // The published list could not be fetched (an outage, a proxy). The pinned key is the trust root, so an answer signed under a
     // pinned kid is still checked against the pinned key itself: no network needed, and an outage does not block swaps.
     if (!(err instanceof HubSignatureError) || err.code !== "jwks_unavailable") throw err;
-    jwk = { kty: "OKP", crv: "Ed25519", kid: sig.kid, x: pinnedX };
   }
-  if (!jwk) throw new HubSignatureError("unknown_kid", `the response was signed with key ${sig.kid}, which is not in Sato Hub's published keys`);
+  // The same when the list came back empty or without this key: only a list that says "revoked" takes a pinned key away.
+  jwk ??= { kty: "OKP", crv: "Ed25519", kid: sig.kid, x: pinnedX };
   if (jwk.kty !== "OKP" || jwk.crv !== "Ed25519" || typeof jwk.x !== "string") {
     throw new HubSignatureError("unknown_kid", `key ${sig.kid} in the published keys is not an Ed25519 key`);
   }

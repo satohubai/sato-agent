@@ -55,7 +55,7 @@ export const TOOLS = Object.freeze([
   }),
   tool(MCP_STATUS_TOOL, null, {
     title: "Action tools status",
-    description: "Whether the owner turned the action tools on, the modules chosen, the wallet that signs on each key family with its address, and the spending limits with what is left in the last 24 hours. No key is read or shown. An unknown value is null, never 0.",
+    description: "Whether the action tools are on (they are unless the owner turned them off), the modules chosen, the wallet that signs on each key family with its address, and the spending limits with what is left in the last 24 hours. No key is read or shown. An unknown value is null, never 0.",
   }),
   tool("price", "price", {
     title: "Price estimate for a swap on Base",
@@ -245,7 +245,7 @@ export const TOOLS = Object.freeze([
   }),
   tool("overview", "overview", {
     title: "Account overview",
-    description: `This agent's wallet addresses, balances, spending limits used and left, unfinished spends, open commitments from its ledger and, when enabled, perps. It only looks: nothing is signed, sent or written. A USD value is given only where the kit has a price feed; unknown is null, never 0. Chains are not added together except the labelled stablecoin total. ${THIRD_PARTY}`,
+    description: `This agent's wallet addresses, balances, spending limits used and left, unfinished spends, open commitments from its ledger and, once set up, perps. It only looks: nothing is signed, sent or written. A USD value is given only where the kit has a price feed; unknown is null, never 0. Chains are not added together except the labelled stablecoin total. ${THIRD_PARTY}`,
     fields: {
       chain: ["chain", { type: "string", enum: chainKeys(), description: "Read one chain only. Without it, every chain the owner chose." }],
     },
@@ -335,7 +335,7 @@ export const TOOLS = Object.freeze([
   }),
   tool("auto_show", "auto show", {
     title: "One automation rule",
-    description: "One rule in plain words, with its caps, any change still waiting and its last runs. It only looks.",
+    description: "One rule in plain words, with its caps and its last runs. It only looks.",
     fields: { id: [WORD, text(20, "The rule's id, as auto_list shows it.", { pattern: "^r[0-9a-f]{8}$" })] },
     required: ["id"],
   }),
@@ -354,9 +354,9 @@ export const TOOLS = Object.freeze([
 export const INSTRUCTIONS = [
   "Sato Agent. These tools always look things up: public figures, a price estimate, a token, an install command, a stack to build with, Sato Hub's listings, skills, checks and changes, and this agent's own account (`overview`, `mcp_status`) and spends (`jobs`, `job`, `holds`, `sign_pending`).",
   "None of them signs, sends, spends or approves anything. Only `reconcile` writes: it records what became of spends whose outcome was not known.",
-  "Action tools (send, swap, bridge, pay, checkout, giftcard_buy, perps_open, perps_close, exchange_order, exchange_cancel, auto_pause) are listed only if the owner turned them on. If none is listed, nothing here signs or spends: do not look for another way to do it through this server.",
-  "A tool that spends is listed only when the owner chose its module. perps_close, exchange_cancel and auto_pause only lower what is at risk, so they are listed whenever action tools are on. exchange_cancel and auto_pause act at once and take no job_id.",
-  "Where an action tool has `dry_run`, call it first as it is, read the plan, then call it with dry_run false and the job_id. It acts inside the owner's limits without asking again, and is refused with the rule outside them. If an answer says it needs the owner, tell the owner: never ask for a code. If the outcome is not known, look it up with `job` before doing anything again.",
+  "Action tools (send, swap, bridge, pay, checkout, giftcard_buy, perps_open, perps_close, exchange_order, exchange_cancel, auto_pause) are listed unless the owner turned them off. If none is listed, nothing here signs or spends: do not look for another way to do it through this server.",
+  "A tool that spends is listed only while its module is among the owner's. perps_close, exchange_cancel and auto_pause only lower what is at risk, so they are listed whenever action tools are on. exchange_cancel and auto_pause act at once and take no job_id.",
+  "Where an action tool has `dry_run`, call it first as it is, read the plan, then call it with dry_run false and the job_id. It acts inside the owner's limits, and is refused with the rule outside them. An answer with result needs_approval is no failure: it waits for the owner's yes (purchases do unless the owner automated them). Tell the owner what is asked and the command they run; never ask for a code. If the outcome is not known, look it up with `job` before doing anything again.",
   "No tool approves anything, raises a limit or changes the wallet or a setting.",
   `${STATUS_TOOL} says which modules the owner chose and what is left out. Only the owner changes that.`,
   "`sato_agent` in every answer has the result, the error code and the next step. An unknown value is null and is never 0: say that it is unknown.",

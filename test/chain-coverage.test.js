@@ -238,7 +238,7 @@ test("a wallet set up before these chains does not get them by itself; adding on
   assert.match(raises.join("; "), /chains widened/);
 });
 
-test("max_gas_usd_per_tx: unset changes nothing; set, it refuses before signing; raising or removing it waits", async () => {
+test("max_gas_usd_per_tx: unset changes nothing; set, it refuses before signing; removing it is a raise, in force at once", async () => {
   setPolicy({ chains: "base,ethereum,optimism", perTx: "none", perDay: "none" });
   assert.equal(Object.hasOwn(policy.loadPolicy(), "max_gas_usd_per_tx"), false);
   const req = { chain: "ethereum", to: TO, asset: "USDC", amount: "5" };
@@ -256,7 +256,8 @@ test("max_gas_usd_per_tx: unset changes nothing; set, it refuses before signing;
 
   const raised = await policy.setPolicy({ maxGasUsdPerTx: "none" });
   assert.match(raised.raises.join("; "), /max_gas_usd_per_tx/);
-  assert.equal(policy.loadPolicy().max_gas_usd_per_tx, 0.01, "still in force while the removal waits");
+  assert.equal(policy.loadPolicy().max_gas_usd_per_tx ?? null, null, "gone at once");
+  await send.planSend(req, dear());
 
   setPolicy({ maxGasUsdPerTx: "1000" });
   const { c, state } = world("ethereum", { tokens: tokensOn("ethereum"), fee: 30_000_000_000n });

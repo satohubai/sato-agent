@@ -3,9 +3,9 @@
 What the command-line kit does on each chain. `sato-agent chains` (or `chains --json`) prints the same thing from the code
 (`src/coverage/chains.js`); where this page and the command differ, the command is right.
 
-A chain is used only if your limits name it (`sato-agent policy set --chains`). A wallet set up before Ethereum and Optimism were added
-does not get them by itself: adding a chain lets the agent do more, so it is your choice and is logged as a raise. All EVM chains use the
-same address.
+With no chain list, every chain is open. A list set with `sato-agent policy set --chains` limits the agent to those chains. A wallet whose
+list was set before Ethereum and Optimism were added does not get them by itself: adding a chain lets the agent do more, so it is your
+choice and is logged as a raise. All EVM chains use the same address.
 
 ## What is on
 
@@ -46,8 +46,8 @@ Read on 2026-12-23. Every symbol and number of decimals was also read from the c
 
 - **USDC.e is not USDC.** It is a bridged token; `--asset USDC` never means it. A send of it counts 1:1 against the USD limits, as
   Arbitrum's USDC.e does.
-- **Not pinned, so a send of one has no price and counts $0 against the USD limits** (it always waits for your yes, as any unpriced token
-  does; a `--unit-cap` can bound it): DAI, USDS, and wrapped BTC (WBTC, cbBTC) on either chain.
+- **Not pinned, so a send of one has no price and is not counted by the USD limits** (if you set a USD limit, the kit asks first unless
+  `--trade-warnings auto`; a `--unit-cap` can bound it): DAI, USDS, and wrapped BTC (WBTC, cbBTC) on either chain.
 - **USDT on Ethereum** is an older token: `transfer` and `approve` return nothing, and it refuses to change a non-zero allowance to another
   non-zero amount. Sends handle the empty return. A swap from USDT with an older approval still open sets it to 0 first, then approves
   the amount (two transactions, both shown). The bridge never approves USDT.
@@ -104,8 +104,8 @@ what each transaction may cost, set `--max-gas-usd-per-tx` (below).
   cap check at signing, use that estimate. A swap's preview figure on Arbitrum comes from the kit's simulation, which does not see that
   part, so it can be lower than what is signed.
 - **Optional cap:** `sato-agent policy set --max-gas-usd-per-tx <usd|none>`. It applies to every EVM transaction the kit signs, on every
-  EVM chain. Over the cap, or when the USD figure cannot be worked out, nothing is signed. Setting or lowering it applies at once; raising
-  or removing it waits like any other raise. Unset (the default), nothing changes. The reset that sets an allowance back to 0 after a swap
+  EVM chain. Over the cap, or when the USD figure cannot be worked out, nothing is signed. Every change to it applies at once; raising
+  or removing it is logged as a raise. Unset (the default), there is no cap. The reset that sets an allowance back to 0 after a swap
   or bridge is not held by it; the approval of 0 sent before a new approval is.
 - A swap or bridge is one or more transactions (any approval, then the trade), and the cap is applied to each one as it is signed: an
   approval can go through and the trade then be refused if fees rose in between. The allowance is then handled as after any failed trade.

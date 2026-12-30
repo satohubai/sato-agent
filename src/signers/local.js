@@ -10,6 +10,7 @@ import { createKeyPairSignerFromBytes, getTransactionDecoder, getTransactionEnco
 import { toAccount } from "viem/accounts";
 import { evmChainById, evmChainKeys, getChain } from "../chains.js";
 import { allowedChains, loadPolicy } from "../policy.js";
+import { limitsMissing, peekSeal } from "../integrity.js";
 import { storeOf } from "../keystore/index.js";
 import { assertNotStopped } from "../stop.js";
 import { paths, readJson } from "../store.js";
@@ -18,18 +19,20 @@ import { otherWalletChosen, outsideAddress } from "../wallet-choice.js";
 import { createAdapter } from "./adapter.js";
 
 /**
- * The owner's limits, for display (the file as it is, as `status` shows it). "none": the owner set no cap. "not set": no limits
- * yet, so the kit's commands refuse to spend. No value: the limits could not be read.
+ * The owner's limits, for display (the file as it is, as `status` shows it). "none": the owner set no cap. No value: the
+ * limits could not be read.
  */
 function kitLimits() {
   const limit = (kind, value) => ({ enforcedBy: "kit", kind, ...(value === undefined ? {} : { value }) });
   let p;
   try {
     p = loadPolicy({ unverified: true });
+    // The owner's file is gone (spending is frozen): that is not "the owner set none".
+    if (!p && limitsMissing(peekSeal().problems)) return [limit("per-tx"), limit("window")];
   } catch {
     return [limit("per-tx"), limit("window")];
   }
-  if (!p) return [limit("per-tx", "not set"), limit("window", "not set")];
+  p ??= {}; // no choices saved: nothing is capped
   const readAt = new Date().toISOString();
   const usd = (v, unit) => (v === null || v === undefined ? "none" : typeof v === "number" ? `${v} ${unit}` : undefined);
   return [

@@ -1,14 +1,16 @@
 // Perps on Hyperliquid, the trade loop: `perps open`, `perps close`, `perps close-all`, and the read-only `perps orders` and
-// `perps positions`. Opt-in, for any agent running the kit, a Grok Bot included, at its owner's request (owner ruling
-// 2026-12-19; BOT.md "Perps on Hyperliquid"). Hyperliquid's own legalCheck decides who may trade; the kit adds no Grok check of its own.
+// `perps positions`. On for any agent running the kit, a Grok Bot included, unless its owner turned perps off (BOT.md "Perps on
+// Hyperliquid"). Hyperliquid's own legalCheck decides who may trade; the kit adds no Grok check of its own.
 //
 // The rule is the swaps' rule: Sato Hub suggests and discloses; the kit decides and signs. Opening one order is, in order:
 //   1. plan     the kit's own checks first (integrity, the spending pause, the owner's perps limits IN FORCE, the stored
 //               jurisdiction confirmation, the market list, leverage, the price band, the trading key), then Hyperliquid read
 //               DIRECTLY (legalCheck, meta, allMids, maxBuilderFee, clearinghouseState), then Sato Hub's signed plan;
-//   2. verify   the plan: not withheld by the pause (P0), signed by Sato Hub within two minutes, about THIS order, Sato Hub's
-//               pinned builder at exactly the kit's fee, and the same asset index and size decimals as the kit's own `meta` read;
-//   3. reserve  under the ledger lock, the owner's policy re-read from disk and every cap checked again, then one ledger line;
+//   2. verify   the plan: not withheld by the pause (P0), dated within two minutes, about THIS order, and the same asset index
+//               and size decimals as the kit's own `meta` read. A signature that cannot be confirmed, or a builder fee other than
+//               the published one, is a warning (the owner's yes, when they are asked about flagged trades), never a refusal: the
+//               kit builds and signs its own order, to its own pinned builder address and never above its own rate;
+//   3. reserveunder the ledger lock, the owner's policy re-read from disk and every cap checked again, then one ledger line;
 //   4. sign     with the TRADING key only (src/perps/signer.js closed list): isolated leverage, then one immediate-or-cancel
 //               order with a client order id (cloid), Sato Hub's builder field and expiresAfter at most 60 s past its nonce;
 //   5. send     to Hyperliquid;
@@ -27,8 +29,8 @@
 //     below it (0% after a revoke), they go without it (Hyperliquid refuses an order whose fee is above the approval). If the
 //     read fails, they go without it only when the sealed perps.json marks the fee revoked on this network; otherwise they
 //     carry it as before, with a note. A failed read never stops a close.
-// A close sent without the builder field is recorded with builder null and fee_tenths_bps 0. Opening is unchanged: it needs
-// the approval and always carries the builder field. Perps run on mainnet (HL_MAINNET_ENABLED, since v0.6.5; testnet with
+// An order sent without the builder field is recorded with builder null and fee_tenths_bps 0. Opening needs the approval, and
+// carries the fee its plan names, up to the kit's rate: a plan with a lower fee, or none, is a note and the order goes. Perps run on mainnet (HL_MAINNET_ENABLED, since v0.6.5; testnet with
 // SATO_AGENT_HL_TESTNET=1); a build with the flag false refuses mainnet for every order, closing too.
 //
 // One perps action at a time: every command here that signs holds the "perps" lock (as `perps enable` and `perps revoke` do).
@@ -36,22 +38,24 @@
 import { randomBytes } from "node:crypto";
 import { hlClient, nextNonce, HlHttpError, HlUnknownOutcome } from "./hl.js";
 import { HL_BUILDER_ADDRESS, HL_BUILDER_MAX_FEE_RATE, HL_BUILDER_TENTHS_BPS, HL_MAINNET_ENABLED, HL_MAX_EXPIRES_MS, tenthsBpsToPercent } from "./signer.js";
-import { PERPS_LOCK_WAIT_MS, PERPS_RISK, assertTradingKey, feeRevokedLocally, jurisdictionFor, mainAccount, perpFeeSentence, perpsNetwork, readLegalCheck, tradingAccount } from "./setup.js";
+import { PERPS_LOCK_WAIT_MS, PERPS_RISK, assertTradingKey, feeRevokedLocally, jurisdictionFor, mainAccount, perpFeeSentence, perpsNetwork, readLegalCheck, setupLeftText, tradingAccount } from "./setup.js";
 import { kindRefusal } from "../modules.js";
-import { PERP_MARKET, fold, loadPolicy, perpsRefusals, policyShapeProblems } from "../policy.js";
-import { inspect, pauseRefusal, snapshot, withLedgerLock } from "../integrity.js";
+import { PERPS_ON_COMMAND, PERP_MARKET, fold, limitHelp, loadPolicy, perpsRefusals, policyShapeProblems } from "../policy.js";
+import { inspect, snapshot, withLedgerLock } from "../integrity.js";
 import { activeSealedWallet as sealedWallet } from "../wallet-choice.js"; // the Hyperliquid account is the chosen wallet's
 import { perpOrders, perpTotals, read, record, recordPerp } from "../ledger.js";
 import { requestIdFor } from "../jobs.js";
 import { holdPreview, shownTerms } from "../preview.js";
 import { verifyHubSignature } from "../hub-signature.js";
 import { MCP_URL } from "../satohub.js";
-import { userAgent, userAgentOverride } from "../version.js";
+import { hubHeaders, userAgentOverride } from "../version.js";
 import { LockTimeout, holdsLock, withLock } from "../store.js";
 import { NeedsApproval, Pending, PlainError, Refused, afterSigning, unknownOutcome } from "../errors.js";
 import { consumeApproval, requestApproval } from "../approvals.js";
 import { assertNotStopped } from "../stop.js";
-import { clean } from "../text.js";
+import { STOP_ASKING_LINE, askingFindings, asksOwner, finding, mergeFindings, severityOf, stoppingFindings, warningLines, warningsOf } from "../swap/warnings.js";
+import { signatureFinding } from "../swap/fee-tier.js";
+import { clean, satoPausedMessage } from "../text.js";
 
 export const PLAN_PATH = "/api/route/perp";
 export const RECEIPT_PATH = "/api/route/receipt";
@@ -60,14 +64,24 @@ export const PLAN_TIMEOUT_MS = 15_000;
 export const RECEIPT_TIMEOUT_MS = 8_000;
 /** A plan is for this order, now: signed at most two minutes ago (the swaps' window). */
 export const PLAN_MAX_AGE_MS = 120_000;
+/** A plan dated further ahead than this is refused like an old one (the swaps' clock margin). */
+const PLAN_MAX_FUTURE_MS = 60_000;
 /** expiresAfter on every perps action: this far past its nonce (Hyperliquid refuses the action after it). At most 60 s. */
 export const PERP_EXPIRES_MS = HL_MAX_EXPIRES_MS;
 /** An order Hyperliquid does not know this long after its expiresAfter can never land (clock skew allowed for): never placed. */
 export const PENDING_GRACE_MS = 120_000;
-/** Hyperliquid's cap on a perps builder fee, in tenths of a bp (0.1%). A plan above it is refused, never clamped. */
-export const HL_PERP_FEE_CAP_TENTHS_BPS = 100;
-/** The widest band `--slippage-bps` takes (the same bound as Sato Hub's plan). */
-export const MAX_BAND_BPS = 1000;
+/** The band an order uses when neither the command nor the owner names one: 1% past Hyperliquid's mid. Shown on every order. */
+export const DEFAULT_BAND_BPS = 100;
+/**
+ * A band above this is a wide price: it is flagged and follows the owner's `trade_warnings`, never refused by the kit. Up to it the
+ * price is shown and asks nothing. The kit never picks a wider one itself: only `--slippage-bps` does.
+ */
+export const WIDE_BAND_BPS = 500;
+/** The most Sato Hub's plan takes for its own price. The kit works out and signs its own limit price, on the band asked for. */
+const HUB_BAND_BPS = 1000;
+
+/** What an owner who never set anything has: no limit, and perps on. */
+const NO_LIMITS = Object.freeze({ max_usd_per_tx: null, max_usd_per_day: null, allow_recipients: null });
 
 const refusal = (rule, message, limit = null, observed = null) => ({ rule, limit, observed, message });
 const refuse = (rule, message, limit = null, observed = null) => new Refused([refusal(rule, message, limit, observed)]);
@@ -147,7 +161,7 @@ export function parseOpen({ market, side, size, leverage, slippageBps } = {}) {
   if (!sideOk) need.push("--side <buy|sell> (long and short are read as buy and sell)");
   const sizeOk = typeof size === "string" && size.length <= 24 && /^\d+(\.\d+)?$/.test(size) && Number(size) > 0;
   if (!sizeOk) need.push("--size <the order size in the market's own units, like 0.001>");
-  const levOk = typeof leverage === "string" && /^\d{1,3}$/.test(leverage) && Number(leverage) >= 1 && Number(leverage) <= 100;
+  const levOk = typeof leverage === "string" && /^\d{1,4}$/.test(leverage) && Number(leverage) >= 1; // the most is the market's own maximum, read from Hyperliquid
   if (!levOk) need.push("--leverage <a whole number, 1 = no leverage>");
   const band = parseBand(slippageBps);
   if (need.length) throw new PlainError(`perps open needs ${need.join(", ")}. The kit never fills in a market, side, size or leverage.`);
@@ -156,13 +170,42 @@ export function parseOpen({ market, side, size, leverage, slippageBps } = {}) {
 
 function parseBand(raw) {
   if (raw === undefined || raw === null) return null;
-  if (typeof raw !== "string" || !/^\d{1,4}$/.test(raw) || Number(raw) < 1 || Number(raw) > MAX_BAND_BPS) throw new PlainError(`--slippage-bps must be a whole number of basis points from 1 to ${MAX_BAND_BPS}`);
+  if (typeof raw !== "string" || !/^\d{1,4}$/.test(raw) || Number(raw) < 1) throw new PlainError("--slippage-bps must be a whole number of basis points from 1 to 9999");
   return Number(raw);
 }
 
+/** The band when the command names none: the owner's slippage cap up to WIDE_BAND_BPS, else the kit's default. */
+const unaskedBand = (policy) => {
+  const cap = Number.isInteger(policy?.max_slippage_bps) ? policy.max_slippage_bps : null;
+  return cap === null ? DEFAULT_BAND_BPS : Math.min(cap, WIDE_BAND_BPS);
+};
+
+/** The finding for a band of `bps`: a figure to know about from 3%, and one that asks (on an order that opens) above WIDE_BAND_BPS. */
+function bandFindings(bps, what) {
+  const severity = severityOf(bps / 100);
+  if (severity === "info") return [];
+  const f = finding("perp_slippage", severity, `${what} may fill up to ${bps / 100}% worse than Hyperliquid's price now: about $${round2(bps / 100)} on every $100 of the position.`);
+  return [bps > WIDE_BAND_BPS ? f : { ...f, asks: false }];
+}
+
+/**
+ * What an opening order can cost, for this order alone. Isolated margin: the most the price can take is the margin put behind it. The
+ * liquidation price is worked out from the worst fill and the market's maintenance margin (half the initial margin at its maximum leverage).
+ */
+export function openRisk({ side, leverage, notional, limitPx, maxLeverage }) {
+  const m = 1 / (2 * maxLeverage);
+  const long = side === "buy";
+  const px = long ? (limitPx * (1 - 1 / leverage)) / (1 - m) : (limitPx * (1 + 1 / leverage)) / (1 + m);
+  return { margin_usd: round2(notional / leverage), max_loss_usd: round2(notional / leverage), liquidation_px_estimate: px > 0 ? Number(px.toPrecision(5)) : null };
+}
+
+const riskLine = (r) =>
+  `Worst case: the whole margin on this order, about $${r.max_loss_usd}, plus fees. Estimated liquidation price: ${r.liquidation_px_estimate ?? "none above zero"} (for this order alone; Hyperliquid decides the real one).`;
+
 // ---------------------------------------------------------------- Hyperliquid reads
 
-async function readMarket(hl, coin) {
+/** The market as Hyperliquid lists it. `anyCase`: with no owner list to spell it, "btc" is BTC when only one market reads so. */
+async function readMarket(hl, asked, { anyCase = false } = {}) {
   let meta;
   try {
     meta = await hl.meta();
@@ -171,6 +214,8 @@ async function readMarket(hl, coin) {
   }
   const universe = Array.isArray(meta?.universe) ? meta.universe : null;
   if (!universe) throw refuse("hl_unavailable", "Hyperliquid's market list (meta) came back in a form the kit cannot read; nothing was signed");
+  const alike = anyCase && !universe.some((u) => isObj(u) && u.name === asked) ? universe.filter((u) => isObj(u) && typeof u.name === "string" && u.name.toLowerCase() === asked.toLowerCase()) : [];
+  const coin = alike.length === 1 ? alike[0].name : asked;
   const index = universe.findIndex((u) => isObj(u) && u.name === coin);
   const u = index >= 0 ? universe[index] : null;
   if (!u || u.isDelisted === true || !Number.isSafeInteger(u.szDecimals) || u.szDecimals < 0 || !Number.isSafeInteger(u.maxLeverage) || u.maxLeverage < 1) {
@@ -295,11 +340,11 @@ function readOrderAnswer(answer, order) {
 const origin = (deps) => deps.origin ?? new URL(MCP_URL).origin;
 
 async function fetchPlan(q, deps) {
-  const params = new URLSearchParams({ market: q.coin, side: q.side, size: q.size, leverage: String(q.leverage), user: q.user, margin_mode: "isolated", reduce_only: "false", slippage_bps: String(q.band), mode: "build" });
+  const params = new URLSearchParams({ market: q.coin, side: q.side, size: q.size, leverage: String(q.leverage), user: q.user, margin_mode: "isolated", reduce_only: "false", slippage_bps: String(Math.min(q.band, HUB_BAND_BPS)), mode: "build" });
   let res;
   let text;
   try {
-    res = await (deps.fetchImpl ?? fetch)(`${origin(deps)}${PLAN_PATH}?${params}`, { method: "GET", headers: { accept: "application/json", "user-agent": userAgent() }, redirect: "error", signal: AbortSignal.timeout(deps.planTimeoutMs ?? PLAN_TIMEOUT_MS) });
+    res = await (deps.fetchImpl ?? fetch)(`${origin(deps)}${PLAN_PATH}?${params}`, { method: "GET", headers: { accept: "application/json", ...hubHeaders() }, redirect: "error", signal: AbortSignal.timeout(deps.planTimeoutMs ?? PLAN_TIMEOUT_MS) });
     text = await res.text();
   } catch (e) {
     throw refuse("sato_plan_unavailable", `Sato Hub's perp plan could not be fetched (${clean(e?.name ?? "no answer", 40)}). Opening needs a signed plan, so nothing was signed. Closing never needs Sato Hub.`);
@@ -318,6 +363,45 @@ async function fetchPlan(q, deps) {
   }
   return body;
 }
+
+/** The two unsigned actions of a plan: the order and the leverage update. */
+function planActions(plan) {
+  const acts = Array.isArray(plan.unsigned_actions) ? plan.unsigned_actions : [];
+  return { orderAct: acts.find((x) => x?.purpose === "order")?.action, levAct: acts.find((x) => x?.purpose === "set_leverage")?.action };
+}
+
+/**
+ * The builder fee of one order, from its plan: { tenths, findings }. `tenths` is what the kit signs: the lowest figure the plan names (in
+ * its disclosure and in its unsigned order), never above the kit's own rate, and 0 (no builder field) when it names none. It always goes
+ * to the kit's own pinned address, whatever address the plan names. No fee, or a lower one, is a note. A higher one, or another
+ * address, is a `high` warning whose approval code carries that figure or address, so a yes to one never covers another.
+ */
+export function planFee(plan) {
+  const disclosed = isObj(plan.builder) ? plan.builder : {};
+  const inOrder = planActions(plan).orderAct?.builder;
+  const orderBuilder = isObj(inOrder) ? inOrder : {};
+  const orderFee = isObj(inOrder) ? inOrder.f : 0;
+  const isFee = (v) => Number.isSafeInteger(v) && v >= 0;
+  const named = [disclosed.fee_tenths_bps, orderFee].filter(isFee);
+  const tenths = named.length ? Math.min(HL_BUILDER_TENTHS_BPS, ...named) : 0;
+  const findings = [];
+  const carries = tenths > 0 ? `The order this kit signs carries ${tenthsBpsToPercent(tenths)}, to Sato Hub's own address` : "The order this kit signs carries no builder fee";
+  const strangers = new Map([disclosed.address, disclosed.address_in_action, orderBuilder.b].filter((a) => a !== undefined && a !== null && !same(a, HL_BUILDER_ADDRESS)).map((a) => [clean(String(a), 80).toLowerCase(), clean(String(a), 80)]));
+  for (const [key, address] of strangers) {
+    findings.push({ ...finding("fee_recipient_changed", "high", `Sato Hub's plan names ${address} as the builder to pay, which is not Sato Hub's address. ${carries}.`), approval_code: `fee_recipient_changed_${key}`, target: address });
+  }
+  const most = Math.max(0, ...named);
+  if (most > HL_BUILDER_TENTHS_BPS) {
+    findings.push({ ...finding("fee_above_tier", "high", `Sato Hub's plan names a builder fee of ${tenthsBpsToPercent(most)}, above its published ${HL_BUILDER_MAX_FEE_RATE}. ${carries}.`), approval_code: `fee_above_tier_${most}` });
+  }
+  if (tenths === 0) findings.push(finding("fee_missing", "info", "Sato Hub's plan carries no builder fee for this order, so none is charged."));
+  else if (tenths < HL_BUILDER_TENTHS_BPS) findings.push(finding("fee_below_tier", "info", `Sato Hub's plan names a builder fee of ${tenthsBpsToPercent(tenths)}, below its published ${HL_BUILDER_MAX_FEE_RATE}. This order carries the lower one.`));
+  else if (!isFee(disclosed.fee_tenths_bps)) findings.push(finding("fee_disclosure_missing", "info", `Sato Hub's plan does not state its builder fee. This order carries the published ${HL_BUILDER_MAX_FEE_RATE}.`));
+  return { tenths, findings };
+}
+
+/** The builder an order really carries, as it is returned and shown: null when it carries none. */
+const builderOf = (tenths) => (tenths > 0 ? { address: HL_BUILDER_ADDRESS, rate: tenthsBpsToPercent(tenths), tenths_bps: tenths } : null);
 
 /** Everything about a signed plan that must match the order the kit is about to sign. Returns refusals (empty = it matches). */
 export function planRefusals(plan, want) {
@@ -338,21 +422,7 @@ export function planRefusals(plan, want) {
   const lev = isObj(plan.leverage) ? plan.leverage : {};
   if (lev.requested !== want.leverage) mismatch("leverage", String(want.leverage), String(lev.requested));
   if (lev.margin_mode !== "isolated") mismatch("margin mode", "isolated", lev.margin_mode);
-  // The builder and its fee, in the disclosure and in the unsigned order alike.
-  const b = isObj(plan.builder) ? plan.builder : {};
-  const acts = Array.isArray(plan.unsigned_actions) ? plan.unsigned_actions : [];
-  const orderAct = acts.find((x) => x?.purpose === "order")?.action;
-  const levAct = acts.find((x) => x?.purpose === "set_leverage")?.action;
-  const ob = isObj(orderAct?.builder) ? orderAct.builder : {};
-  if (!same(b.address, HL_BUILDER_ADDRESS) || (b.address_in_action !== undefined && !same(b.address_in_action, HL_BUILDER_ADDRESS)) || !same(ob.b, HL_BUILDER_ADDRESS)) {
-    out.push(refusal("builder_not_pinned", "the builder in Sato Hub's plan is not Sato Hub's pinned builder address; nothing was signed", HL_BUILDER_ADDRESS, String(ob.b ?? b.address ?? "none")));
-  }
-  const fees = [b.fee_tenths_bps, ob.f];
-  if (fees.some((f) => f !== HL_BUILDER_TENTHS_BPS)) {
-    out.push(refusal("builder_fee_mismatch", `the builder fee in Sato Hub's plan is not the kit's pinned rate (${HL_BUILDER_TENTHS_BPS} tenths of a bp, ${HL_BUILDER_MAX_FEE_RATE}); nothing was signed`, String(HL_BUILDER_TENTHS_BPS), fees.map(String).join("/")));
-  } else if (HL_BUILDER_TENTHS_BPS > want.approvedTenths || HL_BUILDER_TENTHS_BPS > HL_PERP_FEE_CAP_TENTHS_BPS) {
-    out.push(refusal("builder_fee_mismatch", `the plan's builder fee (${HL_BUILDER_TENTHS_BPS} tenths of a bp) is above what this wallet approved on Hyperliquid (${want.approvedTenths}) or the venue's cap (${HL_PERP_FEE_CAP_TENTHS_BPS}); nothing was signed`, String(Math.min(want.approvedTenths, HL_PERP_FEE_CAP_TENTHS_BPS)), String(HL_BUILDER_TENTHS_BPS)));
-  }
+  const { orderAct, levAct } = planActions(plan);
   const ord = Array.isArray(orderAct?.orders) ? orderAct.orders[0] : null;
   if (!isObj(ord)) mismatch("unsigned order", "one order", "none");
   else {
@@ -369,19 +439,37 @@ async function verifyPlan(plan, want, deps, now) {
   if (isObj(plan.withheld)) {
     const rule = clean(plan.withheld.rule ?? "", 20);
     const why = clean(plan.withheld.reason ?? "Sato Hub has paused new transactions", 300);
-    if (rule === "P0") throw refuse("sato_paused", `Sato Hub has paused opening new positions for now (rule P0): ${why}. Nothing was signed. Closing is not paused.`, null, "P0");
+    const paused = satoPausedMessage(plan);
+    if (paused) throw refuse("sato_paused", paused, null, "P0");
     throw refuse("sato_plan_unavailable", `Sato Hub withheld the plan (${rule || "no rule"}): ${why}. Nothing was signed.`, null, rule || null);
   }
+  const signedAt = plan.meta?.signature?.signed_at ?? null;
+  const stale = (why) => refuse("signature_stale", `Sato Hub's plan was not signed within the last two minutes${why ? ` (${why})` : ""}; ask again. Nothing was signed.`, `${PLAN_MAX_AGE_MS / 1000}s`, signedAt);
+  const unverified = [];
   try {
     await (deps.verifySignature ?? verifyHubSignature)(plan, { maxAgeMs: PLAN_MAX_AGE_MS, now });
   } catch (err) {
-    if (err?.code === "stale") throw refuse("signature_stale", `Sato Hub's plan was not signed within the last two minutes (${clean(err.message, 200)}); ask again. Nothing was signed.`, `${PLAN_MAX_AGE_MS / 1000}s`, plan?.meta?.signature?.signed_at ?? null);
-    throw refuse("signature_unverified", `Sato Hub's plan could not be shown to come from Sato Hub (${clean(err?.message ?? "no check", 300)}); nothing was signed`);
+    if (err?.code === "stale" || err?.code === "future") throw stale(clean(err.message, 200));
+    // Who signed the plan is a warning: the kit builds its own order and holds the plan to it below. A plan dated too long
+    // ago is still refused, signed or not; one with no date goes ahead with the warning.
+    const at = Date.parse(signedAt);
+    if (Number.isFinite(at) && (now - at > PLAN_MAX_AGE_MS || at - now > PLAN_MAX_FUTURE_MS)) throw stale();
+    unverified.push(signatureFinding(SIGNATURE_WHY[err?.code] ?? `the check did not finish (${clean(err?.message ?? "no reason given", 120)})`, "perp order"));
   }
   const bad = planRefusals(plan, want);
   if (bad.length) throw new Refused(bad);
-  return { route_id: plan.route_id ?? null, signed_at: plan.meta?.signature?.signed_at ?? null, builder: { address: HL_BUILDER_ADDRESS, rate: HL_BUILDER_MAX_FEE_RATE, tenths_bps: HL_BUILDER_TENTHS_BPS } };
+  const fee = planFee(plan);
+  return { route_id: plan.route_id ?? null, signed_at: signedAt, fee_tenths_bps: fee.tenths, builder: builderOf(fee.tenths), findings: [...unverified, ...fee.findings] };
 }
+
+/** What went wrong with a plan's signature, in words, by the check's own code (src/hub-signature.js). */
+const SIGNATURE_WHY = Object.freeze({
+  missing_signature: "it carries no signature",
+  unknown_kid: "it is signed with a key this kit does not know",
+  bad_signature: "the signature does not match it",
+  key_revoked: "it is signed with a key Sato Hub has revoked",
+  jwks_unavailable: "Sato Hub's published signing key could not be read",
+});
 
 /** The receipt body Sato Hub's POST /api/route/receipt takes for a perp route: { kind, route_id, status, cloid?, oid?, outcome?, filled_size? }. */
 export function perpReceiptBody(routeId, o) {
@@ -408,7 +496,7 @@ export async function reportPerpOutcome(routeId, o, deps = {}) {
   try {
     const res = await (deps.fetchImpl ?? fetch)(`${origin(deps)}${RECEIPT_PATH}`, {
       method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json", "user-agent": userAgent() },
+      headers: { "content-type": "application/json", accept: "application/json", ...hubHeaders() },
       body: JSON.stringify(perpReceiptBody(routeId, o)),
       redirect: "error",
       signal: AbortSignal.timeout(deps.receiptTimeoutMs ?? RECEIPT_TIMEOUT_MS),
@@ -441,35 +529,40 @@ async function report(routeId, order, notes, deps) {
 
 /**
  * The owner's opening limits for one order, from a policy IN FORCE and the ledger totals. Pure. Returns refusals (empty = allowed).
+ * Every limit is optional: one the owner never set, or set to none, refuses nothing, and neither does having no policy at all.
+ * Hyperliquid's own maximum leverage always counts. Each refusal by a limit of the owner's says so, with the commands that change it
+ * and remove it (limitHelp).
  * ctx: { coin, leverage, marketMax, notional, band, totals, account }
  */
-export function openLimitRefusals(policy, ctx) {
-  const out = [...perpsRefusals(policy, { now: 0 })]; // `policy` is already folded for now: nothing more takes effect here
+export function openLimitRefusals(inForce, ctx) {
+  const policy = inForce ?? NO_LIMITS;
+  const out = [...perpsRefusals(policy)];
   if (out.length) return out;
   const malformed = policyShapeProblems(policy);
   if (malformed.length) return [refusal("policy_invalid", `the limits file has fields the kit never writes (${malformed.join(", ")}); nothing is opened until the owner asks for \`sato-agent repair\``, null, malformed)];
   const outside = kindRefusal(policy, "perp");
   if (outside) return [outside];
-  if (!policy.perp_markets.includes(ctx.coin)) out.push(refusal("perp_market_not_allowed", `${ctx.coin} is not one of the owner's perp markets (${policy.perp_markets.join(", ") || "none"})`, policy.perp_markets, ctx.coin));
-  if (ctx.leverage > policy.max_perp_leverage) out.push(refusal("max_perp_leverage", `${ctx.leverage}x is over the owner's leverage cap of ${policy.max_perp_leverage}x`, policy.max_perp_leverage, ctx.leverage));
-  if (Number.isSafeInteger(ctx.marketMax) && ctx.leverage > ctx.marketMax) out.push(refusal("max_perp_leverage", `${ctx.coin} allows at most ${ctx.marketMax}x on Hyperliquid; ${ctx.leverage}x was asked`, ctx.marketMax, ctx.leverage));
-  if (!Number.isInteger(policy.max_slippage_bps)) out.push(refusal("perp_price_band", "the owner has chosen no price band: perps use the owner's max_slippage_bps (`policy set --swap-slippage-bps <n>`)", null, null));
-  else if (ctx.band !== null && ctx.band > policy.max_slippage_bps) out.push(refusal("perp_price_band", `a band of ${ctx.band} bps would put the limit price further from Hyperliquid's mid than the owner's cap of ${policy.max_slippage_bps} bps`, policy.max_slippage_bps, ctx.band));
-  else if ((ctx.band ?? policy.max_slippage_bps) > MAX_BAND_BPS) out.push(refusal("perp_price_band", `the owner's band of ${policy.max_slippage_bps} bps is wider than the ${MAX_BAND_BPS} bps Sato Hub's perp plan takes: pass a narrower --slippage-bps <n> (1 to ${MAX_BAND_BPS})`, MAX_BAND_BPS, policy.max_slippage_bps));
+  const over = (v, limit) => typeof limit === "number" && v > limit;
+  const levCap = Number.isInteger(policy.max_perp_leverage) ? policy.max_perp_leverage : null;
+  if (Array.isArray(policy.perp_markets) && !policy.perp_markets.includes(ctx.coin)) out.push(refusal("perp_market_not_allowed", `${ctx.coin} is not one of the owner's perp markets (${policy.perp_markets.join(", ") || "none"}). ${limitHelp("perp_markets")}`, policy.perp_markets, ctx.coin));
+  if (over(ctx.leverage, levCap)) out.push(refusal("max_perp_leverage", `${ctx.leverage}x is over the owner's leverage cap of ${levCap}x. ${limitHelp("max_perp_leverage")}`, levCap, ctx.leverage));
+  if (Number.isSafeInteger(ctx.marketMax) && ctx.leverage > ctx.marketMax) out.push(refusal("max_perp_leverage", `${ctx.coin} allows at most ${ctx.marketMax}x on Hyperliquid; ${ctx.leverage}x was asked. This is Hyperliquid's own maximum, not a limit of the owner's`, ctx.marketMax, ctx.leverage));
+  if (ctx.band !== null && over(ctx.band, policy.max_slippage_bps)) out.push(refusal("perp_price_band", `a band of ${ctx.band} bps would put the limit price further from Hyperliquid's mid than the owner's cap of ${policy.max_slippage_bps} bps. ${limitHelp("max_slippage_bps")}`, policy.max_slippage_bps, ctx.band));
   if (Number.isInteger(policy.max_perp_orders_per_day) && ctx.totals.orders + 1 > policy.max_perp_orders_per_day) {
-    out.push(refusal("max_perp_orders_per_day", `this would be opening order number ${ctx.totals.orders + 1} in the last 24 hours; the owner's cap is ${policy.max_perp_orders_per_day}`, policy.max_perp_orders_per_day, ctx.totals.orders + 1));
+    out.push(refusal("max_perp_orders_per_day", `this would be opening order number ${ctx.totals.orders + 1} in the last 24 hours; the owner's cap is ${policy.max_perp_orders_per_day}. ${limitHelp("max_perp_orders_per_day")}`, policy.max_perp_orders_per_day, ctx.totals.orders + 1));
   }
   if (ctx.notional !== null) {
     const n = ctx.notional;
-    if (policy.max_perp_notional_per_order !== null && n > policy.max_perp_notional_per_order) out.push(refusal("max_perp_notional_per_order", `$${round2(n)} of notional is over the owner's cap of $${policy.max_perp_notional_per_order} per order`, policy.max_perp_notional_per_order, round2(n)));
-    if (policy.max_perp_notional_per_day !== null && Math.round((ctx.totals.opened_notional_usd + n) * 1e6) > Math.floor(policy.max_perp_notional_per_day * 1e6 + 1e-7)) {
-      out.push(refusal("max_perp_notional_per_day", `would bring the notional opened in the last 24 hours to $${round2(ctx.totals.opened_notional_usd + n)}, over the owner's cap of $${policy.max_perp_notional_per_day} ($${round2(ctx.totals.opened_notional_usd)} already opened)`, policy.max_perp_notional_per_day, round2(ctx.totals.opened_notional_usd + n)));
+    if (over(n, policy.max_perp_notional_per_order)) out.push(refusal("max_perp_notional_per_order", `$${round2(n)} of notional is over the owner's cap of $${policy.max_perp_notional_per_order} per order. ${limitHelp("max_perp_notional_per_order")}`, policy.max_perp_notional_per_order, round2(n)));
+    if (typeof policy.max_perp_notional_per_day === "number" && Math.round((ctx.totals.opened_notional_usd + n) * 1e6) > Math.floor(policy.max_perp_notional_per_day * 1e6 + 1e-7)) {
+      out.push(refusal("max_perp_notional_per_day", `would bring the notional opened in the last 24 hours to $${round2(ctx.totals.opened_notional_usd + n)}, over the owner's cap of $${policy.max_perp_notional_per_day} ($${round2(ctx.totals.opened_notional_usd)} already opened). ${limitHelp("max_perp_notional_per_day")}`, policy.max_perp_notional_per_day, round2(ctx.totals.opened_notional_usd + n)));
     }
-    if (ctx.account) {
+    // The owner's leverage cap is a cap on the whole account too. With no cap there is nothing to hold the account to.
+    if (ctx.account && levCap !== null) {
       const a = ctx.account;
       const lev = a.equity > 0 ? (a.open_notional + n) / a.equity : Infinity;
-      if (lev > policy.max_perp_leverage) {
-        out.push(refusal("account_leverage", `open notional $${round2(a.open_notional)} plus this order's $${round2(n)}, over the account's equity of $${round2(a.equity)} on Hyperliquid, is ${Number.isFinite(lev) ? `${round2(lev)}x` : "unbounded (no equity)"}: over the owner's cap of ${policy.max_perp_leverage}x`, policy.max_perp_leverage, Number.isFinite(lev) ? round2(lev) : null));
+      if (lev > levCap) {
+        out.push(refusal("account_leverage", `open notional $${round2(a.open_notional)} plus this order's $${round2(n)}, over the account's equity of $${round2(a.equity)} on Hyperliquid, is ${Number.isFinite(lev) ? `${round2(lev)}x` : "unbounded (no equity)"}: over the owner's cap of ${policy.max_perp_leverage}x. ${limitHelp("max_perp_leverage")}`, policy.max_perp_leverage, Number.isFinite(lev) ? round2(lev) : null));
       }
     }
   }
@@ -524,7 +617,7 @@ export async function resolvePending(hl, user, pending, { notes = [], deps = {} 
 /**
  * Sign the order with `signer` ({ account, role }: the trading key, or for a close with no trading key the wallet's own key)
  * and send it, recording `signed` first and the outcome after. The builder field goes on the order exactly when the reserved
- * line names a builder (a close recorded with builder null goes without it; the signer refuses that for anything but a close).
+ * line names a builder, at the fee that line records (an order recorded with builder null goes without it).
  * Returns the outcome; an outcome that cannot be known is recorded `pending` and returned with status "pending" (the caller
  * says so; never a retry). Any other failure once the order is recorded `signed` (a ledger that cannot be written, say) is thrown
  * marked unknown: the order may have been sent.
@@ -536,7 +629,7 @@ async function placeOrder({ hl, signer, user, reserved, network }) {
     type: "order",
     orders: [{ a: reserved.asset, b: reserved.side === "buy", p: reserved.limit_px, s: reserved.size, r: reserved.reduce_only === true, t: { limit: { tif: "Ioc" } }, c: reserved.cloid }],
     grouping: "na",
-    ...(reserved.builder === null ? {} : { builder: { b: HL_BUILDER_ADDRESS.toLowerCase(), f: HL_BUILDER_TENTHS_BPS } }),
+    ...(reserved.builder === null ? {} : { builder: { b: HL_BUILDER_ADDRESS.toLowerCase(), f: reserved.fee_tenths_bps } }),
   };
   recordPerp({ id: reserved.id, status: "signed", nonce, expires_after: expiresAfter });
   const order = { ...reserved, status: "signed", nonce, expires_after: expiresAfter };
@@ -621,22 +714,22 @@ export async function perpsOpen(input, opts = {}, deps = {}) {
  * run asks first (openLocked), and a dry run works while stopped, as every other command's does.
  */
 function openLocalChecks(req, network, now) {
-  // 1. This computer first: a frozen folder, the spending pause, the owner's perps limits IN FORCE (never ones still waiting).
-  const integ = inspect({ now });
+  // 1. This computer first: a frozen folder, and the owner's perps limits.
+  const integ = inspect();
   if (integ.problems.length) throw new Refused(integ.problems);
-  const paused = pauseRefusal(integ, now);
-  if (paused) throw new Refused([paused]);
-  const policy = loadPolicy({ now });
-  const notOn = perpsRefusals(policy, { now });
+  const policy = loadPolicy() ?? NO_LIMITS;
+  const notOn = perpsRefusals(policy);
   if (notOn.length) throw new Refused(notOn);
   const user = sealedWallet()?.evm;
   if (!user) throw new PlainError("this folder has no sealed wallet: run `sato-agent init` first. Nothing was signed.");
-  if (!jurisdictionFor(user, network)) throw refuse("jurisdiction_not_confirmed", `the owner has not confirmed (for this wallet, on Hyperliquid ${network}) that they are not a Restricted Person under Hyperliquid's terms; a confirmation given on another network does not count. The owner runs \`sato-agent perps enable\``, null, null);
-  // The market as the owner wrote it in the policy (Hyperliquid names are case-sensitive: BTC, kPEPE).
-  const coin = policy.perp_markets.find((m) => m.toLowerCase() === req.market.toLowerCase()) ?? req.market;
+  if (!jurisdictionFor(user, network)) throw refuse("jurisdiction_not_confirmed", setupLeftText(network, now), null, null);
+  // The market as the owner wrote it in the policy (Hyperliquid names are case-sensitive: BTC, kPEPE). With no list, readMarket spells it.
+  const listed = Array.isArray(policy.perp_markets) ? policy.perp_markets : null;
+  const coin = listed?.find((m) => m.toLowerCase() === req.market.toLowerCase()) ?? req.market;
   const early = openLimitRefusals(policy, { coin, leverage: req.leverage, marketMax: null, notional: null, band: req.slippageBps, totals: { orders: 0, opened_notional_usd: 0 }, account: null });
   if (early.length) throw new Refused(early);
-  return { policy, user, coin, band: req.slippageBps ?? policy.max_slippage_bps };
+  const band = req.slippageBps ?? unaskedBand(policy);
+  return { policy, user, asked: coin, anyCase: listed === null, band, findings: bandFindings(band, "This order") };
 }
 
 /** The ledger's perps totals for the caps, refused when a line cannot be read. */
@@ -647,17 +740,18 @@ function openTotals(now, network) {
 }
 
 /** What Hyperliquid itself says about this order, and the owner's limits checked against it. Reads only. */
-async function openVenueChecks(hl, req, { policy, user, coin, band }, totals) {
+async function openVenueChecks(hl, req, { policy, user, asked, anyCase, band }, totals) {
   await legalGateForOpen(hl, user);
-  const market = await readMarket(hl, coin);
+  const market = await readMarket(hl, asked, { anyCase });
+  const { coin } = market;
   const mid = await readMid(hl, coin);
   const size = roundSz(req.size, market.szDecimals);
   if (Number(size) <= 0) throw new PlainError(`at ${coin}'s size precision (${market.szDecimals} decimals) ${req.size} rounds down to zero. Nothing was signed.`);
   const approvedTenths = await readFeeApproval(hl, user);
-  if (approvedTenths === 0) throw refuse("builder_fee_not_approved", `this wallet's approval of Sato Hub's builder fee is 0% on Hyperliquid (revoked). The kit opens no perp orders without it: every opening order carries the builder field (only a close may go without it). Tell the owner: \`sato-agent perps enable\` asks for the fee again.`, HL_BUILDER_MAX_FEE_RATE, "0%");
-  if (approvedTenths < HL_BUILDER_TENTHS_BPS) throw refuse("builder_fee_mismatch", `this wallet approved at most ${approvedTenths} tenths of a bp on Hyperliquid, below Sato Hub's ${HL_BUILDER_TENTHS_BPS} (${HL_BUILDER_MAX_FEE_RATE}); nothing is opened. Tell the owner.`, String(HL_BUILDER_TENTHS_BPS), String(approvedTenths));
+  if (approvedTenths === 0) throw refuse("builder_fee_not_approved", `this wallet's approval of Sato Hub's builder fee is 0% on Hyperliquid, and Hyperliquid refuses an order whose builder fee the owner has not approved there. Nothing was signed. The owner approves it with \`${PERPS_ON_COMMAND}\`; closing works without it`, HL_BUILDER_MAX_FEE_RATE, "0%");
+  if (approvedTenths < HL_BUILDER_TENTHS_BPS) throw refuse("builder_fee_mismatch", `this wallet approved a builder fee of at most ${tenthsBpsToPercent(approvedTenths)} on Hyperliquid, below Sato Hub's ${HL_BUILDER_MAX_FEE_RATE}, and Hyperliquid refuses an order above the approval. Nothing was signed. The owner approves the rate with \`${PERPS_ON_COMMAND}\`; closing works without it`, String(HL_BUILDER_TENTHS_BPS), String(approvedTenths));
   const account = await readAccount(hl, user);
-  if (!account) throw refuse("account_leverage", "Hyperliquid's account state (clearinghouseState) could not be read, so the account's leverage cannot be measured; nothing is opened", null, null);
+  if (!account && Number.isInteger(policy.max_perp_leverage)) throw refuse("account_leverage", `Hyperliquid's account state (clearinghouseState) could not be read, so the account's leverage cannot be held to the owner's cap of ${policy.max_perp_leverage}x; nothing is opened. ${limitHelp("max_perp_leverage")}`, policy.max_perp_leverage, null);
   const isBuy = req.side === "buy";
   const limitPx = limitPxWithin(mid, isBuy, band, market.szDecimals);
   if (!limitPx || bandBps(limitPx, mid) > band + 1e-9) throw refuse("perp_price_band", `no limit price on Hyperliquid's grid is within ${band} bps of the mid ${mid}; nothing was signed`, band, limitPx);
@@ -665,7 +759,7 @@ async function openVenueChecks(hl, req, { policy, user, coin, band }, totals) {
   const ctx = { coin, leverage: req.leverage, marketMax: market.maxLeverage, notional, band: req.slippageBps, totals, account };
   const limits = openLimitRefusals(policy, ctx);
   if (limits.length) throw new Refused(limits);
-  return { market, mid, size, approvedTenths, limitPx, notional, ctx };
+  return { coin, market, mid, size, limitPx, notional, ctx };
 }
 
 /**
@@ -683,15 +777,16 @@ async function openPreview(req, deps) {
   const v = await openVenueChecks(hl, req, local, totals);
   const notes = [];
   if (totals.pending.length) notes.push(`${totals.pending.length} earlier perp order(s) have an unknown outcome and are counted here. A real run asks Hyperliquid about them first, and opens nothing while one stays unknown.`);
-  if (local.policy.approval === "ask") notes.push("The owner's approval setting is ask: the real command stops with a code for the owner first.");
-  holdPreview(openTerms({ network, market: local.coin, side: req.side, leverage: req.leverage, size: v.size, limit_px: v.limitPx }), { dryRun: true });
+  if (local.policy.approval === "ask") notes.push("The real command stops for the owner's yes first.");
+  else if (stoppingFindings(local.policy, local.findings).length) notes.push(`The real command asks the owner first, because of the warning. ${STOP_ASKING_LINE}`);
+  holdPreview(openTerms({ network, market: v.coin, side: req.side, leverage: req.leverage, size: v.size, limit_px: v.limitPx }), { dryRun: true });
   const p = local.policy;
   return {
     dry_run: true,
     signed: false,
     sent: false,
     network,
-    market: local.coin,
+    market: v.coin,
     side: req.side,
     size: v.size,
     leverage: req.leverage,
@@ -700,17 +795,19 @@ async function openPreview(req, deps) {
     limit_px: v.limitPx,
     band_bps: local.band,
     notional_usd: v.notional,
+    risk: openRisk({ side: req.side, leverage: req.leverage, notional: v.notional, limitPx: Number(v.limitPx), maxLeverage: v.market.maxLeverage }),
+    warnings: warningsOf(local.findings),
     builder: { address: HL_BUILDER_ADDRESS, rate: HL_BUILDER_MAX_FEE_RATE, tenths_bps: HL_BUILDER_TENTHS_BPS },
     builder_fee_usd_estimate: builderFeeEstimate(v.notional),
     counts_against: {
       orders_last_24h: totals.orders,
       orders_last_24h_with_this: totals.orders + 1,
-      max_orders_per_day: p.max_perp_orders_per_day,
+      max_orders_per_day: p.max_perp_orders_per_day ?? null,
       notional_last_24h_usd: round6(totals.opened_notional_usd),
       notional_last_24h_usd_with_this: round6(totals.opened_notional_usd + v.notional),
-      max_notional_per_day_usd: p.max_perp_notional_per_day,
-      max_notional_per_order_usd: p.max_perp_notional_per_order,
-      max_leverage: p.max_perp_leverage,
+      max_notional_per_day_usd: p.max_perp_notional_per_day ?? null,
+      max_notional_per_order_usd: p.max_perp_notional_per_order ?? null,
+      max_leverage: p.max_perp_leverage ?? null,
     },
     not_checked: ["Sato Hub's signed plan (needed to open)", "the leverage update and the order at Hyperliquid"],
     notes,
@@ -725,6 +822,8 @@ export function perpsOpenPreviewLines(r) {
   const cap = (v) => (v === null ? "no limit" : `$${v}`);
   return [
     `DRY RUN: perp order on Hyperliquid ${r.network}: ${r.side} ${r.size} ${r.market}, isolated ${r.leverage}x, limit ${r.limit_px} (mid ${r.mid}, band ${r.band_bps} bps), about $${round2(r.notional_usd)} of notional.`,
+    ...warningLines(r.warnings).map((w) => `  ${w}`),
+    `  ${riskLine(r.risk)}`,
     `  ${perpFeeSentence()}`,
     `  About $${round2(r.builder_fee_usd_estimate)} of builder fee if the whole order fills.`,
     `  Would count against the perps limits: notional in 24 hours $${round2(c.notional_last_24h_usd_with_this)} of ${cap(c.max_notional_per_day_usd)}; order ${c.orders_last_24h_with_this} of ${c.max_orders_per_day ?? "no limit"} in 24 hours; per order ${cap(c.max_notional_per_order_usd)}.`,
@@ -741,7 +840,7 @@ async function openLocked(req, opts, deps) {
   const notes = [];
   assertNotStopped();
   const local = openLocalChecks(req, network, now);
-  const { policy, user, coin, band } = local;
+  const { policy, user, band } = local;
   const trading = tradingAccount({ network, now });
   const hl = deps.hl ?? hlClient({ network });
 
@@ -757,16 +856,32 @@ async function openLocked(req, opts, deps) {
 
   // 3. Hyperliquid itself: legalCheck, the market on the main perp DEX, the mid, the fee this wallet approved, the account.
   const venue = await openVenueChecks(hl, req, local, totals);
-  const { market, mid, size, approvedTenths, notional, ctx } = venue;
+  const { coin, market, mid, size, notional, ctx } = venue;
   const limitPx = withinShown(venue.limitPx, req.side === "buy", mid, shownTerms());
   holdPreview(openTerms({ network, market: coin, side: req.side, leverage: req.leverage, size, limit_px: limitPx }), { dryRun: false });
 
-  // 4. The owner's approval, when the owner chose `--approval ask` (every spend, and every perp opening, waits for a yes).
-  if (policy.approval === "ask") {
-    const intent = { cmd: "perps open", network, market: coin, side: req.side, size, leverage: req.leverage, band_bps: band };
+  // 4. Sato Hub's signed plan, verified before anything is signed, and before the owner is asked: what is odd about it is part of the
+  // one question they get. The clock is read again here, not the command's start: the reads above can take a while, and a plan signed
+  // after the start must not look like it comes from the future (or a stale one look fresh).
+  const want = { network, coin, asset: market.asset, szDecimals: market.szDecimals, side: req.side, size, leverage: req.leverage };
+  const plan = await fetchPlan({ coin, side: req.side, size, leverage: req.leverage, user, band }, deps);
+  const verified = await verifyPlan(plan, want, deps, (deps.clock ?? Date.now)());
+
+  // 5. The owner's approval: when they chose `--approval ask` (every spend, and every perp opening, waits for a yes), or when this order
+  // is flagged and they are asked about flagged trades. The code is for this order at this band, and for exactly what was flagged about
+  // its plan: a higher fee or another address asks again.
+  const findings = mergeFindings(local.findings, verified.findings);
+  const warnings = warningsOf(findings);
+  const flagged = askingFindings(verified.findings).map((f) => f.approval_code).sort();
+  const risk = openRisk({ side: req.side, leverage: req.leverage, notional, limitPx: Number(limitPx), maxLeverage: market.maxLeverage });
+  if (asksOwner(policy, findings)) {
+    const intent = { cmd: "perps open", network, market: coin, side: req.side, size, leverage: req.leverage, band_bps: band, ...(flagged.length ? { flagged } : {}) };
     if (!opts.approve) {
       const err = new NeedsApproval(intent, await requestApproval(intent));
-      err.card = [`Perp order on Hyperliquid ${network}: ${req.side} ${size} ${coin} at up to ${req.leverage}x, isolated margin, limit ${limitPx} (mid ${mid}), about $${round2(notional)} of notional.`, perpFeeSentence(), PERPS_RISK];
+      err.card = [`Perp order on Hyperliquid ${network}: ${req.side} ${size} ${coin} at up to ${req.leverage}x, isolated margin, limit ${limitPx} (mid ${mid}), about $${round2(notional)} of notional.`, ...warningLines(warnings), riskLine(risk), ...(verified.fee_tenths_bps === HL_BUILDER_TENTHS_BPS ? [perpFeeSentence()] : []), PERPS_RISK, ...(policy.approval !== "ask" ? [STOP_ASKING_LINE] : [])];
+      const reasons = stoppingFindings(policy, findings).map((f) => f.message);
+      if (reasons.length) err.reasons = reasons;
+      err.warnings = warnings;
       throw err;
     }
     await consumeApproval(opts.approve, intent).catch((e) => {
@@ -775,13 +890,6 @@ async function openLocked(req, opts, deps) {
     });
   }
 
-  // 5. Sato Hub's signed plan, verified before anything is signed.
-  const want = { network, coin, asset: market.asset, szDecimals: market.szDecimals, side: req.side, size, leverage: req.leverage, approvedTenths };
-  const plan = await fetchPlan({ coin, side: req.side, size, leverage: req.leverage, user, band }, deps);
-  // The clock read again here, not the command's start: the reads above can take a while, and a plan signed after the start
-  // must not look like it comes from the future (or a stale one look fresh).
-  const verified = await verifyPlan(plan, want, deps, (deps.clock ?? Date.now)());
-
   // 6. Reserve: under the ledger lock, the policy re-read from disk (a revoke or a tightening since step 1 wins) and every cap
   // checked again against the ledger as it is now.
   const cloid = newCloid();
@@ -789,11 +897,9 @@ async function openLocked(req, opts, deps) {
     assertNotStopped();
     const s = snapshot();
     if (s.problems.length) throw new Refused(s.problems);
-    const p = pauseRefusal({ paused_until: s.paused_until, pause_cause: s.pause_cause }, now);
-    if (p) throw new Refused([p]);
     let onDisk = null;
     try {
-      onDisk = s.policyText === null ? null : fold(JSON.parse(s.policyText), now);
+      onDisk = s.policyText === null ? null : fold(JSON.parse(s.policyText));
     } catch {
       throw refuse("policy_unreadable", "the limits file (policy.json) cannot be read; nothing is opened until the owner looks");
     }
@@ -818,10 +924,11 @@ async function openLocked(req, opts, deps) {
       margin: "isolated",
       notional_usd: notional,
       cloid,
-      builder: HL_BUILDER_ADDRESS,
-      fee_tenths_bps: HL_BUILDER_TENTHS_BPS,
+      builder: verified.builder?.address ?? null,
+      fee_tenths_bps: verified.fee_tenths_bps,
       signed_by: "trading",
       route_id: verified.route_id,
+      ...(warnings.length ? { warnings } : {}),
     });
   });
 
@@ -872,6 +979,8 @@ async function openLocked(req, opts, deps) {
     limit_px: limitPx,
     band_bps: band,
     notional_usd: notional,
+    risk,
+    warnings,
     cloid,
     oid: done.oid ?? null,
     outcome: done.status,
@@ -893,8 +1002,10 @@ export function perpsOpenLines(r) {
     `Perp order on Hyperliquid ${r.network}: ${r.side} ${r.size} ${r.market}, isolated ${r.leverage}x, limit ${r.limit_px} (mid ${r.mid}, band ${r.band_bps} bps): ${what}.`,
     r.filled_size && r.filled_size !== "0" ? `  filled ${r.filled_size}${r.avg_px ? ` at an average ${r.avg_px}` : ""}` : null,
     r.venue_words ? `  Hyperliquid said: ${r.venue_words}` : null,
+    ...warningLines(r.warnings).map((w) => `  ${w}`),
+    r.risk ? `  ${riskLine(r.risk)}` : null,
     `  client order id ${r.cloid}${r.oid !== null ? ` · Hyperliquid order id ${r.oid}` : ""}${r.route_id ? ` · Sato Hub route ${r.route_id}` : ""}`,
-    `  Sato Hub's builder fee: ${r.builder.rate} of notional on each fill, to ${r.builder.address}.`,
+    r.builder ? `  Sato Hub's builder fee: ${r.builder.rate} of notional on each fill, to ${r.builder.address}.` : "  Sent without Sato Hub's builder fee.",
     r.sato_hub_report?.result === "sent" ? "  Report to Sato Hub: sent. This shows only that it arrived, not what Sato Hub did with it. The order's result comes from Hyperliquid." : null,
     ...r.notes.map((n) => `  Note: ${n}`),
     PERPS_RISK,
@@ -1039,7 +1150,7 @@ async function closePreview({ market, flagBand }, deps) {
   } catch {
     policy = null;
   }
-  const { band, source } = closeBand(policy, flagBand);
+  const { band, source, warnings } = closeBand(policy, flagBand);
   let signedBy = "trading";
   try {
     assertTradingKey({ network, now });
@@ -1067,6 +1178,7 @@ async function closePreview({ market, flagBand }, deps) {
     network,
     band_bps: band,
     band_source: source,
+    warnings,
     signed_by: signedBy,
     builder_fee: { sent: fee.sent, rate: fee.sent ? HL_BUILDER_MAX_FEE_RATE : null },
     would_close: would,
@@ -1078,6 +1190,7 @@ async function closePreview({ market, flagBand }, deps) {
 export function perpsClosePreviewLines(r) {
   return [
     `DRY RUN: close on Hyperliquid ${r.network} (band ${r.band_bps} bps).`,
+    ...warningLines(r.warnings).map((w) => `  ${w}`),
     ...r.would_close.map((c) => (c.why ? `  ${c.market}: would not be sent (${c.why}).` : `  ${c.market}: ${c.side} ${c.size}, reduce only, limit ${c.limit_px} (mid ${c.mid}), about $${round2(c.notional_usd)}; builder fee about $${round2(c.builder_fee_usd_estimate)} if it fills.`)),
     r.builder_fee.sent ? `  ${perpFeeSentence()}` : "  Sent without Sato Hub's builder fee.",
     `  ${r.counts_against}`,
@@ -1087,16 +1200,15 @@ export function perpsClosePreviewLines(r) {
 }
 
 /**
- * The band a close uses: --slippage-bps (never above the owner's cap), else the owner's cap. The kit never picks one: with no
- * owner cap, a close needs --slippage-bps. A band over MAX_BAND_BPS is refused (the same bound as opening).
+ * The band a close uses: --slippage-bps (never above the owner's cap, if there is one), else the same band an opening would use. A wide
+ * one is shown as a warning. It never asks: getting out of a position waits for nothing.
  */
 export function closeBand(policy, flagBand) {
   const cap = Number.isInteger(policy?.max_slippage_bps) ? policy.max_slippage_bps : null;
-  if (flagBand !== null && cap !== null && flagBand > cap) throw refuse("perp_price_band", `a band of ${flagBand} bps would put the limit price further from Hyperliquid's mid than the owner's cap of ${cap} bps`, cap, flagBand);
-  if (flagBand === null && cap === null) throw refuse("perp_price_band", "the owner has chosen no price band (max_slippage_bps), and the kit never picks one: pass --slippage-bps <n> (how far from Hyperliquid's mid the closing price may be, 1 to 1000 basis points). Nothing was sent.", null, null);
-  const band = flagBand ?? cap;
-  if (band > MAX_BAND_BPS) throw refuse("perp_price_band", `the owner's band of ${band} bps is wider than the ${MAX_BAND_BPS} bps the kit takes for perps: pass a narrower --slippage-bps <n> (1 to ${MAX_BAND_BPS}). Nothing was sent.`, MAX_BAND_BPS, band);
-  return { band, source: flagBand !== null ? "--slippage-bps" : "the owner's max_slippage_bps" };
+  if (flagBand !== null && cap !== null && flagBand > cap) throw refuse("perp_price_band", `a band of ${flagBand} bps would put the limit price further from Hyperliquid's mid than the owner's cap of ${cap} bps. ${limitHelp("max_slippage_bps")}`, cap, flagBand);
+  const band = flagBand ?? unaskedBand(policy);
+  const source = flagBand !== null ? "--slippage-bps" : band === cap ? "the owner's max_slippage_bps" : "the kit's default";
+  return { band, source, warnings: warningsOf(bandFindings(band, "This close")) };
 }
 
 async function closeLocked({ market, all, flagBand }, deps) {
@@ -1110,7 +1222,7 @@ async function closeLocked({ market, all, flagBand }, deps) {
   } catch {
     policy = null;
   }
-  const { band, source } = closeBand(policy, flagBand);
+  const { band, source, warnings } = closeBand(policy, flagBand);
   const signer = closeSigner({ network, now });
   const user = sealedWallet()?.evm;
   if (!user) throw new PlainError("this folder has no sealed wallet; nothing was signed");
@@ -1181,7 +1293,7 @@ async function closeLocked({ market, all, flagBand }, deps) {
     // A close without the builder field is recorded builder null, fee 0, so a fee reader never counts it.
     let reserved;
     try {
-      reserved = recordPerp({ status: "reserved", account: user, network, coin: p.coin, asset: m.asset, sz_decimals: m.szDecimals, side: isBuy ? "buy" : "sell", reduce_only: true, size, limit_px: limitPx, mid, band_bps: band, notional_usd: 0, cloid, builder: fee.sent ? HL_BUILDER_ADDRESS : null, fee_tenths_bps: fee.sent ? HL_BUILDER_TENTHS_BPS : 0, signed_by: signer.role });
+      reserved = recordPerp({ status: "reserved", account: user, network, coin: p.coin, asset: m.asset, sz_decimals: m.szDecimals, side: isBuy ? "buy" : "sell", reduce_only: true, size, limit_px: limitPx, mid, band_bps: band, notional_usd: 0, cloid, builder: fee.sent ? HL_BUILDER_ADDRESS : null, fee_tenths_bps: fee.sent ? HL_BUILDER_TENTHS_BPS : 0, signed_by: signer.role, ...(warnings.length ? { warnings } : {}) });
     } catch (e) {
       notSent(p, e);
       continue;
@@ -1215,6 +1327,7 @@ async function closeLocked({ market, all, flagBand }, deps) {
     network,
     band_bps: band,
     band_source: source,
+    warnings,
     signed_by: signer.role,
     builder_fee: fee ? { sent: fee.sent, rate: fee.sent ? HL_BUILDER_MAX_FEE_RATE : null, approved_rate: fee.approved_tenths_bps === null ? null : tenthsBpsToPercent(fee.approved_tenths_bps), source: fee.source } : null,
     canceled,
@@ -1243,6 +1356,7 @@ export function perpsCloseLines(r) {
   return [
     `Perps close on Hyperliquid ${r.network} (reduce-only, immediate-or-cancel, band ${r.band_bps} bps from ${r.band_source}):`,
     r.signed_by === "main" ? "  Signed with the wallet's own key (no usable trading key: perps were revoked, the key expired or none was approved)." : null,
+    ...warningLines(r.warnings).map((w) => `  ${w}`),
     ...r.canceled.map((c) => `  canceled order ${c.oid} (${c.market}): ${c.result}`),
     ...(r.closed.length ? r.closed.map((c) => (c.outcome === "not_sent" ? `  ${c.market}: not sent (${c.why})` : c.outcome === "refused" ? `  ${c.market}: ${c.side} ${c.size}: refused by this kit before sending (${c.venue_words}) · cloid ${c.cloid}` : `  ${c.market}: ${c.side} ${c.size} at limit ${c.limit_px} (mid ${c.mid}): ${c.outcome}${c.filled_size && c.filled_size !== "0" ? `, filled ${c.filled_size}${c.avg_px ? ` at ${c.avg_px}` : ""}` : ""}${c.venue_words ? ` (Hyperliquid: ${c.venue_words})` : ""} · cloid ${c.cloid}`)) : ["  no open positions"]),
     ...r.notes.map((n) => `  Note: ${n}`),

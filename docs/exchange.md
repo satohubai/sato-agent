@@ -24,9 +24,9 @@ The kit has no code for market orders (it only previews them), margin, futures, 
 | `SATO_AGENT_CB_PORTFOLIO` | the portfolio id the key must belong to |
 
 4. `sato-agent exchange status` shows what the key may do and the portfolio it belongs to.
-5. `sato-agent exchange enable --per-order 25 --per-day 100 [--products BTC-USD,ETH-USD,SOL-USD]`. You get an approval code, the
-   same as for other raises of the kit's limits. The limits start 24 hours after you approve. After that, orders inside them need
-   no prompt.
+5. `sato-agent exchange enable [--per-order <usd|none>] [--per-day <usd|none>] [--products BTC-USD,ETH-USD,SOL-USD]`. Exchange orders
+   use their own limits, and both are optional: leave one out, or give `none`, for no limit. You get an approval code, and trading is
+   on as soon as you approve. After that, orders inside your limits need no prompt.
 
 The key is read from the environment or the file each run. The kit does not store it, print it or put it in JSON or in its record.
 The kit cannot keep a program on your computer that can read your environment from reading it.
@@ -45,7 +45,7 @@ key and portfolio id, orders are refused until you run `exchange enable` again.
 - `--per-day`: the last 24 hours. Fills count from when the kit first saw them. The unfilled part of an open order stays set aside
   however old it is. An order whose outcome is unknown counts in full.
 - Exchange spending has its own record, `exchange-ledger.jsonl` in the kit folder. It is never added to onchain spending.
-- A lower limit applies at once. A higher limit or a new market needs a new approval and waits 24 hours.
+- A lower limit applies at once. A higher limit or a new market needs a new approval, and applies as soon as you give it.
 - `exchange disable` ends new orders at once. Open orders stay until cancelled.
 
 There is no check of the limit price against the market: a limit far from the market can fill at the market's price (a buy above

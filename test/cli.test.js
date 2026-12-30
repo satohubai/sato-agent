@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { freshHome, ownFields, raisesTakeEffect } from "./helpers.js";
+import { freshHome, ownFields } from "./helpers.js";
 
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const home = freshHome();
@@ -46,11 +46,13 @@ test("`--version`, `-v` and `version` print the version; beside another command 
   for (const args of [["address", "--version"], ["help", "-v"], ["version", "extra"]]) assert.equal(run(...args).status, 2, args.join(" "));
 });
 
-test("spending is refused (exit 3) until limits are set", () => {
-  const r = run("send", "--chain", "base", "--to", "0x000000000000000000000000000000000000dEaD", "--amount", "1", "--skip-check");
-  assert.equal(r.status, 3);
-  assert.match(r.stderr, /limits_not_set/);
-  assert.equal(run("pay", "https://example.invalid/x", "--skip-check").status, 3);
+test("with no limits set, a spend is not refused for want of a limit or a chain list", () => {
+  const spends = [["send", "--chain", "base", "--to", "0x000000000000000000000000000000000000dEaD", "--amount", "1", "--skip-check"], ["pay", "https://example.invalid/x", "--skip-check"]];
+  for (const args of spends) {
+    const r = run(...args);
+    assert.equal(r.status, 1, `${args[0]}: it goes on to the network, which this test does not have: ${r.stderr}`);
+    assert.doesNotMatch(r.stderr, /REFUSED|limits_not_set|chains_not_set/, args[0]);
+  }
 });
 
 test("flags are parsed strictly: typos, missing values and junk amounts are usage errors (exit 2)", () => {
@@ -58,18 +60,19 @@ test("flags are parsed strictly: typos, missing values and junk amounts are usag
   assert.equal(run("policy", "set", "--per-day", "5", "--per-tx").status, 2, "flag with no value");
   assert.equal(run("send", "--skip-check=false").status, 2, "boolean given a value");
   assert.equal(run("policy", "set", "--per-tx", "0x10", "--per-day", "5").status, 1, "hex amount");
-  assert.deepEqual(ownFields(run("policy", "show", "--json").stdout), { policy: null });
+  const shown = ownFields(run("policy", "show", "--json").stdout);
+  assert.deepEqual([shown.policy, shown.trade_warnings], [null, "ask"], "no limits, and flagged trades still ask");
 });
 
-test("raising a limit prints a warning and is logged", () => {
-  assert.equal(run("policy", "set", "--per-tx", "1", "--per-day", "5").status, 1, "the first set needs --chains: no defaults");
-  assert.equal(run("policy", "set", "--chains", "base", "--per-tx", "1", "--per-day", "5").status, 0);
+test("one limit may be set alone; a raise is in force at once, said and logged", () => {
+  const first = run("policy", "set", "--per-day", "5");
+  assert.equal(first.status, 0, first.stderr);
   const up = run("policy", "set", "--per-day", "500");
-  assert.match(up.stdout, /RAISE QUEUED, not in effect yet \(max_usd_per_day\)/);
-  assert.match(up.stdout, /per 24 hours: \$5 → \$500: takes effect at /);
-  raisesTakeEffect(); // a day later
+  assert.match(up.stdout, /Changed, in effect now \(max_usd_per_day\)/);
+  assert.equal(ownFields(run("policy", "show", "--json").stdout).max_usd_per_day, 500);
   const down = run("policy", "set", "--per-day", "50");
-  assert.doesNotMatch(down.stdout, /RAISE/);
+  assert.match(down.stdout, /Changed, in effect now\./);
+  assert.doesNotMatch(down.stdout, /max_usd_per_day/, "a lowering is not named as a raise");
   assert.match(run("status").stdout, /raised/);
 });
 

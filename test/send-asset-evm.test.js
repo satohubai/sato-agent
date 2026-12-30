@@ -11,7 +11,7 @@ import { fakeChain, topicAddr, transferLog } from "./swap-evm-helpers.js";
 freshHome();
 const { initWallet, addresses } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { Pending, Refused } = await import("../src/errors.js");
 const { actions, entries, spentLast24h } = await import("../src/ledger.js");
 const { evmChain, NATIVE_PLACEHOLDER } = await import("../src/chains.js");
@@ -148,12 +148,18 @@ test("native ETH: priced from the Chainlink feed, sent as a plain value transfer
   assert.equal(row.explorer, r.explorer);
 });
 
-test("native: no Chainlink price means no send, and an unreadable fee means no send", async () => {
+test("native: no Chainlink price means an unpriced send, never a made-up figure; an unreadable fee means no send", async () => {
   const w = world();
   const down = async () => {
     throw new PriceUnavailable("the ETH/USD feed is stale");
   };
-  assert.equal(await rule(send.planSend({ chain: "base", to: TO, amount: "0.001", asset: "ETH" }, { c: w.c, oraclePrice: down, simulate: simulation({ native: true, units: wei(0.001) }) })), "price_unavailable");
+  const plan = await send.planSend({ chain: "base", to: TO, amount: "0.001", asset: "ETH" }, { c: w.c, oraclePrice: down, simulate: simulation({ native: true, units: wei(0.001) }) });
+  assert.deepEqual([plan.usd, plan.unpriced, plan.valuation.basis, plan.warnings], [null, true, "none", []], "no limit in dollars is set here, so nothing is flagged");
+  // Anything but "no price" is still an error: the kit does not guess what went wrong.
+  const broken = async () => {
+    throw new TypeError("a bug");
+  };
+  await assert.rejects(send.planSend({ chain: "base", to: TO, amount: "0.001", asset: "ETH" }, { c: w.c, oraclePrice: broken, simulate: simulation({ native: true, units: wei(0.001) }) }), /a bug/);
   const noFee = world();
   noFee.c.pub.estimateFeesPerGas = async () => {
     throw new Error("down");
@@ -474,13 +480,18 @@ test("a wrapped BTC whose chain-read decimals differ from the pin is refused, ne
   assert.equal(await rule(run({ chain: "base", amount: "0.01", asset: "cbBTC" }, w, { simulate: simulation({ units: 1n }), oraclePrice: btcOracle() })), "wrapped_btc_decimals_mismatch");
 });
 
-test("no BTC price (a stale or unreadable feed): the wrapped BTC is not sent", async () => {
+test("no BTC price (a stale or unreadable feed): the wrapped BTC send is unpriced, and says why when a limit in dollars is set", async (t) => {
+  setPolicy({ perTx: "500" });
+  t.after(() => setPolicy({ perTx: "none" }));
   const [, , address] = BTC_PINS[0];
   const w = world({ chainKey: "base", tokens: { [address]: { balance: 10n ** 8n, decimals: 8, symbol: "cbBTC" } } });
   const stale = async () => {
     throw new PriceUnavailable("BTC/USD feed is 9000s old (max 7200s)", { asset: "BTC" });
   };
-  await assert.rejects(run({ chain: "base", amount: "0.01", asset: "cbBTC" }, w, { simulate: simulation({ units: 1_000_000n }), oraclePrice: stale }), (e) => e.refusals?.[0]?.rule === "price_unavailable" && /no independent BTC price/.test(e.refusals[0].message));
+  const { plan } = await run({ chain: "base", amount: "0.01", asset: "cbBTC" }, w, { simulate: simulation({ units: 1_000_000n }), oraclePrice: stale });
+  assert.deepEqual([plan.usd, plan.unpriced], [null, true]);
+  assert.deepEqual(plan.warnings.map((x) => [x.code, x.severity]), [["not_counted_in_limits", "caution"]]);
+  assert.match(plan.warnings[0].message, /no independent BTC price right now \(BTC\/USD feed is 9000s old/);
 });
 
 test("a wrapped BTC send counts real dollars against max_usd_per_tx (it used to count $0)", async () => {

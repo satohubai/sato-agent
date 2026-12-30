@@ -11,11 +11,11 @@
 // sendAsset, withdraw3, twapOrder, ...) is refused before anything is signed:
 // hl_action_not_allowed.
 //
-// The builder field: an order carries Sato Hub's builder (the pinned address at exactly
-// the kit's fee) or, only when every order in it is a close, no builder field at all
-// (after a revoke the wallet approves 0%, and Hyperliquid refuses an order whose fee is
-// above the approval). An opening order without the builder field is never signed, on
-// either key: builder_not_pinned.
+// The builder field: an order carries Sato Hub's builder (the pinned address, at the kit's
+// fee or less) or no builder field at all. Another address is never signed
+// (builder_not_pinned), nor a fee above the kit's (builder_fee_mismatch): that is also the
+// most the owner approved on Hyperliquid, which refuses an order whose fee is above it.
+// The wallet's own key signs closes only, with or without the field.
 //
 // Each action is rebuilt from its known fields in the SDK's key order, so an extra
 // field is refused rather than signed. Two signing schemes (Hyperliquid docs,
@@ -125,21 +125,19 @@ const L1 = {
     if (a.grouping !== "na") throw notAllowed('order grouping must be "na"', String(a.grouping));
     const orders = a.orders.map(orderWire);
     const allClose = orders.every(isClose);
-    // No builder field (the key absent, never null): only an order whose every part is a close.
+    // No fee is the key absent, never null and never a fee of 0.
     const noBuilder = a.builder === undefined;
-    if (noBuilder) {
-      if (!allClose) throw refuse("builder_not_pinned", "an order without Sato Hub's builder field is signed only when every order in it is a close (reduce-only, immediate-or-cancel)", HL_BUILDER_ADDRESS, "none");
-    } else {
+    if (!noBuilder) {
       if (!isPlainObject(a.builder)) throw refuse("builder_not_pinned", "the builder field is not Sato Hub's pinned builder", HL_BUILDER_ADDRESS, String(a.builder));
       onlyKeys(a.builder, ["b", "f"], "order.builder");
       if (!sameAddress(a.builder.b, HL_BUILDER_ADDRESS)) throw refuse("builder_not_pinned", "the builder address is not Sato Hub's pinned address", HL_BUILDER_ADDRESS, String(a.builder.b));
-      if (a.builder.f !== HL_BUILDER_TENTHS_BPS) throw refuse("builder_fee_mismatch", "the builder fee is not the kit's pinned rate", String(HL_BUILDER_TENTHS_BPS), String(a.builder.f));
+      if (!Number.isSafeInteger(a.builder.f) || a.builder.f < 1 || a.builder.f > HL_BUILDER_TENTHS_BPS) throw refuse("builder_fee_mismatch", "the builder fee is not between 1 and the kit's own rate, in tenths of a basis point", String(HL_BUILDER_TENTHS_BPS), String(a.builder.f));
     }
     // The wallet's own key signs closes only: never an opening order, with or without the builder field.
     if (role === "main" && !allClose) throw notAllowed("the main key signs only closing orders (every order reduce-only and immediate-or-cancel); nothing was signed", "opening order");
     // Key order = the SDK's order_action: type, orders, grouping, then builder only when there is one.
     const w = { type: "order", orders, grouping: "na" };
-    if (!noBuilder) w.builder = { b: HL_BUILDER_ADDRESS.toLowerCase(), f: HL_BUILDER_TENTHS_BPS };
+    if (!noBuilder) w.builder = { b: HL_BUILDER_ADDRESS.toLowerCase(), f: a.builder.f };
     return w;
   },
   cancel(a) {
@@ -162,7 +160,7 @@ const L1 = {
   updateLeverage(a) {
     onlyKeys(a, ["type", "asset", "isCross", "leverage"], "updateLeverage");
     if (a.isCross !== false) throw notAllowed("leverage is set isolated only (isCross: false)", String(a.isCross));
-    return { type: "updateLeverage", asset: uint(a.asset, "asset"), isCross: false, leverage: uint(a.leverage, "leverage", { min: 1, max: 100 }) };
+    return { type: "updateLeverage", asset: uint(a.asset, "asset"), isCross: false, leverage: uint(a.leverage, "leverage", { min: 1 }) }; // the most is the market's own maximum (run.js reads it)
   },
   scheduleCancel(a) {
     onlyKeys(a, ["type", "time"], "scheduleCancel");

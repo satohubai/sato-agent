@@ -17,7 +17,7 @@ import { CODE, INVOICE, PAY_TO, PIN, TOKEN, bitrefillWorld, siwxInfo } from "./b
 const home = freshHome();
 const { initWallet, addresses } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { Refused, NeedsApproval } = await import("../src/errors.js");
 const B = await import("../src/bitrefill.js");
 const { entries, spentLast24h } = await import("../src/ledger.js");

@@ -22,7 +22,7 @@ export const SCHEMA = 1;
 const RECOVERY_FIELDS = Object.freeze({
   backup: ["reveal", "keys_in_json", "written", "file", "evm_address", "solana_address", "refused"],
   "keys migrate": ["moved", "already", "key_store", "old_copy_removed", "trading_keys", "trading_key_note", "preview", "evm_address", "solana_address", "refused"],
-  restore: ["restored", "already", "base", "solana", "paused_until", "refused"],
+  restore: ["restored", "already", "base", "solana", "refused"],
 });
 
 /** A field with one of these names holds a key. No command puts one in its output; if one ever does, the value stays out. */
@@ -67,8 +67,7 @@ function afterRefusal(refusals, look) {
     return owner("choose_passport", `Show the owner the sentence in \`refused\` and ask which it is; only the owner knows. Then run the command for that answer.\nTo include the saved passport: ${include.command}\nTo leave it out: ${leave_out.command}`);
   }
   const outside = refusals.find((r) => r.rule === "module_not_enabled");
-  if (outside) return owner("choose_modules", `The owner did not choose the module this needs. Tell the owner, and do not look for another way to do it. Only the owner can add it, and it takes effect after the kit's wait for a raise: ${outside.command}`);
-  if (rules.includes("spending_paused")) return owner("wait_or_decide", "Spending is paused. Tell the owner until when (`refused`). It ends by itself; ending it sooner is the owner's decision.");
+  if (outside) return owner("choose_modules", `The owner did not choose the module this needs. Tell the owner, and do not look for another way to do it. Only the owner can add it, and it takes effect at once: ${outside.command}`);
   // An x402 payment for the same request is in the way (src/x402-unfinished.js). Asking for its answer again signs nothing new.
   const earlier = refusals.length === 1 && rules[0] === "duplicate_request" ? refusals[0].earlier : null;
   if (earlier?.collect) return agent("collect", null, "This request already has a signed payment. Do not pay for it again. The same command with --collect asks for its answer with that payment and signs nothing new.");

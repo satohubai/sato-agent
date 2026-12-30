@@ -99,7 +99,7 @@ export async function market(_opts, ctx) {
 // ---- token ----------------------------------------------------------------------------------------------------------------------
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
-const SIGNATURE_WORDS = { missing_signature: "it carries no signature", stale: "it was signed too long ago", future: "its date is ahead of this computer's clock", unknown_kid: "it was signed with a key this version of the kit does not know", bad_signature: "its signature does not check out" };
+const SIGNATURE_WORDS = { missing_signature: "it carries no signature", stale: "it was signed too long ago", future: "its date is ahead of this computer's clock", unknown_kid: "it was signed with a key this version of the kit does not know", key_revoked: "Sato Hub has revoked the key that signed it", bad_signature: "its signature does not check out" };
 
 export async function token({ input, chain }, ctx) {
   const body = await ask("token", { input, ...(chain ? { chain } : {}) }, ctx);

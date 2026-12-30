@@ -45,9 +45,3 @@ export const say = (text) => {
   if (!flags.json) console.log(text);
 };
 
-/** "in 23 h 59 min" until an ISO time. */
-export function untilText(t) {
-  const ms = Date.parse(t) - Date.now();
-  if (!(ms > 0)) return "now";
-  return `in ${Math.floor(ms / 3_600_000)} h ${Math.floor((ms % 3_600_000) / 60_000)} min`;
-}

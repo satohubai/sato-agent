@@ -3,7 +3,7 @@
   "name": "ai.satohub/agent",
   "title": "Sato Agent",
   "description": "Onchain agent kit: wallet, swaps, perps and x402 payments inside limits the owner sets.",
-  "version": "0.7.4",
+  "version": "0.8.0",
   "websiteUrl": "https://satohub.ai/kit",
   "repository": {
     "url": "https://github.com/satohubai/sato-agent",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "sato-agent",
-      "version": "0.7.4",
+      "version": "0.8.0",
       "packageArguments": [
         { "type": "positional", "value": "mcp" }
       ],

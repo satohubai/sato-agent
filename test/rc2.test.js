@@ -16,7 +16,7 @@ import { fakeRpc } from "./purchase-solana-helpers.js";
 const home = freshHome();
 const { initWallet, evmAccount } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { Refused } = await import("../src/errors.js");
 const B = await import("../src/bitrefill.js");
 const C = await import("../src/commerce.js");
@@ -202,7 +202,7 @@ test("5: the docs say both legs of a round trip count, describe Amazon by availa
   for (const [name, text] of [["BOT.md", bot], ["README.md", readme], ["SKILL.md", skill]]) {
     assert.doesNotMatch(text, /v0\.2\.\d|#v0\.2/, `${name} points at v0.2`);
   }
-  assert.match(bot, /#v0\.7\.4/);
+  assert.match(bot, /#v0\.8\.0/);
   assert.doesNotMatch(bot, /#v0\.3\.\d\b/, "BOT.md pins the current version only");
 });
 

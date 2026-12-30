@@ -7,10 +7,11 @@
 //   execute  reserve against the limits, sign locally, record the hash, broadcast, wait: the same contract as `sendStable`
 //            (src/base.js), and a send is never retried.
 //
-// USD for the limits: a stablecoin 1:1 (decimals-aware); the native coin and the wrapped native from the Chainlink feed (no feed, no
-// send); the chain's pinned wrapped BTC (src/chains.js `wrappedBtc`: cbBTC, BTCB; never WBTC, which stays an unpriced token) from the BTC/USD feed (no feed, no send; since
-// 2026-12-20, before which it counted $0); any other token has NO price here: it counts $0 against the limits and is recorded `usd: null`, `unpriced: true`. It is
-// never refused for lacking a price, and nothing asks any venue for a quote.
+// USD for the limits: a stablecoin 1:1 (decimals-aware); the native coin and the wrapped native from the Chainlink feed; the chain's
+// pinned wrapped BTC (src/chains.js `wrappedBtc`: cbBTC, BTCB; never WBTC, which stays an unpriced token) from the BTC/USD feed. Any other
+// token has NO price here, and neither has a coin whose feed gives none right now: it counts $0 against the limits and is recorded
+// `usd: null`, `unpriced: true`. No send is refused for lacking a price: an owner who set a limit in dollars is told that it is not
+// counted (sendWarnings, ./common.js). Nothing asks any venue for a quote, and no figure is made up.
 
 import { encodeFunctionData, erc20Abi, isAddress, zeroAddress } from "viem";
 import { assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
@@ -22,7 +23,7 @@ import { requestIdFor } from "../jobs.js";
 import { PriceUnavailable, oraclePrice } from "../price.js";
 import { stableUnits, unitsToText, unitsToUsd } from "../amount.js";
 import { assetDeltas, cleanTokenText, defaultSimulate, exactGasLimit, resolveBaseToken } from "../swap/evm.js";
-import { ledgerSpend, refuse, tokenLabel, usdUp } from "./common.js";
+import { ledgerSpend, noPriceNow, refuse, sendWarnings, tokenLabel, usdUp } from "./common.js";
 
 const lc = (s) => String(s).toLowerCase();
 const errText = (err) => String(err?.shortMessage || err?.message || err);
@@ -173,15 +174,16 @@ export async function planEvmSend({ chain, to, amount, asset: rawAsset }, deps =
     throw new Error(`could not read the wallet's ${asset.label} balance on ${spec.label} (${errText(err).slice(0, 160)}); nothing was signed`);
   }
 
-  // A coin with a price feed is priced from it, or not sent: the same rule as the swaps.
+  // A coin with a price feed is priced from it. When the feed gives no price, the send goes on with none, and says why.
   let oracle = null;
+  let noPrice = null;
   const oracleAsset = asset.kind === "wrapped_btc" ? "BTC" : spec.native.oracle;
   if (native || asset.kind === "wrapped" || asset.kind === "wrapped_btc") {
     try {
       oracle = await (deps.oraclePrice ?? oraclePrice)(oracleAsset, { chain });
     } catch (err) {
-      if (err instanceof PriceUnavailable) throw refuse("price_unavailable", `no independent ${oracleAsset} price right now (${err.message}); the kit does not send ${asset.symbol} without one`);
-      throw err;
+      if (!(err instanceof PriceUnavailable)) throw err;
+      noPrice = noPriceNow(oracleAsset, err);
     }
   }
 
@@ -279,7 +281,7 @@ export async function planEvmSend({ chain, to, amount, asset: rawAsset }, deps =
     valuation = { basis: "oracle", oracle: { asset: oracleAsset, usd: oracle.usd, age_s: oracle.age_s, source: oracle.source } };
   } else {
     unpriced = true;
-    valuation = { basis: "none" };
+    valuation = { basis: "none", ...(noPrice ? { why: noPrice } : {}) };
   }
 
   const notes = [];
@@ -296,7 +298,8 @@ export async function planEvmSend({ chain, to, amount, asset: rawAsset }, deps =
   // read a fee per gas yet; one that cannot be read leaves the estimate unknown.
   const fee = feeCap ?? (await feePerGas(c, deps).catch(() => null));
   const gas_estimate = await gasEstimate({ chain, gas, maxFeePerGas: fee, c, tx, price: oracle && oracleAsset === spec.native.oracle ? oracle : undefined }, deps);
-  assertEstimateUnderCap(gas_estimate, chain, deps.policy ?? loadPolicy());
+  const policy = deps.policy ?? loadPolicy();
+  assertEstimateUnderCap(gas_estimate, chain, policy);
 
   return {
     chain,
@@ -311,6 +314,7 @@ export async function planEvmSend({ chain, to, amount, asset: rawAsset }, deps =
     gas_estimate,
     received: less === null ? null : { units: less, text: unitsToText(less, asset.decimals) },
     notes,
+    warnings: sendWarnings({ asset, unpriced, valuation }, policy),
     powers: [],
     stays,
     rent: null,

@@ -25,7 +25,7 @@ for (const k of WANTED) process.env[evmChain(k).rpcEnv] = `http://127.0.0.1:${PO
 
 const { initWallet } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { actions } = await import("../src/ledger.js");
 const send = await import("../src/send/index.js");
 

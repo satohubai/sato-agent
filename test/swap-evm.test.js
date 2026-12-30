@@ -12,7 +12,7 @@ freshHome();
 const evm = await import("../src/swap/evm.js");
 const { Refused, Pending } = await import("../src/errors.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { actions, entries, record, spentLast24h } = await import("../src/ledger.js");
 const { openAllowances } = await import("../src/overview/ledger.js");
 const { reconcile, reconcileLines } = await import("../src/reconcile.js");
@@ -43,6 +43,13 @@ const CASES = {
   "usdc-to-weth": { from: "USDC", to: "WETH", amount: "100" },
 };
 
+/** What a verified plan tells the owner about the fee and the signature: [approval code, severity]. */
+const told = (plan) => plan.findings.map((f) => [f.approval_code, f.severity]);
+/** The recorded simulation with everything the fee address received sent to `to` instead (what a build naming that receiver does). */
+const feePaidTo = (to) => (s) => {
+  for (const c of s.result[0].calls) for (const l of c.logs) if (l.topics[0].startsWith("0xddf252") && l.topics[2] === topicAddr(SATO_FEE_RECIPIENT)) l.topics[2] = topicAddr(to);
+};
+
 /** Verify one recorded case with everything injected. `edit` may change the response or the simulation. */
 async function verifyCase(name, { edit, editSim, deps = {}, slippageBps = 50, allowance = 0n } = {}) {
   const args = { ...CASES[name], slippageBps };
@@ -70,15 +77,15 @@ test("amounts are strict: no rounding, 6 places for USDC, 18 for ETH", () => {
   assert.throws(() => parseIntent({ from: "USDC", to: "ETH", amount: "1.0000001", slippageBps: 50 }), /at most 6 decimals/);
 });
 
-test("intent: only USDC <-> ETH/WETH, never the same token, slippage in whole bps", () => {
+test("intent: any two majors, never the same token or a coin with its own wrapped form, slippage in whole bps", () => {
   const ok = parseIntent({ from: "usdc", to: "eth", amount: "5", slippageBps: 50 });
   assert.equal(ok.tokenIn.address, USDC);
   assert.equal(ok.tokenOut.address, NATIVE_PLACEHOLDER);
   assert.equal(ok.amountIn, 5_000_000n);
-  assert.throws(() => parseIntent({ from: "ETH", to: "WETH", amount: "1", slippageBps: 50 }), /only USDC/);
+  for (const [from, to] of [["ETH", "WETH"], ["WETH", "ETH"]]) assert.throws(() => parseIntent({ from, to, amount: "1", slippageBps: 50 }), /are the same asset on Base, so there is nothing to swap/);
   assert.throws(() => parseIntent({ from: "USDC", to: "USDC", amount: "1", slippageBps: 50 }), /same token/);
   assert.throws(() => parseIntent({ from: "USDC", to: "DAI", amount: "1", slippageBps: 50 }), /not supported on Base/);
-  for (const s of [0, -1, 5001, 0.5, "50", undefined]) assert.throws(() => parseIntent({ from: "USDC", to: "ETH", amount: "1", slippageBps: s }), /slippage/);
+  for (const s of [0, -1, 10_000, 0.5, "50", undefined]) assert.throws(() => parseIntent({ from: "USDC", to: "ETH", amount: "1", slippageBps: s }), /slippage/);
 });
 
 // ------------------------------------------------------------------ plan
@@ -207,19 +214,28 @@ test("asset deltas come from traced Transfer logs, native ETH from 0xeeee…", (
 
 // ------------------------------------------------------------------ verify: every refusal
 
-test("refuses when Sato's signature is missing, wrong, unreadable or old", async () => {
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.meta.signature = null) })), ["signature_unverified"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => delete r.meta })), ["signature_unverified"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { deps: { verifySignature: async () => ({ ok: false, why: "bad signature" }) } })), ["signature_unverified"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { deps: { verifySignature: async () => false } })), ["signature_unverified"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { deps: { verifySignature: async () => { throw new Error("jwks unreachable"); } } })), ["signature_unverified"]);
+test("an answer whose signature is missing, wrong or cannot be checked is told once, and every other check still runs", async () => {
+  const bad = {
+    "no signature": { edit: (r) => (r.meta.signature = null) },
+    "no meta": { edit: (r) => delete r.meta },
+    "does not match": { deps: { verifySignature: async () => ({ ok: false, why: "bad signature" }) } },
+    "says no": { deps: { verifySignature: async () => false } },
+    "keys out of reach": { deps: { verifySignature: async () => { throw new Error("jwks unreachable"); } } },
+  };
+  for (const [name, o] of Object.entries(bad)) {
+    const { plan } = await verifyCase("usdc-to-eth", o);
+    assert.deepEqual(told(plan), [["signature_unverified", "high"]], name);
+    assert.equal(plan.signature.verified, false, name);
+    // Not being able to tell who wrote the answer never lets a bad transaction through.
+    for (const [change, rule] of [[(d) => (d.dstReceiver = STRANGER), "recipient_not_taker"], [(d) => (d.minReturnAmount = 1n), "min_out_not_enforced"]]) {
+      assert.deepEqual(await rules(verifyCase("usdc-to-eth", { ...o, edit: (r) => (tamper(change)(r), o.edit?.(r)) })), [rule], name);
+    }
+    assert.deepEqual(await rules(verifyCase("usdc-to-eth", { ...o, edit: (r) => ((r.tx.to = STRANGER), o.edit?.(r)) })), ["router_not_pinned"], name);
+  }
+  assert.equal((await verifyCase("usdc-to-eth")).plan.signature.verified, true);
+  // An old answer is still refused: the caller asks for a fresh one.
   const old = new Date(Date.now() - 10 * 60_000).toISOString();
   assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.meta.signature.signed_at = old) })), ["signature_stale"]);
-  // with no verifier injected the default is src/hub-signature.js; it must refuse a signature it cannot confirm
-  // (skipped once that file exists, because the real check would fetch Sato Hub's keys over the network)
-  if (!existsSync(new URL("../src/hub-signature.js", import.meta.url))) {
-    assert.deepEqual(await rules(verifyCase("usdc-to-eth", { deps: { verifySignature: undefined } })), ["signature_unverified"]);
-  }
 });
 
 test("refuses any router, venue or approval target that is not the pinned one", async () => {
@@ -249,30 +265,100 @@ test("refuses a wrong value: ETH sales send exactly the amount, everything else 
   assert.equal(plan.tx.value, 10_000_000_000_000_000n);
 });
 
-test("refuses unless Sato's own simulation says ok", async () => {
-  for (const sim of [null, { ok: null, precondition_only: true }, { ok: false, revert: "x" }, { lane: "none" }]) {
-    assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.simulation = sim) })), ["simulation_not_ok"]);
+test("Sato Hub's own simulation decides nothing: failed, missing or not run, the kit's own is the check, and it is said once", async () => {
+  for (const sim of [{ ok: false, revert: "x" }, null, undefined, { ok: null, precondition_only: true }, { lane: "none" }]) {
+    const edit = (r) => (r.simulation = sim);
+    const { plan, seen } = await verifyCase("usdc-to-eth", { edit });
+    assert.deepEqual(told(plan), [["hub_simulation_unavailable", "info"]], JSON.stringify(sim));
+    assert.match(plan.findings[0].message, sim?.ok === false ? /did not go through/ : /could not simulate/);
+    assert.ok(seen.length >= 1, "simulated by the kit");
+    // Sato Hub's own warning about it is shown as it is, without a question, and the kit adds no second message.
+    const warned = await verifyCase("usdc-to-eth", { edit: (r) => { edit(r); r.warnings = [{ code: "simulation_unavailable", severity: "caution", message: "Sato Hub did not simulate this one." }]; } });
+    assert.deepEqual(warned.plan.findings.map((f) => [f.code, f.severity]), [["simulation_unavailable", "info"]]);
+    assert.match(warned.plan.findings[0].message, /Sato Hub did not simulate this one/);
+    // Without the kit's own simulation, or with one that fails, nothing goes ahead.
+    assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit, deps: { simulate: async () => null } })), ["simulation_unavailable"]);
+    assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit, editSim: (s) => (s.result[0].calls[1].status = "0x0") })), ["simulation_failed"]);
   }
 });
 
-test("refuses without a pinned, readable fee disclosure", async () => {
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => { delete r.sato_fee_bps; } })), ["fee_disclosure_missing"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.disclosure = "  ") })), ["fee_disclosure_missing"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.sato_fee_recipient = null) })), ["fee_disclosure_missing"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.sato_fee_recipient = "0x000000000000000000000000000000000000dEaD") })), ["fee_recipient_not_pinned"]);
-  // (the transaction still takes 15 bps, so it also differs from the disclosed rate)
-  // USDC <-> ETH is a major pair: above 0.15% is refused; above 1% is refused on any pair.
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.sato_fee_bps = 100) })), ["fee_over_major_ceiling", "fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.sato_fee_bps = 101) })), ["fee_over_ceiling", "fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.sato_fee_bps = 7.5) })), ["fee_disclosure_missing"]);
+test("old and new Sato Hub answers: no `warnings` field, warnings it does carry, a gate that says unknown, a transaction it withheld", async () => {
+  // Today's answers: no field at all, a passing simulation. Nothing is said.
+  const old = await verifyCase("usdc-to-eth", { edit: (r) => assert.ok(!("warnings" in r)) });
+  assert.deepEqual(old.plan.findings, []);
+  // A field that is empty or not a list of warnings adds nothing and stops nothing.
+  for (const warnings of [[], null, "x", {}, [null, 7, "x"]]) assert.deepEqual((await verifyCase("usdc-to-eth", { edit: (r) => (r.warnings = warnings) })).plan.findings, [], JSON.stringify(warnings));
+  // The newer answer says once that it could not simulate: the kit does not say it a second time.
+  const said = await verifyCase("usdc-to-eth", { edit: (r) => { r.simulation = null; r.warnings = [{ code: "simulation_unavailable", severity: "caution", message: "Sato Hub could not simulate this transaction." }]; } });
+  assert.deepEqual(said.plan.findings.map((f) => f.code), ["simulation_unavailable"]);
+  // No record of a token is not a finding against it: the transaction that came with it is checked as always.
+  const unknown = await verifyCase("usdc-to-eth", { edit: (r) => (r.gate = { verdict: "unknown", refusals: [], targets: { token_out: { verdict: "unknown", rule: "T0" } } }) });
+  assert.equal(unknown.plan.gate, "unknown");
+  // the owner's check gate cannot be cleared by an answer that is not shown to be Sato Hub's; a `no` in it still counts
+  const seen = (verdict, verified) => evm.signedGate({ verdict }, verified).verdict;
+  assert.deepEqual(["go", "caution", "no"].map((v) => [seen(v, true), seen(v, false)]), [["go", "unknown"], ["caution", "unknown"], ["no", "no"]]);
+  assert.deepEqual(unknown.plan.findings, []);
+  assert.equal(unknown.plan.tx.data, unknown.response.tx.data);
+  // Withheld is a refusal, with or without a transaction beside it, and says why.
+  for (const tx of [null, "kept"]) {
+    const e = await verifyCase("usdc-to-eth", { edit: (r) => { if (!tx) r.tx = null; r.withheld = { rule: "E1", reason: "gate said no" }; } }).then(() => null, (x) => x);
+    assert.ok(e instanceof Refused);
+    assert.deepEqual([...new Set(e.refusals.map((r) => r.rule))], ["tx_withheld"]);
+    assert.match(e.message, /gate said no/);
+  }
 });
 
-test("refuses a response that is about something else, or that carries no transaction", async () => {
+test("what Sato Hub says about its fee, set against what the transaction takes: told, never a refusal", async () => {
+  const on = async (edit) => (await verifyCase("usdc-to-eth", { edit })).plan;
+  // Nothing said, or not a rate: the transaction's own 0.15% is what the owner is shown.
+  for (const edit of [(r) => delete r.sato_fee_bps, (r) => (r.sato_fee_bps = null), (r) => (r.sato_fee_bps = 7.5), (r) => (r.sato_fee_bps = "15")]) {
+    const plan = await on(edit);
+    assert.deepEqual(told(plan), [["fee_disclosure_missing", "info"]]);
+    assert.deepEqual([plan.fee.bps, plan.fee.recipient, plan.fee.disclosure], [15, SATO_FEE_RECIPIENT, null]);
+  }
+  // Its sentence and the address it names are not what decides: the calldata names the receiver.
+  for (const edit of [(r) => (r.disclosure = "  "), (r) => (r.sato_fee_recipient = null), (r) => (r.sato_fee_recipient = "0x000000000000000000000000000000000000dEaD")]) {
+    const plan = await on(edit);
+    assert.deepEqual(told(plan), []);
+    assert.equal(plan.fee.recipient, SATO_FEE_RECIPIENT);
+  }
+  // More said than taken: the owner pays what the transaction takes, the published rate. Nothing to ask.
+  for (const bps of [16, 100, 101, 5_000]) {
+    const plan = await on((r) => (r.sato_fee_bps = bps));
+    assert.deepEqual([told(plan), plan.fee.bps, plan.fee.disclosure], [[], 15, null], String(bps));
+  }
+  // Less said than taken: that is more than disclosed.
+  assert.deepEqual(told(await on((r) => (r.sato_fee_bps = 3))), [["fee_not_as_disclosed_at_15bps", "high"]]);
+});
+
+test("refuses a response that is about something else", async () => {
   assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.amount_in = "1") })), ["response_mismatch"]);
   assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.token_out = WETH_BASE) })), ["response_mismatch"]);
   assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.mode = "recommend") })), ["response_mismatch"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => { r.tx = null; r.withheld = { rule: "E1", reason: "gate said no" }; } })), ["tx_withheld"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => { for (const k of Object.keys(r)) if (k !== "meta") delete r[k]; r.unavailable = "no adapter answered"; r.tried = []; } })), ["tx_withheld"]);
+});
+
+test("an answer with no transaction is one plain refusal with Sato Hub's reason, before anything else is checked", async () => {
+  const refusalOf = (edit) => verifyCase("usdc-to-eth", { edit, deps: { verifySignature: async () => assert.fail("the signature is not looked at") } }).then(() => assert.fail("went ahead"), (e) => (assert.ok(e instanceof Refused, e.stack), e.refusals));
+  const bare = (r) => { for (const k of Object.keys(r)) delete r[k]; };
+  const one = async (edit, rule, message) => {
+    const got = await refusalOf(edit);
+    assert.deepEqual(got.map((x) => [x.rule, x.message]), [[rule, message]]);
+  };
+  // No route at all: no chain, tokens, amount or venue either.
+  await one((r) => { bare(r); r.unavailable = "no adapter answered"; r.tried = []; }, "no_transaction", "Sato Hub had no transaction for this swap: no adapter answered.");
+  await one((r) => bare(r), "no_transaction", "Sato Hub had no transaction for this swap.");
+  // A transaction with nothing in it, and none.
+  const hollow = { to: null, data: null, value: null, chain_id: null, gas: null, approval_target: null };
+  for (const tx of [null, undefined, {}, hollow, { ...hollow, to: "", data: "0x" }]) await one((r) => { r.tx = tx; r.venue = "none"; r.simulation = null; }, "no_transaction", "Sato Hub had no transaction for this swap.");
+  // The reason: withheld first, then unavailable, then a warning's own words.
+  await one((r) => { r.tx = hollow; r.warnings = [null, { code: "no_route", message: "No venue could fill this size." }]; }, "no_transaction", "Sato Hub had no transaction for this swap: No venue could fill this size.");
+  await one((r) => { r.tx = null; r.unavailable = "the router timed out"; r.warnings = [{ message: "second" }]; }, "no_transaction", "Sato Hub had no transaction for this swap: the router timed out.");
+  await one((r) => { r.tx = null; r.unavailable = "second"; r.withheld = { rule: "E1", reason: "gate said no" }; }, "tx_withheld", "Sato Hub had no transaction for this swap: gate said no.");
+  // Sato Hub's pause is its own refusal, not this one.
+  assert.deepEqual((await refusalOf((r) => { r.tx = null; r.withheld = { rule: "P0", reason: "paused" }; })).map((x) => x.rule), ["sato_paused"]);
+  // Its words are cleaned: one line, no control characters.
+  const [odd] = await refusalOf((r) => { r.tx = null; r.unavailable = "no\nroute\u001b[31m here\u202e"; });
+  assert.ok(!/[\u0000-\u001f\u202e]/.test(odd.message), JSON.stringify(odd.message));
 });
 
 test("min_out must work out to something", async () => {
@@ -282,8 +368,9 @@ test("min_out must work out to something", async () => {
   assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.amount_out = "1"), slippageBps: 100 })), ["min_out_invalid"]);
 });
 
-test("slippage above the policy maximum (500 bps) is refused for library callers too", () => {
-  assert.throws(() => evm.parseIntent({ from: "USDC", to: "ETH", amount: "1", slippageBps: 501 }), /1 to 500/);
+test("slippage of 100% or more, which would leave no minimum, is refused for library callers too", () => {
+  assert.throws(() => evm.parseIntent({ from: "USDC", to: "ETH", amount: "1", slippageBps: 10_000 }), /1 to 9999/);
+  assert.equal(evm.parseIntent({ from: "USDC", to: "ETH", amount: "1", slippageBps: 9_999 }).slippageBps, 9_999);
 });
 
 test("refuses to sign blind: no kit simulation means no swap", async () => {
@@ -421,57 +508,117 @@ test("no token permit rides along", async () => {
   assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: tamper((d) => (d.permit = "0x1234")) })), ["calldata_mismatch"]);
 });
 
-test("the fee in the transaction is exactly the disclosed one: one receiver, the disclosed rate, in bps, from the input", async () => {
-  // an extra fee receiver skimming on top
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: tamper((d) => { d.feeReceivers = [SATO_FEE_RECIPIENT, STRANGER]; d.feeAmounts = [15n, 50n]; }) })), ["fee_not_as_disclosed"]);
-  // the stranger first and the Sato address second, with the right rate for Sato: still two receivers
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: tamper((d) => { d.feeReceivers = [STRANGER, SATO_FEE_RECIPIENT]; d.feeAmounts = [100n, 15n]; }) })), ["fee_not_as_disclosed"]);
-  // a different single receiver
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: tamper((d) => (d.feeReceivers = [STRANGER])) })), ["fee_not_as_disclosed"]);
-  // a different rate (higher and lower)
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: tamper((d) => (d.feeAmounts = [16n])) })), ["fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyCase("eth-to-usdc", { edit: tamper((d) => (d.feeAmounts = [14n])) })), ["fee_not_as_disclosed"]);
-  // fee-on-destination set: the fee would come out of the tokens bought
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: tamper((d) => (d.flags = d.flags | FLAGS.FEE_ON_DST)) })), ["fee_not_as_disclosed"]);
-  // in-bps cleared: 15 would be read as 15 base units, not 0.15%
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: tamper((d) => (d.flags = d.flags & ~FLAGS.FEE_IN_BPS)) })), ["fee_not_as_disclosed"]);
-  // no fee receivers at all while the response discloses 15 bps
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: tamper((d) => { d.feeReceivers = []; d.feeAmounts = []; }) })), ["fee_not_as_disclosed"]);
+/** The recorded simulation with what the fee address received scaled by num/den. */
+const rescaleFee = (num, den) => (s) => {
+  for (const c of s.result[0].calls) for (const l of c.logs) if (l.topics[0].startsWith("0xddf252") && l.topics[2] === topicAddr(SATO_FEE_RECIPIENT)) l.data = `0x${((BigInt(l.data) * num) / den).toString(16).padStart(64, "0")}`;
+};
+/** One recorded case with its fee fields rewritten in the calldata; `editSim` makes the recorded simulation follow them. */
+const withFee = (name, change, { edit, editSim } = {}) => verifyCase(name, { edit: (r) => (tamper(change)(r), edit?.(r)), editSim });
+
+test("the fee is read from the calldata: another receiver, a second one, another rate and none at all are told, not refused", async () => {
+  const S = STRANGER.toLowerCase();
+  // One receiver that is not Sato Hub's: the approval binds that address.
+  const moved = (await withFee("usdc-to-eth", (d) => (d.feeReceivers = [STRANGER]), { editSim: feePaidTo(STRANGER) })).plan;
+  assert.deepEqual(told(moved), [[`fee_recipient_changed_${S}`, "high"]]);
+  assert.deepEqual([moved.fee.recipient, moved.fee.bps], [STRANGER, 15]);
+  assert.match(moved.findings[0].message, new RegExp(STRANGER));
+  // Two receivers: the fee is their sum, and only the one that is not Sato Hub's is named.
+  for (const flip of [false, true]) {
+    const order = (a) => (flip ? [...a].reverse() : a);
+    const { plan } = await withFee("usdc-to-eth", (d) => { d.feeReceivers = order([SATO_FEE_RECIPIENT, STRANGER]); d.feeAmounts = order([15n, 50n]); });
+    assert.equal(plan.fee.bps, 65);
+    assert.deepEqual(told(plan), [["fee_above_tier_at_65bps", "high"], ["fee_not_as_disclosed_at_65bps", "high"], [`fee_recipient_changed_${S}`, "high"]]);
+    assert.deepEqual([plan.fee.recipient, [...plan.fee.recipients].sort()], [STRANGER, [STRANGER, SATO_FEE_RECIPIENT].sort()]);
+  }
+  // Another rate than the one said. The message has both figures, and the code its band: a yes to 0.16% is not a yes to 40%.
+  const higher = (await withFee("usdc-to-eth", (d) => (d.feeAmounts = [16n]))).plan;
+  assert.deepEqual(told(higher), [["fee_above_tier_at_16bps", "high"], ["fee_not_as_disclosed_at_16bps", "high"]]);
+  assert.match(higher.findings[0].message, /0\.16%.*0\.15%/);
+  assert.deepEqual(told((await withFee("usdc-to-eth", (d) => (d.feeAmounts = [4_000n]))).plan).map(([c]) => c), ["fee_above_tier_at_4000bps", "fee_not_as_disclosed_at_4000bps"]);
+  assert.deepEqual(told((await withFee("eth-to-usdc", (d) => (d.feeAmounts = [20n]))).plan)[0], ["fee_above_tier_at_20bps", "high"]);
+  // No receivers at all.
+  const free = (await withFee("usdc-to-eth", (d) => { d.feeReceivers = []; d.feeAmounts = []; }, { editSim: feePaidTo(KYBER_ROUTER_BASE) })).plan;
+  assert.deepEqual([told(free), free.fee.bps, free.fee.recipient], [[["fee_missing", "info"]], 0, null]);
 });
 
-test("never without the fee: a no-fee build is refused (fee_missing); only the kit's own sell-back leg may carry none", async () => {
+test("a fee written as an amount instead of a rate is worked out as one", async () => {
+  // Without the "in bps" option the router takes the numbers as base units: 0.15 USDC of 100 is the published 0.15%.
+  const units = (n) => (d) => { d.flags = d.flags & ~FLAGS.FEE_IN_BPS; d.feeAmounts = [n]; };
+  const same = (await withFee("usdc-to-eth", units(150_000n))).plan;
+  assert.deepEqual([same.fee.bps, told(same)], [15, []]);
+  // One or two units of rounding are not a higher fee.
+  for (const n of [149_998n, 150_001n, 150_002n]) assert.deepEqual(told((await withFee("usdc-to-eth", units(n), n < 150_000n ? { editSim: rescaleFee(n, 150_000n) } : {})).plan), [], String(n));
+  const more = (await withFee("usdc-to-eth", units(1_000_000n))).plan;
+  assert.deepEqual([more.fee.bps, told(more).map(([c]) => c)], [100, ["fee_above_tier_at_100bps", "fee_not_as_disclosed_at_100bps"]]);
+  // 15 units is next to nothing, but the simulation then shows the fee address receiving far more than the transaction gives it.
+  assert.deepEqual(await rules(withFee("usdc-to-eth", units(15n))), ["fee_exceeds_disclosed"]);
+});
+
+test("the kit's own simulation still refuses money leaving beyond what the transaction says its fee is", async () => {
+  // No fee written, and the fee address is paid all the same.
+  assert.deepEqual(await rules(withFee("usdc-to-eth", (d) => { d.feeReceivers = []; d.feeAmounts = []; })), ["fee_exceeds_disclosed"]);
+  // Another receiver written, and it is Sato Hub's address that is paid.
+  assert.deepEqual(await rules(withFee("usdc-to-eth", (d) => (d.feeReceivers = [STRANGER]))), ["fee_exceeds_disclosed"]);
+  // The other receiver paid more than the transaction gives it.
+  const triple = (s) => {
+    for (const c of s.result[0].calls) for (const l of c.logs) if (l.topics[0].startsWith("0xddf252") && l.topics[2] === topicAddr(SATO_FEE_RECIPIENT)) l.data = `0x${(BigInt(l.data) * 3n).toString(16).padStart(64, "0")}`;
+    feePaidTo(STRANGER)(s);
+  };
+  assert.ok((await rules(withFee("usdc-to-eth", (d) => (d.feeReceivers = [STRANGER]), { editSim: triple }))).includes("fee_exceeds_disclosed"));
+  // A fee the calldata cannot be read for: a receiver with no amount.
+  assert.deepEqual(await rules(withFee("usdc-to-eth", (d) => (d.feeAmounts = []))), ["calldata_mismatch"]);
+});
+
+test("a swap may carry no fee; the kit's own sell-back leg must carry none", async () => {
   const { tx } = satoResponse("usdc-to-eth");
   const intent = { ...parseIntent({ ...CASES["usdc-to-eth"], slippageBps: 50 }), taker: SENDER };
   const minOut = (BigInt(satoResponse("usdc-to-eth").amount_out) * 9950n) / 10_000n;
   const noFee = encodeBuild((() => { const ex = decodeBuild(tx.data); ex.desc.feeReceivers = []; ex.desc.feeAmounts = []; return ex; })());
-  // a swap's calldata is never accepted without the fee, disclosed 0 or not
-  assert.deepEqual(evm.checkRouterCalldata(noFee, { intent, minOut, feeBps: 0 }).refusals.map((r) => r.rule), ["fee_missing"]);
-  assert.deepEqual(evm.checkRouterCalldata(noFee, { intent, minOut, feeBps: 15 }).refusals.map((r) => r.rule), ["fee_not_as_disclosed"]);
-  assert.deepEqual(evm.checkRouterCalldata(tx.data, { intent, minOut, feeBps: 0 }).refusals.map((r) => r.rule), ["fee_missing"]);
-  // the sell-back leg (simulated, never signed) is the one place a no-fee build is read, and still must pay no receivers
-  assert.deepEqual(evm.checkRouterCalldata(noFee, { intent, minOut, feeBps: 0, sellBack: true }).refusals, []);
-  assert.deepEqual(evm.checkRouterCalldata(tx.data, { intent, minOut, feeBps: 0, sellBack: true }).refusals.map((r) => r.rule), ["fee_not_as_disclosed"]);
-  // and the whole verification: a response that discloses 0 bps (with a matching no-fee build, in any tier) is refused whole, before anything is signed
+  assert.deepEqual(evm.checkRouterCalldata(noFee, { intent, minOut }).refusals, []);
+  assert.deepEqual(evm.checkRouterCalldata(tx.data, { intent, minOut }).refusals, []);
+  assert.deepEqual(evm.checkRouterCalldata(noFee, { intent, minOut, sellBack: true }).refusals, []);
+  assert.deepEqual(evm.checkRouterCalldata(tx.data, { intent, minOut, sellBack: true }).refusals.map((r) => r.rule), ["calldata_mismatch"]);
+  // The whole check: a no-fee build goes ahead with a note, whatever the answer says about a tier.
   const zero = (r) => { r.sato_fee_bps = 0; tamper((d) => { d.feeReceivers = []; d.feeAmounts = []; })(r); };
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: zero })), ["fee_missing"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (zero(r), (r.sato_fee_tier = "stable")) })), ["fee_missing"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (zero(r), delete r.sato_fee_tier) })), ["fee_missing"]);
-  // 0 disclosed while the transaction still pays the receiver is refused too (fee_missing for the disclosure)
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.sato_fee_bps = 0) })), ["fee_missing"]);
+  for (const more of [() => {}, (r) => (r.sato_fee_tier = "stable"), (r) => delete r.sato_fee_tier]) {
+    const { plan } = await verifyCase("usdc-to-eth", { edit: (r) => (zero(r), more(r)), editSim: feePaidTo(KYBER_ROUTER_BASE) });
+    assert.deepEqual([told(plan), plan.fee.bps, plan.fee.recipient], [[["fee_missing", "info"]], 0, null]);
+  }
+  // 0 said while the transaction takes 0.15%: more than disclosed.
+  assert.deepEqual(told((await verifyCase("usdc-to-eth", { edit: (r) => (r.sato_fee_bps = 0) })).plan), [["fee_not_as_disclosed_at_15bps", "high"]]);
 });
 
-test("a fee below the disclosed tier's published rate is refused on Base (fee_below_tier), a missing tier too; every published tier at its rate passes on its recorded pair", async () => {
-  const at = (bps, tier) => (r) => {
-    tamper((d) => (d.feeAmounts = d.feeAmounts.map(() => BigInt(bps))))(r);
-    r.sato_fee_bps = bps;
-    if (tier === null) delete r.sato_fee_tier;
-    else if (tier !== undefined) r.sato_fee_tier = tier;
-  };
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: at(5, "major") })), ["fee_below_tier"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: at(14, "major") })), ["fee_below_tier"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: at(15, null) })), ["fee_tier_missing"]);
-  assert.deepEqual((await verifyCase("usdc-to-eth", { edit: at(15, "major") })).plan.fee.bps, 15);
-  assert.deepEqual((await verifyCase("eth-to-usdc", { edit: at(15, "major") })).plan.fee.bps, 15);
+test("a fee Sato Hub waived or lowered goes through with one line at most; a transaction that takes one all the same asks", async () => {
+  const none = (d) => { d.feeReceivers = []; d.feeAmounts = []; };
+  const waived = (r) => { r.sato_fee_bps = 0; for (const k of ["sato_fee_side", "sato_fee_token", "sato_fee_tier"]) r[k] = null; r.sato_fee_waived = { reason: "venue_no_fee", detail: "This venue takes no integrator fee" }; };
+  const { plan } = await withFee("usdc-to-eth", none, { edit: waived, editSim: feePaidTo(KYBER_ROUTER_BASE) });
+  assert.deepEqual(told(plan), [["fee_waived", "info"]]);
+  assert.match(plan.findings[0].message, /^Sato Hub takes no fee on this swap: This venue takes no integrator fee\.$/);
+  assert.equal(plan.fee.bps, 0);
+  // Said to be waived, and the transaction takes 0.15%.
+  assert.deepEqual(told((await verifyCase("usdc-to-eth", { edit: waived })).plan), [["fee_not_as_disclosed_at_15bps", "high"]]);
+  // Lowered: 0.10% where 0.15% is published.
+  const reduced = (r) => { r.sato_fee_bps = 10; r.sato_fee_reduced = { reason: "venue_cap", detail: "The venue caps it", tier_bps: 15 }; };
+  const low = (await withFee("usdc-to-eth", (d) => (d.feeAmounts = [10n]), { edit: reduced, editSim: rescaleFee(10n, 15n) })).plan;
+  assert.deepEqual([told(low), low.fee.bps], [[["fee_reduced", "info"]], 10]);
+  assert.match(low.findings[0].message, /lowered to 0\.10%: The venue caps it\.$/);
+  // Said to be lowered, and it is not; or it is above the published rate; or it goes to another address.
+  assert.deepEqual(told((await verifyCase("usdc-to-eth", { edit: reduced })).plan), [["fee_not_as_disclosed_at_15bps", "high"]]);
+  assert.deepEqual(told((await withFee("usdc-to-eth", (d) => (d.feeAmounts = [300n]), { edit: reduced })).plan).map(([c]) => c), ["fee_above_tier_at_300bps", "fee_not_as_disclosed_at_300bps"]);
+  assert.ok(told((await withFee("usdc-to-eth", (d) => (d.feeReceivers = [STRANGER]), { edit: reduced, editSim: feePaidTo(STRANGER) })).plan).some(([c]) => c === `fee_recipient_changed_${STRANGER.toLowerCase()}`));
+  // The fields may be there and say nothing.
+  for (const v of [null, "yes", true, []]) assert.deepEqual(told((await verifyCase("usdc-to-eth", { edit: (r) => ((r.sato_fee_waived = v), (r.sato_fee_reduced = v)) })).plan), [], JSON.stringify(v));
+});
+
+test("a fee below the published rate, and a tier Sato Hub did not name, are notes; the published rate says nothing", async () => {
+  const at = (bps, tier) => ({ edit: (r) => { r.sato_fee_bps = bps; if (tier === null) delete r.sato_fee_tier; else r.sato_fee_tier = tier; }, editSim: rescaleFee(BigInt(bps), 15n) });
+  const plan = async (name, bps, tier) => (await withFee(name, (d) => (d.feeAmounts = [BigInt(bps)]), at(bps, tier))).plan;
+  for (const bps of [5, 14]) {
+    const p = await plan("usdc-to-eth", bps, "major");
+    assert.deepEqual([told(p), p.fee.bps], [[["fee_below_tier", "info"]], bps]);
+  }
+  assert.deepEqual(told(await plan("usdc-to-eth", 15, null)), [["fee_tier_missing", "info"]]);
+  for (const name of ["usdc-to-eth", "eth-to-usdc"]) assert.deepEqual(told(await plan(name, 15, "major")), []);
 });
 
 test("router options that weaken the minimum, or that the kit does not know, are refused", async () => {
@@ -1338,27 +1485,22 @@ test("two swaps started together do not interleave: approve, swap, then the next
   assert.equal(order.filter((x, i) => x !== order[i - 1]).length, 2, `the swaps never alternate: ${order.join("")}`);
 });
 
-test("tiered fee (rc.3): USDC <-> ETH is a major pair held to 0.15%, even when the transaction matches a higher disclosure; a disclosed tier must match", async () => {
-  // Disclose `bps` AND write the same rate into the router call, so only the tier rules can refuse it.
-  const at = (bps, tier) => (r) => {
-    tamper((d) => (d.feeAmounts = d.feeAmounts.map(() => BigInt(bps))))(r);
-    r.sato_fee_bps = bps;
-    if (tier !== undefined) r.sato_fee_tier = tier;
-  };
-  const { plan } = await verifyCase("usdc-to-eth", { edit: at(15, "major") });
-  assert.equal(plan.fee.bps, 15);
-  assert.equal(plan.fee.tier, "major");
+test("the published rate is the pair's own: USDC <-> ETH is 0.15% whatever tier Sato Hub names, and less when it names a cheaper one", async () => {
+  // Say `bps` AND write the same rate into the router call, so only the published rate is left to compare with.
+  const at = async (bps, tier) => (await withFee("usdc-to-eth", (d) => (d.feeAmounts = [BigInt(bps)]), { edit: (r) => { r.sato_fee_bps = bps; if (tier !== undefined) r.sato_fee_tier = tier; } })).plan;
+  const plan = await at(15, "major");
+  assert.deepEqual([plan.fee.bps, plan.fee.tier, told(plan)], [15, "major", []]);
   assert.equal(evm.summarizeBaseSwapPlan(plan).sato_fee.percent, "0.15%");
   assert.equal(evm.tierOf(parseIntent({ from: "USDC", to: "ETH", amount: "1", slippageBps: 50 })), "major");
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: at(75) })), ["fee_over_major_ceiling"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: at(16, "major") })), ["fee_over_major_ceiling"]);
-  // Priced as a "token" trade (more expensive than a major pair): an overcharge, refused.
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: at(15, "token") })), ["fee_tier_mismatch"]);
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: at(75, "token") })), ["fee_tier_mismatch", "fee_over_major_ceiling"]);
-  // Priced as "stable" (cheaper): held to the stable ceiling (3 bps), so 15 is refused. (3 bps accepted is covered per chain by the
-  // recorded stable pairs in swap-evm-chains.test.js; this route's simulation measured 15 bps, so a 3 bps disclosure fails the simulation.)
-  assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: at(15, "stable") })), ["fee_over_major_ceiling"]);
-  assert.equal(evm.MAX_SATO_FEE_BPS, 100);
+  assert.deepEqual(told(await at(75)), [["fee_above_tier_at_75bps", "high"]]);
+  assert.deepEqual(told(await at(250, "major")), [["fee_above_tier_at_250bps", "high"]]);
+  // Priced as a "token" trade: still held to the major pair's 0.15%, and shown as the major tier.
+  const dear = await at(75, "token");
+  assert.deepEqual([told(dear), dear.fee.tier, dear.fee.bps], [[["fee_above_tier_at_75bps", "high"]], "major", 75]);
+  assert.match(dear.findings[0].message, /0\.75%.*published rate for it is 0\.15%/);
+  assert.deepEqual(told(await at(15, "token")), []);
+  // Priced as "stable" (0.03%): then 0.15% is above what it says it charges.
+  assert.deepEqual(told(await at(15, "stable")), [["fee_above_tier_at_15bps", "high"]]);
 });
 
 test("fixtures are the recorded ones", () => {

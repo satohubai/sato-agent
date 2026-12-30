@@ -43,7 +43,7 @@ const BANNED = /\b(safe|safely|secure|securely|trusted|verified|guaranteed|first
 test("BOT.md bridge section: dry run, exit 5 approval, status, limits of phase 1, the cost, the off switch and the content rule", () => {
   const bot = read("BOT.md");
   const sec = bridgeSection(bot);
-  assert.match(bot, /Bridging is OFF after the upgrade.*tell the owner once/);
+  assert.match(bot, /Bridging is on unless the owner turned it off \(`policy set --bridges off`\)/);
   assert.doesNotMatch(bot.slice(bot.indexOf("After upgrading to 0.5.0"), bot.indexOf("After upgrading to 0.4.4")), /ask what is new/);
   assert.match(sec, /bridge --chain <from> --to-chain <to> --asset <USDC\|ETH> --amount <n\|all> \[--receive <asset>\] --dry-run/);
   assert.match(sec, /To move USDT or POL, swap it to USDC/);
@@ -59,11 +59,11 @@ test("BOT.md bridge section: dry run, exit 5 approval, status, limits of phase 1
   assert.match(sec, /your own address/);
   assert.match(sec, /Small amounts cost a lot/);
   assert.match(sec, /over 3%/);
-  assert.match(sec, /more than half/);
+  assert.match(sec, /A bridge that looks like a bad deal is flagged, not refused/);
   assert.match(sec, /0\.25% cross-chain fee/);
   assert.match(sec, /plus the fixed fee\. Receiving needs no gas/);
   assert.match(sec, /`policy set --bridges off`|`--bridges off`/);
-  assert.match(sec, /`policy set --bridges on`.*logged as a raise/);
+  assert.match(sec, /`--bridges on` turns it on again; run either when the owner asks/);
   assert.match(sec, /bridges_not_enabled/);
   assert.match(sec, /still not filled after 30 minutes/);
   assert.match(sec, /app\.debridge\.finance/);
@@ -89,11 +89,11 @@ test("README and SKILL.md: the bridge command, scope, cost, how the order is che
   assert.match(sec, /BNB Chain or from Solana is not supported yet/);
   for (const check of [/DlnSource/, /createSaltedOrder/, /exact amount arriving/, /own address/, /no external call/, /globalFixedNativeFee\(\)/, /fee and its recipient/]) assert.match(sec, check);
   assert.match(sec, /Over 3%/);
-  assert.match(sec, /more than half/);
+  assert.match(sec, /less than half would arrive/);
   assert.match(sec, /0\.25%/);
   assert.doesNotMatch(sec, BANNED, `README bridge section uses a banned word: ${sec.match(BANNED)?.[0]}`);
   assert.match(readme, /\*\*Upgrading to v0\.5\.0:\*\* nothing changes for a working agent/);
-  assert.match(readme, /It is off after the upgrade, because the owner has not chosen it/);
+  assert.match(readme, /It is on unless the owner turns it off \(`policy set --bridges off`\)/);
   assert.doesNotMatch(readme, /--asset <[^>]*BNB/);
   assert.match(readme, /`policy set --bridges on\\\|off`/);
 

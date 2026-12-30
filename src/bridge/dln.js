@@ -9,24 +9,24 @@
 //     quoted, and delivers to the bot's OWN address on the destination (receiver and the order authority that may cancel it);
 //   - nothing else rides along: no external call, no permit, no other cancel beneficiary, no other patch authority;
 //   - the native value sent is the protocol's fixed fee (read onchain by the caller) plus the amount given when that is the native coin;
-//   - the Sato Hub fee is paid to the Sato fee address, at most 25 bps, and equals what Sato Hub disclosed.
+//   - the fee is read out of the order itself. Its rate and its receiver are told to the owner (`findings`), never a refusal.
 //
 // Pure: no network. The caller reads `globalFixedNativeFee()` from the source chain and passes it in. A refusal is a `Refused`
 // with a plain sentence for the owner that ends with "nothing was signed".
 
-import { decodeFunctionData, encodeFunctionData, isAddress, zeroAddress } from "viem";
+import { decodeFunctionData, encodeFunctionData, getAddress, isAddress, zeroAddress } from "viem";
 import { getAddressEncoder } from "@solana/kit";
 import { Refused } from "../errors.js";
 import { NATIVE_PLACEHOLDER, debridgeChainIdOf, dlnSourceOf, evmChain, isEvm, isKnownChain, isSolana, labelOf, orList } from "../chains.js";
 import { BRIDGE_SOURCES } from "../facts.js";
-import { SATO_FEE_RECIPIENT } from "../swap/evm.js";
-import { BRIDGE_FEE_TIER, TIER_CEILING_BPS, bridgeFeeRefusals, feePercent } from "../swap/fee-tier.js";
+import { SATO_FEE_RECIPIENT, feeUnitsToBps, noTransaction, satoFeeFindings } from "../swap/evm.js";
+import { BRIDGE_FEE_TIER, PUBLISHED_FEE_BPS, TIER_CEILING_BPS, feeRecipientFinding } from "../swap/fee-tier.js";
 
 /** The DlnSource proxy: one address on Base, Arbitrum, Polygon and BNB Chain (the registry's pin, src/chains.js). */
 export const DLN_SOURCE = evmChain("base").dln.source;
 /** `createSaltedOrder`, the one function this kit accepts. */
 export const CREATE_SALTED_ORDER_SELECTOR = "0xb9303701";
-/** A bridge fee above this is refused, whatever Sato Hub discloses. */
+/** The most a bridge approval allows for the fee; an order that takes more is flagged with its own figure. */
 export const BRIDGE_FEE_CEILING_BPS = TIER_CEILING_BPS[BRIDGE_FEE_TIER];
 /** How deBridge writes a chain's native coin on an EVM chain (the 0xEeee... placeholder is not accepted by its API)... */
 export const DEBRIDGE_NATIVE_EVM = zeroAddress;
@@ -177,7 +177,8 @@ function sameToken(chainKey, given, token) {
  * @param intent    { chain, chainOut, tokenIn, tokenOut, amountIn: bigint, taker, recipient }: what the owner asked for, in the kit's words;
  *                  tokenIn / tokenOut are { address (or mint), native, decimals, symbol }, recipient is the bot's own address on chainOut
  * @param fixFeeWei bigint read onchain from `globalFixedNativeFee()` on the source chain
- * @returns facts { order, orderIdHint, giveAmount, takeAmount, fixFeeWei, value, feeBps, feeAmount, approvalSpender, allowedTakerDst }
+ * @returns facts { order, orderIdHint, giveAmount, takeAmount, fixFeeWei, value, feeBps, feeAmount, feeRecipient, findings, approvalSpender,
+ *                  allowedTakerDst }: the fee as the order's own bytes carry it (feeRecipient null with no fee), and what to tell the owner about it
  */
 export function verifyDlnTx({ response, intent, fixFeeWei }) {
   const out = [];
@@ -205,6 +206,8 @@ export function verifyDlnTx({ response, intent, fixFeeWei }) {
     throw new Refused([refusal("response_mismatch", `the destination address or token is not one for ${labelOf(chainOut)} (${err.message}); ${NOTHING}`)]);
   }
   const ch = evmChain(chain);
+  const nothing = noTransaction(response, "bridge");
+  if (nothing) throw new Refused([nothing]);
 
   // (b) the answer is the one asked for
   if (response.mode !== "build-tx") out.push(refusal("response_mismatch", `Sato Hub's answer is not a transaction to sign; ${NOTHING}`, "build-tx", clip(response.mode, 30)));
@@ -218,10 +221,6 @@ export function verifyDlnTx({ response, intent, fixFeeWei }) {
   if (!sameRecipient) out.push(refusal("response_mismatch", `Sato Hub's answer sends to a different address than this bot's own on ${labelOf(chainOut)}; ${NOTHING}`, recipient, clip(response.recipient, 60)));
 
   const tx = response.tx;
-  if (!tx || typeof tx !== "object") {
-    out.push(refusal("response_mismatch", `Sato Hub returned no transaction${response.withheld?.reason ? `: ${String(response.withheld.reason).slice(0, 300)}` : ""}; ${NOTHING}`, null, clip(response.withheld?.rule, 60)));
-    fail();
-  }
 
   // (c) the contract and the function. Anything else is not decoded: its calldata would mean something else.
   if (!same(tx.to, source) || (tx.approval_target != null && !same(tx.approval_target, source))) {
@@ -270,28 +269,16 @@ export function verifyDlnTx({ response, intent, fixFeeWei }) {
   const wantValue = fixFeeWei + (tokenIn.native ? order.giveAmount : 0n);
   if (value === null || value !== wantValue) out.push(refusal("bridge_value_mismatch", `the ${ch.native.symbol} sent with the order is not deBridge's fixed fee${tokenIn.native ? " plus the amount sent" : ""}; ${NOTHING}`, wantValue.toString(), clip(tx.value, 40)));
 
-  // (f) the Sato Hub fee. It is inside giveAmount and reaches Sato Hub only when the order is filled.
-  const feeBps = response.sato_fee_bps;
-  const bpsOk = Number.isInteger(feeBps) && feeBps >= 0;
-  // Never without the fee (v0.5.3): the disclosed rate must be the bridge's published rate (0 is `fee_missing`, below it `fee_below_tier`,
-  // above it `fee_over_ceiling`), the tier must be disclosed as cross_chain, the fee address must be Sato Hub's (a missing one is
-  // refused, not skipped), and the order itself must carry the fee in its bytes.
-  out.push(...bridgeFeeRefusals({ bps: feeBps, disclosedTier: response.sato_fee_tier }));
-  if (typeof response.sato_fee_recipient !== "string" || !same(response.sato_fee_recipient, SATO_FEE_RECIPIENT)) out.push(refusal("fee_recipient_mismatch", `Sato Hub names no fee address, or one this kit does not know; ${NOTHING}. Tell the owner; do not bridge another way.`, SATO_FEE_RECIPIENT, clip(response.sato_fee_recipient, 60)));
-  if (affiliateFee === null) out.push(refusal("fee_missing", `the order carries no Sato Hub fee; ${NOTHING}. Tell the owner; do not bridge another way.`, "the Sato Hub fee in the order", "none"));
-  else if (!same(affiliateFee.recipient, SATO_FEE_RECIPIENT)) out.push(refusal("fee_recipient_mismatch", `the order pays its fee to an address that is not Sato Hub's; ${NOTHING}`, SATO_FEE_RECIPIENT, affiliateFee.recipient));
+  // (f) the fee. It is inside giveAmount and reaches its receiver only when the order is filled. Whatever Sato Hub said, the order's own
+  // bytes decide what is told. A fee that is the whole amount leaves no order to fill.
   const feeAmount = affiliateFee?.amount ?? 0n;
-  if (affiliateFee !== null && feeAmount * 10_000n > order.giveAmount * BigInt(BRIDGE_FEE_CEILING_BPS) + 10_000n) {
-    // The order's own fee, read from the bytes, whatever Sato Hub said: more than 25 bps of the amount given (one base unit of rounding allowed).
-    out.push(refusal("fee_over_ceiling", `the order takes a fee of more than ${feePercent(BRIDGE_FEE_CEILING_BPS)} of the amount sent; ${NOTHING}`, BRIDGE_FEE_CEILING_BPS, `${feeAmount} of ${order.giveAmount}`));
-  }
-  if (bpsOk) {
-    const wantFee = (order.giveAmount * BigInt(feeBps)) / 10_000n;
-    const gap = feeAmount > wantFee ? feeAmount - wantFee : wantFee - feeAmount;
-    if (gap > 1n) out.push(refusal("fee_amount_mismatch", `the fee in the order is not the ${feePercent(feeBps)} of the amount sent that Sato Hub disclosed; ${NOTHING}`, wantFee.toString(), feeAmount.toString()));
-  }
+  if (feeAmount > 0n && feeAmount >= order.giveAmount) out.push(refusal("bridge_give_mismatch", `the order's fee would take the whole amount sent; ${NOTHING}`, order.giveAmount.toString(), feeAmount.toString()));
 
   if (out.length) fail();
+  const feeRecipient = feeAmount > 0n ? getAddress(affiliateFee.recipient) : null;
+  const feeBps = feeUnitsToBps(feeAmount, order.giveAmount, [response.sato_fee_bps, PUBLISHED_FEE_BPS[BRIDGE_FEE_TIER]]);
+  const findings = satoFeeFindings({ response, bps: feeBps, tier: BRIDGE_FEE_TIER, what: "bridge" });
+  if (feeRecipient && !same(feeRecipient, SATO_FEE_RECIPIENT)) findings.push(feeRecipientFinding(feeRecipient, "bridge"));
   return {
     order,
     orderIdHint: response.bridge?.order_id ?? null,
@@ -301,6 +288,8 @@ export function verifyDlnTx({ response, intent, fixFeeWei }) {
     value,
     feeBps,
     feeAmount,
+    feeRecipient,
+    findings,
     approvalSpender: source,
     allowedTakerDst: order.allowedTakerDst,
   };

@@ -1,53 +1,47 @@
-// `mcp`: a local MCP server over standard input and output. It serves reads, and action tools only once the owner turned them on
-// (`mcp actions on`). Starting it opens no wallet and creates no file. The MCP SDK is loaded here and by no other command.
+// `mcp`: a local MCP server over standard input and output. It serves reads, and action tools unless the owner turned them off
+// (`mcp actions off`). Starting it opens no wallet and creates no file. The MCP SDK is loaded here and by no other command.
 
-import { PlainError, UsageError } from "../errors.js";
-import { RAISE_DELAY_MS } from "../facts.js";
-import { isPractice } from "../store.js";
+import { UsageError } from "../errors.js";
 import { flags, out } from "./io.js";
 
 const USAGE = "mcp [--read-only] | mcp actions [on|off] [--approve <code>]";
 
-/** What the policy says about action tools: on now, off, or approved and waiting out its delay. */
-function actionsState(loadPolicy) {
-  const policy = loadPolicy();
-  return { on: policy?.mcp_actions === true, waiting_until: policy?.pending?.mcp_actions?.effective_at ?? null };
-}
-
 const stateLine = (s) =>
   s.on
-    ? "MCP action tools: on. `sato-agent mcp` offers them for the modules the owner chose; every limit and check of the command line applies."
-    : s.waiting_until
-      ? `MCP action tools: off until ${s.waiting_until}, then on. \`sato-agent mcp actions off\` cancels that at once.`
-      : "MCP action tools: off. `sato-agent mcp` only looks things up.";
+    ? `MCP action tools: on. \`sato-agent mcp\` offers them for the modules the owner chose, inside the owner's limits and checks. ${s.asks ? "Each spend asks the owner first; `sato-agent policy set --approval auto` lets them go ahead inside the limits." : "A spend goes ahead or asks as the owner's approval choices say."} \`sato-agent mcp actions off\` turns them off.`
+    : "MCP action tools: off. `sato-agent mcp` only looks things up. `sato-agent mcp actions on` turns them on.";
 
 async function actions(word) {
   // Loaded here, so that starting the server loads none of it.
-  const { loadPolicy, setPolicy } = await import("../policy.js");
+  const { loadPolicy, mcpActionsOn, mcpAsks, setPolicy } = await import("../policy.js");
   const { withLock } = await import("../store.js");
+  /** On unless the owner turned them off. */
+  const state = () => {
+    const p = loadPolicy();
+    return { on: mcpActionsOn(p), asks: mcpAsks(p) || p?.approval === "ask" };
+  };
   if (word === undefined) {
-    const s = actionsState(loadPolicy);
+    const s = state();
     return out(stateLine(s), s);
   }
   const set = (value) => withLock(async () => setPolicy({ mcpActions: value }), { name: "policy" });
   if (word === "off") {
-    // Turning off only lowers what the agent can do: at once, with no code.
-    if (loadPolicy()) await set("off");
-    const s = actionsState(loadPolicy);
+    // Turning off only lowers what the agent can do: at once, with no code. It is written down also in a folder with no other choice.
+    await set("off");
+    const s = state();
     return out(stateLine(s), s);
   }
-  const before = actionsState(loadPolicy);
-  if (!loadPolicy()) throw new PlainError("set the spending limits first (`sato-agent policy set`): the action tools act only inside them");
-  if (before.on || before.waiting_until) return out(stateLine(before), before);
+  const before = state();
+  if (before.on) return out(stateLine(before), before);
   const { authorizeOwner } = await import("./sign.js");
-  const hours = RAISE_DELAY_MS / 3_600_000;
   await authorizeOwner({ cmd: "mcp actions", value: "on" }, [
     "Turn on the MCP action tools: an AI connected to `sato-agent mcp` can then send, swap, bridge, pay, buy and trade through this kit.",
-    "Your limits, chosen modules, approval choices and checks apply as on the command line. Inside them it acts without asking you.",
-    `It takes effect ${isPractice() ? "at once in a practice folder" : `${hours} hours after this approval`}. \`sato-agent mcp actions off\` ends it at once.`,
+    "Your limits, chosen modules, approval choices and checks apply as on the command line: `sato-agent policy show` lists them.",
+    ...(loadPolicy()?.approval ? [] : ["You have made no `--approval` choice, so on your yes here a spend inside your limits goes ahead without asking. `sato-agent policy set --approval ask` asks you each time."]),
+    "It takes effect at once. `sato-agent mcp actions off` ends it at once.",
   ]);
   await set("on");
-  const s = actionsState(loadPolicy);
+  const s = state();
   return out(stateLine(s), s);
 }
 

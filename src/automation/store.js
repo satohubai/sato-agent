@@ -41,7 +41,7 @@ function look() {
 export const TAMPERED = "The automation rules (automation.json) do not match what the kit last wrote there, so no rule runs. Tell the owner. Only the owner can ask for `sato-agent auto remove all`, which removes every rule; then add them again.";
 
 /**
- * The rules: `{ rules, tampered }`. When the file does not match its seal, the rules are still listed (to be looked at) and
+ * The rules: `{ rules, tampered, maxRules }` (`maxRules`: how many the owner allows, null for any number). When the file does not match its seal, the rules are still listed (to be looked at) and
  * `tampered` is true: nothing may run them or write them back.
  */
 export function readRules() {
@@ -52,28 +52,32 @@ export function readRules() {
     seen = look();
   }
   let rules = [];
+  let maxRules = null;
   if (seen.text !== null) {
     try {
       const v = JSON.parse(seen.text);
       if (!Array.isArray(v?.rules)) throw new Error();
       rules = v.rules;
+      maxRules = v.max_rules ?? null;
     } catch {
-      return { rules: [], tampered: true };
+      return { rules: [], tampered: true, maxRules };
     }
   }
-  return { rules, tampered: !seen.ok };
+  return { rules, tampered: !seen.ok, maxRules };
 }
 
 /**
  * Change the rules in one step under the ledger lock: read, `change(rules)` gives the new list, write, seal and record `row`.
- * A file that does not match its seal is never written back, except emptied (`fromNothing`).
+ * A file that does not match its seal is never written back, except emptied (`fromNothing`). `maxRules` replaces how many rules
+ * the owner allows; left out, it stays as it is.
  */
-export function commitRules(change, row, { fromNothing = false, now = Date.now() } = {}) {
+export function commitRules(change, row, { fromNothing = false, now = Date.now(), maxRules } = {}) {
   return withLedgerLock(() => {
-    const { rules, tampered } = readRules();
+    const { rules, tampered, maxRules: was } = readRules();
     if (tampered && !fromNothing) throw new PlainError(TAMPERED);
     const next = change(fromNothing ? [] : rules);
-    const text = JSON.stringify({ schema: SCHEMA, rules: next }, null, 2) + "\n";
+    const most = maxRules === undefined ? (tampered ? null : was) : maxRules;
+    const text = JSON.stringify({ schema: SCHEMA, ...(most === null ? {} : { max_rules: most }), rules: next }, null, 2) + "\n";
     commitAutomation(text, { id: randomUUID(), ts: new Date(now).toISOString(), kind: "automation", ...row });
     return next;
   });

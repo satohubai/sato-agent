@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // None of these read the environment when they load, so importing them here (before freshHome) is fine.
-import { RAISE_DELAY_MS, fold } from "../src/policy.js";
+import { fold } from "../src/policy.js";
 import { commitPolicy, policyFileText } from "../src/integrity.js";
 import { paths, readJson } from "../src/store.js";
 import * as errors from "../src/errors.js";
@@ -20,19 +20,18 @@ export function jsonOf(words, err, more = {}) {
 export const NOTHING_HAPPENED = /nothing was (signed|spent|sent)|may be run again/i;
 
 /**
- * A day passes for the raises queued in this home: policy.json is written with every pending raise in force, and sealed. For
- * tests that raise a limit (or add a chain, or turn something on) to set up the next case; the 24-hour wait itself is tested in
- * test/hardening.test.js. Works for a home a CLI test runs in too (it reads SATO_AGENT_HOME).
+ * The limits in force in this home, as stored. A change takes effect as it is made; only a policy.json from v0.7.4 or older can hold
+ * a raise that waited, and that one is written in force and sealed. Works for a home a CLI test runs in too (it reads SATO_AGENT_HOME).
  */
 export function raisesTakeEffect() {
   const stored = readJson(paths.policy());
   if (!stored?.pending) return stored;
-  const p = fold(stored, Date.now() + RAISE_DELAY_MS + 1000);
+  const p = fold(stored);
   commitPolicy(policyFileText(p), { kind: "test", status: "raises_in_force" });
   return p;
 }
 
-/** setPolicy, then a day passes: any raise it queued is in force. */
+/** setPolicy, and the policy it left in force. */
 export const raisesInForce = (setPolicy) => (opts, o) => {
   const r = setPolicy(opts, o);
   return { ...r, policy: raisesTakeEffect() ?? r.policy };

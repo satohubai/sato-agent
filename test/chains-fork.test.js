@@ -32,7 +32,7 @@ for (const k of WANTED) process.env[evmChain(k).rpcEnv] = `http://127.0.0.1:${PO
 
 const { initWallet } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { Refused } = await import("../src/errors.js");
 const { actions, spentLast24h } = await import("../src/ledger.js");
 const baseMod = await import("../src/base.js");
@@ -94,7 +94,10 @@ for (const key of WANTED) {
     throw new Error(`could not find the balance slot of ${token}`);
   }
 
-  /** A live KyberSwap route + build for the fork wallet, wrapped the way Sato Hub answers (the fee on the input, or on the output when a token is sold). */
+  /**
+   * A live KyberSwap route + build for the fork wallet, wrapped the way Sato Hub answers (the fee on the input, or on the output when a
+   * token is sold), without private market makers (why: test/swap-evm-fork.test.js).
+   */
   async function liveSatoResponse({ tokenIn, tokenOut, units, slippageBps }) {
     const host = kyberApiBase(key);
     const headers = { "user-agent": "SatoHub-swap-dev/1.0", "x-client-id": "satohub", accept: "application/json" };
@@ -104,7 +107,7 @@ for (const key of WANTED) {
     const bothStable = [tokenIn, tokenOut].every((a) => Object.values(c.stables).some((s) => s.address.toLowerCase() === a.toLowerCase()));
     const bps = sells || buys ? 75 : bothStable ? 3 : 15;
     const tier = sells || buys ? "token" : bothStable ? "stable" : "major";
-    const q = new URLSearchParams({ tokenIn, tokenOut, amountIn: units.toString(), feeAmount: String(bps), chargeFeeBy: sells ? "currency_out" : "currency_in", isInBps: "true", feeReceiver: evm.SATO_FEE_RECIPIENT });
+    const q = new URLSearchParams({ tokenIn, tokenOut, amountIn: units.toString(), feeAmount: String(bps), chargeFeeBy: sells ? "currency_out" : "currency_in", isInBps: "true", feeReceiver: evm.SATO_FEE_RECIPIENT, excludeRFQSources: "true" });
     let route;
     for (let i = 0; i < 4; i++) {
       route = await (await fetch(`${host}/routes?${q}`, { headers, signal: AbortSignal.timeout(30_000) })).json();

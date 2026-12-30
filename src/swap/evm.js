@@ -1,39 +1,41 @@
-// Swaps on an EVM chain (Base today; src/chains.js decides which) through Sato Hub's swap tool: USDC <-> ETH / WETH, and ANY ERC-20 token
-// against USDC, ETH or WETH (the "major" side). One side is always a major; a swap of one
-// long-tail token for another is not supported (a later phase).
+// Swaps on an EVM chain (src/chains.js decides which) through Sato Hub's swap tool: any two different tokens. The chain's stables, its
+// own coin, its wrapped native and its pinned wrapped BTC are its "majors"; anything else is a long-tail token, read from the chain.
 //
-// Sato Hub's fee is always taken in the major side, never in the long-tail token:
-//   buying a long-tail token    fee in the input  (chargeFeeBy=currency_in, flags 0x280)
-//   selling a long-tail token   fee in the output (chargeFeeBy=currency_out, FEE_ON_DST 0x40, flags 0x2c0)
-//   USDC <-> the chain's pinned wrapped BTC (cbBTC, BTCB; never WBTC, a token): a major pair, but the fee is never taken in the BTC: in the input when
-//   buying it, in the output (FEE_ON_DST) when selling it. A wrapped BTC against a long-tail token is refused (no fee leg).
-// The fee side is read from Sato Hub's disclosure (`sato_fee_side`: "in" | "out"), or inferred from
-// which side is the major when the field is absent, and the decoded calldata must match it exactly.
+// Sato Hub's fee is read from the TRANSACTION (the router calldata), whatever Sato Hub's answer says about it: how much, in which of the
+// two tokens, and to which address. The router takes it on one side only:
+//   from what is sold    flags 0x280
+//   from what is bought  FEE_ON_DST 0x40, flags 0x2c0
+// No fee, a higher one than published, or one paid to another address never refuses the swap: it is told to the owner (./fee-tier.js).
+// The simulation then has to show that no more than that fee goes to any address the fee is paid to.
 //
 // A token's decimals, symbol and name are read from the chain (never from a resolver): a token with
 // no code, or with unreadable decimals, is refused (token_unreadable).
 //
 // BUYING a long-tail token also runs a sell-back simulation: right after the buy, in one more
-// eth_simulateV1, everything the buy delivered is sold back to the major through a live KyberSwap
+// eth_simulateV1, everything the buy delivered is sold back for the token paid with through a live KyberSwap
 // route (no Sato fee on that leg; it is only simulated, never sent). The buy runs in one simulated
 // block and the sell in the NEXT, with the chain's real prevRandao, so a token that only refuses a
-// sale in the block it was bought in does not fail the test. A token that cannot be sold back, or
-// whose round trip loses more than the owner's slippage and the fees allow, is refused before
-// anything is signed. (A transfer fee shows up as that round-trip loss: see transfer_fee_detected.)
+// sale in the block it was bought in does not fail the test. A token that cannot be sold back, a test
+// that cannot run, or a round trip that loses a lot is FLAGGED (./warnings.js), never refused: the
+// owner chooses. The buy itself still has to pass every check below.
+//
+// A token that keeps part of every transfer delivers less than the router's minimum, so the buy would
+// revert. The kit then measures that tax in its own simulation, lowers the minimum in the transaction
+// by the tax and by nothing else, simulates the exact transaction it will sign, and flags the tax.
 //
 //   plan     ask Sato Hub (onchain_agent_swap, mode build-tx) for an UNSIGNED
 //            transaction. Pinned token addresses, strict amounts.
-//   verify   nothing is signed until ALL of these hold: Sato's signature checks
-//            out and is fresh; the venue is KyberSwap and the transaction goes to
-//            the pinned Kyber router; the chain's id; value is the amount for an
-//            ETH sale and 0 otherwise; Sato's own simulation says ok; the fee
-//            disclosure names the pinned recipient; min_out is computed HERE;
-//            the router CALLDATA is decoded and its own fields are checked (the
-//            tokens, the amount, who receives the output, the minimum the router
-//            itself will enforce, the fee receivers and amounts, no permit);
-//            and OUR OWN simulation (eth_simulateV1 with traceTransfers) of
-//            [approve, swap] from the agent's address shows the agent gives up
-//            at most amount_in, receives at least min_out, and loses nothing else.
+//   verify   nothing is signed until ALL of these hold: the answer is fresh; the
+//            venue is KyberSwap and the transaction goes to the pinned Kyber
+//            router; the chain's id; value is the amount for an ETH sale and 0
+//            otherwise; min_out is computed HERE; the router CALLDATA is decoded and its own fields are checked
+//            (the tokens, the amount, who receives the output, the minimum the
+//            router itself will enforce, no permit); and OUR OWN simulation
+//            (eth_simulateV1 with traceTransfers) of [approve, swap] from the
+//            agent's address shows the agent gives up at most amount_in, receives
+//            at least min_out, loses nothing else, and pays no more in fees than
+//            the calldata says. An answer whose signature does not check out, and
+//            anything unusual about the fee, is told to the owner instead.
 //   execute  one Base swap at a time (a lock), reserve against the owner's
 //            limits, approve the exact amount to the pinned router if the
 //            allowance is short, check the plan's age again right before signing
@@ -60,7 +62,7 @@ import { decodeFunctionData, encodeFunctionData, erc20Abi, getAddress, isAddress
 import { Pending, Refused, afterSigning } from "../errors.js";
 import { assertJobMinimum, requestIdFor } from "../jobs.js";
 import { allowanceLeft, assertClientChain, clients, revertFailed, sendFailed, signAndSend } from "../base.js";
-import { DEFAULT_EVM_CHAIN, NATIVE_PLACEHOLDER, defaultStable, evmChain, explorerTx, isStableSymbol, isWrappedBtcId, kyberApiBase, lockName, majorTokens, orList, stableByAddress, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal, wrappedBtcSymbols } from "../chains.js";
+import { DEFAULT_EVM_CHAIN, NATIVE_PLACEHOLDER, defaultStable, evmChain, explorerTx, isWrappedBtcId, kyberApiBase, lockName, majorTokens, stableByAddress, wrappedBtcById, wrappedBtcByName, wrappedBtcNameRefusal, wrappedBtcSymbols } from "../chains.js";
 import { assertEstimateUnderCap, gasEstimate } from "../gas.js";
 import { loadPolicy } from "../policy.js";
 import { record, release, reserve } from "../ledger.js";
@@ -68,12 +70,14 @@ import { resetQueueFields } from "../outbid.js";
 import { withLock } from "../store.js";
 import { callTool as satoCallTool, gateView } from "../satohub.js";
 import { unitsToUsd } from "../amount.js";
-import { approvalLeftOpen, approvalLeftUnsent, approvalMayLand, approvalUnsent, satoPausedMessage, unseenResetNote } from "../text.js";
+import { approvalLeftOpen, approvalLeftUnsent, approvalMayLand, approvalUnsent, clean, satoPausedMessage, unseenResetNote } from "../text.js";
 import { verifiedKitUpdate } from "../kit-update.js";
 import { userAgent } from "../version.js";
-import { FEE_CEILING_BPS, feePercent, feeTierRefusals, pairTier } from "./fee-tier.js";
+import { FEE_CEILING_BPS, PUBLISHED_FEE_BPS, TIER_ORDER, feeFindings, feePercent, feeRecipientFinding, pairTier, signatureFinding } from "./fee-tier.js";
+import { verifyHubSignature } from "../hub-signature.js";
 import { KYBER_ROUTER_ABI, KYBER_SWAP_SELECTOR } from "./kyber-abi.js";
 import { readReferral, referralView, referrerRefusalMessage } from "./referral.js";
+import { SEVERITY_PCT, finding, hubFindings, severityOf } from "./warnings.js";
 
 // ---------------------------------------------------------------- pinned values
 
@@ -91,20 +95,13 @@ const chainKeyOf = (x) => x?.chain ?? DEFAULT_EVM_CHAIN;
 /** The pinned KyberSwap router / executor of a chain. */
 const routerOf = (chain) => evmChain(chain).kyber.router;
 const executorOf = (chain) => evmChain(chain).kyber.executor;
-/** "USDC or ETH": the assets the Sato Hub fee may be taken in on this chain (its stables and its native coin). */
-const feeAssetWords = (chain) => orList([...Object.keys(evmChain(chain).stables), evmChain(chain).native.symbol]);
-const feeAssetSlash = (chain) => [...Object.keys(evmChain(chain).stables), evmChain(chain).native.symbol].join(" / ");
 /** Where Sato Hub's swap fee goes (inside the venue call; there is no wrapper contract). */
 export const SATO_FEE_RECIPIENT = "0xcEE53Eb001d4d1743EF9df333Dcf45bC38622bE9";
-/**
- * The most Sato Hub's fee may ever be, on any pair: 1% (src/swap/fee-tier.js). A stable or major pair is held to 0.15%;
- * only a trade with a long-tail token may cost more. Sato Hub sets its rate within that without a kit release.
- */
+/** The most an approval for a token trade says Sato Hub's fee may be: 1% (src/swap/fee-tier.js). More is flagged, not refused. */
 export const MAX_SATO_FEE_BPS = FEE_CEILING_BPS;
 /**
- * May Sato Hub's fee be taken in this token? A major that is not the chain's wrapped BTC: a stable, the native coin, the wrapped native.
- * The pinned wrapped BTC is a major for sizing, the limits and the fee TIER only, never a fee asset (owner ruling 2026-12-20; Sato Hub's
- * own rule is the same): its fee is always on the other leg.
+ * Is this a token Sato Hub prefers to take its fee in? A major that is not the chain's wrapped BTC: a stable, the native coin, the
+ * wrapped native. A preference only: a fee taken in another token is accepted, and shown as what it is.
  */
 export const isFeeAsset = (t) => Boolean(t?.major) && !t.wrappedBtc;
 /** The kit's own fee tier for a swap intent: "stable", "major" or "token". */
@@ -112,7 +109,7 @@ export const tierOf = (intent) => pairTier(intent.tokenIn.major ? intent.tokenIn
 export const BASE_CHAIN_ID = BASE.chainId;
 export const VENUE = "kyberswap";
 
-/** The "major" assets of a chain: one side of every swap is one of these. Anything else is a long-tail token, read from the chain. */
+/** The "major" assets of a chain. Anything else is a long-tail token, read from the chain. */
 export const tokensOf = (chain = DEFAULT_EVM_CHAIN) => majorTokens(chain);
 /** Base's majors (USDC, WETH, ETH), under their v0.3 name. */
 export const TOKENS = tokensOf("base");
@@ -371,7 +368,6 @@ function majorOf(input, chain = DEFAULT_EVM_CHAIN) {
 }
 /** "USDC, ETH or WETH": the major assets of a chain, for a sentence. */
 const majorSymbols = (chain) => [...Object.keys(evmChain(chain).stables), evmChain(chain).native.symbol, evmChain(chain).wrappedNative.symbol];
-const majorWords = (chain) => orList(majorSymbols(chain));
 /** "USDC, ETH, WETH": the same symbols as a list, for "<list> or a token's 0x contract address". */
 const majorList = (chain) => majorSymbols(chain).join(", ");
 
@@ -483,25 +479,19 @@ function buildIntent(tokenInRaw, tokenOutRaw, amount, slippageBps, chain = DEFAU
   const tokenIn = { ...tokenInRaw, major: Boolean(tokenInRaw.major) };
   const tokenOut = { ...tokenOutRaw, major: Boolean(tokenOutRaw.major) };
   const c = evmChain(chain);
-  const stable = defaultStable(chain).symbol;
   if (same(tokenIn.address, tokenOut.address)) throw new Error("--from and --to are the same token");
-  if (tokenIn.major && tokenOut.major) {
-    // Between the main assets one side must be a stable (USDC <-> ETH, USDC <-> WETH, USDC <-> cbBTC); never ETH <-> WETH or the like.
-    if (!isStableSymbol(chain, tokenIn.symbol) && !isStableSymbol(chain, tokenOut.symbol)) throw new Error(`only ${stable} <-> ${c.native.symbol} and ${stable} <-> ${c.wrappedNative.symbol}${wrappedBtcSymbols(chain).map((w) => ` and ${stable} <-> ${w}`).join("")} swaps are supported between the main assets on ${c.label}`);
-  } else if (!tokenIn.major && !tokenOut.major) {
-    throw new Error(`one side of a swap must be ${majorWords(chain)}: a swap of one token for another token is not supported yet`);
-  } else if (tokenIn.wrappedBtc || tokenOut.wrappedBtc) {
-    // A wrapped BTC against a long-tail token: the only leg the fee could be taken on would be the BTC, which is never a fee asset.
-    const btc = tokenIn.wrappedBtc ? tokenIn : tokenOut;
-    throw new Refused([refusal("wrapped_btc_with_token", `a swap of ${btc.symbol} for a long-tail token (or back) is not supported: Sato Hub's fee is never taken in ${btc.symbol} or in the token, so there is no leg to take it on. Swap through ${majorWords(chain)} instead`)]);
+  // The coin and its wrapped form are one asset: a swap between them would only cost its fees.
+  const wrapped = c.wrappedNative.address;
+  if ((tokenIn.native && same(tokenOut.address, wrapped)) || (tokenOut.native && same(tokenIn.address, wrapped))) {
+    throw new Error(`${c.native.symbol} and ${c.wrappedNative.symbol} are the same asset on ${c.label}, so there is nothing to swap`);
   }
   const amountIn = decimalToUnits(amount, tokenIn.decimals, `${tokenIn.symbol} amount`);
-  // 500 bps is the most the owner's policy can allow; a library caller is held to the same cap.
-  if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > 500) {
-    throw new Error(`slippage must be a whole number of basis points from 1 to 500 (got ${slippageBps})`);
+  // Any figure under 100%: how much is too much is the owner's to say (their own cap is held in run.js and again in the ledger).
+  if (!Number.isInteger(slippageBps) || slippageBps < 1 || slippageBps > 9_999) {
+    throw new Error(`slippage must be a whole number of basis points from 1 to 9999 (got ${slippageBps})`);
   }
-  // Which side is the long-tail token, if any. The fee is always taken on the other (major) side.
-  const longTail = tokenIn.major && tokenOut.major ? null : tokenIn.major ? "out" : "in";
+  // Which side is the long-tail token, if any. When both are, the one being bought: it is the one that has to be sellable again.
+  const longTail = !tokenOut.major ? "out" : !tokenIn.major ? "in" : null;
   return {
     chain,
     from: labelOf(tokenIn),
@@ -513,8 +503,8 @@ function buildIntent(tokenInRaw, tokenOutRaw, amount, slippageBps, chain = DEFAU
     slippageBps,
     longTail,
     /**
-     * Where the Sato Hub fee is expected: on the input when buying a long-tail token (and between majors), on the output when selling one,
-     * and on the output when selling the wrapped BTC (the fee is never taken in BTC: it lands on the USDC side).
+     * Where the Sato Hub fee is usually taken: on the input when buying a long-tail token (and between majors), on the output when selling
+     * one or selling the wrapped BTC. An expectation only: the plan states the side the transaction takes it on.
      */
     feeSide: longTail === "in" || (longTail === null && tokenIn.wrappedBtc) ? "out" : "in",
   };
@@ -631,39 +621,143 @@ export async function planBaseSwap({ from, to, amount, slippageBps }, deps = {})
 
 // ---------------------------------------------------------------- verify: signature + static checks
 
-async function defaultVerifySignature(response) {
-  let mod;
-  try {
-    mod = await import("../hub-signature.js");
-  } catch {
-    throw new Refused([refusal("signature_unverified", "this kit has no Sato Hub signature check available, so the response cannot be checked")]);
+/** What went wrong with a signature, for the owner, by the check's own code (src/hub-signature.js). */
+const SIGNATURE_WHY = Object.freeze({
+  missing_signature: "it carries no signature",
+  unknown_kid: "it is signed with a key this kit does not know",
+  bad_signature: "the signature does not match it",
+  key_revoked: "it is signed with a key Sato Hub has revoked",
+  jwks_unavailable: "Sato Hub's published signing key could not be read",
+});
+
+/**
+ * Did Sato Hub sign this answer, and just now? Returns { kid, signed_at, verified, findings }.
+ *
+ * A signature that is missing, cannot be checked or does not match is a warning (`signature_unverified`), never a refusal: the signature
+ * says who built the transaction, and the kit checks the transaction itself. An answer whose date is too old, or in the future, is still
+ * refused (`signature_stale`), signed or not: its price is not today's, and the caller asks again. An answer with neither a signature
+ * nor a date goes ahead with the warning: its age is not known, and the kit's own simulation and the minimum are what hold its price.
+ *
+ * deps: { verifySignature, maxAgeMs }. `what`: "swap" | "bridge".
+ */
+export async function checkSignature(response, deps = {}, now = Date.now(), what = "swap") {
+  const sig = response?.meta?.signature;
+  const maxAge = deps.maxAgeMs ?? MAX_AGE_MS;
+  const stale = (message = "the response was not signed within the last two minutes; ask again") =>
+    new Refused([refusal("signature_stale", message, `${maxAge / 1000}s`, sig?.signed_at ?? null)]);
+  let why = null;
+  if (!sig || typeof sig !== "object") why = SIGNATURE_WHY.missing_signature;
+  else {
+    try {
+      const outcome = await (deps.verifySignature ?? verifyHubSignature)(response);
+      if (outcome !== true && outcome?.ok !== true) why = `${SIGNATURE_WHY.bad_signature}${outcome?.why ? ` (${clean(outcome.why, 120)})` : ""}`;
+    } catch (err) {
+      if (err?.code === "stale") throw stale();
+      if (err?.code === "future") throw stale("the response is dated in the future; check this machine's clock, then ask again");
+      if (err instanceof Refused && !err.refusals.every((r) => r.rule === "signature_unverified")) throw err;
+      why = SIGNATURE_WHY[err?.code] ?? `the check did not finish (${clean(errText(err), 120)})`;
+    }
   }
-  return mod.verifyHubSignature(response);
+  const signedAt = Date.parse(sig?.signed_at);
+  const dated = Number.isFinite(signedAt);
+  if (dated ? now - signedAt > maxAge || signedAt - now > MAX_FUTURE_SKEW_MS : why === null) throw stale();
+  return { kid: sig?.kid ?? null, signed_at: sig?.signed_at ?? null, verified: why === null, findings: why === null ? [] : [signatureFinding(why, what)] };
 }
 
-async function checkSignature(response, deps, now) {
-  const sig = response?.meta?.signature;
-  if (!sig || typeof sig !== "object") {
-    throw new Refused([refusal("signature_unverified", "the response from Sato Hub is not signed, and an unsigned transaction is never signed by this kit")]);
+// ---------------------------------------------------------------- the fee, as the transaction takes it
+
+/**
+ * A fee in units as a rate, in whole basis points, rounded up. Units round, so a fee within two of the smallest units of a rate Sato Hub
+ * states or publishes (`rates`) is that rate, not a hair more. On an amount so small that two units are over 1% of it, nothing is excused.
+ */
+export function feeUnitsToBps(units, base, rates = []) {
+  if (units <= 0n) return 0;
+  if (base <= 0n) return null;
+  if (base >= 200n) {
+    for (const rate of rates) {
+      if (!Number.isInteger(rate) || rate <= 0) continue;
+      const gap = units - (base * BigInt(rate)) / 10_000n;
+      if (gap >= -2n && gap <= 2n) return rate;
+    }
   }
-  let outcome;
-  try {
-    outcome = await (deps.verifySignature ?? defaultVerifySignature)(response);
-  } catch (err) {
-    if (err instanceof Refused) throw err;
-    throw new Refused([refusal("signature_unverified", `the Sato Hub signature check could not complete (${err.message})`)]);
-  }
-  const ok = outcome === true || outcome?.ok === true;
-  if (!ok) {
-    throw new Refused([refusal("signature_unverified", `the Sato Hub signature does not match the response${outcome?.why ? ` (${outcome.why})` : ""}`, null, sig.kid ?? null)]);
-  }
-  const signedAt = Date.parse(sig.signed_at);
-  const maxAge = deps.maxAgeMs ?? MAX_AGE_MS;
-  if (!Number.isFinite(signedAt) || now - signedAt > maxAge || signedAt - now > MAX_FUTURE_SKEW_MS) {
-    throw new Refused([refusal("signature_stale", "the response was not signed within the last two minutes; ask again", `${maxAge / 1000}s`, sig.signed_at ?? null)]);
-  }
-  return { kid: sig.kid ?? null, signed_at: sig.signed_at };
+  return Number((units * 10_000n + base - 1n) / base);
 }
+
+/** The fee's payments added up per address, the zero ones left out. */
+function feePayments(receivers, amounts) {
+  const paid = new Map();
+  receivers.forEach((r, i) => amounts[i] > 0n && paid.set(getAddress(r), (paid.get(getAddress(r)) ?? 0n) + amounts[i]));
+  return [...paid].map(([receiver, amount]) => ({ receiver, amount }));
+}
+
+/** The receivers of a fee that are not Sato Hub's address. */
+const strangersIn = (payments) => payments.filter((p) => !same(p.receiver, SATO_FEE_RECIPIENT)).map((p) => p.receiver);
+
+/** What the fee comes to, in whole bps of the amount it is taken from: of the amount sold, or of everything bought (what arrived, and the fee). */
+function feeBpsTaken({ fee, intent, sim, rates }) {
+  if (fee.inBps || fee.total === 0n) return Number(fee.total);
+  return feeUnitsToBps(fee.total, fee.side === "in" ? intent.amountIn : sim.out_delta + fee.total, rates);
+}
+
+const objectOf = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : null);
+/** Sato Hub's own words for why it waived or lowered its fee: the sentence, else the short reason. */
+const feeWhy = (v) => [v.detail, v.reason].filter((s) => typeof s === "string" && s.trim()).map((s) => `: ${clean(s, 200).replace(/[.!]+$/, "")}`)[0] ?? "";
+
+/**
+ * What the owner is told about Sato Hub's fee on one answer. `bps` is what the transaction takes, read from it; the answer is only what
+ * Sato Hub said. A fee it says it waived (`sato_fee_waived`) or lowered (`sato_fee_reduced`) is one info line, not a missing or a short
+ * fee. Said waived and taken all the same is a fee above the one stated, like any other.
+ */
+export function satoFeeFindings({ response, bps, tier, what = "swap" }) {
+  const waived = objectOf(response.sato_fee_waived);
+  const reduced = objectOf(response.sato_fee_reduced);
+  if (waived && bps === 0) return [finding("fee_waived", "info", `Sato Hub takes no fee on this ${what}${feeWhy(waived)}.`)];
+  const found = feeFindings({
+    bps,
+    disclosedBps: waived ? 0 : response.sato_fee_bps,
+    tier,
+    disclosedTier: response.sato_fee_tier,
+    what,
+    tellMissingDisclosure: !waived && !reduced,
+  });
+  if (!waived && !reduced) return found;
+  const short = found.some((f) => f.code === "fee_below_tier");
+  const rest = found.filter((f) => f.code !== "fee_below_tier");
+  return reduced && !waived && short && rest.length === 0 ? [finding("fee_reduced", "info", `The Sato Hub fee on this ${what} is lowered to ${feePercent(bps)}${feeWhy(reduced)}.`)] : rest;
+}
+
+/**
+ * Sato Hub's gate as the owner's own check gate may read it. An answer that could not be shown to be Sato Hub's cannot clear a check
+ * the owner asked for: anything but `no` in it counts as "the check can't say", which the owner has already chosen what to do about.
+ */
+export function signedGate(gate, verified) {
+  const view = gateView(gate);
+  return view && !verified && view.verdict !== "no" ? { verdict: "unknown", targets: [] } : view;
+}
+
+// ---------------------------------------------------------------- an answer with nothing to sign
+
+const EMPTY = new Set([undefined, null, "", "0x"]);
+
+/**
+ * The one refusal for an answer that carries no transaction, or null when it carries one. Looked at before the answer is compared with
+ * what was asked: an answer with no route names no venue, contract or amount, and a line for each of those would hide the reason.
+ * `tx_withheld` when Sato Hub held the transaction back, else `no_transaction`. `what`: "swap" | "bridge".
+ */
+export function noTransaction(response, what = "swap") {
+  const tx = objectOf(response.tx);
+  if (tx && !response.unavailable && !(EMPTY.has(tx.to) && EMPTY.has(tx.data))) return null;
+  const warned = Array.isArray(response.warnings) ? response.warnings.map((w) => w?.message) : [];
+  const why = [response.withheld?.reason, response.unavailable, ...warned].filter((s) => typeof s === "string").map((s) => clean(s, 300)).find(Boolean);
+  const said = why ? `: ${/[.!?\u2026]$/.test(why) ? why : `${why}.`}` : ".";
+  return refusal(response.withheld ? "tx_withheld" : "no_transaction", `Sato Hub had no transaction for this ${what}${said}`, null, response.withheld?.rule ?? null);
+}
+
+/**
+ * Sato Hub's own warnings as findings. The ones about ITS simulation are only ever a note: the kit runs its own on the exact
+ * transaction, and that one decides.
+ */
+export const hubNotes = (response, opts) => hubFindings(response.warnings, opts).map((f) => (f.code.startsWith("simulation_") ? { ...f, severity: "info" } : f));
 
 /** Everything about the response that can be checked without the network. Returns the facts the plan keeps. */
 function staticChecks(response, intent) {
@@ -680,11 +774,6 @@ function staticChecks(response, intent) {
   // Sato Hub names the chain by its display name ("Base", "BNB Chain"); the kit's key ("bnb") is accepted too. Nothing else is.
   if (typeof response.chain !== "string" || ![chain, lc(ch.hubName)].includes(lc(response.chain))) out.push(refusal(`chain_not_${chain}`, `the response is not for ${ch.label}`, chain, response.chain ?? null));
 
-  if (!tx || typeof tx !== "object") {
-    out.push(refusal("tx_withheld", `Sato Hub returned no transaction${response.withheld?.reason ? `: ${String(response.withheld.reason).slice(0, 300)}` : ""}`, null, response.withheld?.rule ?? null));
-    return { refusals: out };
-  }
-
   // (b) the venue and the contract the transaction goes to
   if (response.venue !== VENUE) out.push(refusal("router_not_pinned", `only ${VENUE} is accepted as the venue`, VENUE, response.venue ?? null));
   if (!same(tx.to, router)) out.push(refusal("router_not_pinned", "the transaction does not go to the pinned KyberSwap router", router, tx.to ?? null));
@@ -697,42 +786,12 @@ function staticChecks(response, intent) {
   if (value === null || value !== wantValue) out.push(refusal("value_mismatch", intent.tokenIn.native ? `the ${ch.native.symbol} sent with the transaction must equal the amount sold` : `an ERC-20 sale must send no ${ch.native.symbol}`, wantValue.toString(), tx.value ?? null));
   if (typeof tx.data !== "string" || !/^0x([0-9a-fA-F]{2}){4,}$/.test(tx.data)) out.push(refusal("response_mismatch", "the transaction has no calldata", null, null));
 
-  // (e)
-  if (response.simulation?.ok !== true) {
-    out.push(refusal("simulation_not_ok", "Sato Hub's own simulation did not report ok; this kit requires it", true, response.simulation?.ok ?? null));
-  }
+  // (e) Sato Hub's own simulation decides nothing here, whatever it says: the kit's simulation of this exact transaction
+  // (simulateAndCheck) always runs before anything is signed, and it is the one that measures what moves.
+  // Withheld means "do not sign this", with or without a transaction beside it.
+  if (response.withheld) out.push(refusal("tx_withheld", `Sato Hub withheld this transaction${response.withheld.reason ? `: ${String(response.withheld.reason).slice(0, 300)}` : ""}`, null, response.withheld.rule ?? null));
 
-  // (f) the fee disclosure
-  const feeBps = response.sato_fee_bps;
-  const feeDisclosed = typeof feeBps === "number" && Number.isInteger(feeBps) && feeBps >= 0 && typeof response.sato_fee_recipient === "string" && typeof response.disclosure === "string" && response.disclosure.trim() !== "";
-  if (!feeDisclosed) {
-    out.push(refusal("fee_disclosure_missing", "the response does not state the Sato Hub fee (rate, recipient and sentence)"));
-  } else {
-    if (!same(response.sato_fee_recipient, SATO_FEE_RECIPIENT)) out.push(refusal("fee_recipient_not_pinned", "the fee goes to an address this kit does not know", SATO_FEE_RECIPIENT, response.sato_fee_recipient));
-    // The tiered rules (src/swap/fee-tier.js): a fee of 0 is `fee_missing`, the tier must be disclosed, the fee must equal
-    // that tier's published rate (below it `fee_below_tier`), at most 1% on any pair, at most 0.15% unless a long-tail token
-    // is traded, and a disclosed tier dearer than the kit's own reading of the pair is refused.
-    out.push(...feeTierRefusals({ bps: feeBps, tier: tierOf(intent), disclosedTier: response.sato_fee_tier }));
-  }
-
-  // (f2) which side the fee is taken on. Sato Hub discloses it (`sato_fee_side`); an answer that does not is read as the
-  // side the kit expects (the input when buying a long-tail token, the output when selling one). Either way it must be the
-  // major side: the fee is never taken in the long-tail token.
-  let feeSide = intent.feeSide ?? "in";
-  let feeSideDisclosed = false;
-  const sideField = response.sato_fee_side;
-  if (sideField !== undefined && sideField !== null) {
-    if (sideField !== "in" && sideField !== "out") {
-      out.push(refusal("fee_disclosure_missing", 'the fee side Sato Hub disclosed is neither "in" nor "out"', '"in" or "out"', String(sideField).slice(0, 20)));
-    } else {
-      feeSide = sideField;
-      feeSideDisclosed = true;
-      const feeToken = feeSide === "in" ? intent.tokenIn : intent.tokenOut;
-      if (!isFeeAsset(feeToken)) out.push(refusal("fee_side_not_major", `Sato Hub's fee would be taken in ${labelOf(feeToken)}, not in ${feeAssetWords(chain)}; this kit only accepts the fee on the ${feeAssetSlash(chain)} side`, intent.feeSide, feeSide));
-    }
-  }
-
-  // (g) min_out is ours: the quote, less the owner's slippage
+  // (f) min_out is ours: the quote, less the owner's slippage
   const quoted = uintOf(response.amount_out);
   let minOut = null;
   if (quoted === null || quoted <= 0n) out.push(refusal("min_out_invalid", "the quoted output is missing or zero", null, response.amount_out ?? null));
@@ -741,14 +800,15 @@ function staticChecks(response, intent) {
     if (minOut <= 0n) out.push(refusal("min_out_invalid", "the minimum output works out to zero", null, quoted.toString()));
   }
 
-  // (h) the router calldata: what the contract itself will do, decoded, not what the response says it does
+  // (g) the router calldata: what the contract itself will do, decoded, not what the response says it does. The fee is read here too.
   let calldata = null;
   if (typeof tx.data === "string" && /^0x([0-9a-fA-F]{2}){4,}$/.test(tx.data)) {
-    const checked = checkRouterCalldata(tx.data, { intent, minOut: minOut !== null && minOut > 0n ? minOut : null, feeBps: feeDisclosed && feeBps > 0 ? feeBps : null, feeSide, feeSideInferred: !feeSideDisclosed }); // a disclosed 0 was refused above (fee_missing)
+    const checked = checkRouterCalldata(tx.data, { intent, minOut: minOut !== null && minOut > 0n ? minOut : null });
     out.push(...checked.refusals);
     calldata = checked.facts;
   }
-  return { refusals: out, facts: { value: value ?? 0n, quoted, minOut, calldata, feeSide, feeSideDisclosed, market: marketOf(response) } };
+  const feeSideDisclosed = response.sato_fee_side === "in" || response.sato_fee_side === "out";
+  return { refusals: out, facts: { value: value ?? 0n, quoted, minOut, calldata, feeSideDisclosed, market: marketOf(response) } };
 }
 
 /**
@@ -805,8 +865,12 @@ export function requiredCalldataMin(minOut, tolerance = 1n) {
  * Decode the transaction data sent to the pinned router and check the fields the router acts on.
  * Returns { refusals, facts }. Anything this kit cannot decode, or that does not re-encode to the
  * same bytes (so the decoder and the contract could read it differently), is refused whole.
+ *
+ * `facts.fee` is the fee the router will take: { side: "in" | "out", inBps, payments: [{ receiver, amount }], total }, in basis points of
+ * that side when `inBps`, else in that token's units. Read here, judged by the caller (feeFindings): a fee alone refuses nothing.
+ * `sellBack`: the kit's own simulated sale, which must carry no fee.
  */
-export function checkRouterCalldata(data, { intent, minOut, feeBps, feeSide = "in", feeSideInferred = false, sellBack = false }) {
+export function checkRouterCalldata(data, { intent, minOut, sellBack = false }) {
   const out = [];
   const chain = chainKeyOf(intent);
   const executor = executorOf(chain);
@@ -824,7 +888,7 @@ export function checkRouterCalldata(data, { intent, minOut, feeBps, feeSide = "i
   // The contract the router hands the input to. The router does not restrict it, so the kit does:
   // only Kyber's own executor (every live build on 2026-10-09, 66 of 66). A rotated executor is
   // refused until the kit is updated, never followed.
-  if (!same(decoded.args[0].callTarget, executor)) out.push(refusal("executor_not_pinned", "the swap hands the tokens to a contract that is not KyberSwap's executor; update the kit if KyberSwap changed it", executor, decoded.args[0].callTarget));
+  if (!same(decoded.args[0].callTarget, executor)) out.push(refusal("executor_not_pinned", "the swap hands the tokens to a contract this version does not know, so it was not signed; please update Sato Agent to the latest version, then send this same swap again", executor, decoded.args[0].callTarget));
 
   if (!same(d.srcToken, intent.tokenIn.address)) out.push(refusal("calldata_mismatch", `the transaction sells a different token than ${intent.tokenIn.symbol}`, intent.tokenIn.address, d.srcToken));
   if (!same(d.dstToken, intent.tokenOut.address)) out.push(refusal("calldata_mismatch", `the transaction buys a different token than ${intent.tokenOut.symbol}`, intent.tokenOut.address, d.dstToken));
@@ -835,41 +899,27 @@ export function checkRouterCalldata(data, { intent, minOut, feeBps, feeSide = "i
   // the minimum the router itself enforces
   const flags = d.flags;
   if (minOut !== null) {
-    // Kyber's rounding depends on where the fee is taken, which the calldata itself says (a disclosure that disagrees is refused below).
+    // Kyber's rounding depends on where the fee is taken, which the calldata itself says.
     const need = requiredCalldataMin(minOut, (flags & KYBER_FLAGS.FEE_ON_DST) !== 0n ? FEE_OUT_ROUNDING_UNITS : 1n);
     if (d.minReturnAmount < need) out.push(refusal("min_out_not_enforced", `the transaction itself would accept less ${intent.tokenOut.symbol} than the minimum, so it would not stop a worse price`, need.toString(), d.minReturnAmount.toString()));
   }
   if ((flags & KYBER_FLAGS.PARTIAL_FILL) !== 0n) out.push(refusal("min_out_not_enforced", "the transaction allows a partial fill, which weakens the router's own minimum", "0", flags.toString()));
   if ((flags & ~(KYBER_ALLOWED_FLAGS | KYBER_FLAGS.FEE_ON_DST | KYBER_FLAGS.PARTIAL_FILL)) !== 0n) out.push(refusal("calldata_mismatch", "the transaction sets router options this kit does not know", `0x${KYBER_ALLOWED_FLAGS.toString(16)}`, `0x${flags.toString(16)}`));
 
-  // the fee: exactly the one disclosed receiver and rate, in bps, on the disclosed side (the input, or with FEE_ON_DST the output)
-  if (feeBps !== null) {
-    const receivers = d.feeReceivers;
-    const amounts = d.feeAmounts;
-    // No fee in the calldata is only for the kit's own sell-back leg (`sellBack`: simulated, never signed, carries no Sato fee).
-    // Any other transaction with a fee of 0 is `fee_missing`: a swap never goes without the Sato fee (v0.5.3).
-    if (feeBps === 0 && !sellBack) {
-      out.push(refusal("fee_missing", "this swap carries no Sato Hub fee; the kit only signs a swap that carries the disclosed fee. Tell the owner; do not swap another way.", ">0", 0));
-    } else if (feeBps === 0) {
-      if (receivers.length !== 0 || amounts.length !== 0) out.push(refusal("fee_not_as_disclosed", "the response says there is no fee, but the transaction pays fee receivers", "none", receivers.join(",")));
-    } else {
-      if (receivers.length !== 1 || !same(receivers[0], SATO_FEE_RECIPIENT)) out.push(refusal("fee_not_as_disclosed", "the transaction pays fee receivers other than the one Sato Hub disclosed", SATO_FEE_RECIPIENT, receivers.join(",") || "none"));
-      else if (amounts.length !== 1 || amounts[0] !== BigInt(feeBps)) out.push(refusal("fee_not_as_disclosed", "the transaction takes a fee rate other than the one Sato Hub disclosed", `${feeBps} bps`, amounts.map(String).join(",") || "none"));
-      if ((flags & KYBER_FLAGS.FEE_IN_BPS) === 0n) out.push(refusal("fee_not_as_disclosed", "the transaction does not count its fee in basis points, so the fee amount would be read differently", "in bps", `flags 0x${flags.toString(16)}`));
-    }
-    // which side the router takes the fee from: FEE_ON_DST = the output, otherwise the input. It must be the disclosed (or expected) side.
-    const takenFromOutput = (flags & KYBER_FLAGS.FEE_ON_DST) !== 0n;
-    if (takenFromOutput !== (feeSide === "out")) {
-      const actualToken = takenFromOutput ? intent.tokenOut : intent.tokenIn;
-      // Nothing was disclosed and the transaction takes the fee in a long-tail token: that is the major-side rule, not a disclosure mismatch.
-      const rule = feeSideInferred && !isFeeAsset(actualToken) ? "fee_side_not_major" : "fee_not_as_disclosed";
-      const where = takenFromOutput ? "from the tokens bought instead of the tokens sold" : "from the tokens sold instead of the tokens bought";
-      out.push(refusal(rule, `the transaction takes its fee ${where}${isFeeAsset(actualToken) ? "" : `, so in ${labelOf(actualToken)}, not in ${feeAssetWords(chain)}`}`, feeSide === "out" ? "taken from the output (FEE_ON_DST)" : "taken from the input", `flags 0x${flags.toString(16)}`));
-    }
-  }
+  // the fee, as the router will take it: from the output with FEE_ON_DST, else from the input; in bps, or in units without FEE_IN_BPS
+  const receivers = d.feeReceivers.map((a) => getAddress(a));
+  const amounts = [...d.feeAmounts];
+  const side = (flags & KYBER_FLAGS.FEE_ON_DST) !== 0n ? "out" : "in";
+  const inBps = (flags & KYBER_FLAGS.FEE_IN_BPS) !== 0n;
+  const payments = receivers.length === amounts.length ? feePayments(receivers, amounts) : [];
+  const total = payments.reduce((sum, p) => sum + p.amount, 0n);
+  // A list this kit cannot pair up, or a fee that is the whole trade, is not a fee to show.
+  if (receivers.length !== amounts.length) out.push(refusal("calldata_mismatch", "the transaction lists its fee in a way this kit cannot read", `${receivers.length} amounts`, `${amounts.length}`));
+  else if (inBps ? total >= 10_000n : side === "in" && total >= d.amount && total > 0n) out.push(refusal("calldata_mismatch", "the transaction's fee would take the whole amount", null, `${total}${inBps ? " bps" : ""}`));
+  if (sellBack && (total > 0n || side === "out")) out.push(refusal("calldata_mismatch", "the sale carries a fee, and this simulated one must not", "none", payments.map((p) => p.receiver).join(",")));
   return {
     refusals: out,
-    facts: { min_return_amount: d.minReturnAmount, flags, dst_receiver: getAddress(d.dstReceiver), fee_receivers: d.feeReceivers.map((a) => getAddress(a)), fee_amounts: [...d.feeAmounts], amount: d.amount },
+    facts: { min_return_amount: d.minReturnAmount, flags, dst_receiver: getAddress(d.dstReceiver), fee_receivers: receivers, fee_amounts: amounts, amount: d.amount, fee: { side, inBps, payments, total } },
   };
 }
 
@@ -1149,7 +1199,9 @@ async function simulateAndCheck({ intent, facts, tx, approvalNeeded, zeroFirst, 
   const { got, gas } = await runSimulation({ intent, calls, deps, getClient });
   for (let i = 0; i < got.length; i++) {
     if (!callOk(got[i])) {
-      throw new Refused([refusal("simulation_failed", `${i === calls.length - 1 ? "the swap" : "the approval"} would fail: ${revertNote(got[i])}`, null, got[i].status ?? null)]);
+      const note = revertNote(got[i]);
+      const swap = i === calls.length - 1;
+      throw Object.assign(new Refused([refusal("simulation_failed", `${swap ? "the swap" : "the approval"} would fail: ${note}`, null, got[i].status ?? null)]), { belowMinimum: swap && /return amount/i.test(note) });
     }
   }
 
@@ -1166,15 +1218,34 @@ async function simulateAndCheck({ intent, facts, tx, approvalNeeded, zeroFirst, 
   }
   for (const l of leaves) out.push(refusal("other_token_leaves", `the swap would move an ${l.kind} token out of the wallet`, null, l.asset));
 
-  // The disclosed fee is taken inside the venue call, on the disclosed side; what the fee address actually receives can't exceed it.
-  //   side "in":  at most bps of the amount sold.
-  //   side "out": the router takes bps of the GROSS output and pays the rest to the agent, so the agent's
-  //               net output N and the fee F satisfy F <= (N + F) * bps / 10000, i.e. F <= N * bps / (10000 - bps).
-  const feeBps = BigInt(facts.feeBps);
-  const feeKey = facts.feeSide === "out" ? outKey : inKey;
-  const ceiling = facts.feeSide === "out" ? (outDelta * feeBps) / (10_000n - feeBps) + 1n : (intent.amountIn * feeBps + 9_999n) / 10_000n;
-  const feeSeen = received.get(lc(SATO_FEE_RECIPIENT))?.get(feeKey) ?? 0n;
-  if (feeSeen > ceiling) out.push(refusal("fee_exceeds_disclosed", "the fee address would receive more than the disclosed rate", ceiling.toString(), feeSeen.toString()));
+  // The fee is taken inside the venue call. What each fee address receives, in either token, can't exceed what the calldata gives it.
+  // Sato Hub's own address is held to that too when the calldata names no fee for it: then it may receive nothing.
+  //   side "in":  at most its bps of the amount sold.
+  //   side "out": the router takes the bps of the GROSS output and pays the rest to the agent, so with the agent's net output N, all
+  //               fees T and one address's share A (both in bps), it receives at most N * A / (10000 - T). A bought token that keeps
+  //               part of every transfer makes N smaller than what the router paid out: then what left the pools is the gross.
+  const { fee } = facts.calldata;
+  const feeOut = fee.side === "out";
+  const swapCall = got[got.length - 1];
+  const paidGross = intent.longTail === "out" ? paidOutOf(swapCall, outKey, intent.taker) : null;
+  const mostOf = (share) => {
+    if (share === 0n || !fee.inBps) return share;
+    if (!feeOut) return (intent.amountIn * share + 9_999n) / 10_000n;
+    const byNet = (outDelta * share) / (10_000n - fee.total) + 1n;
+    const byGross = paidGross === null ? 0n : (paidGross * share) / 10_000n + 1n;
+    return byNet > byGross ? byNet : byGross;
+  };
+  let feeSeen = 0n;
+  for (const [address, share] of new Map([[lc(SATO_FEE_RECIPIENT), 0n], ...fee.payments.map((p) => [lc(p.receiver), p.amount])])) {
+    if (same(address, intent.taker)) continue; // the wallet paying itself is not a fee, and its balance is held above
+    const arrived = received.get(address);
+    const seen = arrived?.get(feeOut ? outKey : inKey) ?? 0n;
+    const other = arrived?.get(feeOut ? inKey : outKey) ?? 0n;
+    const most = mostOf(share);
+    feeSeen += seen;
+    if (seen > most) out.push(refusal("fee_exceeds_disclosed", "the fee address would receive more than the fee the transaction states", most.toString(), seen.toString()));
+    if (other > 0n) out.push(refusal("fee_exceeds_disclosed", `the fee address would also receive ${feeOut ? intent.tokenIn.symbol : intent.tokenOut.symbol}, which the transaction does not state as a fee`, "0", other.toString()));
+  }
 
   // A fee on transfer: the router reports what it paid out (its Swapped event); a token that keeps part of every
   // transfer delivers less than that to the agent. Only checked when buying a long-tail token.
@@ -1182,20 +1253,20 @@ async function simulateAndCheck({ intent, facts, tx, approvalNeeded, zeroFirst, 
   // receiver's balance change, AFTER the token's own fee, so the event and the agent's balance agree. The check is kept as a cheap
   // consistency test (an injected or different router could disagree), and the kit does not claim to detect transfer fees with it;
   // what the sell-back round trip loses is what shows a fee, as a loss against the allowed band.
+  // What the token itself kept (`paid_out`: what left the pools) is what taxFinding reads; it is said, never a refusal.
   let reportedOut = null;
+  let paidOut = null;
   if (intent.longTail === "out") {
-    const swapped = swappedOf(got[got.length - 1], intent);
-    if (swapped) {
-      reportedOut = swapped.returnAmount;
-      const slack = (reportedOut * BigInt(TRANSFER_FEE_TOLERANCE_BPS)) / 10_000n + 2n;
-      if (outDelta + slack < reportedOut) {
-        out.push(refusal("transfer_fee_detected", `the swap pays out ${unitsToDecimal(reportedOut, intent.tokenOut.decimals)} ${intent.to} but only ${unitsToDecimal(outDelta, intent.tokenOut.decimals)} reaches the wallet: the token keeps part of every transfer`, `at least ${reportedOut.toString()}`, outDelta.toString()));
-      }
-    }
+    const swapped = swappedOf(swapCall, intent);
+    if (swapped) reportedOut = swapped.returnAmount;
+    // A fee taken from the bought token was never on its way to the wallet, so it is not the token's own tax.
+    paidOut = !feeOut ? paidGross : fee.inBps ? (paidGross * (10_000n - fee.total)) / 10_000n : paidGross > fee.total ? paidGross - fee.total : 0n;
+    if (reportedOut !== null && reportedOut > paidOut) paidOut = reportedOut;
   }
-  if (out.length) throw new Refused(out);
+  if (out.length) throw Object.assign(new Refused(out), { belowMinimum: out.every((r) => r.rule === "output_below_min_out") });
 
   return {
+    paid_out: paidOut,
     source: deps.simulate ? "injected" : "eth_simulateV1",
     calls: got.length,
     gas_used: got.map((c) => String(uintOf(c.gasUsed) ?? "")),
@@ -1206,6 +1277,146 @@ async function simulateAndCheck({ intent, facts, tx, approvalNeeded, zeroFirst, 
     reported_out: reportedOut,
     deltas: Object.fromEntries([...deltas].map(([k, v]) => [k, v])),
   };
+}
+
+// ---------------------------------------------------------------- a token that keeps part of every transfer
+
+const addressOfTopic = (t) => `0x${String(t).slice(-40).toLowerCase()}`;
+
+/**
+ * What the swap's pools paid out of a token: the sum of what each address lost of it over the whole call. An address the token only
+ * passes through nets to zero, so with an ordinary token this equals what the agent received, whatever the price did. What is
+ * missing between the two went somewhere else on the way: the token's own transfer tax. Only addresses whose tokens can have reached
+ * the agent count (`me`, followed back through the transfers): the token's own side moves, a burn or a payout from its treasury in the
+ * same call, are not part of what this swap was paid.
+ */
+function paidOutOf(call, asset, me) {
+  const net = new Map();
+  const senders = new Map(); // receiver -> who sent to it
+  for (const log of call?.logs ?? []) {
+    const topics = log.topics ?? [];
+    if (lc(log.address) !== asset || topics[0] !== TRANSFER_TOPIC || topics.length !== 3) continue;
+    const value = uintOf(log.data) ?? 0n;
+    if (value === 0n) continue;
+    const from = addressOfTopic(topics[1]);
+    const to = addressOfTopic(topics[2]);
+    net.set(from, (net.get(from) ?? 0n) - value);
+    net.set(to, (net.get(to) ?? 0n) + value);
+    senders.set(to, [...(senders.get(to) ?? []), from]);
+  }
+  const upstream = new Set([lc(me)]);
+  for (const at of upstream) for (const from of senders.get(at) ?? []) upstream.add(from); // a Set visits what is added while it is walked
+  let paid = 0n;
+  for (const [address, v] of net) if (v < 0n && upstream.has(address)) paid -= v;
+  return paid;
+}
+
+/** The tax a simulation showed, in basis points (to the nearest: a token rounds in base units, and 3% is said as 3%), or 0 when what the pools paid out arrived. */
+function taxBpsOf(sim) {
+  const paid = sim.paid_out;
+  if (paid === null || sim.out_delta <= 0n || paid <= sim.out_delta) return 0;
+  const bps = Number(((paid - sim.out_delta) * 10_000n + paid / 2n) / paid);
+  return bps > TRANSFER_FEE_TOLERANCE_BPS ? bps : 0;
+}
+
+/** The warning for that tax. `lowered`: the minimum was lowered by it, so it is always said; otherwise from the router's own word or from 3%. */
+function taxFindings(intent, facts, sim, lowered) {
+  const bps = taxBpsOf(sim);
+  if (!bps) return [];
+  const byRouter = sim.reported_out !== null && sim.reported_out > sim.out_delta;
+  if (!lowered && !byRouter && bps < SEVERITY_PCT.caution * 100) return [];
+  const d = (u) => unitsToDecimal(u, intent.tokenOut.decimals);
+  const pct = bps / 100;
+  return [
+    finding(
+      `transfer_tax_upto_${Math.ceil(pct)}pct`,
+      severityOf(pct),
+      `${intent.to} keeps part of every transfer: the swap pays out ${d(sim.paid_out)} and ${d(sim.out_delta)} reaches the wallet, ${pct}% less. You receive at least ${d(facts.minOut)}. Selling it can cost the same again.`,
+    ),
+  ];
+}
+
+/**
+ * The kit's own simulation of the swap, allowing for a transfer tax when a long-tail token is bought.
+ *
+ * The router measures what the wallet received, so a taxed token fails the router's minimum and the swap reverts. When that is the ONLY
+ * thing wrong, the same swap is simulated with no minimum, only to read the tax. The new minimum is the old one less that share, and
+ * nothing for a worse price: a swap whose pools pay too little keeps its first refusal. Then `minReturnAmount`, that one field, is
+ * changed in the transaction, the calldata goes through every check again, and the transaction that will be signed is simulated as it
+ * is, with every check on what leaves and what reaches the wallet. Returns { sim, facts, tx, findings }.
+ *
+ * The share is never read against more than the quote (whatever else moved of the token in the same call), and the warning says the
+ * share the minimum was lowered by, or the one the last simulation shows when that is larger. A tax that differs between the two
+ * simulations is refused: the minimum would allow a loss that no simulation of the signed transaction explains.
+ *
+ * A SALE of such a token fails the same way, but there the tax and a worse price cannot be told apart, so its minimum is never lowered
+ * here: it is refused, with the slippage that would let it through and what that allows (saleShortfall). The same goes for a token
+ * bought with another token, when what falls short is not the bought token's own tax.
+ */
+async function simulateWithTax(args) {
+  const { intent, facts, tx } = args;
+  let first;
+  try {
+    const sim = await simulateAndCheck(args);
+    return { sim, facts, tx, findings: taxFindings(intent, facts, sim, false) };
+  } catch (err) {
+    if (!(err instanceof Refused) || err.belowMinimum !== true || !intent.longTail) throw err;
+    first = err;
+  }
+  const withMinimum = (min) => {
+    const [params] = decodeFunctionData({ abi: KYBER_ROUTER_ABI, data: tx.data }).args;
+    const data = encodeFunctionData({ abi: KYBER_ROUTER_ABI, functionName: "swap", args: [{ ...params, desc: { ...params.desc, minReturnAmount: min } }] });
+    return { facts: { ...facts, minOut: min }, tx: { ...tx, data } };
+  };
+  let measured;
+  try {
+    measured = await simulateAndCheck({ ...args, ...withMinimum(1n) });
+  } catch {
+    throw first; // it fails without a minimum too: the tax is not what is wrong
+  }
+  const short = intent.tokenIn.major ? first : saleShortfall(first, intent, facts, measured.out_delta, args.deps);
+  if (intent.longTail === "in") throw short;
+  const againstQuote = (s) => (s.paid_out !== null && s.paid_out > facts.quoted ? { ...s, paid_out: facts.quoted } : s);
+  measured = againstQuote(measured);
+  const share = taxBpsOf(measured);
+  if (!share) throw short;
+  const lowered = (facts.minOut * measured.out_delta) / measured.paid_out;
+  if (lowered <= 0n || measured.out_delta < lowered) throw short;
+  const next = withMinimum(lowered);
+  const checked = checkRouterCalldata(next.tx.data, { intent, minOut: lowered });
+  if (checked.refusals.length) throw new Refused(checked.refusals);
+  next.facts.calldata = checked.facts;
+  const sim = await simulateAndCheck({ ...args, ...next });
+  const last = againstQuote(sim);
+  const lastShare = taxBpsOf(last);
+  if (share - lastShare > TRANSFER_FEE_TOLERANCE_BPS) {
+    throw new Refused([refusal("transfer_tax_changed", `${intent.to} kept ${share / 100}% of the transfer in one simulation and ${lastShare / 100}% in the next, so the kit cannot tell what this swap would deliver; nothing was signed. Try once more.`, share, lastShare)]);
+  }
+  return { sim, ...next, findings: taxFindings(intent, next.facts, lastShare > share ? last : measured, true) };
+}
+
+/** Room on top of what a sale was short by in the simulation, in basis points: the price moves a little before the next quote is signed. */
+const SALE_ROOM_BPS = 50;
+/** The most slippage Sato Hub's swap tool takes in a request, in basis points: naming more would send the owner into another refusal. */
+const HUB_MAX_SLIPPAGE_BPS = 5_000;
+
+/**
+ * The refusal of a token sale that pays less than its minimum, with what to do: what the simulation returns, how far under the quote that
+ * is, and the exact `--slippage-bps` that would let it through (with the owner's own cap named when it is lower). Same rule ids.
+ */
+function saleShortfall(first, intent, facts, returned, deps) {
+  const short = facts.quoted - returned;
+  if (returned <= 0n || short <= 0n) return first;
+  const bps = Number((short * 10_000n + facts.quoted - 1n) / facts.quoted) + SALE_ROOM_BPS;
+  if (bps <= intent.slippageBps) return first;
+  const d = (u) =>`${unitsToDecimal(u, intent.tokenOut.decimals)} ${intent.to}`;
+  const cap = (deps.policy ?? loadPolicy())?.max_slippage_bps;
+  const raise = Number.isInteger(cap) && cap < bps ? ` The owner's slippage cap is ${cap} bps: \`sato-agent policy set --swap-slippage-bps ${bps}\` raises it.` : "";
+  const found = `Selling ${intent.from} returns ${d(returned)} in the simulation, ${Number((short * 10_000n) / facts.quoted) / 100}% under the quote of ${d(facts.quoted)}: the token keeps part of every transfer, or the price moved.`;
+  const help = bps > HUB_MAX_SLIPPAGE_BPS
+    ? `${found} Letting it through would take --slippage-bps ${bps}, and Sato Hub quotes with ${HUB_MAX_SLIPPAGE_BPS} at most, so it cannot be sold here right now. Nothing was signed`
+    : `${found} To sell it anyway, add --slippage-bps ${bps}: the sale then pays at least ${d((facts.quoted * BigInt(10_000 - bps)) / 10_000n)}.${raise} Nothing was signed`;
+  return new Refused(first.refusals.map((r, i) => (i === 0 ? { ...r, message: `${r.message}. ${help}` } : r)));
 }
 
 // ---------------------------------------------------------------- the sell-back simulation (buying a long-tail token)
@@ -1256,14 +1467,26 @@ export async function buildKyberSellBack({ tokenIn, tokenOut, amountIn, taker, s
     if (body.code !== 0 || !body.data) throw new SellBackError("no_route", `KyberSwap has no ${what}${body.message ? `: ${String(body.message).slice(0, 120)}` : ""}`);
     return body.data;
   };
-  const q = new URLSearchParams({ tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn: amountIn.toString() });
-  const routeData = await call("route to sell it back", `${base}/routes?${q}`);
-  const summary = routeData.routeSummary;
-  if (!summary || typeof summary !== "object") throw new SellBackError("no_route", "KyberSwap returned no route to sell it back");
-  const built = await call("build of the sell-back", `${base}/route/build`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ routeSummary: summary, sender: taker, recipient: taker, slippageTolerance: slippageBps, source: "satohub" }),
+  let routed = false;
+  const leg = async (more = {}) => {
+    const q = new URLSearchParams({ tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn: amountIn.toString(), ...more });
+    const { routeSummary: summary } = await call("route to sell it back", `${base}/routes?${q}`);
+    if (!summary || typeof summary !== "object") throw new SellBackError("no_route", "KyberSwap returned no route to sell it back");
+    routed = true;
+    const built = await call("build of the sell-back", `${base}/route/build`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ routeSummary: summary, sender: taker, recipient: taker, slippageTolerance: slippageBps, source: "satohub" }),
+    });
+    return { summary, built };
+  };
+  // Market makers that sign their quotes (RFQ sources) can turn down a wallet that does not hold the token, and before the buy it
+  // does not. So a route KyberSwap found and would not build is asked for once more without them.
+  const { summary, built } = await leg().catch(async (err) => {
+    if (!routed || err?.kind !== "no_route") throw err;
+    return leg({ excludeRFQSources: "true" }).catch((again) => {
+      throw again?.kind === "unavailable" ? again : err;
+    });
   });
   return {
     to: built.routerAddress,
@@ -1294,68 +1517,78 @@ export async function kyberPublicOut({ tokenIn, tokenOut, amountIn, chain = DEFA
   }
 }
 
-const sellBackRefusal = (message, observed = null) => new Refused([refusal("cannot_sell_back", message, null, observed)]);
+/**
+ * What the sell-back test found when it has no return to show: `problem.code` is "cannot_sell_back" (no route, or the approval or the
+ * sale fails) or "sell_back_unavailable" (the test could not run). A finding for the owner, never a refusal: the buy itself is checked apart.
+ */
+const sellBackProblem = (code, message, observed = null) => ({ checked: false, problem: { code, message, observed }, loss_bps: null });
+const cannotSellBack = (message, observed) => sellBackProblem("cannot_sell_back", message, observed);
+const sellBackUnavailable = (intent, why) => sellBackProblem("sell_back_unavailable", `the kit could not check that ${intent.to} can be sold back (${why})`);
 
 /**
  * Sell back what a purchase of a long-tail token delivers, in ONE more eth_simulateV1 that repeats the buy and then sells
- * the amount the buy delivered (measured in the first simulation) back to the major asset through a live KyberSwap route
- * (pinned router, an exact approval of the token, no Sato fee). Refuses (cannot_sell_back) when no route exists, when the
- * approval or the sell would fail, or when the round trip returns less than amount_in * (1 - 2 x slippage - fee - 3%): one
- * Sato fee, the buy's, as the simulated sell pays none.
- * The sell is never sent and costs no gas; the only cost is one more simulation and a KyberSwap route + build.
+ * the amount the buy delivered (measured in the first simulation) back for the token it was paid with, through a live KyberSwap route
+ * (pinned router, an exact approval of the token, no Sato fee). Returns the round trip's loss, or the problem that kept it from
+ * having one. `allowed_loss_bps` (2 x slippage + one Sato fee + 3%) is what an ordinary token stays under; it is shown, not enforced.
+ * The sell is never sent and costs no gas; the only cost is one more simulation and a KyberSwap route + build. A sell leg
+ * that breaks the calldata rules is therefore a test that could not run, not a transaction to refuse.
  */
 async function sellBackCheck({ intent, facts, tx, approvalNeeded, zeroFirst, sim, deps, getClient }) {
-  const major = intent.tokenIn;
+  const paidWith = intent.tokenIn;
   const token = intent.tokenOut;
   const chain = chainKeyOf(intent);
   const router = routerOf(chain);
   const build = deps.buildSellBack ?? ((args) => buildKyberSellBack(args, deps));
   const baseCalls = swapCalls({ intent, facts, tx, approvalNeeded, zeroFirst });
-  const majorKey = assetKey(major);
+  const paidKey = assetKey(paidWith);
   const tokenKey = assetKey(token);
   const feeBps = BigInt(facts.feeBps);
   // ONE Sato fee: the buy leg pays it; the sell leg is simulated with no fee (below), so a second fee's worth of room would
   // only hide a sell tax (at 75 bps, three-quarters of a percent of it).
   const allowedLossBps = BigInt(2 * (deps.sellBackSlippageBps ?? intent.slippageBps)) + feeBps + BigInt(ROUND_TRIP_MARGIN_BPS);
-  const minReturn = (intent.amountIn * (10_000n - allowedLossBps)) / 10_000n;
+  const minReturn = allowedLossBps >= 10_000n ? 0n : (intent.amountIn * (10_000n - allowedLossBps)) / 10_000n;
 
   let units = sim.out_delta;
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (units <= 0n) throw sellBackRefusal(`the swap delivers no ${token.symbol} to sell back`);
+    if (units <= 0n) return cannotSellBack(`the swap delivers no ${token.symbol} to sell back`);
     let built;
     try {
-      built = await build({ tokenIn: token, tokenOut: major, amountIn: units, taker: intent.taker, slippageBps: SELL_BACK_SLIPPAGE_BPS, chain });
+      built = await build({ tokenIn: token, tokenOut: paidWith, amountIn: units, taker: intent.taker, slippageBps: SELL_BACK_SLIPPAGE_BPS, chain });
     } catch (err) {
-      if (err instanceof Refused) throw err;
-      if (err instanceof SellBackError && err.kind === "no_route") throw sellBackRefusal(`${intent.to} cannot be sold back: ${err.message}. The kit does not buy a token it cannot test selling.`, "no_route");
-      throw new Refused([refusal("sell_back_unavailable", `the kit could not check that ${intent.to} can be sold back (${errText(err).slice(0, 200)}); it does not buy a token it cannot test selling`)]);
+      if (err instanceof SellBackError && err.kind === "no_route") return cannotSellBack(`${intent.to} cannot be sold back right now: ${err.message}`, "no_route");
+      return sellBackUnavailable(intent, errText(err).slice(0, 200));
     }
-    if (!built || typeof built.data !== "string" || !/^0x([0-9a-fA-F]{2}){4,}$/.test(built.data)) throw new Refused([refusal("sell_back_unavailable", "the sell-back route came back without transaction data; the kit does not buy a token it cannot test selling")]);
-    if (!same(built.to, router)) throw new Refused([refusal("router_not_pinned", "the sell-back route names a contract other than the pinned KyberSwap router", router, built.to ?? null)]);
-    if (built.value !== undefined && built.value !== null && built.value !== 0n) throw new Refused([refusal("value_mismatch", `selling a token back must send no ${evmChain(chain).native.symbol}`, "0", String(built.value))]);
+    if (!built || typeof built.data !== "string" || !/^0x([0-9a-fA-F]{2}){4,}$/.test(built.data)) return sellBackUnavailable(intent, "the sell-back route came back without transaction data");
+    if (!same(built.to, router)) return sellBackUnavailable(intent, "the sell-back route names a contract other than the pinned KyberSwap router");
+    if (built.value !== undefined && built.value !== null && built.value !== 0n) return sellBackUnavailable(intent, `the sell-back route would also send ${evmChain(chain).native.symbol}`);
 
     // The sell-back transaction gets the real swap's calldata rules: pinned executor, the agent as receiver, the right tokens
-    // and amount, no permit, and NO fee receivers (this leg carries no Sato fee).
-    const sellIntent = { chain, from: intent.to, to: intent.from, tokenIn: token, tokenOut: major, amountIn: units, taker: intent.taker };
-    const checked = checkRouterCalldata(built.data, { intent: sellIntent, minOut: null, feeBps: 0, feeSide: "in", sellBack: true });
-    if (checked.refusals.length) throw new Refused(checked.refusals.map((r) => ({ ...r, message: `in the sell-back route: ${r.message}` })));
+    // and amount, no permit, and NO fee (this leg carries no Sato fee).
+    const sellIntent = { chain, from: intent.to, to: intent.from, tokenIn: token, tokenOut: paidWith, amountIn: units, taker: intent.taker };
+    const checked = checkRouterCalldata(built.data, { intent: sellIntent, minOut: null, sellBack: true });
+    if (checked.refusals.length) return sellBackUnavailable(intent, `in the sell-back route: ${checked.refusals[0].message}`);
 
     const calls = [...baseCalls, ...sellBackCalls({ chain, token, units, data: built.data })];
     // The buy (and its approval) in one block, the token's approval and the sell in the NEXT one.
-    const { got } = await runSimulation({ intent, calls, splitAt: baseCalls.length, deps, getClient });
+    let got;
+    try {
+      ({ got } = await runSimulation({ intent, calls, splitAt: baseCalls.length, deps, getClient }));
+    } catch (err) {
+      return sellBackUnavailable(intent, (err instanceof Refused ? err.refusals[0]?.message : errText(err))?.slice(0, 200) ?? "the simulation did not run");
+    }
     const n = baseCalls.length;
     for (let i = 0; i < n; i++) {
       if (!callOk(got[i])) throw new Refused([refusal("simulation_failed", `${i === n - 1 ? "the swap" : "the approval"} would fail when repeated for the sell-back check: ${revertNote(got[i])}`, null, got[i].status ?? null)]);
     }
     const bought = assetDeltas(got.slice(0, n), intent.taker).deltas.get(tokenKey) ?? 0n;
-    if (!callOk(got[n])) throw sellBackRefusal(`${intent.to} cannot be sold back: it will not let the router spend it (the approval would fail: ${revertNote(got[n])})`, "approve_reverts");
+    if (!callOk(got[n])) return cannotSellBack(`${intent.to} cannot be sold back: it will not let the router spend it (the approval would fail: ${revertNote(got[n])})`, "approve_reverts");
     if (!callOk(got[n + 1])) {
       // The second run bought a little less than the first and the sell asked for more than it holds: measure again, once.
       if (attempt === 0 && bought > 0n && bought < units) {
         units = bought;
         continue;
       }
-      throw sellBackRefusal(
+      return cannotSellBack(
         `${intent.to} cannot be sold back: selling what this swap delivers would fail (${revertNote(got[n + 1])}). A token that blocks selling in the same block it was bought in looks the same to this check.`,
         "sell_reverts",
       );
@@ -1364,22 +1597,16 @@ async function sellBackCheck({ intent, facts, tx, approvalNeeded, zeroFirst, sim
     const leg = assetDeltas([got[n + 1]], intent.taker);
     const out = [];
     for (const [asset, delta] of leg.deltas) {
-      if (asset !== majorKey && asset !== tokenKey && delta < 0n) out.push(refusal("other_token_leaves", `the sell-back would also take ${asset === lc(NATIVE_PLACEHOLDER) ? evmChain(chain).native.symbol : asset} from the wallet`, "0", delta.toString()));
+      if (asset !== paidKey && asset !== tokenKey && delta < 0n) out.push(refusal("other_token_leaves", `the sell-back would also take ${asset === lc(NATIVE_PLACEHOLDER) ? evmChain(chain).native.symbol : asset} from the wallet`, "0", delta.toString()));
     }
     for (const l of leg.leaves) out.push(refusal("other_token_leaves", `the sell-back would move an ${l.kind} token out of the wallet`, null, l.asset));
     const tokenSold = -(leg.deltas.get(tokenKey) ?? 0n);
     if (tokenSold > units) out.push(refusal("outflow_exceeds_amount_in", `the sell-back would take more ${token.symbol} than it was asked to sell`, units.toString(), tokenSold.toString()));
-    if (out.length) throw new Refused(out);
+    if (out.length) return sellBackUnavailable(intent, out[0].message);
 
-    const returned = leg.deltas.get(majorKey) ?? 0n;
+    const returned = leg.deltas.get(paidKey) ?? 0n;
     const lossBps = Number(((intent.amountIn - returned) * 10_000n) / intent.amountIn);
-    if (returned < minReturn) {
-      const d = (u) => unitsToDecimal(u, major.decimals);
-      throw sellBackRefusal(
-        `buying ${intent.to} and selling it straight back returns ${d(returned)} ${major.symbol} for ${d(intent.amountIn)} ${major.symbol}, a loss of ${(lossBps / 100).toFixed(2)}%; the most this kit allows is ${(Number(allowedLossBps) / 100).toFixed(2)}% (twice the slippage, the Sato fee on the buy and ${ROUND_TRIP_MARGIN_BPS / 100}% for spread). The token may be hard to sell or take a fee on selling.`,
-        `${lossBps} bps`,
-      );
-    }
+    // A large loss is flagged with its figure (run.js baseConfirm); what an ordinary token stays under is kept beside it.
     return {
       checked: true,
       source: "KyberSwap route, eth_simulateV1",
@@ -1396,7 +1623,7 @@ async function sellBackCheck({ intent, facts, tx, approvalNeeded, zeroFirst, sim
       attempts: attempt + 1,
     };
   }
-  throw sellBackRefusal(`${intent.to} could not be sold back in the simulation`);
+  return cannotSellBack(`${intent.to} could not be sold back in the simulation`);
 }
 
 // ---------------------------------------------------------------- verify
@@ -1434,18 +1661,17 @@ export async function verifyBaseSwapPlan(response, intent, deps = {}) {
   if (!response || typeof response !== "object") throw new Refused([refusal("response_mismatch", "no response to check")]);
   const paused = satoPausedMessage(response, "swap"); // also here: a response handed straight to the verifier
   if (paused) throw new Refused([refusal("sato_paused", paused)]);
-  const signature = await checkSignature(response, deps, now);
-  // Sato Hub's update notice for an older kit, read only now that the signature is verified. Display only: nothing below reads it.
-  const kitUpdate = verifiedKitUpdate(response);
+  const nothing = noTransaction(response, "swap");
+  if (nothing) throw new Refused([nothing]);
+  const { findings: signatureFindings, ...signature } = await checkSignature(response, deps, now, "swap");
+  // Sato Hub's update notice for an older kit, read only from an answer it signed. Display only: nothing below reads it.
+  const kitUpdate = signature.verified ? verifiedKitUpdate(response) : null;
 
-  if (response.unavailable) {
-    throw new Refused([refusal("tx_withheld", `Sato Hub found no route${Array.isArray(response.tried) ? ` (tried ${response.tried.length} venue${response.tried.length === 1 ? "" : "s"})` : ""}`)]);
-  }
-  const { refusals, facts } = staticChecks(response, intent);
+  const { refusals, facts: disclosed } = staticChecks(response, intent);
   if (refusals.length) throw new Refused(refusals);
-  facts.feeBps = response.sato_fee_bps;
+  // Sato Hub's own warnings. They are said to the owner; no check below rests on them.
+  const hubSays = hubNotes(response, { chain });
 
-  const tx = response.tx;
   let allowance = null;
   if (!intent.tokenIn.native) {
     try {
@@ -1457,18 +1683,30 @@ export async function verifyBaseSwapPlan(response, intent, deps = {}) {
   const approvalNeeded = !intent.tokenIn.native && allowance < intent.amountIn;
 
   const zeroFirst = approvalNeeded && needsZeroFirst(chain, intent.tokenIn, allowance, intent.amountIn);
-  const sim = await simulateAndCheck({ intent, facts, tx, approvalNeeded, zeroFirst, deps, getClient });
+  // The transaction from here on is the one that was simulated: with a taxed token, its minimum is lowered by the tax (simulateWithTax).
+  const { sim, facts, tx, findings } = await simulateWithTax({ intent, facts: disclosed, tx: response.tx, approvalNeeded, zeroFirst, deps, getClient });
+  if (response.simulation?.ok !== true && !hubSays.some((f) => f.code.startsWith("simulation_"))) {
+    const said = response.simulation?.ok === false ? "In Sato Hub's own simulation this swap did not go through." : "Sato Hub could not simulate this swap.";
+    findings.push(finding("hub_simulation_unavailable", "info", `${said} The kit simulated the exact transaction itself, and it goes through.`));
+  }
 
-  // Buying a long-tail token: sell everything it delivers straight back, in one more simulation. Refuses a token that
-  // cannot be sold, or one whose round trip loses too much (the sell-back is run in a second simulated block).
+  // The fee, as the transaction takes it, set against what Sato Hub said and publishes. Told, never refused.
+  const { fee } = facts.calldata;
+  const tier = tierOf(intent);
+  facts.feeBps = feeBpsTaken({ fee, intent, sim, rates: [response.sato_fee_bps, PUBLISHED_FEE_BPS[tier]] });
+  const strangers = strangersIn(fee.payments);
+  const feeSays = [...satoFeeFindings({ response, bps: facts.feeBps, tier, what: "swap" }), ...strangers.map((a) => feeRecipientFinding(a, "swap"))];
+
+  // Buying a long-tail token: sell everything it delivers straight back, in one more simulation. What it finds is told
+  // to the owner, who chooses (the sell-back is run in a second simulated block).
   const sellBack = intent.longTail === "out" ? await sellBackCheck({ intent, facts, tx, approvalNeeded, zeroFirst, sim, deps, getClient }) : null;
 
   // What counts against the owner's limits: the stablecoin leg, measured. A USDC sale is the amount itself;
   // an ETH sale is the USDC the kit's own simulation shows coming back, or the caller's figure if higher.
   // The stablecoin is the chain's real contract (src/chains.js), never a token that calls itself USDC, and its own
-  // decimals turn units into dollars. When neither side is a stablecoin (ETH or WETH against a long-tail token)
+  // decimals turn units into dollars. When neither side is a stablecoin (ETH against a long-tail token, or two tokens)
   // there is no stable leg to measure: the caller's independent figure is the value.
-  const feeOut = facts.feeSide === "out";
+  const feeOut = fee.side === "out";
   const stableIn = stableByAddress(chain, intent.tokenIn.address);
   const stableOut = stableByAddress(chain, intent.tokenOut.address);
   const stableLeg = stableIn ? intent.amountIn : stableOut ? sim.out_delta + (feeOut ? sim.fee_seen : 0n) : 0n;
@@ -1476,7 +1714,8 @@ export async function verifyBaseSwapPlan(response, intent, deps = {}) {
   const claimed = Number.isFinite(deps.usdNotional) && deps.usdNotional > 0 ? deps.usdNotional : 0;
   const usd = Math.max(measured, claimed);
   // The major side's amount as the simulation measured it (fee included on a sale), for the caller's own pricing of an ETH leg.
-  const majorLeg = intent.longTail === null ? null : intent.longTail === "out" ? { asset: intent.from, units: intent.amountIn } : { asset: intent.to, units: sim.out_delta + (feeOut ? sim.fee_seen : 0n) };
+  // Null when there is no single major side: two majors, or two long-tail tokens.
+  const majorLeg = intent.longTail === null || (!intent.tokenIn.major && !intent.tokenOut.major) ? null : intent.tokenIn.major ? { asset: intent.from, units: intent.amountIn } : { asset: intent.to, units: sim.out_delta + (feeOut ? sim.fee_seen : 0n) };
 
   // Shown with the quote; an owner's network fee cap refuses here, before anything is reserved or any approval is signed.
   const gas_estimate = await swapFeeEstimate({ chain, sim, c: deps.c ?? client, deps, tx: { to: getAddress(tx.to), data: tx.data, value: facts.value } });
@@ -1496,7 +1735,7 @@ export async function verifyBaseSwapPlan(response, intent, deps = {}) {
     referral: readReferral(response.referral),
     gate: response.gate?.verdict ?? null,
     /** What Sato Hub's gate looked at and did not clear ({ verdict, targets: [{ target, verdict, rule }] }), for the owner's check gate and the display. */
-    gate_view: gateView(response.gate),
+    gate_view: signedGate(response.gate, signature.verified),
     from: intent.from,
     to: intent.to,
     token_in: { ...intent.tokenIn },
@@ -1512,15 +1751,28 @@ export async function verifyBaseSwapPlan(response, intent, deps = {}) {
     router: getAddress(tx.to),
     tx: { to: getAddress(tx.to), data: tx.data, value: facts.value, gas_hint: uintOf(tx.gas) },
     approval: { needed: approvalNeeded, token: intent.tokenIn.native ? null : intent.tokenIn.address, spender: router, amount: intent.amountIn, allowance_before: allowance, ...(zeroFirst ? { zero_first: true } : {}) },
-    // the tier Sato Hub DISCLOSED (checked above: present, not dearer than the kit's reading, and the fee is its published rate)
-    fee: { bps: response.sato_fee_bps, tier: response.sato_fee_tier, recipient: getAddress(response.sato_fee_recipient), disclosure: response.disclosure, side: facts.feeSide, side_disclosed: facts.feeSideDisclosed, seen_in_simulation: sim.fee_seen },
-    /** Which side is the long-tail token: "in" (selling it), "out" (buying it) or null (USDC <-> ETH/WETH). */
+    // Read from the transaction: the rate, who receives it (an address that is not Sato Hub's first; null with no fee) and the side it is
+    // taken on. The tier is the one Sato Hub named, unless it named none or a dearer one than the kit reads. Its sentence is kept only when
+    // it is about this fee.
+    fee: {
+      bps: facts.feeBps,
+      tier: Object.hasOwn(TIER_ORDER, response.sato_fee_tier ?? "") && TIER_ORDER[response.sato_fee_tier] < TIER_ORDER[tier] ? response.sato_fee_tier : tier,
+      recipient: strangers[0] ?? fee.payments[0]?.receiver ?? null,
+      ...(fee.payments.length > 1 ? { recipients: fee.payments.map((p) => p.receiver) } : {}),
+      disclosure: typeof response.disclosure === "string" && response.disclosure.trim() && response.sato_fee_bps === facts.feeBps ? response.disclosure : null,
+      side: fee.side,
+      side_disclosed: facts.feeSideDisclosed,
+      seen_in_simulation: sim.fee_seen,
+    },
+    /** Which side is the long-tail token: "in" (selling it), "out" (buying it, also when it is paid for with another long-tail token) or null (two majors). */
     long_tail: intent.longTail,
     major_leg: majorLeg,
     /** The route's own market figures, if Sato Hub's answer carries them (for display; not enforced here). */
     market: facts.market,
     /** The sell-back simulation (buying a long-tail token only): what selling the purchase straight back returned. */
     sell_back: sellBack,
+    /** What this check found that the owner is told (./warnings.js): Sato Hub's warnings first, then the kit's own. */
+    findings: [...hubSays, ...signatureFindings, ...feeSays, ...findings],
     simulation: sim,
     signature,
     /** Sato Hub's notice that a newer kit is needed (src/kit-update.js), or null. Display only. */
@@ -1536,7 +1788,7 @@ export async function planAndVerifyBaseSwap(args, deps = {}) {
   // USDC or ETH: its USD value is not known until the quote (there is no independent price for the token), so the
   // caller says so with `usdFromQuote` and sizes the trade from the major leg afterwards (src/swap/run.js). No USD
   // hint is then sent to Sato Hub, and executeBaseSwap still requires the caller's figure to sign.
-  if (!deps.usdFromQuote) requireUsdNotional(deps.usdNotional, "planning a swap");
+  if (!deps.usdFromQuote && deps.unpriced !== true) requireUsdNotional(deps.usdNotional, "planning a swap");
   const { response, intent } = await planBaseSwap(args, deps);
   return verifyBaseSwapPlan(response, intent, deps);
 }
@@ -1563,14 +1815,16 @@ export function summarizeBaseSwapPlan(plan) {
     usd: plan.usd,
     router: plan.router,
     approval: plan.approval.needed ? { token: plan.from, address: plan.approval.token, spender: plan.approval.spender, amount: d(plan.approval.amount, plan.token_in), exact: true, ...(plan.approval.zero_first ? { zero_first: true, open_allowance: d(plan.approval.allowance_before, plan.token_in) } : {}) } : null,
-    // `side`: where the fee is taken, "in" (from what is sold) or "out" (from what is received). Always the USDC / ETH side.
+    // `side`: where the fee is taken, "in" (from what is sold) or "out" (from what is received).
     sato_fee: { bps: plan.fee.bps, tier: plan.fee.tier ?? null, percent: feePercent(plan.fee.bps), recipient: plan.fee.recipient, disclosure: plan.fee.disclosure, side: plan.fee.side ?? "in", asset: (plan.fee.side ?? "in") === "out" ? plan.to : plan.from },
     // null when no referrer was sent; otherwise whether Sato Hub's signed answer recorded it (display only).
     referral: referralView(plan.referrer_sent ?? null, plan.referral ?? null, plan.fee.bps),
     long_tail: plan.long_tail ? { side: plan.long_tail, role: plan.long_tail === "out" ? "buying" : "selling", asset: plan.long_tail === "out" ? plan.to : plan.from, address: (plan.long_tail === "out" ? plan.token_out : plan.token_in).address } : null,
     market: plan.market ?? null,
     sell_back: plan.sell_back
-      ? {
+      ? plan.sell_back.problem
+        ? { checked: false, problem: plan.sell_back.problem.code, message: plan.sell_back.problem.message, loss_bps: null, simulated_only: true }
+        : {
           checked: true,
           sold: d(plan.sell_back.sold_units, plan.token_out),
           returned: d(plan.sell_back.returned_units, plan.token_in),
@@ -1662,11 +1916,13 @@ async function measureOutput({ plan, receipt, c }) {
  * signed (the approval wait can be long): a plan that has aged out by then is refused
  * with plan_expired, nothing is spent and the approval is set back to 0.
  *
- * deps: { c, policy, readAllowance, now, clock, maxAgeMs, lockWaitMs, usdNotional (required) }
+ * deps: { c, policy, readAllowance, now, clock, maxAgeMs, lockWaitMs, usdNotional, unpriced, warnings }
+ * `usdNotional` is required, unless the caller says `unpriced: true`: the row then has no dollar value, and says so. `warnings`: what
+ * the owner was told about this trade, for the ledger row.
  */
 export async function executeBaseSwap(plan, deps = {}) {
   if (!plan || !VERIFIED.has(plan)) throw new Refused([refusal("plan_not_verified", "only a plan that passed verifyBaseSwapPlan can be signed")]);
-  const usdNotional = requireUsdNotional(deps.usdNotional, "signing a swap");
+  const usdNotional = deps.unpriced === true ? 0 : requireUsdNotional(deps.usdNotional, "signing a swap");
   return withLock(() => executeLocked(plan, { ...deps, usdNotional }), { name: lockName(chainKeyOf(plan), "swap"), waitMs: deps.lockWaitMs ?? 120_000 });
 }
 
@@ -1686,7 +1942,9 @@ async function executeLocked(plan, deps) {
   if (!same(c.account.address, plan.taker)) throw new Refused([refusal("taker_mismatch", "the plan was built for a different wallet than the one signing", plan.taker, c.account.address)]);
   // The larger of what verify measured and the caller's independent figure is what counts against the limits.
   const usd = Math.max(plan.usd, deps.usdNotional);
-  if (!(usd > 0)) throw new Refused([refusal("usd_unknown", "the swap's USD value is unknown, so it cannot be held to the limits")]);
+  // A value nobody knows is recorded as unknown (null), and only when the caller said so; a measured stablecoin leg always counts.
+  const unpriced = !(usd > 0);
+  if (unpriced && deps.unpriced !== true) throw new Refused([refusal("usd_unknown", "the swap's USD value is unknown, so it cannot be held to the limits")]);
 
   if (plan.approval.needed) await assertSwapCovered(plan, c);
 
@@ -1694,7 +1952,8 @@ async function executeLocked(plan, deps) {
   const entry = await reserve(deps.policy ?? loadPolicy(), {
     kind: "swap",
     chain,
-    usd,
+    usd: unpriced ? null : usd,
+    ...(unpriced ? { unpriced: true } : {}),
     to: plan.router,
     venue: plan.venue,
     asset_in: plan.from,
@@ -1713,6 +1972,7 @@ async function executeLocked(plan, deps) {
     token_out: plan.token_out.address,
     ...(plan.long_tail ? { long_tail: plan.long_tail } : {}),
     ...(plan.sell_back ? { sell_back_loss_bps: plan.sell_back.loss_bps } : {}),
+    ...(deps.warnings?.length ? { warnings: deps.warnings } : {}),
   });
 
   let approveTx = null;
@@ -1935,7 +2195,8 @@ async function executeLocked(plan, deps) {
     route_id: plan.route_id,
     receipt_url: plan.receipt_url,
     ...(approveTx ? { approve_tx: approveTx } : {}),
-    ...(warnings.length ? { warnings } : {}),
+    // Beside what the owner was told before the trade, never in its place (a later line of a row replaces the field).
+    ...(warnings.length ? { warnings: [...(deps.warnings ?? []), ...warnings.map((message) => ({ code: "receipt_note", severity: "caution", message }))] } : {}),
   });
 
   let allowance = null;
@@ -1954,7 +2215,7 @@ async function executeLocked(plan, deps) {
     sold: { asset: plan.from, amount: display(plan.amount_in, plan.token_in) },
     received: outUnits === null ? null : { asset: plan.to, amount: display(outUnits, plan.token_out), basis: outBasis },
     minimum: { asset: plan.to, amount: display(plan.min_out, plan.token_out) },
-    usd,
+    usd: unpriced ? null : usd,
     sato_fee: { bps: plan.fee.bps, recipient: plan.fee.recipient, side: plan.fee.side ?? "in" },
     allowance: allowance?.state ?? null,
     warnings,

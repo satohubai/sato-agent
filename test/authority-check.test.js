@@ -24,10 +24,10 @@ test("inside the grant there is no refusal and no question", () => {
 });
 
 test("no grant, an ended grant, no chains, another chain, another operation", () => {
-  assert.deepEqual(rules(null, terms()), ["limits_not_set"]);
+  assert.deepEqual(rules(null, terms()), ["no_grant"]);
   assert.deepEqual(rules(grant({ expires_at: "2027-03-10T12:00:00Z" }), terms()), ["grant_expired"]);
   assert.deepEqual(rules(grant({ expires_at: "2027-03-10T12:00:01Z" }), terms()), []);
-  assert.deepEqual(rules(grant({ chains: [] }), terms()), ["chains_not_set"]);
+  assert.deepEqual(rules(grant({ chains: [] }), terms()), ["chain_not_allowed"]);
   assert.deepEqual(rules(grant(), terms({ chain: "polygon" })), ["chain_not_allowed"]);
   assert.deepEqual(rules(grant(), terms({ chain: null })), ["chain_not_allowed"]);
   assert.deepEqual(rules(grant({ operations: ["send"] }), terms({ operation: "bridge" })), ["operation_not_allowed"]);
@@ -113,17 +113,15 @@ test("an asset with no price needs a cap in its own units, per chain, asset and 
   assert.deepEqual(rules(grant({ unit_caps: [{ ...cap, per_24h_units: big }] }), t({ amount_units: big })), [], "units are exact");
 });
 
-test("stop, the delegated exits, the pause and a frozen folder", () => {
+test("stop, the delegated exits and a frozen folder", () => {
   const riskReducing = ["perps close", "passport cancel-claim"];
   const exit = (more = {}) => normalizeTerms({ operation: "perps close", ...more });
   assert.deepEqual(rules(grant(), terms(), { stopped: true }), ["kit_stopped"]);
   assert.deepEqual(rules(grant(), exit(), { stopped: true, riskReducing }), []);
-  assert.deepEqual(rules(null, exit(), { stopped: true, riskReducing, paused_until: "2027-03-11T12:00:00Z", frozen: [{ rule: "ledger_altered", message: "x" }] }), [], "an exit is never held back");
+  assert.deepEqual(rules(null, exit(), { stopped: true, riskReducing, frozen: [{ rule: "ledger_altered", message: "x" }] }), [], "an exit is never held back");
   assert.deepEqual(rules(grant(), exit(), { stopped: true }), ["kit_stopped"], "no exit that was not delegated");
   assert.deepEqual(rules(grant(), exit({ payee: "0xabc" }), { stopped: true, riskReducing }), ["kit_stopped"], "an exit pays nobody");
   assert.deepEqual(rules(grant(), terms(), { stopped: true, riskReducing: ["send"] }), ["kit_stopped"], "a spend can never be delegated as an exit");
-  assert.deepEqual(rules(grant(), terms(), { paused_until: "2027-03-11T12:00:00Z" }), ["spending_paused"]);
-  assert.deepEqual(rules(grant(), terms(), { paused_until: "2027-03-10T11:00:00Z" }), []);
   assert.deepEqual(rules(grant(), terms(), { frozen: [{ rule: "ledger_altered", message: "x" }] }), ["ledger_altered"]);
 });
 

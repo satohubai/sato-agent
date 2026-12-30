@@ -12,7 +12,7 @@
 import { formatUnits, parseAbi, serializeTransaction } from "viem";
 import { evmChain } from "./chains.js";
 import { Refused } from "./errors.js";
-import { loadPolicy } from "./policy.js";
+import { limitHelp, loadPolicy } from "./policy.js";
 import { oraclePrice } from "./price.js";
 
 const refuse = (rule, message, limit, observed = null) => new Refused([{ rule, limit, observed, message }]);
@@ -101,13 +101,13 @@ export function assertEstimateUnderCap(estimate, chain, policy = loadPolicy()) {
   if (cap === null) return;
   const where = evmChain(chain).label;
   if (estimate?.l1_data_fee === null && estimate.execution_native !== null) {
-    throw refuse("max_gas_usd_per_tx", `your limits cap one transaction's network fee at $${cap}, and the L1 data fee on ${where} could not be read from the chain, so the total could not be checked against it; nothing was signed`, cap);
+    throw refuse("max_gas_usd_per_tx", `your limits cap one transaction's network fee at $${cap}, and the L1 data fee on ${where} could not be read from the chain, so the total could not be checked against it; nothing was signed. Try again in a moment. ${limitHelp("max_gas_usd_per_tx")}`, cap);
   }
   if (estimate?.usd === null || estimate?.usd === undefined) {
-    throw refuse("max_gas_usd_per_tx", `your limits cap one transaction's network fee at $${cap}, and what this one can cost on ${where} could not be worked out in USD; nothing was signed`, cap);
+    throw refuse("max_gas_usd_per_tx", `your limits cap one transaction's network fee at $${cap}, and what this one can cost on ${where} could not be worked out in USD; nothing was signed. Try again in a moment. ${limitHelp("max_gas_usd_per_tx")}`, cap);
   }
   if (estimate.usd > cap) {
-    throw refuse("max_gas_usd_per_tx", `this transaction's network fee on ${where} can be about $${estimate.usd}, over your cap of $${cap} per transaction; nothing was signed. Try when fees are lower, or the owner changes it with \`sato-agent policy set --max-gas-usd-per-tx\``, cap, estimate.usd);
+    throw refuse("max_gas_usd_per_tx", `this transaction's network fee on ${where} can be about $${estimate.usd}, over your cap of $${cap} per transaction; nothing was signed. Try when fees are lower. ${limitHelp("max_gas_usd_per_tx")}`, cap, estimate.usd);
   }
 }
 

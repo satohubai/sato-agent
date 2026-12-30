@@ -2,6 +2,91 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
+## v0.8.0 (unreleased)
+
+### Changed
+
+- **Limits are optional.** A new agent can trade as soon as its wallet is funded. With no limits set, the kit holds no spend back for
+  its size, and every supported chain is open. Set any limit at any time with `policy set`: per transaction, per 24 hours, trades per
+  day, chains, recipients. A limit you set still refuses whatever goes over it, on every command.
+- **Nothing waits.** Raising or removing a limit, adding a chain, and turning swaps, bridges, modules or MCP actions on take effect at
+  once. Before, each waited 24 hours. A raise an older version had left waiting applies the first time this version runs. What needed
+  the owner's one-time approval code still does.
+- **No pauses.** Spending no longer pauses after an upgrade, `repair`, `restore` or `init --import`, and the lower cap that followed an
+  early `unpause` is gone. `unpause` stays, and says there is nothing to unpause.
+- **Swaps and bridges are on unless the owner turned them off.** An agent set up before swaps or bridges existed no longer needs to
+  turn them on.
+- **A purchase, gift card or x402 payment with no `--chain` and no chain list uses Base.** Before, it asked for a chain list first.
+- **A trade that looks like a bad deal is flagged, and you choose.** High slippage, a quote far from the market price, a stablecoin off
+  its dollar, a token that may be hard to sell: the kit shows what it found and asks. Before, it refused many of these. To let flagged
+  trades go ahead with the warning shown, run `policy set --trade-warnings auto`.
+- **Any token for any token.** The kit now swaps one token straight for another, a wrapped BTC for a token, and coins such as ETH for
+  cbBTC. Before, one side had to be a stablecoin or the chain's coin. When neither side has a known price, your dollar limits cannot
+  count the trade; if you set one, the kit asks first.
+- **Sato Hub's fee never stops a trade.** Before, a swap or bridge with a missing or short fee was refused. It now goes ahead with a
+  note. A fee above the published rate, or paid to an address that is not Sato Hub's, is a high warning and you choose; your yes
+  covers the rate shown and nothing higher. So is an answer whose signature the kit cannot confirm. The same goes for perps: the order pays only Sato Hub's own address, and at most the
+  published 0.05%. What the kit reads in the transaction itself still has to match the trade.
+- **Sato Hub's own simulation is no longer required.** When Sato Hub could not simulate a trade, the kit says so and goes on with its
+  own simulation. Before, it refused.
+- **No slippage ceiling.** Before, the kit stopped at 5% whatever you set.
+- **A bridge or a send is flagged in the same way, not refused.** That covers a bridge that costs too much and a send with no known
+  price. A send with no known price is not counted by your dollar limits. If you have set one, the kit asks first. `status`, `overview`
+  and `report` say how many such spends the 24-hour total leaves out (`unpriced_24h` with `--json`).
+- **Automations have no built-in caps.** A rule can run as often as you like, make as many swaps as it needs, and stays on after
+  failures. Before, a rule stopped after 3 failures, made at most 10 swaps a run, and waited an hour between limit or stop orders. Add
+  a cap with `auto set`, and take one off with `none`. After a run that was started and failed, a rule waits 1 minute, then longer
+  each time up to 1 hour; `--retry-wait` changes that. A rule made with an older version keeps the caps it was saved with, and
+  `auto show` gives the command that removes them.
+- **Perps are on from the start**, with no limits required and none with a maximum set by the kit. You still connect a Hyperliquid
+  account once, with `perps setup`. Add limits when you want to. If you had turned perps off, they stay off.
+- **Purchases and the MCP action tools are on from the start** and ask for approval until you automate them. An agent from an older
+  version that never chose now lists its spending tools to the AI app it is connected to; `mcp actions off` hides them.
+- **An upgraded agent is told once which limits it still has**, each with the command that removes it. Limits set with an older version
+  stay as they are until you change them.
+- **Refusals say how to go on.** A spend stopped by a limit says the owner set it, the number, and the commands that change and remove
+  it. For the daily limits it also says when room frees up. When Sato Hub has paused new trades, the message says that, and that
+  sends, x402 payments and closing a perp position still work.
+- **An update notice starts with what to do**: the update command, then to send the swap again if it did not go through.
+- **`overview` asks Hyperliquid only once perps are set up.** Until then this wallet's address is not sent there.
+- `status`, `doctor`, `overview` and `report` with `--json` no longer have `paused_until`, `pause_cause`, `pause_ended`, `pending`,
+  `pending_raises` or `pending_limits`, and the MCP status tool no longer has `starts_at`. The `limits_not_set` and `chains_not_set`
+  refusals are gone. The `raise_effective` alert is sent when a raise is made, and `raise_scheduled` is no longer sent.
+- New with `--json`: a trade that waits for the owner lists what was flagged in `needs_approval.warnings`, and the limits carry
+  `trade_warnings` and `mcp_actions`.
+
+- **When a swap or bridge stops, Sato Hub is told right away.** The kit sends the exit code, the ids of what stopped it, and the chain, so
+  a fault can be found the same day. Never a token, an amount, an address or an error message. Before, the kit kept a note and sent it
+  with the next quote, so a stop with no next quote was never reported. After a swap goes through, that note also names what an older
+  version would have refused it for, such as `fee_missing` or `token_to_token` (README, "What is reported").
+- **Every request to Sato Hub names the form of answer this version reads** (`x-sato-kit-contract: 1`), so Sato Hub can keep sending it
+  answers it understands after newer versions are out.
+
+### Fixed
+
+- **A Solana swap Sato Hub gave no quote for now says why**, for example a rate limit and when to try again.
+- **A Solana swap tries again by itself.** When its simulation fails, it gets a new quote, checks it again, and tries up to two more
+  times. When Jupiter asks it to slow down, it waits, up to about 30 seconds for the whole swap.
+- **No route, or an answer with nothing to sign, is one plain stop.** Before, it could show as several unrelated errors.
+- **If Jupiter retires the address this version uses for Solana swaps, the kit says so** and gives the update command.
+- **Every stop has an id**, so `doctor` and Sato Hub can say what it was.
+- **A gap in Sato Hub's published key list no longer stops trades.** When the list is empty, cannot be reached or does not carry the key
+  this version was released with, the kit checks the signature with its own copy of that key. A key Sato Hub marks as revoked is not used.
+- **`repair` keeps the limits you set.** After an earlier repair or an upgrade, it could miss them if the limits file was gone too. It
+  now finds them, and says so when there are none to put back.
+- `policy show` and `status` say spending is frozen when the limits file is missing.
+- **The check that a token can be sold back asks once more when the first price cannot be built**, this time without private market
+  makers.
+- **Perps setup reads the owner's choices again right before each signature.** Turning perps off, or `stop`, while setup is running now
+  stops it there.
+
+### Good to know
+
+- A limit is a setting, not a lock: `policy set` asks for no code, so whoever can run commands on the agent's computer can change it.
+  For a hosted bot, such as one on Grok, that includes the AI itself. Fund it like a spending account.
+- Unchanged: `stop` and `resume`, the freeze when the kit's files are changed outside it, and the approval codes. The kit
+  still refuses a transaction that would take more from the wallet than the trade says, or that would fail.
+
 ## v0.7.4 (2026-12-29)
 
 ### Fixed

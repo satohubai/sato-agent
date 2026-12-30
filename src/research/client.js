@@ -3,7 +3,7 @@
 // in this folder may: test/research-imports.test.js walks what it imports.
 
 import { clean } from "../text.js";
-import { userAgent } from "../version.js";
+import { hubHeaders } from "../version.js";
 
 /** Every tool `research` can call. All of them only read; none saves, registers, quotes a trade or makes a receipt. */
 export const RESEARCH_TOOLS = Object.freeze({
@@ -117,7 +117,7 @@ async function post(name, args, deps, maxBytes = MAX_ANSWER_BYTES) {
     res = await (deps.fetchImpl ?? fetch)(endpoint.href, {
       method: "POST",
       redirect: "error", // a 307 or 308 would send what was typed to another address
-      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "user-agent": userAgent() },
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...hubHeaders() },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
       signal: AbortSignal.timeout(timeoutMs),
     });

@@ -36,8 +36,7 @@ import { codeAsked, freshHome, raisesInForce } from "./helpers.js";
 const home = freshHome();
 const { initWallet, solanaSecret } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
-const { Pending, Refused } = await import("../src/errors.js");
+const setPolicy = raisesInForce(setPolicyAt);const { Pending, Refused } = await import("../src/errors.js");
 const { pay, quoteX402, MAX_AUTH_WINDOW_S, BASE_NETWORK } = await import("../src/x402.js");
 const { inspectSignedTransaction, SOLANA_NETWORK, USDC_MINT, MAX_BLOCKHASH_LIFETIME_BLOCKS } = await import("../src/x402-solana.js");
 const { spentLast24h, entries } = await import("../src/ledger.js");
@@ -249,8 +248,9 @@ test("the network and the mint are the ones this agent pays: Solana mainnet and 
 
 // ---------------------------------------------------------------- refusals before anything is signed
 
-test("no limits set: nothing is reserved or signed", async () => {
-  await assert.rejects(pay(`${origin}/a`, { chain: "solana" }), (e) => e instanceof Refused && e.refusals[0].rule === "limits_not_set");
+test("over the owner's limit: nothing is reserved or signed", async () => {
+  setPolicy({ chains: "solana", perTx: "0.000001" });
+  await assert.rejects(pay(`${origin}/a`, { chain: "solana" }), (e) => e instanceof Refused && e.refusals[0].rule === "max_usd_per_tx");
   assert.equal(payments.length, 0);
   assert.equal(rpcCalls.length, 0, "no node was asked for anything");
 });

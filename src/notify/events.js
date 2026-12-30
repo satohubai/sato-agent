@@ -14,7 +14,7 @@ export const EVENT_TYPES = Object.freeze({
   spend_refused: "Spend refused",
   needs_owner: "Needs the owner",
   spend_unknown: "Outcome unknown (held)",
-  raise_scheduled: "Limit raise scheduled",
+  raise_scheduled: "Limit raise scheduled", // no longer sent (a raise does not wait); kept so a channel set up with it still reads
   raise_effective: "Limit raise in effect",
   stopped: "Stopped",
   resumed: "Resumed",

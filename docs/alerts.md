@@ -82,7 +82,7 @@ sato-agent notify events --set default|all|none
 | `spend_refused` | a spend command was refused, with the rule |
 | `needs_owner` | an approval was asked for. The alert gives a reference, never the code |
 | `spend_unknown` | the outcome is not known; it stays counted against the limits |
-| `raise_scheduled`, `raise_effective` | a limit raise was queued, or its wait ended (exchange limits too) |
+| `raise_effective` | a change that lets the agent do more was made (exchange limits too). `raise_scheduled` is still accepted and is no longer sent |
 | `stopped`, `resumed` | the owner's stop |
 | `automation_ran` (add it with `--set`; not in `default`), `automation_refused`, `automation_disabled` | automation rules, where the kit has them |
 | `sale_settled` | a sale was settled |

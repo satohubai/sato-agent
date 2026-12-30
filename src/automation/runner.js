@@ -4,7 +4,11 @@
 // One `run-due` at a time (a lock). An occurrence has an id (`auto:<rule>:<time>`); its `started` line is written before the
 // command, and an id already in the run log is never run again, so a crash leaves an `unknown`, not a second spend.
 //
-// A rule that runs once (a condition or an order without --repeat) has a new occurrence id each minute, so its crash guard is
+// Two runs of one rule never overlap: a command that outlived the `run-due` that started it holds its rule back until it ends
+// (`stillRunning`). A run that was started and failed can have cost network fees, so the rule waits a little before the next one
+// (`failureWait`); it is not switched off unless the owner set --max-failures.
+//
+// A rule that runs once (a condition or an order without --repeat) has a new occurrence id at each look, so its crash guard is
 // another one: before it fires, a run since it was added or last resumed that spent, or may have, switches it off instead. Its
 // job id is one per arming: processes that reach the command under it meet the kit's job-id guard, and a try that finds a live
 // spend of this arming on the ledger (reserved since that check) asks under that spend's id, which sends nothing: the command
@@ -23,23 +27,28 @@ import { getChain, isStableSymbol, oracleChainOf, stablesOf } from "../chains.js
 import { clean } from "../text.js";
 import { Refused } from "../errors.js";
 import { checkCondition } from "./conditions.js";
-import { ACTIONS, applyChanges, commandOf, commandText, oracleOf, spends } from "./rules.js";
+import { loadPolicy, tradeWarningsAsk } from "../policy.js";
+import { TRADE_WARNINGS_AUTO, warningsOf } from "../swap/warnings.js";
+import { ACTIONS, applyChanges, commandOf, commandText, cooldownOf, failureSpacingOf, oracleOf, retryWaitOf, spends } from "./rules.js";
 import { between, parseSchedule } from "./schedule.js";
 import { clearOwnLeftover, commitRules, logRun, readRules, readState, runLines, runs, saveState, TAMPERED } from "./store.js";
 
 /** How late a scheduled run may start and still count as on time. */
 export const GRACE_MS = 15 * 60_000;
 export const RUN_TIMEOUT_MS = 10 * 60_000;
+/** The same refusal at every look is written down once in this long. The rule is still tried at every look. */
+const SAME_REFUSAL_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const BIN = fileURLToPath(new URL("../../bin/sato-agent.js", import.meta.url));
 const iso = (ms) => new Date(ms).toISOString();
 
-/** Run one kit command with --json in its own process: `{ exit, doc, timedOut }`. */
-export function spawnKit(command, { dryRun = false, timeoutMs = RUN_TIMEOUT_MS } = {}) {
+/** Run one kit command with --json in its own process: `{ exit, doc, timedOut }`. `onStart` is given its process id. */
+export function spawnKit(command, { dryRun = false, timeoutMs = RUN_TIMEOUT_MS, onStart = () => {} } = {}) {
   const argv = [BIN, ...command.words, ...command.args, ...(dryRun ? ["--dry-run"] : []), "--json", ...command.positionals];
   return new Promise((resolve) => {
     // Its own process group, so a Ctrl-C meant for the daemon does not cut a send in half.
-    const child = spawn(process.execPath, argv, { stdio: ["ignore", "pipe", "ignore"], detached: true, env: process.env });
+    const child = spawn(process.execPath, argv, { stdio: ["ignore", "pipe", "ignore"], detached: true, env: { ...process.env, SATO_AGENT_UNSEEN: "1" } }); // its stderr goes nowhere, and it knows (src/carried-limits.js)
+    if (child.pid) onStart(child.pid);
     let out = "";
     let timedOut = false;
     child.stdout.setEncoding("utf8");
@@ -91,6 +100,27 @@ const errorOf = (r) => clean(r.doc?.sato_agent?.error?.message ?? r.doc?.error?.
 // A refusal's --json document lists every reason under `refused`.
 const refusalsOf = (r) => (Array.isArray(r.doc?.refused) ? r.doc.refused : []);
 
+/** What a command said about its trade (src/swap/warnings.js), wherever its answer keeps it: a dry run, a finished trade, or a question. */
+function warningsIn(doc) {
+  const lists = [doc?.plan?.warnings, doc?.needs_approval?.warnings, doc?.warnings];
+  const found = lists.map((l) => (Array.isArray(l) ? l.filter((w) => typeof w?.code === "string" && typeof w.message === "string") : [])).find((l) => l.length);
+  return found ? { warnings: warningsOf(found) } : {};
+}
+
+/** A run that would stop for the owner's yes. When that is because the trade is flagged, the setting that ends the question is named. */
+function wouldAsk(doc) {
+  const { warnings = [] } = warningsIn(doc);
+  const policy = loadPolicy();
+  const flagged = policy?.approval !== "ask" && tradeWarningsAsk(policy) && warnings.some((w) => w.severity !== "info");
+  const reasons = doc?.confirm_reasons ?? doc?.needs_approval?.reasons;
+  const said = (Array.isArray(reasons) ? reasons : []).map((x) => (typeof x === "string" ? x : (x?.text ?? x?.message))).filter(Boolean);
+  const why = clean((said.length ? said : flagged ? warnings.filter((w) => w.severity !== "info").map((w) => w.message) : []).join("; "), 500).replace(/\.$/, "");
+  const message = flagged
+    ? `Skipped: this trade is flagged, and the owner is asked about flagged trades, which a rule cannot do${why ? `. ${why}` : ""}. To let flagged trades go ahead, with each warning recorded: ${TRADE_WARNINGS_AUTO}`
+    : `Skipped: this run would need the owner's approval, and a rule asks for none${why ? `. ${why}` : ""}.`;
+  return { state: "needs_approval", message, ...(warnings.length ? { warnings } : {}) };
+}
+
 /** How a run ended, from what the command answered. A spend with no readable answer is unknown, never failed. */
 export function outcomeOf(r, spending) {
   if (r.timedOut) return { state: "unknown", message: "The command did not finish in time and was stopped. What it did is not known: see `sato-agent history`." };
@@ -98,7 +128,7 @@ export function outcomeOf(r, spending) {
   if (r.doc?.existing === true) return { state: r.exit === 0 ? "ok" : r.exit === 4 ? "unknown" : "error", existing: true, message: "This run was already made under this job id; nothing was sent again." };
   if (r.exit === 0) return { state: "ok", message: null };
   if (r.exit === 4) return { state: "unknown", message: errorOf(r) || "The outcome is not known: see `sato-agent history`." };
-  if (r.exit === 5) return { state: "needs_approval", message: "This run would need the owner's approval, so it did not run. Automation asks for none." };
+  if (r.exit === 5) return wouldAsk(r.doc);
   if (r.exit === 3) {
     const reasons = refusalsOf(r);
     const rules = reasons.map((x) => x?.rule).filter(Boolean);
@@ -258,7 +288,8 @@ function heldToPreview(rule, command, doc, atMost) {
 
 /**
  * Before the command: its dry run (so a run that would be refused or need approval never starts), and the rule's USD caps.
- * `{ usd }` to go ahead (with `command` when a price cap was added to it), or `{ state, message, rules }` to record instead.
+ * `{ usd }` to go ahead (with `command` when a price cap was added to it, and what the dry run warned of), or
+ * `{ state, message, rules }` to record instead.
  */
 async function preflight(rule, command, { id, io, past, now }) {
   const action = ACTIONS[rule.action.do];
@@ -272,10 +303,7 @@ async function preflight(rule, command, { id, io, past, now }) {
   if (action.dry) {
     const dry = await io.run(asked, { dryRun: true });
     if (dry.exit !== 0) return outcomeOf(dry, false);
-    if (dry.doc?.would_need_approval) {
-      const why = Array.isArray(dry.doc.confirm_reasons) ? `: ${dry.doc.confirm_reasons.map((x) => x?.message ?? x).join("; ")}` : "";
-      return { state: "needs_approval", message: clean(`This run would need the owner's approval${why}. It did not run; automation asks for none.`, 400) };
-    }
+    if (dry.doc?.would_need_approval) return wouldAsk(dry.doc);
     usd = declaredUsd(dry.doc) ?? atMost; // unpriced: the most it may pay is what the caps are held to
     doc = dry.doc;
   } else if (action.reduces) {
@@ -290,21 +318,58 @@ async function preflight(rule, command, { id, io, past, now }) {
     }
     if (mid > 0) usd = Number(rule.action.args.size) * mid;
   }
-  if (perRun === null && perDay === null) return { usd };
+  const told = warningsIn(doc);
+  if (perRun === null && perDay === null) return { usd, ...told };
   if (usd === null) return { state: "refused", message: "What this run would spend in USD is not known, and the rule has a USD cap, so it did not run." };
   if (perRun !== null && usd > perRun + 1e-9) return { state: "capped", message: `This run is $${usd.toFixed(2)}, over the rule's cap of $${perRun} a run.` };
   const spent = usdInDay(past, rule.id, now, id);
   if (perDay !== null && spent + usd > perDay + 1e-9) return { state: "capped", message: `The rule has used $${spent.toFixed(2)} in the last 24 hours and this run is $${usd.toFixed(2)}, over its cap of $${perDay}.` };
   const real = heldToPreview(rule, asked, doc, capLeft(rule, past, now, id));
   if (real.state) return real;
-  return { usd, ...(real.command === command ? {} : { command: real.command }) };
+  return { usd, ...told, ...(real.command === command ? {} : { command: real.command }) };
+}
+
+// The market not meeting the price bound, a cap and a stop are not failures of the rule.
+const isFailure = (line) => !["ok", "capped", "stopped", "missed"].includes(line.state) && !line.rules?.some((x) => x === "price_bound" || x === "kit_stopped");
+
+/**
+ * After a command that was started and failed: the time before which this rule is not tried again, since each try can cost network
+ * fees. A run refused by its dry run was never started, costs nothing and waits for nothing.
+ */
+function failureWait(rule, line, at) {
+  if (!spends(rule) || !isFailure(line)) return {};
+  const failed_runs = (readState().rules[rule.id]?.failed_runs ?? 0) + 1;
+  const wait = retryWaitOf(rule, failed_runs);
+  return wait > 0 ? { retry_at: iso(at + wait) } : {};
+}
+
+/** The same thing said again: state, rules and words alike, whatever the figures in them. */
+const wordsOf = (line) => JSON.stringify([line.state, line.command, line.rules ?? null, String(line.message).replace(/[\d.,]+/g, "#")]);
+const sameWords = (a, b) => wordsOf(a) === wordsOf(b);
+
+const STILL_RUNNING = "an earlier run of this rule has not ended";
+/** Is a command of this rule, started by a `run-due` that is gone, perhaps still at work? */
+function stillRunning(rule, now) {
+  const last = new Map();
+  for (const l of runLines()) if (l.rule === rule.id) last.set(l.id, { ...last.get(l.id), ...l });
+  return [...last.values()].some((r) => {
+    if (r.state !== "started" || now - Date.parse(r.at) >= 2 * RUN_TIMEOUT_MS) return false;
+    if (!r.pid) return now - Date.parse(r.at) < RUN_TIMEOUT_MS;
+    if (r.pid === process.pid) return false;
+    try {
+      process.kill(r.pid, 0);
+      return true;
+    } catch (err) {
+      return err.code === "EPERM";
+    }
+  });
 }
 
 /**
  * One command of a rule, under the id `id`, spending under `jobId` (the same, except for a rule that runs once). Returns the
  * run as recorded, or null when that id has already been run.
  */
-async function runOne(rule, id, command, shown, { io, now, extra = {}, jobId = id }) {
+async function runOne(rule, id, command, shown, { io, now, clock = () => now, extra = {}, jobId = id }) {
   const past = runs(runLines(), { running: null });
   if (past.some((r) => r.id === id)) return null;
   const base = { id, rule: rule.id, at: iso(now), command: shown, ...(jobId !== id && takesJobId(command) ? { job_id: jobId } : {}), ...extra };
@@ -314,16 +379,21 @@ async function runOne(rule, id, command, shown, { io, now, extra = {}, jobId = i
   const before = made ? { usd: made.usd } : await preflight(rule, command, { id: jobId, io, past, now });
   if (before.state) {
     const line = { ...base, ...before };
+    // A condition that stays met, or a rule that runs every few seconds, would write (and alert) the same refusal at every look.
+    const last = past.filter((r) => r.rule === rule.id && r.state !== "missed").at(-1);
+    if (last && sameWords(last, line) && now - Date.parse(last.at) < SAME_REFUSAL_MS) return { ...line, repeated: true };
     logRun(line);
     return line;
   }
   // A stop given while the dry run was reading.
   if (readStop().stopped) return { ...base, state: "stopped", message: "The kit is stopped." };
-  const started = { ...base, state: "started", usd: before.usd };
+  const started = { ...base, state: "started", usd: before.usd, ...(before.warnings ? { warnings: before.warnings } : {}) };
   logRun(started);
-  const r = await io.run(withJobId(before.command ?? command, jobId), { dryRun: false });
-  const end = outcomeOf(r, spends(rule));
-  const line = { ...started, ...end, receipt: receiptOf(r.doc), finished_at: iso(Math.max(now, Date.now())) };
+  const onStart = (pid) => logRun({ id, rule: rule.id, pid }); // for `stillRunning`, should this process end first
+  const r = await io.run(withJobId(before.command ?? command, jobId), { dryRun: false, onStart });
+  const end = { ...warningsIn(r.doc), ...outcomeOf(r, spends(rule)) };
+  const ended = { ...started, ...end };
+  const line = { ...ended, ...failureWait(rule, ended, clock()), receipt: receiptOf(r.doc), finished_at: iso(Math.max(now, Date.now())) };
   logRun(line);
   return line;
 }
@@ -331,19 +401,26 @@ async function runOne(rule, id, command, shown, { io, now, extra = {}, jobId = i
 const disable = (rule, reason, now) =>
   commitRules((rules) => rules.map((x) => (x.id === rule.id ? { ...x, enabled: false, disabled_reason: reason, pending: null } : x)), { status: "disabled", rule: rule.id, reason }, { now });
 
-/** Count a finished run against the rule's failures, and switch it off when that is the last one allowed. */
+/** Count a finished run: failures in a row, the wait after one, and off when the owner set --max-failures and this is the last one allowed. */
 function settle(rule, line, now) {
-  // The market not meeting the price bound, a cap and a stop are not failures of the rule.
-  if (!line || ["capped", "stopped", "missed"].includes(line.state) || line.rules?.some((x) => x === "price_bound" || x === "kit_stopped")) return;
-  const failures = line.state === "ok" ? 0 : (readState().rules[rule.id]?.failures ?? 0) + 1;
-  saveState(rule.id, { failures });
-  if (failures >= rule.max_failures) disable(rule, `${failures} failures in a row; the last: ${clean(line.message ?? line.state, 200)}`, now);
+  if (line?.state === "ok") return void saveState(rule.id, { failures: 0, failed_runs: 0, retry_at: undefined, failure_counted_at: undefined });
+  if (!line || !isFailure(line)) return;
+  const was = readState().rules[rule.id] ?? {};
+  // An old rule whose looks are now closer together than its --max-failures was set for: at most one failure an hour counts toward it.
+  const last = was.failure_counted_at ? Date.parse(was.failure_counted_at) : NaN;
+  if (now - last < failureSpacingOf(rule, typedOn(rule))) {
+    if (line.finished_at) saveState(rule.id, { failed_runs: (was.failed_runs ?? 0) + 1, retry_at: line.retry_at });
+    return;
+  }
+  const failures = (was.failures ?? 0) + 1;
+  saveState(rule.id, { failures, failure_counted_at: iso(now), ...(line.finished_at ? { failed_runs: (was.failed_runs ?? 0) + 1, retry_at: line.retry_at } : {}) });
+  if (rule.max_failures != null && failures >= rule.max_failures) disable(rule, `${failures} failures in a row; the last: ${clean(line.message ?? line.state, 200)}`, now);
 }
 
-/** A widening the owner approved takes effect after its wait, unless the kit was stopped in between. */
+/** A widening the owner approved in a kit up to v0.7.4 may still be waiting its 24 hours. Nothing waits any more: it applies now, unless the kit was stopped in between. */
 function applyPending(rule, now) {
   const p = rule.pending;
-  if (!p || now < Date.parse(p.at)) return rule;
+  if (!p) return rule;
   const stopped = ledgerLines().rows.some((r) => r?.kind === "stop" && r.status === "stopped" && r.ts > p.queued_at);
   const next = stopped ? { ...rule, pending: null } : { ...applyChanges(rule, p.changes, now), pending: null };
   commitRules((rules) => rules.map((x) => (x.id === rule.id ? next : x)), { status: stopped ? "raise_dropped" : "raise_applied", rule: rule.id }, { now });
@@ -400,7 +477,7 @@ export async function rebalanceLegs(rule, { io }) {
   const legs = [
     ...moves.filter((o) => o.diff > 0).sort((a, b) => b.diff - a.diff).map((o) => leg(o.symbol, stable, o.diff)),
     ...moves.filter((o) => o.diff < 0).sort((a, b) => a.diff - b.diff).map((o) => leg(stable, o.symbol, -o.diff)),
-  ].slice(0, max_swaps);
+  ].slice(0, max_swaps ?? undefined);
   return { legs, total };
 }
 
@@ -433,14 +510,23 @@ async function runScheduled(rule, at, ctx) {
   return done;
 }
 
+/** The flags the ledger shows the owner set on a rule of an older kit, whose own values then stay (rules.js oldDefaults). */
+export const typedOn = (rule, rows = null) =>
+  rule.format ? [] : (rows ?? ledgerLines().rows).filter((r) => r?.kind === "automation" && r.changes && (r.rule === rule.id || r.rules?.includes?.(rule.id))).flatMap((r) => Object.keys(r.changes));
+
+/** The time before which this rule does nothing: the wait after a failed run, or a condition's cooldown. 0: none. */
+export function notBefore(rule, state) {
+  const cooled = !rule.schedule && state.fired_at ? Date.parse(state.fired_at) + cooldownOf(rule, typedOn(rule)) : 0;
+  return Math.max(cooled, state.retry_at ? Date.parse(state.retry_at) : 0);
+}
+
 async function runTriggered(rule, state, ctx) {
   const { now } = ctx;
-  if (state.fired_at && now - Date.parse(state.fired_at) < rule.cooldown_ms) return [];
   const seen = await checkCondition(rule.when, { io: ctx.io, state, now });
   saveState(rule.id, { ...seen.patch, last_check: { at: iso(now), met: seen.met, observed: seen.observed, note: seen.note ?? null } });
   if (!seen.met) return [];
   saveState(rule.id, { fired_at: iso(now) });
-  const id = `auto:${rule.id}:${iso(now - (now % 60_000))}`;
+  const id = `auto:${rule.id}:${iso(now)}`;
   const line = await runOne(rule, id, commandOf(rule), commandText(rule), { ...ctx, jobId: rule.repeat ? id : onceJobId(rule) });
   if (!line) return [];
   if (rule.repeat) {
@@ -475,6 +561,8 @@ async function dryRun(rules, { io, now }) {
     const s = state[rule.id] ?? {};
     const over = spent(rule, past, now);
     if (over) out.push({ rule: rule.id, would: "switch_off", reason: over });
+    else if (notBefore(rule, s) > now) out.push({ rule: rule.id, would: "wait", reason: `not before ${iso(notBefore(rule, s))}`, commands: [] });
+    else if (stillRunning(rule, now)) out.push({ rule: rule.id, would: "wait", reason: STILL_RUNNING, commands: [] });
     else if (rule.schedule) {
       const due = dueTimes(rule, s.cursor, now);
       if (due.run === null && !due.missed) continue;
@@ -486,7 +574,6 @@ async function dryRun(rules, { io, now }) {
       } else if (due.run !== null) row.commands = [commandText(rule)];
       out.push(row);
     } else {
-      if (s.fired_at && now - Date.parse(s.fired_at) < rule.cooldown_ms) continue;
       const seen = await checkCondition(rule.when, { io, state: s, now });
       out.push({ rule: rule.id, would: seen.met ? "run" : "wait", observed: seen.observed, reason: seen.note ?? null, commands: seen.met ? [commandText(rule)] : [] });
     }
@@ -522,8 +609,10 @@ export async function runDue({ io = realIo(), clock = Date.now, dry = false } = 
             continue;
           }
           const state = readState().rules[rule.id] ?? {};
+          // The schedule is left where it is, so the time that falls due while a rule waits is met, or recorded as missed, after it.
+          if (notBefore(rule, state) > now || stillRunning(rule, now)) continue;
           if (!rule.schedule) {
-            done.push(...(await runTriggered(rule, state, { io, now })));
+            done.push(...(await runTriggered(rule, state, { io, now, clock })));
             continue;
           }
           const due = dueTimes(rule, state.cursor, now);
@@ -531,7 +620,7 @@ export async function runDue({ io = realIo(), clock = Date.now, dry = false } = 
           if (due.missed) logRun({ id: `auto:${rule.id}:missed:${iso(due.missed.from)}`, rule: rule.id, at: iso(now), state: "missed", count: due.missed.count, from: iso(due.missed.from) });
           // The schedule moves on before the command starts, so a crash never brings the same time round again.
           saveState(rule.id, { cursor: due.cursor });
-          if (due.run !== null) done.push(...(await runScheduled(rule, due.run, { io, now })));
+          if (due.run !== null) done.push(...(await runScheduled(rule, due.run, { io, now, clock })));
         }
         return { stopped: false, busy: false, runs: done };
       },

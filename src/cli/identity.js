@@ -41,7 +41,7 @@ export async function main(command, args) {
         if (err instanceof Refused) throw err;
         throw new UsageError(err.message);
       }
-      // It signs with the key and spends gas: a freeze or a pause stops it like any spend.
+      // It signs with the key and spends gas: a freeze stops it like any spend.
       const frozen = integrityRefusals();
       if (frozen.length) throw new Refused(frozen);
       // registerAgent decides which passport the file carries (src/passport.js), or refuses when only the owner can say, and calls this with
@@ -167,7 +167,7 @@ export async function main(command, args) {
         const wrong = walletRefusals();
         if (wrong.length) throw new Refused(wrong);
         const signerAddress = makeSigner("base").address;
-        // It signs with the key and spends gas, like register: a freeze or a pause stops it like any spend (a dry run signs and sends nothing).
+        // It signs with the key and spends gas, like register: a freeze stops it like any spend (a dry run signs and sends nothing).
         if (!flags["dry-run"]) {
           const frozen = integrityRefusals();
           if (frozen.length) throw new Refused(frozen);

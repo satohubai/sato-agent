@@ -8,10 +8,10 @@
 //   execute  reserve against the limits, record the signature, broadcast, poll: the same tail every Solana spend shares
 //            (`broadcastAndConfirm`, src/solana.js). A send is never retried.
 //
-// USD for the limits: USDC 1:1; SOL and wrapped SOL from the Chainlink feed (no feed, no send); the pinned cbBTC (src/chains.js
-// `wrappedBtc`, its program and decimals held to the pin) from Chainlink's BTC/USD feed on Base (no feed, no send; since 2026-12-20, before
-// which it counted $0); any other mint has no price here: it counts $0 against the limits and is recorded `usd: null`, `unpriced: true`.
-// It is never refused for lacking a price.
+// USD for the limits: USDC 1:1; SOL and wrapped SOL from the Chainlink feed; the pinned cbBTC (src/chains.js `wrappedBtc`, its program and
+// decimals held to the pin) from Chainlink's BTC/USD feed on Base. Any other mint has no price here, and neither has a coin whose feed
+// gives none right now: it counts $0 against the limits and is recorded `usd: null`, `unpriced: true`. No send is refused for lacking a
+// price: an owner who set a limit in dollars is told that it is not counted (sendWarnings, ./common.js).
 
 import {
   AccountRole,
@@ -42,7 +42,7 @@ import { isWrappedBtcId, otherStableByMint, otherStablesOf, wrappedBtcById, wrap
 import { TOKEN_2022_PROGRAM, USDC_MINT, broadcastAndConfirm, explorer, heightOf, rpc as defaultRpc } from "../solana.js";
 import { WSOL_MINT, parseMintAccount, solLamports, tokenUnits } from "../swap/solana.js";
 import { clean } from "../text.js";
-import { ledgerSpend, refuse, tokenLabel, usdUp } from "./common.js";
+import { ledgerSpend, noPriceNow, refuse, sendWarnings, tokenLabel, usdUp } from "./common.js";
 
 const SYSTEM_PROGRAM = "11111111111111111111111111111111";
 /** What an account with no data must hold to stay open (Solana's rent-exempt minimum for 0 bytes), if the RPC cannot say. */
@@ -279,14 +279,15 @@ export async function planSolanaSend({ to, amount, asset: rawAsset }, deps = {})
   }
 
   let oracle = null;
+  let noPrice = null;
   // SOL and wSOL at the SOL price, the pinned cbBTC at the BTC price: both read from Chainlink's feeds on Base (`{}`: the default chain).
   const oracleAsset = asset.kind === "wrapped_btc" ? "BTC" : "SOL";
   if (native || asset.kind === "wrapped" || asset.kind === "wrapped_btc") {
     try {
       oracle = await (deps.oraclePrice ?? oraclePrice)(oracleAsset, {});
     } catch (err) {
-      if (err instanceof PriceUnavailable) throw refuse("price_unavailable", `no independent ${oracleAsset} price right now (${err.message}); the kit does not send ${asset.symbol} without one`);
-      throw err;
+      if (!(err instanceof PriceUnavailable)) throw err;
+      noPrice = noPriceNow(oracleAsset, err); // the send goes on with no price, and says why
     }
   }
 
@@ -400,7 +401,7 @@ export async function planSolanaSend({ to, amount, asset: rawAsset }, deps = {})
     valuation = { basis: "oracle", oracle: { asset: oracleAsset, usd: oracle.usd, age_s: oracle.age_s, source: oracle.source } };
   } else {
     unpriced = true;
-    valuation = { basis: "none" };
+    valuation = { basis: "none", ...(noPrice ? { why: noPrice } : {}) };
   }
 
   // Simulate the transaction UNSIGNED (no signature at all, `sigVerify: false`, a fresh blockhash the node substitutes): nothing a
@@ -425,6 +426,7 @@ export async function planSolanaSend({ to, amount, asset: rawAsset }, deps = {})
     valuation,
     received,
     notes,
+    warnings: sendWarnings({ asset, unpriced, valuation }, deps.policy ?? loadPolicy()),
     powers,
     stays,
     rent,

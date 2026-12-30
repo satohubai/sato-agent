@@ -89,6 +89,7 @@ before(async () => {
     req.on("data", (d) => (body += d));
     req.on("end", () => {
       const { params } = JSON.parse(body);
+      if (!params) { res.writeHead(404); return res.end(); } // not a tool call (the kit's outcome note)
       asked.push({ name: params.name, args: params.arguments });
       const reply = (result) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result })); };
       if (params.name === "onchain_agent_resolve_token") {
@@ -240,12 +241,12 @@ test("a link Sato Hub resolves becomes the address only when its answer is signe
   assert.match(miss.stderr, /Sato Hub could not resolve this link \(that pool has no base token on record\); send the contract address instead/);
 });
 
-test("token on Solana: authorities and extensions in plain words, issuer powers as per-trade approvals, and Sato Hub's disagreement noted", async () => {
+test("token on Solana: authorities and extensions in plain words, issuer powers flagged on every trade, and Sato Hub's disagreement noted", async () => {
   reset({ resolve: (a) => resolveSol(a.input) });
   const bonk = await run(["token", BONK]);
   assert.equal(bonk.code, 0, bonk.stderr);
   assert.match(bonk.stdout, /Bonk \(BONK DezX…B263\) on Solana/);
-  assert.match(bonk.stdout, /Needs your approval on every trade: a freeze authority is set: it can freeze this wallet's account/);
+  assert.match(bonk.stdout, /Flagged on every trade: a freeze authority is set: it can freeze this wallet's account/);
   assert.match(bonk.stdout, /Decimals: 5 \(read from the chain\)/);
   assert.match(bonk.stdout, /Program:  Token \(read from the chain\)/);
   assert.match(bonk.stdout, /Mint authority:   none \(no more can be created\)/);
@@ -259,8 +260,8 @@ test("token on Solana: authorities and extensions in plain words, issuer powers 
   assert.equal(powers.code, 0, powers.stderr);
   assert.match(powers.stdout, /Program:  Token-2022/);
   assert.match(powers.stdout, /Token-2022 extensions: PermanentDelegate, TransferHook/);
-  assert.match(powers.stdout, /Needs your approval on every trade: PermanentDelegate: the issuer can move or burn this token in your wallet\./);
-  assert.match(powers.stdout, /Needs your approval on every trade: TransferHook: the issuer's program runs on every transfer and can block a sale\./);
+  assert.match(powers.stdout, /Flagged on every trade: PermanentDelegate: the issuer can move or burn this token in your wallet\./);
+  assert.match(powers.stdout, /Flagged on every trade: TransferHook: the issuer's program runs on every transfer and can block a sale\./);
   assert.match(powers.stdout, /Note: Sato Hub lists the Token-2022 extensions none; the chain lists PermanentDelegate, TransferHook\. The chain's list is used\./);
   assert.doesNotMatch(powers.stdout, /Not tradable/);
 
@@ -313,11 +314,13 @@ test("describeToken and renderTokenCard, with injected fakes: no resolver, a nam
 
 // ---- the token side of swap, through the real CLI
 
-test("swap: a token for a token is refused (exit 3), and --amount all is only for a token (exit 1)", async () => {
+test("swap: a token for a token is asked of Sato Hub like any other pair, and --amount all is only for a token (exit 1)", async () => {
   reset();
   const tt = await run(["swap", "--chain", "solana", "--from", BONK, "--to", WIF, "--amount", "5", "--dry-run"]);
-  assert.equal(tt.code, 3, tt.stderr);
-  assert.match(tt.stderr, /token_to_token: one side of a swap must be USDC or SOL/);
+  assert.doesNotMatch(tt.stderr, /token_to_token|one side of a swap/);
+  assert.match(tt.stderr, /Sato Hub/, "it got as far as Sato Hub (this fake one gives no quote)");
+  assert.equal(asked.length, 1);
+  assert.match(JSON.stringify(asked[0]), new RegExp(`${BONK}.*${WIF}`));
   const all = await run(["swap", "--chain", "solana", "--from", "USDC", "--to", BONK, "--amount", "all", "--dry-run"]);
   assert.equal(all.code, 1);
   assert.match(all.stderr, /--amount all sells the whole balance of a token/);
@@ -338,7 +341,7 @@ test("swap: a token that stops a sale is refused before anything is asked; high 
   const out = JSON.parse(r.stdout);
   assert.deepEqual(out.needs_approval.intent.confirm_reasons, ["freeze_authority_set", "slippage_over_300_bps"], "BONK's mock mint has a freeze authority: that asks too");
   assert.deepEqual([out.needs_approval.intent.from_id, out.needs_approval.intent.to_id, out.needs_approval.intent.slippage_bps], ["EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", BONK, 400]);
-  assert.match(out.needs_approval.reasons[0], /the slippage is 400 bps, above 300 bps/);
+  assert.match(out.needs_approval.reasons[0], /the slippage is 400 bps \(4%\), above 300 bps/);
   assert.equal(asked.length, 0, "no quote before the owner says yes");
   // an issuer power asks the same way, with its plain sentence
   const power = await run(["swap", "--chain", "solana", "--from", "USDC", "--to", PYUSDISH, "--amount", "5", "--json"]);

@@ -1,6 +1,6 @@
 {
   "name": "sato-agent",
-  "version": "0.7.4",
+  "version": "0.8.0",
   "mcpName": "ai.satohub/agent",
   "description": "The onchain agent kit from Sato Hub: a wallet, swaps, perps, x402 payments and purchases for any AI agent, inside limits its owner sets.",
   "type": "module",

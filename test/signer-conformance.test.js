@@ -394,7 +394,7 @@ test("describeSigner: address, custody and who enforces each limit; never key ma
     assert.equal(shown.address, await adapter.address());
     assert.equal(shown.custody, "local");
     assert.ok(shown.limits.length && shown.limits.every((l) => l.enforcedBy === "kit"));
-    assert.equal(shown.limits[0].value, "not set");
+    assert.equal(shown.limits[0].value, "none"); // the owner set no limit
     for (const secret of secrets) assert.equal(JSON.stringify(shown).includes(secret), false);
   }
   const theirs = await describeSigner(createExternalEvmAdapter(fakeAccount(), { custody: "provider", approval: "over-policy", limits: [{ enforcedBy: "provider", kind: "per-tx", value: "25 USDC", note: "dropped" }, { enforcedBy: "nobody", kind: "per-tx" }] }));

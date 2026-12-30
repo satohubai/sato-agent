@@ -12,7 +12,7 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('restore', 'recovery', (0, 1, 2, 3,), "put a wallet back from the owner's backup, read from a file (`--from`) or standard input"),
     ('keys migrate', 'recovery', (0, 1, 2, 3,), "move this wallet's private keys to the operating system's keychain or back to the wallet file"),
     ('repair', 'owner', (0, 1, 2, 3,), "rebuild a frozen folder's seal; only when the owner asks"),
-    ('unpause', 'owner', (0, 1, 2, 3, 5,), "end a 24-hour pause early, with the owner's approval"),
+    ('unpause', 'owner', (0, 1, 2, 3, 5,), 'from older versions: nothing is paused any more, so it has nothing to do and says so'),
     ('stop', 'local', (0, 1, 2,), 'end every new spend from this folder at once; needs no approval and no network'),
     ('resume', 'owner', (0, 1, 2, 3, 5,), "end a stop, with the owner's approval"),
     ('practice start', 'local', (0, 1, 2, 3,), 'make a practice folder: a throwaway wallet, play money and a simulated network'),
@@ -22,8 +22,8 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('address', 'read', (0, 1, 2, 3,), "the wallet's addresses on the owner's chains"),
     ('balance', 'read', (0, 1, 2, 3,), "balances on the owner's chains"),
     ('policy show', 'read', (0, 1, 2, 3,), "the owner's choices and limits"),
-    ('policy set', 'owner', (0, 1, 2, 3,), "save the owner's choices; anything that lets the agent do more waits 24 hours"),
-    ('policy cancel', 'local', (0, 1, 2, 3,), 'cancel every change that is still waiting'),
+    ('policy set', 'owner', (0, 1, 2, 3,), "save the owner's choices, all optional; they take effect at once"),
+    ('policy cancel', 'local', (0, 1, 2, 3,), 'from older versions: no change waits any more, so it has nothing to do and says so'),
     ('send', 'spend', (0, 1, 2, 3, 4, 5,), 'send an asset from the wallet'),
     ('pay', 'spend', (0, 1, 2, 3, 4, 5,), 'pay for an x402 resource in USDC'),
     ('sell resolve', 'local', (0, 1, 2, 3,), 'look on the chain for the payment of a sale whose settlement is unknown, and record what it shows; signs and sends nothing'),
@@ -77,11 +77,11 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('research contracts', 'read', (0, 1, 2, 3,), 'contract addresses on one chain, with their source; needs no wallet'),
     ('research number', 'read', (0, 1, 2, 3,), 'one figure Sato Hub has published, and how it is measured; needs no wallet'),
     ('research compare', 'read', (0, 1, 2, 3,), 'one stage on two chains, refused when they are not like for like; needs no wallet'),
-    ('mcp', 'read', (0, 1, 2,), 'a local MCP server: it looks things up, and acts with the action tools the owner turns on; an MCP host starts it'),
-    ('mcp actions', 'owner', (0, 1, 2, 3, 5,), "show, turn on (owner's approval, then 24 hours) or turn off (at once) the MCP server's action tools"),
+    ('mcp', 'read', (0, 1, 2,), 'a local MCP server: it looks things up, and has action tools unless the owner turned them off; an MCP host starts it'),
+    ('mcp actions', 'owner', (0, 1, 2, 3, 5,), "show the MCP server's action tools (on by default), turn them off, or on again with the owner's approval; both take effect at once"),
     ('history', 'read', (0, 1, 2, 3,), 'every action, with its explorer link'),
     ('proof', 'read', (0, 1, 2, 3,), 'a shareable card of confirmed actions'),
-    ('status', 'read', (0, 1, 2, 3,), 'choices, spend in the last 24 hours, unfinished spends, pauses, recent spends'),
+    ('status', 'read', (0, 1, 2, 3,), 'choices, spend in the last 24 hours, unfinished spends, any freeze, recent spends'),
     ('overview', 'read', (0, 1, 2, 3,), 'one view of balances, limits, unfinished spends, open commitments and perps'),
     ('report', 'read', (0, 1, 2, 3,), 'what the agent did, what is left of the limits, fees and what needs you'),
     ('chains', 'read', (0, 1, 2, 3,), 'what the kit does on each chain and why the rest is off; reads no wallet'),
@@ -108,10 +108,10 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('auto runs', 'read', (0, 1, 2, 3,), 'what the rules have run, missed or been refused'),
     ('auto pause', 'local', (0, 1, 2, 3,), 'stop a rule from running until it is resumed; needs no approval'),
     ('auto resume', 'owner', (0, 1, 2, 3, 5,), "let a paused or switched-off rule run again, with the owner's approval"),
-    ('auto set', 'owner', (0, 1, 2, 3, 5,), "change a rule's caps; anything that lets it do more needs approval and waits 24 hours"),
+    ('auto set', 'owner', (0, 1, 2, 3, 5,), 'change or remove the caps of one rule, or of all of them; anything that lets a rule do more needs approval'),
     ('auto remove', 'local', (0, 1, 2, 3,), 'remove a rule, or all of them; needs no approval'),
     ('auto run-due', 'local', (0, 1, 2, 3,), 'run the rules that are due, once, and exit'),
-    ('auto daemon', 'local', (0, 1, 2, 3,), 'keep running what is due, once a minute, until it is stopped'),
+    ('auto daemon', 'local', (0, 1, 2, 3,), 'keep running what is due until it is stopped; looks once a minute, or more often when a rule or --every asks'),
     ('settings show', 'read', (0, 1, 2, 3,), 'the shipping address, referral address and passport id saved here'),
     ('settings set', 'local', (0, 1, 2, 3, 5,), 'save a shipping address or a referral address'),
     ('referral create', 'spend', (0, 1, 2, 3, 4, 5,), "make this agent's own referral name (a signed message)"),
@@ -128,8 +128,8 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('giftcard status', 'read', (0, 1, 2, 3,), "a gift card's delivery, by invoice id"),
     ('order', 'spend', (0, 1, 2, 3, 4, 5,), 'order an Amazon product in USDC'),
     ('orders', 'read', (0, 1, 2, 3,), 'the orders placed here'),
-    ('perps setup', 'spend', (0, 1, 2, 3, 4, 5,), "one setup command for Hyperliquid perps: the owner's limits, then the fee approval and trading key"),
-    ('perps enable', 'spend', (0, 1, 2, 3, 4, 5,), 'approve the trading key and the fee on Hyperliquid'),
+    ('perps setup', 'spend', (0, 1, 2, 3, 4, 5,), 'turn Hyperliquid perps on with any limits the owner names: the same steps as perps enable'),
+    ('perps enable', 'spend', (0, 1, 2, 3, 4, 5,), 'turn Hyperliquid perps on: the fee approval, then the trading key (no limits are needed)'),
     ('perps status', 'read', (0, 1, 2, 3,), 'whether perps are ready, step by step'),
     ('perps revoke', 'spend', (0, 1, 2, 3, 4, 5,), 'take the trading key and the fee approval back'),
     ('perps open', 'spend', (0, 1, 2, 3, 4, 5,), 'open a perp position'),
@@ -146,8 +146,8 @@ COMMANDS: tuple[tuple[str, str, tuple[int, ...], str], ...] = (
     ('exchange order-status', 'read', (0, 1, 2,), 'one exchange order'),
     ('exchange cancel', 'spend', (0, 1, 2, 3, 4, 5,), 'cancel an exchange order, or with --all every open one; also while stopped'),
     ('exchange reconcile', 'local', (0, 1, 2, 3,), 'look up exchange orders that are not over and record what became of them; places nothing'),
-    ('exchange enable', 'owner', (0, 1, 2, 3, 5,), "let this agent place exchange orders inside limits, with the owner's approval"),
-    ('exchange limits', 'owner', (0, 1, 2, 3, 5,), 'show or change the exchange limits; a raise needs approval and waits 24 hours'),
+    ('exchange enable', 'owner', (0, 1, 2, 3, 5,), "let this agent place exchange orders, with the owner's approval; limits are optional"),
+    ('exchange limits', 'owner', (0, 1, 2, 3, 5,), 'show or change the exchange limits; a raise needs approval'),
     ('exchange disable', 'local', (0, 1, 2,), 'end new exchange orders at once'),
     ('doctor', 'read', (0, 1, 2, 3,), 'health check, no network call'),
     ('version', 'read', (0, 2,), "the kit's version; also --version and -v"),
@@ -178,7 +178,7 @@ class CommandMethods:
         return self.run('repair', *args, timeout=timeout)
 
     def unpause(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`unpause` (owner): end a 24-hour pause early, with the owner's approval"""
+        """`unpause` (owner): from older versions: nothing is paused any more, so it has nothing to do and says so"""
         return self.run('unpause', *args, timeout=timeout)
 
     def stop(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
@@ -218,11 +218,11 @@ class CommandMethods:
         return self.run('policy show', *args, timeout=timeout)
 
     def policy_set(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`policy set` (owner): save the owner's choices; anything that lets the agent do more waits 24 hours"""
+        """`policy set` (owner): save the owner's choices, all optional; they take effect at once"""
         return self.run('policy set', *args, timeout=timeout)
 
     def policy_cancel(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`policy cancel` (local): cancel every change that is still waiting"""
+        """`policy cancel` (local): from older versions: no change waits any more, so it has nothing to do and says so"""
         return self.run('policy cancel', *args, timeout=timeout)
 
     def send(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
@@ -438,7 +438,7 @@ class CommandMethods:
         return self.run('research compare', *args, timeout=timeout)
 
     def mcp_actions(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`mcp actions` (owner): show, turn on (owner's approval, then 24 hours) or turn off (at once) the MCP server's action tools"""
+        """`mcp actions` (owner): show the MCP server's action tools (on by default), turn them off, or on again with the owner's approval; both take effect at once"""
         return self.run('mcp actions', *args, timeout=timeout)
 
     def history(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
@@ -450,7 +450,7 @@ class CommandMethods:
         return self.run('proof', *args, timeout=timeout)
 
     def status(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`status` (read): choices, spend in the last 24 hours, unfinished spends, pauses, recent spends"""
+        """`status` (read): choices, spend in the last 24 hours, unfinished spends, any freeze, recent spends"""
         return self.run('status', *args, timeout=timeout)
 
     def overview(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
@@ -558,7 +558,7 @@ class CommandMethods:
         return self.run('auto resume', *args, timeout=timeout)
 
     def auto_set(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`auto set` (owner): change a rule's caps; anything that lets it do more needs approval and waits 24 hours"""
+        """`auto set` (owner): change or remove the caps of one rule, or of all of them; anything that lets a rule do more needs approval"""
         return self.run('auto set', *args, timeout=timeout)
 
     def auto_remove(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
@@ -634,11 +634,11 @@ class CommandMethods:
         return self.run('orders', *args, timeout=timeout)
 
     def perps_setup(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`perps setup` (spend): one setup command for Hyperliquid perps: the owner's limits, then the fee approval and trading key"""
+        """`perps setup` (spend): turn Hyperliquid perps on with any limits the owner names: the same steps as perps enable"""
         return self.run('perps setup', *args, timeout=timeout)
 
     def perps_enable(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`perps enable` (spend): approve the trading key and the fee on Hyperliquid"""
+        """`perps enable` (spend): turn Hyperliquid perps on: the fee approval, then the trading key (no limits are needed)"""
         return self.run('perps enable', *args, timeout=timeout)
 
     def perps_status(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
@@ -706,11 +706,11 @@ class CommandMethods:
         return self.run('exchange reconcile', *args, timeout=timeout)
 
     def exchange_enable(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`exchange enable` (owner): let this agent place exchange orders inside limits, with the owner's approval"""
+        """`exchange enable` (owner): let this agent place exchange orders, with the owner's approval; limits are optional"""
         return self.run('exchange enable', *args, timeout=timeout)
 
     def exchange_limits(self, *args: str, timeout: float | None = None) -> dict[str, Any]:
-        """`exchange limits` (owner): show or change the exchange limits; a raise needs approval and waits 24 hours"""
+        """`exchange limits` (owner): show or change the exchange limits; a raise needs approval"""
         return self.run('exchange limits', *args, timeout=timeout)
 
     def exchange_disable(self, *args: str, timeout: float | None = None) -> dict[str, Any]:

@@ -40,10 +40,13 @@ const toTool = (t) => ({
   annotations: { title: t.title, readOnlyHint: !t.action && !t.records, destructiveHint: Boolean(t.action && !t.action.lowers), idempotentHint: !t.action || t.action.jobId || t.action.lowers, openWorldHint: t.command !== null },
 });
 
+/** A request that waits for the owner's yes is an answer, not an error: a host that sees an error may drop it or try again. */
+const answered = ({ ok, result }) => ok || result === "needs_approval";
+
 const toResult = (document) => ({
   content: [{ type: "text", text: textOf(document) }],
   structuredContent: document,
-  ...(document.sato_agent.ok ? {} : { isError: true }),
+  ...(answered(document.sato_agent) ? {} : { isError: true }),
 });
 
 /** The server with its tools, on no transport yet. With `readOnly`, it has no action tool whatever the owner chose. */

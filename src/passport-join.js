@@ -24,7 +24,7 @@
 
 import { createHash, randomBytes as nodeRandomBytes } from "node:crypto";
 import { MCP_URL } from "./satohub.js";
-import { userAgent } from "./version.js";
+import { hubHeaders } from "./version.js";
 import { assertNotStoppedBeforeSending } from "./stop.js";
 import { clean } from "./text.js";
 import { PlainError, unknownOutcome } from "./errors.js";
@@ -341,7 +341,7 @@ async function postJson(path, payload, deps, { what, whileStopped = false }) {
   try {
     res = await (deps.fetchImpl ?? fetch)(`${originOf(deps)}${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json", "user-agent": userAgent() },
+      headers: { "content-type": "application/json", accept: "application/json", ...hubHeaders() },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(deps.timeoutMs ?? POST_TIMEOUT_MS),
     });

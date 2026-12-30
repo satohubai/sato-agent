@@ -8,9 +8,9 @@ import { bridgeRowText } from "../bridge/run.js";
 import { DEFAULT_EVM_CHAIN, evmChain, evmChainKeys, explorerAddress, getChain, isEvm, labelOf, stablesOf } from "../chains.js";
 import { PlainError, UsageError } from "../errors.js";
 import { REFERRAL_SHARE_PERCENT } from "../facts.js";
-import { inspect, PAUSE_ENDED, pauseCauseText, UNPAUSE_HINT } from "../integrity.js";
-import { actions, read, spentLast24h, VALUE_KINDS, withoutDigests, withoutRequestData } from "../ledger.js";
-import { allowedChains, loadPolicy, pendingRaises, purchasesAsk } from "../policy.js";
+import { inspect } from "../integrity.js";
+import { actions, notCounted, read, spentLast24h, VALUE_KINDS, withoutDigests, withoutRequestData } from "../ledger.js";
+import { allowedChains, loadPolicy, mcpActionsOn, purchasesAsk, tradeWarningsAsk } from "../policy.js";
 import { findAtSigner, reconcile, RECONCILE_NEXT, reconcileLines, reconcileNext, releaseAtSigner, signerPending, unfinishedLine, unfinishedSummary } from "../reconcile.js";
 import { createAuthority } from "../authority/index.js";
 import { x402Facts, x402FactsText } from "../x402-unfinished.js";
@@ -24,8 +24,8 @@ import { paths, readJson } from "../store.js";
 import { clean } from "../text.js";
 import { VERSION } from "../version.js";
 import { addresses, addressFor, walletExists } from "../wallet.js";
-import { flags, kindLabel, out, untilText, usdText } from "./io.js";
-import { pendingLines, policyText, trustedPauseEnds } from "./policy-text.js";
+import { flags, kindLabel, out, usdText } from "./io.js";
+import { policyText } from "./policy-text.js";
 import { describeSigners } from "../signers/sign.js";
 import { signerLines } from "../signer-lines.js";
 
@@ -103,9 +103,10 @@ export async function main(command, args) {
       const list = actions(ledger).filter((a) => Date.parse(a.first_ts) >= cutoff).map((a) => (a.kind === "x402" ? { ...a, ...x402Facts(a) } : a));
       const line = (a) =>
         `${a.first_ts}  ${kindLabel(a).padEnd(8)} ${String(a.status).padEnd(16)} ${(a.chain ?? "").padEnd(6)} ${a.kind === "register" || a.kind === "register_uri" || a.kind === "set_agent_wallet" ? `agent ${a.agent_id}` : usdText(a)} ${a.kind === "bridge" ? bridgeRowText(a) : a.to ?? a.url ?? ""}${a.explorer ? `\n    ${a.explorer}` : ""}${a.kind === "x402" ? `\n    ${x402FactsText(a)}` : ""}`;
-      // Pauses and their early ends are not spends, but they decide when spending could happen: listed in time order with the actions.
-      const ends = new Set(trustedPauseEnds(ledger.rows));
-      const pauses = ledger.rows.filter((e) => ((e.kind === "integrity" || e.kind === "wallet") && typeof e.paused_until === "string") || ends.has(e)).filter((e) => Date.parse(e.ts) >= cutoff);
+      // Kits up to v0.7.4 paused spending after an upgrade, a repair or a restore. No kit pauses any more; those old lines still
+      // say when spending could happen, so they are listed in time order with the actions.
+      const PAUSE_ENDED = "pause_ended";
+      const pauses = ledger.rows.filter((e) => ((e.kind === "integrity" || e.kind === "wallet") && typeof e.paused_until === "string") || (e.kind === "integrity" && e.status === PAUSE_ENDED)).filter((e) => Date.parse(e.ts) >= cutoff);
       const c = (v, max = 60) => clean(String(v ?? ""), max);
       const pauseLine = (e) =>
         e.status === PAUSE_ENDED
@@ -145,7 +146,7 @@ export async function main(command, args) {
     }
     case "status": {
       const stopped = stopShown();
-      const seal = inspect(); // first: an older folder is sealed (and its policy queued) by the first read
+      const seal = inspect(); // first: an older folder is sealed by the first read
       const p = loadPolicy({ unverified: true }); // shown even when frozen (the FROZEN line says why)
       const ledger = read();
       const spent = spentLast24h(Date.now(), ledger);
@@ -166,7 +167,6 @@ export async function main(command, args) {
       const backupLine = [times(backups, "shown"), times(written, "written to a file")].filter(Boolean).join("; ");
       const restoredRow = [...walletRows].reverse().find((e) => e.status === "restored");
       const approvalsUsed = ledger.rows.filter((e) => e.kind === "approval" && e.status === "used").slice(-5);
-      const pauseEnded = trustedPauseEnds(ledger.rows).at(-1) ?? null;
       // One row per spend (its lines share an id), latest status wins.
       const spends = new Map();
       for (const e of ledger.rows) {
@@ -189,19 +189,16 @@ export async function main(command, args) {
           ...signerLines(signers),
           stopped ? `⛔ STOPPED: ${stopLine(stopped)}` : null,
           ...seal.problems.map((x) => `⛔ FROZEN (${x.rule}): ${x.message}`),
-          seal.paused ? `⏸ spending paused until ${seal.paused_until} (${untilText(seal.paused_until)}), after ${pauseCauseText(seal.pause_cause)}. ${UNPAUSE_HINT}` : null,
-          pauseEnded ? `pause ended early: ${c(pauseEnded.ts, 40)}, with the owner's approval${pauseEnded.approved_with ? ` (code ${c(pauseEnded.approved_with, 20)})` : ""}; it was until ${c(pauseEnded.ended_pause_until, 40)}, after ${pauseCauseText(pauseEnded.cause)}` : null,
-          ...pendingLines(p),
-          p ? policyText(p) : "choices: NOT SET",
+          policyText(p, { frozen: seal.problems.length > 0 }),
           // Only when one is set: an agent with no address says nothing about Amazon (it is off until Sato Hub turns it on).
           shipToStatus() === "set" ? "shipping address: set (for Amazon orders; `settings show` prints it)" : null,
           // Only when one is set: the public payout address of whoever shared this kit (30% of Sato Hub's swap fee, weekly in USDC).
           savedReferrer() ? `referral ${isReferralName(savedReferrer()) ? "name" : "address"}: ${savedReferrer()} (${REFERRAL_SHARE_PERCENT}% of Sato Hub's swap fee goes to it; it does not change what you pay)` : null,
           ownReferral().name ? `own referral name: ${ownReferral().name} (\`referral show\`)` : null,
-          `spent in the last 24 hours: $${roundUsd(spent.usd)}`,
+          `spent in the last 24 hours: $${roundUsd(spent.usd)}${spent.unpriced_spends ? ` ${notCounted(spent.unpriced_spends)}` : ""}`,
           unfinishedLine(unfinished),
           spent.unreadable.length ? `⚠ ledger lines ${spent.unreadable.join(", ")} are unreadable; spending is stopped until the owner looks` : null,
-          `changes (latest 5):\n${changes.map((e) => `  ${c(e.ts, 40)} ${c(e.status, 40)}${e.raises?.length ? ` (${c(e.raises.join("; "), 300)})` : ""}${Array.isArray(e.queued) && e.queued.length ? ` · queued, in effect from ${c(e.queued.map((q) => q.effective_at).join(", "), 200)}` : ""}${Array.isArray(e.cancelled) ? ` (${c(e.cancelled.map((q) => q.change).join("; "), 300)})` : ""}${Array.isArray(e.applied) ? ` (in force at once when the pause ended: ${c(e.applied.map((q) => q.change).join("; "), 300)})` : ""}`).join("\n") || "  (none)"}`,
+          `changes (latest 5):\n${changes.map((e) => `  ${c(e.ts, 40)} ${c(e.status, 40)}${e.raises?.length ? ` (${c(e.raises.join("; "), 300)})` : ""}${Array.isArray(e.queued) && e.queued.length ? " · queued by an older version; nothing waits any more" : ""}${Array.isArray(e.cancelled) ? ` (${c(e.cancelled.map((q) => q.change).join("; "), 300)})` : ""}${Array.isArray(e.applied) ? ` (in force at once when the pause ended: ${c(e.applied.map((q) => q.change).join("; "), 300)})` : ""}`).join("\n") || "  (none)"}`,
           `backup:          ${backupLine || "never shown (`backup` explains it; offer it to the owner once)"}`,
           approvalsUsed.length ? `approvals used (latest 5):\n${approvalsUsed.map((e) => `  ${c(e.ts, 40)} code ${c(e.code, 20)}${Number.isFinite(e.after_s) ? `, ${e.after_s} s after it was asked` : ""}`).join("\n")}` : null,
           checks.length ? `checks skipped or unavailable (latest 5):\n${checks.map((e) => `  ${c(e.ts, 40)} ${c(e.status, 40)} ${c(e.intent?.cmd, 20)}`).join("\n")}` : null,
@@ -210,9 +207,12 @@ export async function main(command, args) {
         {
           policy: p,
           purchases: purchasesAsk(p) ? "ask" : "auto",
+          trade_warnings: tradeWarningsAsk(p) ? "ask" : "auto",
+          mcp_actions: mcpActionsOn(p) ? "on" : "off",
           shipping_address: shipToStatus(),
           referrer: savedReferrer(),
           spent_24h_usd: roundUsd(spent.usd),
+          unpriced_24h: spent.unpriced_spends,
           unfinished,
           unreadable_lines: spent.unreadable,
           wallet,
@@ -223,10 +223,6 @@ export async function main(command, args) {
           signers,
           stopped,
           frozen: seal.problems,
-          paused_until: seal.paused ? seal.paused_until : null,
-          pause_cause: seal.paused ? seal.pause_cause : null,
-          pause_ended: pauseEnded,
-          pending: pendingRaises(p),
           backups: { count: backups.length, last: backups.at(-1)?.ts ?? null, files: { count: written.length, last: written.at(-1)?.ts ?? null } },
           approvals_used: approvalsUsed,
           changes,

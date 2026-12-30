@@ -3,7 +3,6 @@
 
 import { randomUUID } from "node:crypto";
 import { PlainError, UsageError, unknownOutcome } from "../errors.js";
-import { RAISE_DELAY_MS } from "../facts.js";
 import { readStop } from "../stop.js";
 import { clean } from "../text.js";
 import { dec, str } from "../exchange/amounts.js";
@@ -41,6 +40,9 @@ function amount(flag, { required = false } = {}) {
   if (!(dec(v) > 0n)) throw new UsageError(`--${flag} takes a plain number above 0, such as 25 or 0.001`);
   return str(dec(v));
 }
+
+/** A limit of the owner's: dollars, `none` (null: no limit), or `kept` when the command names none. */
+const limitOf = (flag, kept) => (flags[flag] === undefined ? kept : flags[flag].trim().toLowerCase() === "none" ? null : amount(flag));
 
 /** A read with no key configured: it says so, with null for what it cannot know. */
 const unconfigured = (fields) => {
@@ -81,7 +83,7 @@ async function mayTrade(api) {
   return reading;
 }
 
-const limitsLine = (l) => `$${l.per_order_usd} per order, $${l.per_day_usd} per 24 hours, ${l.products.join(", ")}`;
+const limitsLine = (l) => `${l.per_order_usd === null ? "no limit" : `$${l.per_order_usd}`} per order, ${l.per_day_usd === null ? "no limit" : `$${l.per_day_usd}`} per 24 hours, ${l.products.join(", ")}`;
 
 export function orderView(o) {
   return {
@@ -111,7 +113,7 @@ const orderLine = (v) => `${v.job_id}  ${v.side} ${v.size} ${v.product_id} at ${
 
 async function status() {
   const L = readExchangeLedger();
-  const { active, pending } = settingsFrom(L.rows);
+  const { active } = settingsFrom(L.rows);
   const named = process.env[ENV.portfolio]?.trim() || null;
   let problem = null;
   let api = null;
@@ -125,16 +127,16 @@ async function status() {
   }
   const read = api ? await permissions(api) : null;
   const refused = read ? [...read.refused] : [{ rule: "exchange_not_configured", message: problem ?? `No exchange key is configured (${ENV.name} and ${ENV.key}, or ${ENV.file}).` }];
-  const other = read?.reading && (active ?? pending?.limits) ? portfolioRefusal(read.reading.portfolio_uuid, active ?? pending.limits) : null;
+  const other = read?.reading && active ? portfolioRefusal(read.reading.portfolio_uuid, active) : null;
   if (other) refused.push(other);
   if (L.damaged) refused.push({ rule: "exchange_ledger_damaged", message: L.damaged });
-  if (!active) refused.push({ rule: pending ? "exchange_not_yet_enabled" : "exchange_not_enabled", message: pending ? `Approved; orders start at ${pending.effective_at}.` : "The owner has not enabled exchange orders (`sato-agent exchange enable`)." });
+  if (!active) refused.push({ rule: "exchange_not_enabled", message: "The owner has not enabled exchange orders (`sato-agent exchange enable`)." });
   const stopped = readStop().stopped;
   if (stopped) refused.push({ rule: "kit_stopped", message: "The kit is stopped: no new order. Cancelling still works." });
   let day = null;
   if (!L.damaged) {
     const use = dayUse(ordersFrom(L.rows));
-    const left = active ? dec(active.per_day_usd) - use.total : null;
+    const left = active && active.per_day_usd !== null ? dec(active.per_day_usd) - use.total : null; // null: no limit to have left
     day = { filled_usd: str(use.filled), set_aside_usd: str(use.held), used_usd: str(use.total), remaining_usd: left === null ? null : str(left > 0n ? left : 0n), as_of: now(), source: RECORD };
   }
   const obj = {
@@ -148,7 +150,6 @@ async function status() {
     trading: refused.length ? "refused" : "ready",
     refused: refused.map(({ rule, message }) => ({ rule, message })),
     limits: active,
-    pending,
     day,
     record_damaged: L.damaged,
   };
@@ -158,7 +159,6 @@ async function status() {
       ...obj.refused.map((r) => `  ${r.rule}: ${r.message}`),
       read?.reading && `Key, as the exchange says it (${read.read_at}): view ${read.reading.can_view}, trade ${read.reading.can_trade}, move funds ${read.reading.can_transfer}, portfolio ${read.reading.portfolio_uuid}`,
       active && `Limits: ${limitsLine(active)}`,
-      pending && `Waiting until ${pending.effective_at}: ${limitsLine(pending.limits)}`,
       day && `Last 24 hours (${RECORD}): $${day.filled_usd} filled, $${day.set_aside_usd} set aside for open orders. Not part of onchain spending.`,
     ].filter(Boolean).join("\n"),
     obj,
@@ -322,12 +322,15 @@ function productList(fallback) {
   return list;
 }
 
+/** Whether limit `a` lets through no more than limit `b`. null is no limit. */
+const atMost = (a, b) => b === null || (a !== null && dec(a) <= dec(b));
+
 function checked(limits) {
-  if (dec(limits.per_order_usd) > dec(limits.per_day_usd)) throw new UsageError("--per-order cannot be more than --per-day");
+  if (limits.per_order_usd !== null && !atMost(limits.per_order_usd, limits.per_day_usd)) throw new UsageError("--per-order cannot be more than --per-day");
   return limits;
 }
 
-/** Limits that let the kit do more: the owner's approval code, and then the same wait every raise of this kit has. */
+/** Limits that let the kit do more: they start with the owner's approval code. */
 async function raise(command, limits, api) {
   await mayTrade(api);
   for (const p of limits.products) await readProduct(api, p);
@@ -335,52 +338,53 @@ async function raise(command, limits, api) {
   const L = readExchangeLedger();
   await authorizeOwner({ cmd: command, ...limits, portfolio }, [
     `Let this agent place spot limit orders on your ${SOURCE} portfolio ${portfolio}, without asking each time:`,
-    `  at most $${limits.per_order_usd} per order and $${limits.per_day_usd} per 24 hours (buys and sells, fees included)`,
+    `  ${limits.per_order_usd === null ? "no limit" : `at most $${limits.per_order_usd}`} per order and ${limits.per_day_usd === null ? "no limit" : `${limits.per_order_usd === null ? "at most " : ""}$${limits.per_day_usd}`} per 24 hours (buys and sells, fees included)`,
     `  markets: ${limits.products.join(", ")}`,
-    `It starts ${RAISE_DELAY_MS / 3_600_000} hours after you approve. No market orders, transfers or withdrawals. USDC counts as a dollar.`,
+    "It starts when you approve. No market orders, transfers or withdrawals. USDC counts as a dollar.",
     ...(L.damaged ? ["The exchange record is damaged. It is set aside, and what was filled before is no longer counted."] : []),
   ]);
-  const effective_at = new Date(Date.now() + RAISE_DELAY_MS).toISOString();
   await withExchangeLock(async () => {
     if (readExchangeLedger().damaged) setAsideDamaged();
     // With the portfolio the card named: the gate holds every order to it.
-    appendExchange({ kind: "raise", limits: { ...limits, portfolio }, effective_at });
+    // `effective_at` is what an older kit reading this record goes by.
+    appendExchange({ kind: "raise", limits: { ...limits, portfolio }, effective_at: new Date().toISOString() });
   });
-  out(`Approved. Exchange limits of ${limitsLine(limits)} start at ${effective_at}. \`sato-agent exchange disable\` ends them at once.`, { approved: true, limits: settingsFrom(readExchangeLedger().rows).active, pending: { limits: { ...limits, portfolio }, effective_at } });
+  const open = limits.per_order_usd === null || limits.per_day_usd === null;
+  out(`Approved. Exchange orders are on now: ${limitsLine(limits)}.${open ? " To add a limit: `sato-agent exchange limits --per-order <usd> --per-day <usd>`, in force at once." : ""} \`sato-agent exchange disable\` ends new orders at once.`, { approved: true, limits: settingsFrom(readExchangeLedger().rows).active });
 }
 
 async function enable() {
-  const limits = checked({ per_order_usd: amount("per-order", { required: true }), per_day_usd: amount("per-day", { required: true }), products: productList([...DEFAULT_PRODUCTS]) });
+  const limits = checked({ per_order_usd: limitOf("per-order", null), per_day_usd: limitOf("per-day", null), products: productList([...DEFAULT_PRODUCTS]) });
   await raise("exchange enable", limits, connect());
 }
 
 async function limitsCommand() {
-  const { active, pending } = settingsFrom(readExchangeLedger().rows);
+  const { active } = settingsFrom(readExchangeLedger().rows);
   const asked = ["per-order", "per-day", "products"].some((f) => flags[f] !== undefined);
   if (!asked) {
     return out(
-      [active ? `Exchange limits: ${limitsLine(active)}` : "Exchange orders are not enabled.", pending && `Waiting until ${pending.effective_at}: ${limitsLine(pending.limits)}`].filter(Boolean).join("\n"),
-      { limits: active, pending, source: RECORD, read_at: now() },
+      active ? `Exchange limits: ${limitsLine(active)}` : "Exchange orders are not enabled.",
+      { limits: active, source: RECORD, read_at: now() },
     );
   }
   // Read and written under one lock: a "lower" made from limits read earlier could undo a disable or another lower in between.
   const [limits, lowered] = await withExchangeLock(async () => {
     const now = settingsFrom(readExchangeLedger().rows);
-    const base = now.active ?? now.pending?.limits;
-    if (!base) throw new PlainError("Exchange orders are not enabled: use `sato-agent exchange enable --per-order <usd> --per-day <usd>`.");
-    const next = checked({ per_order_usd: amount("per-order") ?? base.per_order_usd, per_day_usd: amount("per-day") ?? base.per_day_usd, products: productList(base.products), portfolio: base.portfolio });
-    const lower = now.active && dec(next.per_order_usd) <= dec(now.active.per_order_usd) && dec(next.per_day_usd) <= dec(now.active.per_day_usd) && next.products.every((p) => now.active.products.includes(p));
+    const base = now.active;
+    if (!base) throw new PlainError("Exchange orders are not enabled: use `sato-agent exchange enable`.");
+    const next = checked({ per_order_usd: limitOf("per-order", base.per_order_usd), per_day_usd: limitOf("per-day", base.per_day_usd), products: productList(base.products), portfolio: base.portfolio });
+    const lower = atMost(next.per_order_usd, base.per_order_usd) && atMost(next.per_day_usd, base.per_day_usd) && next.products.every((p) => now.active.products.includes(p));
     if (lower) appendExchange({ kind: "lower", limits: next });
-    return [next, Boolean(lower)];
+    return [next, lower];
   });
   if (!lowered) return raise("exchange limits", limits, connect());
-  out(`Exchange limits are now ${limitsLine(limits)}.`, { limits, pending: null });
+  out(`Exchange limits are now ${limitsLine(limits)}.`, { limits });
 }
 
 async function disable() {
-  if (readExchangeLedger().damaged) return out("The exchange record is damaged, so no order can be placed already.", { limits: null, pending: null });
+  if (readExchangeLedger().damaged) return out("The exchange record is damaged, so no order can be placed already.", { limits: null });
   await withExchangeLock(async () => appendExchange({ kind: "disable" }));
-  out("Exchange orders are disabled. Open orders stay open: `sato-agent exchange cancel --all` cancels them.", { limits: null, pending: null });
+  out("Exchange orders are disabled. Open orders stay open: `sato-agent exchange cancel --all` cancels them.", { limits: null });
 }
 
 export async function main(command, args) {

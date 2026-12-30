@@ -71,13 +71,14 @@ To put a wallet back into a new, empty volume:
 docker compose -f deploy/compose.yaml run --rm -T kit restore < /path/to/sato-backup.txt
 ```
 
-The kit pauses spending for 24 hours in a new folder, because it cannot see what was spent before.
+The restored wallet can spend right away. A new folder starts with no limits and no record of past
+spending, so if you had set limits, set them again with `sato-agent policy set`.
 
 ## The local MCP server
 
-`sato-agent mcp` offers read tools. The owner adds the action tools, which can spend, with
-`sato-agent mcp actions on` (see [docs/mcp.md](../docs/mcp.md)). Build the image first, then
-give your MCP host this command (with the full path to the file):
+`sato-agent mcp` offers read tools and action tools. An action asks you first until you automate it, and
+`sato-agent mcp actions off` leaves only the read tools (see [docs/mcp.md](../docs/mcp.md)). Build the
+image first, then give your MCP host this command (with the full path to the file):
 
 ```json
 {
@@ -95,7 +96,7 @@ give your MCP host this command (with the full path to the file):
 A rule made with `sato-agent auto add` runs only when something runs the kit. Use one of these, not two.
 [docs/automation.md](../docs/automation.md) explains the rules themselves.
 
-**Docker Compose.** The `auto` service looks at the rules once a minute and starts again after a reboot:
+**Docker Compose.** The `auto` service looks at the rules once a minute, or as often as your fastest rule needs, and starts again after a reboot:
 
 ```sh
 docker compose -f deploy/compose.yaml run --rm kit auto add recurring --do balance --schedule "every 1h"

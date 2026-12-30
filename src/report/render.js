@@ -1,11 +1,14 @@
 // The report as text, markdown or one static HTML page. All three come from one list of blocks, and every value in a block is
 // treated as untrusted: a token name or memo from the ledger can hold anything.
 
+import { notCounted } from "../ledger.js";
 import { isPractice } from "../store.js";
 import { clean } from "../text.js";
 
 const na = (v) => (v === null || v === undefined || v === "" ? "unknown" : String(v));
 const usd = (v) => (v === null || v === undefined ? "unknown" : `$${v}`);
+/** A cap that was read: null means the owner set none. */
+const cap = (v) => (v === null || v === undefined ? "no limit" : `$${v}`);
 const none = (v) => (v === null || v === undefined ? "-" : String(v));
 
 /** [{ title, lines?: [string], head?: [string], rows?: [[value]] }] */
@@ -26,11 +29,12 @@ export function blocks(r) {
   } else list("Balances", ["Balances: unknown (not read)"]);
 
   const s = r.spending;
+  const known = s && s.limits_set !== null && s.limits_set !== undefined;
+  const limit = known ? cap : usd;
   list("Limits", s ? [
     `Limits set: ${s.limits_set === null || s.limits_set === undefined ? "unknown" : s.limits_set ? "yes" : "no"}`,
-    `Per transaction: ${usd(s.max_usd_per_tx)}`,
-    `Per 24 hours: ${usd(s.max_usd_per_day)}; used ${usd(s.used_24h_usd)}, left ${usd(s.remaining_24h_usd)}`,
-    ...(s.pending_raises ?? []).map((p) => `Waiting raise: ${p.change}, takes effect ${p.effective_at}`),
+    `Per transaction: ${limit(s.max_usd_per_tx)}`,
+    `Per 24 hours: ${limit(s.max_usd_per_day)}; used ${usd(s.used_24h_usd)}${s.unpriced_24h ? ` ${notCounted(s.unpriced_24h)}` : ""}${s.max_usd_per_day === null && known ? "" : `, left ${usd(s.remaining_24h_usd)}`}`,
   ] : ["Limits: unknown (not read)"]);
 
   table("What the agent did, by chain and kind", ["Chain", "Kind", "Outcome", "Count", "USD", "With no price"], r.by_chain_kind.map((g) => [g.chain, g.kind, g.outcome, g.count, usd(g.usd), g.usd_unknown]), "No spend was recorded in this window.");
@@ -47,8 +51,7 @@ export function blocks(r) {
   if (x) {
     list(`Exchange (${x.venue}), apart from the onchain figures and never added to them`, [
       ...(x.damaged ? [`The record is damaged: ${x.damaged}`] : []),
-      x.limits ? `Limits: ${usd(x.limits.per_order_usd)} per order, ${usd(x.limits.per_day_usd)} per 24 hours` : "Limits: none in force",
-      ...(x.pending_limits ? [`Waiting raise: ${usd(x.pending_limits.per_order_usd)} per order, ${usd(x.pending_limits.per_day_usd)} per 24 hours, takes effect ${x.pending_limits.effective_at}`] : []),
+      x.limits ? `Limits: per order ${cap(x.limits.per_order_usd)}, per 24 hours ${cap(x.limits.per_day_usd)}` : "Limits: none in force",
       `Filled in 24 hours (exchange fees included): ${usd(x.filled_24h_usd)}; set aside for open orders: ${usd(x.set_aside_usd)}`,
       "Statuses are as the kit last recorded them.",
     ]);

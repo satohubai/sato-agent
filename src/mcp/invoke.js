@@ -10,6 +10,7 @@
 // "=" of one named option, or one word after "--", so the command line parser cannot read it as an option.
 
 import { execFile } from "node:child_process";
+import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { chainKeys, isKnownChain } from "../chains.js";
 import { COMMANDS } from "../commands.js";
@@ -20,6 +21,7 @@ import { HELD_ENV, PREVIEW_ENV } from "../facts.js";
 import { USAGE_HINT, machineMode } from "../machine.js";
 import { COMMAND_MODULES, KIT_MODULES, modulesFor } from "../modules.js";
 import { keyMaterial } from "../research/typed.js";
+import { paths } from "../store.js";
 import { VERSION } from "../version.js";
 import { ACTION_TOOLS } from "./actions.js";
 import { MCP_STATUS_TOOL, STATUS_TOOL, TOOLS, WORD } from "./tools.js";
@@ -168,23 +170,32 @@ function notCovered(tool, input) {
 }
 
 /**
- * Whether the owner turned the action tools on. A look at the file first, so that a folder where nobody did is only read; then, for a
- * yes, the file as it must be to decide anything: matching its seal. Anything that cannot be told is off.
+ * Whether the action tools are there: "on" unless the owner turned them off (`mcp actions off`), "off" when they did, and "unknown" when
+ * the owner's choice cannot be told, because the limits file does not match its seal or is gone from a folder that has a record. Only
+ * "on" offers them. It reads the owner's files and changes none: a new folder stays empty and an older one is not sealed by asking.
  */
-export async function actionsOn() {
+export async function actionsState() {
   try {
-    const { loadPolicy } = await import("../policy.js"); // only when asked: starting the server loads none of it
-    if (loadPolicy({ unverified: true })?.mcp_actions !== true) return false;
-    return loadPolicy()?.mcp_actions === true;
+    if (![paths.policy(), paths.integrity(), paths.ledger()].some((p) => fs.existsSync(p))) return "on"; // nobody chose anything here yet
+    const [{ loadPolicy, mcpActionsOn }, { peekSeal }] = await Promise.all([import("../policy.js"), import("../integrity.js")]); // only when asked: starting the server loads none of it
+    const { problems } = peekSeal();
+    const policy = loadPolicy({ unverified: true });
+    if (problems.some((p) => p.rule === "policy_tampered") || (policy === null && problems.length)) return "unknown";
+    return mcpActionsOn(policy) ? "on" : "off";
   } catch {
-    return false;
+    return "unknown";
   }
 }
 
-const actionsRefusal = (readOnly) =>
-  readOnly
-    ? new Refused([{ rule: "mcp_actions_read_only", limit: null, observed: null, message: "this server was started with --read-only, so it has no action tools. Nothing ran." }])
-    : new Refused([{ rule: "mcp_actions_off", limit: null, observed: null, message: "the MCP action tools are off in this folder, so nothing ran. Only the owner turns them on, on the command line (`sato-agent mcp actions on`)." }]);
+const noActions = (rule, message) => new Refused([{ rule, limit: null, observed: null, message }]);
+/** Why there is no action tool now, or null when there is. */
+async function actionsProblem(readOnly) {
+  if (readOnly) return noActions("mcp_actions_read_only", "this server was started with --read-only, so it has no action tools. Nothing ran.");
+  const state = await actionsState();
+  if (state === "on") return null;
+  if (state === "off") return noActions("mcp_actions_off", "the owner turned the MCP action tools off in this folder, so nothing ran. Only the owner turns them on again, on the command line (`sato-agent mcp actions on`).");
+  return noActions("mcp_actions_unknown", "whether the owner wants the MCP action tools cannot be told: the limits file is missing, damaged or was changed outside the kit. Nothing ran. Tell the owner; `sato-agent status` says what is wrong.");
+}
 
 /** A pay whose method can act on the server: its dry run sends no request, so no price is read. */
 const unpriced = (tool, terms) => tool.name === "pay" && (terms.method ?? "GET") !== "GET";
@@ -198,7 +209,7 @@ function dryNote(tool) {
   return "Nothing was signed or sent.";
 }
 
-const UNFINISHED ="Whether anything was signed or sent is not known. Do NOT do it again under another job_id: look it up with the `job` tool (or `jobs`) first.";
+const UNFINISHED = "Whether anything was signed or sent is not known. Do NOT do it again under another job_id: look it up with the `job` tool (or `jobs`) first.";
 
 /** `tools` and the limits are for tests: they cannot be set from outside this process. */
 export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = false, entry = ENTRY, timeoutMs = null, maxBytes = MAX_ANSWER_BYTES, maxRuns = MAX_RUNS } = {}) {
@@ -206,7 +217,8 @@ export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = 
   let stopped = false;
   /** The one rule for "is this tool there now", read from the owner's files each time: what is listed, described and run all go by it. */
   const problemOf = async (tool) => {
-    if (tool.action && (readOnly || !(await actionsOn()))) return actionsRefusal(readOnly);
+    const off = tool.action ? await actionsProblem(readOnly) : null;
+    if (off) return off;
     return tool.command ? grantProblem(modulesFor(tool.command), { look: true }) : null;
   };
   async function offered() {
@@ -262,7 +274,8 @@ export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = 
     // max_price is no part of the job's terms: it can only refuse, and may be tightened between the dry run and the execution.
     const { dry_run: dry = true, job_id: given, max_price: maxPrice, ...terms } = input;
     const { plan, jobId } = tool.action;
-    if (plan === null) return needsOwner(await run(tool, terms, signal, { spends: true }));
+    const owner = (document) => needsOwner(document, tool, terms);
+    if (plan === null) return owner(await run(tool, terms, signal, { spends: true }));
     // Loaded at the first action call, not when the server starts: it reads the wallet's records (src/preview.js).
     const { digestOf, isPreviewId, newPreviewId, readPreview, startPreview } = await import("../preview.js");
     const same = digestOf([tool.name, Object.keys(terms).sort().map((k) => [k, terms[k]])]);
@@ -283,7 +296,7 @@ export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = 
       // refused there; a job already on record is given back first.
       const env = { ...capEnv(shown?.max_price, maxPrice), ...(shown || isPreviewId(given) ? { [PREVIEW_ENV]: given } : {}) };
       const done = await run(jobId ? withFlags(`--job-id=${given}`) : tool, terms, signal, { spends: true, env });
-      return { ...needsOwner(done), mcp: { dry_run: false, job_id: given } };
+      return { ...owner(done), mcp: { dry_run: false, job_id: given } };
     }
     const id = given ?? newPreviewId();
     const expiresAt = startPreview({ jobId: id, tool: tool.name, input: same, maxPrice, terms: !unpriced(tool, terms) });
@@ -291,7 +304,7 @@ export function createInvoker({ tools = [...TOOLS, ...ACTION_TOOLS], readOnly = 
     // Nothing is run for it: even an empty POST is a request the server may act on.
     if (unpriced(tool, terms)) return { ...noRequest(tool), mcp: planFor("Nothing was signed or sent, and no request was made: the price is unknown until you execute. The owner's limits are checked against it then, before anything is paid.") };
     const document = await run(withFlags("--dry-run", ...(tool.command.join(" ") === "exchange order" ? [`--job-id=${id}`] : [])), terms, signal, { env: { ...capEnv(maxPrice), [PREVIEW_ENV]: id } });
-    if (!document.sato_agent.ok) return needsOwner(document);
+    if (!document.sato_agent.ok) return owner(document);
     return { ...document, mcp: planFor(dryNote(tool)) };
   }
 
@@ -395,7 +408,7 @@ async function status(tools, now) {
         : chosen === null
           ? "No modules were chosen, so the command line has all of them."
           : null,
-      change: { by: "owner", command: "sato-agent policy set --modules <list>", message: "Only the owner runs it, never an AI by itself. Adding a module waits 24 hours; removing one works at once." },
+      change: { by: "owner", command: "sato-agent policy set --modules <list>", message: "Only the owner runs it, never an AI by itself. It takes effect at once." },
     },
     tools: now.map((t) => t.name),
     tools_refused_now: tools.filter((t) => !now.includes(t) && (acts || !t.action)).map((t) => t.name),
@@ -411,11 +424,27 @@ async function status(tools, now) {
   return JSON.parse(text);
 }
 
-/** A wait for the owner: the kit's words name a code, which a model is never to ask for, so the next step is written here. */
-function needsOwner(document) {
-  if (document.sato_agent.result === "needs_approval" && !document.needs_approval?.signer) {
-    document.sato_agent.next = { by: "owner", action: "approve_or_decline", args: null, message: "This needs the owner's approval, and this server takes none. Tell the owner what is asked (`needs_approval`). They can do it on the command line themselves, or change their own limits or approval choice. Do not ask them for a code, and do not try another way." };
-  }
+/** One word of a command line, as a shell reads it back unchanged. */
+const shellWord = (w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`);
+
+/** The command the owner runs to look at the same request and approve it there. It holds no code: the command prints one, to them. */
+const ownersCommand = (tool, terms) => ["sato-agent", ...commandLine(tool, terms).filter((w) => w !== "--json"), ...(practising() ? ["--practice"] : [])].map(shellWord).join(" ");
+
+const HOW_TO_AUTOMATE = "To stop being asked, the owner can choose `sato-agent policy set --approval auto` (every spend), `--purchases auto` (purchases) or `--trade-warnings auto` (trades with a warning).";
+
+/**
+ * A wait for the owner, which is no failure: what is asked and how much (`needs_approval`), and the owner's step. The kit's own words name
+ * a code, which a model is never to ask for or pass on, so the next step is written here.
+ */
+function needsOwner(document, tool, terms) {
+  if (document.sato_agent.result !== "needs_approval" || document.needs_approval?.signer) return document;
+  document.needs_approval = { ...document.needs_approval, owner_command: ownersCommand(tool, terms) };
+  document.sato_agent.next = {
+    by: "owner",
+    action: "approve_or_decline",
+    args: null,
+    message: `This waits for the owner's yes; nothing was spent and nothing failed. Tell the owner what is asked and how much (\`needs_approval\`). To approve it they run \`needs_approval.owner_command\` themselves, on this agent's computer: running it is their yes, and where the command line asks too it shows them how to confirm. Once they have, do not call this tool for it again. ${HOW_TO_AUTOMATE} Do not ask them for a code, and do not try another way.`,
+  };
   return document;
 }
 
@@ -435,25 +464,26 @@ async function actionStatus(now, readOnly) {
   const { sealedWallet } = await import("../integrity.js");
   const { spentLast24h } = await import("../ledger.js");
   const wallet = await read(() => sealedWallet());
-  const { loadPolicy } = await import("../policy.js");
-  const policy = await read(() => loadPolicy());
+  const { loadPolicy, mcpAsks, perpsOn } = await import("../policy.js");
+  const policy = await read(() => loadPolicy() ?? {}); // {} = the owner set none; null = they could not be read
+  const state = await actionsState();
   const { chosen, unreadable } = await moduleState({ look: true });
   const signers = {};
   for (const [family, own] of [["evm", wallet?.evm], ["svm", wallet?.solana]]) {
     const c = await read(() => chosenSigner(family));
     signers[family] = c ? { signer: c.id, chosen: c.from, address: c.id === "local" ? (own ?? null) : c.address, problem: c.problem ?? null } : null;
   }
-  const used = policy ? await read(() => spentLast24h().usd) : null;
+  const spent = await read(() => spentLast24h());
+  const used = spent?.usd ?? null;
   const left = typeof used === "number" && typeof policy?.max_usd_per_day === "number" ? Math.max(0, Math.round((policy.max_usd_per_day - used) * 1e6) / 1e6) : null;
   let text = "";
   const m = ownDocument(SELF, (t) => (text += t));
   m.set({
     actions: {
-      on: await actionsOn(),
-      starts_at: policy?.pending?.mcp_actions?.effective_at ?? null,
+      on: state === "unknown" ? null : state === "on",
       read_only_server: readOnly,
       tools: now.filter((t) => t.action).map((t) => t.name),
-      change: "Only the owner: `sato-agent mcp actions on|off`.",
+      change: "On unless the owner turns them off. Only the owner: `sato-agent mcp actions on|off`.",
     },
     modules: unreadable ? null : (chosen ?? [...KIT_MODULES]),
     signers,
@@ -462,14 +492,18 @@ async function actionStatus(now, readOnly) {
           max_usd_per_tx: policy.max_usd_per_tx,
           max_usd_per_day: policy.max_usd_per_day,
           used_usd_24h: used,
+          unpriced_24h: spent?.unpriced_spends ?? null, // spends with no known price: used_usd_24h does not count them
           left_usd_24h: left,
           chains: policy.chains ?? null,
-          approval: policy.approval ?? "auto",
+          approval: mcpAsks(policy) ? "ask" : (policy.approval ?? "auto"),
           purchase_approval: policy.purchase_approval ?? "ask",
+          trade_warnings: policy.trade_warnings ?? "ask",
+          max_slippage_bps: policy.max_slippage_bps ?? null,
           max_trades_per_day: policy.max_trades_per_day ?? null,
+          perps: perpsOn(policy) ? "on" : "off",
           max_perp_notional_per_order: policy.max_perp_notional_per_order ?? null,
           max_perp_notional_per_day: policy.max_perp_notional_per_day ?? null,
-          note: "A limit that is null with a per-transaction or per-day name means the owner chose none. Exchange limits are in `sato-agent exchange limits`.",
+          note: "Limits are optional: one that is null was not set by the owner and does not hold a spend back, and null chains means every chain. approval is for these tools: \"ask\", also when the owner never chose, means every spend waits for their yes, and \"auto\" that a spend inside the limits goes ahead; purchases ask unless purchase_approval is \"auto\". Exchange orders go by the owner's `exchange enable`. Exchange limits are in `sato-agent exchange limits`.",
         }
       : null,
   });

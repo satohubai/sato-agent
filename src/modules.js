@@ -9,7 +9,6 @@
 // Pure: it reads no file and imports nothing that can, so asking which module a command needs loads no wallet, signer or ledger.
 
 import { COMMANDS, findCommand } from "./commands.js";
-import { RAISE_DELAY_MS } from "./facts.js";
 
 export const KIT_MODULES = Object.freeze(["research", "trading", "payments", "identity", "automation"]);
 
@@ -100,7 +99,7 @@ export const COMMAND_MODULES = Object.freeze({
   "research number": "research",
   "research compare": "research",
   mcp: "research", // each of its tools is also asked for by its own command's row (src/mcp/invoke.js)
-  "mcp actions": UPKEEP, // the owner's own choice, with its own approval and wait; each action tool is asked for by its command's row
+  "mcp actions": UPKEEP, // the owner's own choice, with its own approval to turn them on again; each action tool is asked for by its command's row
   history: LOOKS,
   proof: LOOKS,
   status: LOOKS,
@@ -225,21 +224,19 @@ export function parseModules(raw) {
 /** Is this a `modules` value the kit writes? */
 export const validModules = (v) => Array.isArray(v) && v.length > 0 && v.every(isModule);
 
-/** Has this policy ever been given modules, in force or waiting? */
+/** Has this policy ever been given modules (in force, or still in the queue that versions up to v0.7.4 wrote)? */
 export const speaksOfModules = (p) => Boolean(p) && typeof p === "object" && (Object.hasOwn(p, "modules") || Boolean(p.pending && typeof p.pending === "object" && Object.hasOwn(p.pending, "modules")));
 
 /** A policy's modules as a list. Never chosen = all of them; a value the kit never writes = research alone, so it can only be raised from. */
 export const modulesOf = (p) => (p?.modules === undefined ? [...KIT_MODULES] : validModules(p.modules) ? KIT_MODULES.filter((m) => m === "research" || p.modules.includes(m)) : ["research"]);
 
 /**
- * What a parsed policy.json says about modules at `now`: `modules` as written (undefined = never chosen), with a queued change that is
- * due applied, as fold() in src/policy.js does (test/modules.test.js holds the two together), and the change still waiting, if any.
+ * The modules a parsed policy.json has in force, as written (undefined = never chosen). A change that v0.7.4 or older queued is in force
+ * too, as fold() in src/policy.js has it (test/modules.test.js holds the two together).
  */
-export function modulesInForce(p, now = Date.now()) {
+export function modulesInForce(p) {
   const queued = p?.pending && typeof p.pending === "object" ? p.pending.modules : undefined;
-  const values = queued?.values && typeof queued.values === "object" && Object.hasOwn(queued.values, "modules") ? queued.values : null;
-  const due = values !== null && Date.parse(queued.effective_at) <= now;
-  return { modules: due ? values.modules : p?.modules, waiting: values !== null && !due ? { modules: modulesOf(values), effective_at: queued.effective_at ?? null } : null };
+  return queued?.values && typeof queued.values === "object" && Object.hasOwn(queued.values, "modules") ? queued.values.modules : p?.modules;
 }
 
 /**
@@ -272,29 +269,19 @@ export function modulesForIntent(intent) {
 /** The owner's command that adds `missing` to what is on now. */
 export const addCommand = (enabled, missing) => `sato-agent policy set --modules ${KIT_MODULES.filter((m) => enabled.includes(m) || missing.includes(m)).join(",")}`;
 
-/**
- * The refusal for something outside the chosen modules, or null when `enabled` covers `needs`. `waiting` is a change of modules that was
- * asked for and is not in force yet.
- */
-export function moduleRefusal(needs, enabled, waiting = null) {
+/** The refusal for something outside the chosen modules, or null when `enabled` covers `needs`. */
+export function moduleRefusal(needs, enabled) {
   const lacking = needs.filter(({ module }) => !enabled.includes(module));
   if (!lacking.length) return null;
   const missing = lacking.map(({ module }) => module);
-  // What is already waiting stays in the command: a new list takes the place of the one that waits.
-  const kept = (waiting?.modules ?? []).filter((m) => !enabled.includes(m) && !missing.includes(m));
-  const command = addCommand([...enabled, ...kept], missing);
-  const hours = RAISE_DELAY_MS / 3_600_000;
-  const coming = waiting && missing.every((m) => waiting.modules.includes(m));
-  const next = coming
-    ? `Adding it was asked for and takes effect at ${waiting.effective_at}; until then this stays refused.`
-    : `Only the owner can add it: \`${command}\`. That command is for the owner; an AI never runs it by itself. It is a raise: it takes effect ${hours} hours later${kept.length ? `, and the wait for ${kept.join(", ")} starts again` : ""}.`;
+  const command = addCommand(enabled, missing);
+  const next = `Only the owner can add it: \`${command}\`. That command is for the owner; an AI never runs it by itself. It takes effect at once.`;
   return {
     rule: "module_not_enabled",
     limit: enabled,
     observed: missing,
     message: `\`${lacking[0].name}\` needs the ${missing.join(" and the ")} module${missing.length > 1 ? "s" : ""}, and the owner chose ${enabled.join(", ")} for this agent. Nothing was signed or sent. ${next}`,
     command,
-    ...(coming ? { effective_at: waiting.effective_at } : {}),
   };
 }
 
@@ -302,7 +289,7 @@ export function moduleRefusal(needs, enabled, waiting = null) {
 export function kindRefusal(policy, kind) {
   if (!policy || policy.modules === undefined) return null;
   const module = KIND_MODULES[kind];
-  return moduleRefusal([{ name: String(kind), module: module ?? "automation" }], module ? modulesOf(policy) : ["research"], modulesInForce(policy).waiting);
+  return moduleRefusal([{ name: String(kind), module: module ?? "automation" }], module ? modulesOf(policy) : ["research"]);
 }
 
 /** The refusal when the owner's choice cannot be read or does not match its seal, or nothing can say that none was made. It names the file and nothing that is in it. */
@@ -330,9 +317,8 @@ export function leftOut(enabled) {
 
 /** Why something is left out, for the end of `help`. `state` is moduleState() of src/grants.js. */
 function whyLeftOut(enabled, state) {
-  const hours = RAISE_DELAY_MS / 3_600_000;
   if (state.unreadable) return unreadableRefusal(state.unreadable).message;
-  return `The owner chose these modules for this agent: ${enabled.join(", ")}. What belongs to another module is refused. The owner adds one with \`sato-agent policy set --modules <list>\` (a raise: it takes effect ${hours} hours later) and removes one the same way (at once). Looking, cancelling, closing and \`reconcile\` always work.`;
+  return `The owner chose these modules for this agent: ${enabled.join(", ")}. What belongs to another module is refused. The owner adds one with \`sato-agent policy set --modules <list>\` and removes one the same way, both at once. Looking, cancelling, closing and \`reconcile\` always work.`;
 }
 
 const GAP = 41;

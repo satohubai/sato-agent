@@ -18,7 +18,6 @@ import { cleanBody } from "../text.js";
 import { loadWallet, walletExists } from "../wallet.js";
 import { RESERVED_HEADERS } from "../x402.js";
 import { flags, say } from "./io.js";
-import { pendingLines } from "./policy-text.js";
 
 /**
  * The shell command that prints this folder's backup as text. It names the binary that is running, by its absolute path (no documented
@@ -122,7 +121,6 @@ export function parseHeaders() {
  */
 export async function beforeSpend({ chain, intent, checkArgs, expectKind, usd, to, precheck, purchase = false, card = [], deferApproval = false }) {
   const policy = loadPolicy();
-  for (const line of pendingLines(policy)) say(line);
   // The limits first (when the amount is known here), so the owner is never
   // asked to approve something the limits would refuse anyway. The spend is
   // checked again, and reserved, under the lock when it actually happens.

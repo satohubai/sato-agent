@@ -113,26 +113,54 @@ test("without an injected JWKS it fetches once, with a timeout and a user-agent,
   assert.ok(seen.init.signal instanceof AbortSignal, "every fetch has a timeout signal");
 });
 
-test("an unknown kid re-fetches at most once a minute", async () => {
+test("a published list that is empty, or lacks the pinned key, does not stop an answer the pinned key signed", async () => {
+  const { x: _x, ...noKey } = jwks.keys[0];
+  for (const list of [{ keys: [] }, { keys: [{ ...jwks.keys[0], kid: "0123abcd" }] }, { keys: [null] }, { keys: [], revoked: [] }, { keys: [], revoked: ["0123abcd"] }]) {
+    resetJwksCache();
+    assert.equal((await verifyHubSignature(real(), { fetchImpl: async () => jwksResponse(list), now: signedAtMs })).kid, "b04bd38b", JSON.stringify(list));
+    assert.equal((await verifyHubSignature(real(), { jwks: list, now: signedAtMs })).kid, "b04bd38b");
+    // it is still the pinned key that has to match: a changed answer fails, and so does an old one
+    const b = real();
+    b.amount_out = "1";
+    await assert.rejects(verifyHubSignature(b, { jwks: list, now: signedAtMs }), fails("bad_signature"));
+    await assert.rejects(verifyHubSignature(real(), { jwks: list, now: signedAtMs + 11 * 60 * 1000 }), fails("stale"));
+  }
+  // an entry under the pinned id that is not that key is a changed key, not a missing one
+  await assert.rejects(verifyHubSignature(real(), { jwks: { keys: [noKey] }, now: signedAtMs }), fails("unknown_kid"));
+  // and an empty list still never lets a key in that the kit does not pin
+  await assert.rejects(verifyHubSignature(rotated().body, { jwks: { keys: [] }, now: signedAtMs }), fails("unknown_kid"));
+});
+
+test("a list that says the pinned key is revoked takes it away, in either form", async () => {
+  const forms = [{ keys: [{ ...jwks.keys[0], revoked: true }] }, { keys: [], revoked: ["b04bd38b"] }, { keys: jwks.keys, revoked: [{ kid: "b04bd38b", at: "2027-01-01" }] }];
+  for (const list of forms) {
+    resetJwksCache();
+    const err = await verifyHubSignature(real(), { fetchImpl: async () => jwksResponse(list), now: signedAtMs }).catch((e) => e);
+    assert.ok(fails("key_revoked")(err), String(err));
+    assert.match(err.message, /has revoked key b04bd38b/);
+  }
+});
+
+test("a list without the key is fetched again at most once a minute", async () => {
   let calls = 0;
   const fetchImpl = async () => {
     calls += 1;
     return jwksResponse({ keys: [] });
   };
-  await assert.rejects(verifyHubSignature(real(), { fetchImpl, now: signedAtMs }), fails("unknown_kid"));
+  await verifyHubSignature(real(), { fetchImpl, now: signedAtMs });
   assert.equal(calls, 1, "a fresh fetch is not repeated");
-  await assert.rejects(verifyHubSignature(real(), { fetchImpl, now: signedAtMs + 10_000 }), fails("unknown_kid"));
+  await verifyHubSignature(real(), { fetchImpl, now: signedAtMs + 10_000 });
   assert.equal(calls, 1, "within a minute: no new fetch");
-  await assert.rejects(verifyHubSignature(real(), { fetchImpl, now: signedAtMs + 70_000 }), fails("unknown_kid"));
-  assert.equal(calls, 2, "after a minute: one re-fetch, in case the key rotated");
+  await verifyHubSignature(real(), { fetchImpl, now: signedAtMs + 70_000 });
+  assert.equal(calls, 2, "after a minute: one re-fetch, in case the list was corrected");
 });
 
-test("a rotated key is picked up by that re-fetch", async () => {
+test("a revocation is picked up by that re-fetch", async () => {
   let served = { keys: [] };
   const fetchImpl = async () => jwksResponse(served);
-  await assert.rejects(verifyHubSignature(real(), { fetchImpl, now: signedAtMs - 5_000 }), fails("unknown_kid"));
-  served = jwks;
-  assert.equal((await verifyHubSignature(real(), { fetchImpl, now: signedAtMs + 60_000 })).ok, true);
+  assert.equal((await verifyHubSignature(real(), { fetchImpl, now: signedAtMs - 5_000 })).ok, true);
+  served = { keys: [], revoked: ["b04bd38b"] };
+  await assert.rejects(verifyHubSignature(real(), { fetchImpl, now: signedAtMs + 60_000 }), fails("key_revoked"));
 });
 
 test("JWKS unavailable (a network error, an HTTP error, a bad body): an answer under a PINNED kid is still checked, against the pinned key, with no network", async () => {

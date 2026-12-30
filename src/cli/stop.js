@@ -3,26 +3,22 @@
 
 import fs from "node:fs";
 import { PlainError, UsageError } from "../errors.js";
-import { pauseCauseText, peekIntegrity } from "../integrity.js";
+import { peekIntegrity } from "../integrity.js";
 import { approvalsDamaged, assertStopCanEnd, endStop, readStop, setStop, stopShown } from "../stop.js";
 import { home, paths } from "../store.js";
 import { clean } from "../text.js";
-import { flags, out, untilText } from "./io.js";
+import { flags, out } from "./io.js";
 
-/** What still holds spending back once the stop is over: `resume` ends neither a pause nor a freeze. */
+/** What still holds spending back once the stop is over: `resume` does not end a freeze. */
 function remaining() {
   try {
     const s = peekIntegrity();
     return {
       frozen: s.problems.map((p) => p.rule),
-      paused_until: s.paused ? s.paused_until : null,
-      lines: [
-        s.problems.length ? `still frozen:    ${s.problems.map((p) => p.rule).join(", ")}. \`resume\` does not end a freeze; \`status\` says what to do.` : null,
-        s.paused ? `still paused:    until ${s.paused_until} (${untilText(s.paused_until)}), after ${pauseCauseText(s.pause_cause)}. \`resume\` does not end a pause; \`unpause\` does, with the owner's approval.` : null,
-      ].filter(Boolean),
+      lines: s.problems.length ? [`still frozen:    ${s.problems.map((p) => p.rule).join(", ")}. \`resume\` does not end a freeze; \`status\` says what to do.`] : [],
     };
   } catch (err) {
-    return { frozen: null, paused_until: null, lines: [`still unknown:   whether this folder is frozen or paused could not be read (${clean(err.message, 200)}).`] };
+    return { frozen: null, lines: [`still unknown:   whether this folder is frozen could not be read (${clean(err.message, 200)}).`] };
   }
 }
 
@@ -60,7 +56,7 @@ export async function main(command, rest) {
           wallet ? null : "There is no wallet in this folder. If the agent uses another one (SATO_AGENT_HOME), that one is NOT stopped.",
           shown.recorded_in.includes("ledger.jsonl") ? null : "It is recorded in stop.json only, not in the ledger: deleting that one file would end it without a trace.",
           shown.recorded_in.includes("stop.json") ? null : "It is recorded in the ledger only: stop.json could not be written.",
-          "Still possible: lookups that need no signature, `status`, `history`, `reconcile`, `backup`, `policy set` and `policy cancel`, and closing perps positions (`perps close`, `perps close-all`, `perps revoke`). A stop closes no position by itself.",
+          "Still possible: lookups that need no signature, `status`, `history`, `reconcile`, `backup` and `policy set`, and closing perps positions (`perps close`, `perps close-all`, `perps revoke`). A stop closes no position by itself.",
           "Not covered: another folder or computer, a sato-agent process on a version from before `stop` existed (it does not look for the stop; end that process), and a transaction that was already sent (`sato-agent reconcile` shows what became of it).",
           "Only the owner ends it: `sato-agent resume` shows what it would do and asks for the owner's approval. The kit cannot tell who types a command, and a program that can write to this folder could take the stop away or use the key without this kit. If the agent itself is not trusted any more, move the funds out with the backup.",
         ].filter(Boolean).join("\n"),
@@ -71,7 +67,7 @@ export async function main(command, rest) {
       if (rest.length) throw new UsageError("resume [--approve <code>]");
       const s = readStop();
       const left = remaining();
-      if (!s.stopped) return out(["Nothing to resume: this folder is not stopped.", ...left.lines].join("\n"), { stopped: false, resumed: false, frozen: left.frozen, paused_until: left.paused_until });
+      if (!s.stopped) return out(["Nothing to resume: this folder is not stopped.", ...left.lines].join("\n"), { stopped: false, resumed: false, frozen: left.frozen });
       assertStopCanEnd(s);
       // Loaded here, so `stop` never depends on them.
       const { authorizeOwner } = await import("./sign.js");
@@ -93,7 +89,7 @@ export async function main(command, rest) {
           "Approval codes from before this moment no longer work: ask the owner again.",
           "Recorded in the ledger; `history` shows it. Tell the owner what resume did, as printed here.",
         ].join("\n"),
-        { stopped: false, resumed: true, resumed_at: r.ended_at, since: r.since, frozen: now.frozen, paused_until: now.paused_until },
+        { stopped: false, resumed: true, resumed_at: r.ended_at, since: r.since, frozen: now.frozen },
       );
     }
   }

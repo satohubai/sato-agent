@@ -5,6 +5,8 @@ import { Refused } from "../errors.js";
 import { unitsToText } from "../amount.js";
 import { priceName } from "../chains.js";
 import { gasLine } from "../gas.js";
+import { uncountedFindings, warningLines, warningsOf } from "../swap/warnings.js";
+import { clean } from "../text.js";
 
 /** A policy-style refusal (exit 3, nothing signed) with a rule name and a plain sentence. */
 export const refuse = (rule, message, limit = null, observed = null) => new Refused([{ rule, limit, observed, message }]);
@@ -27,10 +29,20 @@ export const isAll = (amount) => /^all$/i.test(String(amount ?? ""));
 /** Said on every send, in its output and in its intent: a send is a plain transfer. */
 export const NO_FEE_LINE = "No Sato Hub fee; network gas only.";
 
-/** The sentence every send of a token with no price carries. */
+/** The sentence every send with no known price carries. */
 export const UNPRICED_LINE = "Not counted against your USD limits (no price).";
 
-/** The spend a send reserves against the limits and writes to the ledger: chain, asset (symbol plus address or mint), amount, USD (null when unpriced). */
+/** Why a coin that has a price feed goes out with no price: the feed gave none (`err`: a PriceUnavailable). */
+export const noPriceNow = (oracleAsset, err) => `there is no independent ${oracleAsset} price right now (${clean(err.message, 160)})`;
+
+/**
+ * What a send tells the owner before it is signed, none of it a refusal (src/swap/warnings.js). One warning today: a send with no known
+ * price, when the owner set a limit in dollars it cannot be counted against. With no such limit there is nothing to say beyond UNPRICED_LINE.
+ */
+export const sendWarnings = ({ asset, unpriced, valuation }, policy) =>
+  unpriced ? warningsOf(uncountedFindings(policy, "This send", valuation.why ?? `the kit has no price for ${asset.label}`)) : [];
+
+/** The spend a send reserves against the limits and writes to the ledger: chain, asset (symbol plus address or mint), amount, USD (null when unpriced), and its warnings. */
 export function ledgerSpend(plan) {
   return {
     kind: "send",
@@ -42,6 +54,7 @@ export function ledgerSpend(plan) {
     // With no price, the exact units are what a standing unit cap counts over its 24 hours (src/authority/grants.js).
     ...(plan.unpriced ? { unpriced: true, amount_units: plan.units.toString() } : {}),
     to: plan.to,
+    ...(plan.warnings?.length ? { warnings: plan.warnings } : {}),
   };
 }
 
@@ -85,7 +98,7 @@ export function sendLines(plan) {
       : `Counts as about $${plan.usd} against your USD limits (${plan.valuation.oracle.asset} at $${Number(plan.valuation.oracle.usd).toFixed(2)}, ${priceName()}, ${plan.valuation.oracle.age_s} s old).`;
   const ceiling = approvalBound(plan);
   const fee = plan.gas_estimate ? [`  ${gasLine(plan.gas_estimate, plan.chain)}`] : [];
-  return [`Send ${plan.amountText} ${plan.asset.label} on ${where} to ${plan.to}`, `  ${value}`, ...(ceiling ? [`  An approval of this covers at most ${plan.amountText} ${plan.asset.label}; if gas costs more when it is used, less is sent.`] : []), ...plan.notes.map((n) => `  ${n}`), ...fee, `  ${NO_FEE_LINE}`];
+  return [`Send ${plan.amountText} ${plan.asset.label} on ${where} to ${plan.to}`, `  ${value}`, ...(ceiling ? [`  An approval of this covers at most ${plan.amountText} ${plan.asset.label}; if gas costs more when it is used, less is sent.`] : []), ...plan.notes.map((n) => `  ${n}`), ...warningLines(plan.warnings).map((l) => `  ${l}`), ...fee, `  ${NO_FEE_LINE}`];
 }
 
 /** The fields a send adds to its --json output. */
@@ -104,5 +117,6 @@ export function sendFields(plan) {
     ...(plan.rent ? { recipient_account_rent_sol: plan.rent.text } : {}),
     ...(plan.gas_estimate ? { gas_estimate: plan.gas_estimate } : {}),
     notes: plan.notes,
+    warnings: plan.warnings ?? [],
   };
 }

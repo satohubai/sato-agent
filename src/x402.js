@@ -58,7 +58,7 @@ import { kindRefusal } from "./modules.js";
 import { Pending, Refused } from "./errors.js";
 import { SignerAwaiting, SignerUnknown, evmAccountAdapter, holdOpen, typedDataSigner } from "./signers/sign.js";
 import { USDC_DECIMALS, unitsToUsd, usdToUnits } from "./amount.js";
-import { chainsWith, evmChain, evmChainKeys, explorerAddress, explorerTx, getChain, isEvm, isKnownChain, labelList, labelOf, stableByAddress } from "./chains.js";
+import { DEFAULT_EVM_CHAIN, chainsWith, evmChain, evmChainKeys, explorerAddress, explorerTx, getChain, isEvm, isKnownChain, labelList, labelOf, stableByAddress } from "./chains.js";
 import { assertNotStopped, assertNotStoppedBeforeSending } from "./stop.js";
 import { clean, cleanOrNull } from "./text.js";
 import { userAgent } from "./version.js";
@@ -80,21 +80,23 @@ export const PAY_CHAINS = chainsWith("x402");
 // caller's value would break or spoof the payment, so they are refused.
 export const RESERVED_HEADERS = ["x-payment", "x-payment-response", "payment-signature", "payment-required", "payment-response", "user-agent"];
 
-const CHAIN_RULES = ["limits_not_set", "chains_not_set", "chain_not_allowed"];
+const CHAIN_RULES = ["chain_not_allowed"];
 
 /**
  * The chain a payment is made on. The owner's policy decides (chain binding):
  * an explicit chain must be one the policy allows, and with no chain given the
- * policy's ONE chain is used. A policy that allows both chains needs an explicit
- * chain: a missing flag never picks a chain for the owner. Returns
+ * policy's ONE chain is used. A policy that names more than one needs an explicit
+ * chain. An owner who chose no chains gets the kit's default one, as every other
+ * command does (evmChainFor). Returns
  * `{ chain, refusals }` (refusals: nothing may be reserved). Throws on a chain
  * name this kit does not know, or a missing chain when two are allowed.
  */
 export function resolvePayChain(policy, requested) {
   let chain = requested === undefined || requested === null ? undefined : String(requested).toLowerCase();
   if (chain !== undefined && !isKnownChain(chain)) throw new Error(`pay supports --chain ${PAY_CHAINS.join("|")} (got "${requested}")`);
-  if (chain === undefined && policy && Array.isArray(policy.chains)) {
-    if (policy.chains.length === 1) chain = policy.chains[0];
+  if (chain === undefined) {
+    if (!Array.isArray(policy?.chains)) chain = DEFAULT_EVM_CHAIN;
+    else if (policy.chains.length === 1) chain = policy.chains[0];
     else throw new Error(`this agent may spend on ${policy.chains.join(" and ")}: say which with --chain ${policy.chains.join("|")}`);
   }
   const refusals = evaluate(policy, { usd: 1e-6, chain }, { usd: 0, unreadable: [] }).filter((r) => CHAIN_RULES.includes(r.rule));
@@ -747,7 +749,7 @@ async function bodyOf(res) {
  * same signed payment in the same header. Nothing is signed here: no key is opened, and the x402 library is not in the way, so a
  * server that asks for payment again gets none.
  *
- * It sends a payment, so the owner's stop, the payments module, the seal, a pause and the owner's limits are asked as before any other
+ * It sends a payment, so the owner's stop, the payments module, the seal and the owner's limits are asked as before any other
  * send. It asks for NO new approval: the first payment had the one it needed, and nothing the owner said yes to can differ. The amount,
  * the payee, the nonce or the transaction's bytes, and the expiry are inside the signature. The value that is sent is the one whose
  * digest the ledger recorded with the signature. The link, method, body and headers are the same by their digests. It can settle once

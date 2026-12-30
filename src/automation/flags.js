@@ -1,6 +1,6 @@
 // The command-line options automation adds, and which commands take them (bin/sato-agent.js refuses them anywhere else).
 
-const STRINGS = ["do", "schedule", "missed", "above", "below", "price", "balance", "slug", "cooldown", "trigger", "min-price", "weights", "drift", "max-swaps", "keep-gas", "max-usd-per-run", "max-usd-per-day", "max-runs", "max-failures", "expires", "url"];
+const STRINGS = ["do", "schedule", "missed", "above", "below", "price", "balance", "slug", "cooldown", "trigger", "min-price", "weights", "drift", "max-swaps", "keep-gas", "max-usd-per-run", "max-usd-per-day", "max-runs", "max-failures", "retry-wait", "max-rules", "every", "expires", "url"];
 const BOOLEANS = ["changes", "repeat", "once"];
 
 export const AUTO_OPTIONS = Object.freeze({

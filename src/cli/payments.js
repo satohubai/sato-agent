@@ -17,6 +17,7 @@ import { noteSpend } from "../jobs.js";
 import { digestOf, holdPreview, urlTerms } from "../preview.js";
 import { approvalBound, executeSend, isAll, planSend, sendFields, sendIntent, sendLines, verifyBound } from "../send/index.js";
 import * as solana from "../solana.js";
+import { STOP_ASKING_LINE, stoppingFindings } from "../swap/warnings.js";
 import { clean, cleanBody } from "../text.js";
 import { addresses, addressFor } from "../wallet.js";
 import { collect, giveUp, pay, quoteX402, resolvePayChain } from "../x402.js";
@@ -84,6 +85,9 @@ function runCap() {
 // What a preview over MCP showed for a transfer (src/preview.js): who is paid, in what, and no more than that much.
 const sendTerms = (cmd, chain, to, asset, units) => ({ eq: { cmd, chain, to, asset }, max: { units: String(units) } });
 
+/** Why the authority waits for the owner on a send with no price (docs/authority.md, `unit_caps`). */
+const NO_UNIT_CAP = "it has no known price, and the spending authority has no standing cap in the token's own units that covers it (`policy set --unit-cap`).";
+
 export async function main(command, args) {
   const rest = args;
   switch (command) {
@@ -113,15 +117,19 @@ export async function main(command, args) {
         const late = evaluate(policy, { usd: plan.usd, unpriced: plan.unpriced, to: flags.to, chain, kind: "send" }, spentLast24h());
         if (late.length) throw new Refused(late);
         const lines = sendLines(plan);
-        // A token with no price is not measured by the USD limits, so its send always waits for the owner's yes, in "auto" mode too
-        // (owner ruling 2026-10-15: an auto-mode bot could otherwise send any amount of it without asking).
-        // With the spending authority deciding (SATO_AGENT_AUTHORITY=on), a standing cap in the token's own units is that yes.
-        const needsYes = policy?.approval === "ask" || (plan.unpriced && !(authorityMode() === "on" && standingCapCovers(policy, plan, read().rows)));
+        // A send with no price asks through its warning alone (sendWarnings, src/send/common.js): the owner set a limit in dollars it
+        // cannot be counted against, and is asked about flagged trades. With neither, it goes ahead and is recorded as unpriced.
+        // The spending authority (SATO_AGENT_AUTHORITY=on, opt-in) allows such a send only with a standing cap in the token's own units
+        // or the owner's yes for it: with the cap nothing is asked, and without it the owner is asked, or it could only be refused.
+        const byAuthority = plan.unpriced && authorityMode() === "on";
+        const flagged = byAuthority ? !standingCapCovers(policy, plan, read().rows) : stoppingFindings(policy, plan.warnings).length > 0;
+        const needsYes = policy?.approval === "ask" || flagged;
+        const whyAsked = policy?.approval === "ask" || !flagged ? null : byAuthority ? NO_UNIT_CAP : plan.warnings.map((w) => w.message).join(" ");
         noteSendTerms({ amount_units: plan.units.toString(), decimals: plan.asset.decimals });
         holdPreview(sendTerms("send", chain, plan.to, plan.asset.address ?? plan.asset.mint ?? plan.asset.label, plan.units), { dryRun: Boolean(flags["dry-run"]) });
         if (flags["dry-run"]) {
           say(lines.join("\n"));
-          const would = needsYes && plan.unpriced && policy?.approval !== "ask" ? " Run for real, it will stop for the owner's yes (exit 5): a token with no price always does." : "";
+          const would = whyAsked ? ` Run for real, it will stop for the owner's yes (exit 5): ${whyAsked}` : "";
           return out(`DRY RUN: the checks and the simulation passed for ${plan.amountText} ${plan.asset.label} on ${chain} to ${plan.to}. Nothing was signed or sent, and nothing counts against the limits.${would}`, { dry_run: true, simulated: true, would_need_approval: needsYes, ...sendFields(plan), sato_hub_check: check });
         }
         const intent = { ...sendIntent(plan), skip_check: Boolean(flags["skip-check"]) };
@@ -130,6 +138,12 @@ export async function main(command, args) {
             const bound = approvalBound(plan);
             const err = new NeedsApproval(intent, await requestApproval(intent, bound ? { bound, ledgerIntent: { ...intent, max_units: bound.max_units } } : {}));
             err.card = lines;
+            err.warnings = plan.warnings;
+            if (whyAsked) {
+              err.reasons = [whyAsked];
+              // The setting is no way out of the authority's own rule, so that rule is named instead.
+              err.message = `${err.message}\n${byAuthority ? `Why it asks: ${NO_UNIT_CAP}` : STOP_ASKING_LINE}`;
+            }
             throw err;
           }
           await consumeApproval(flags.approve, intent, { verify: verifyBound(plan) });

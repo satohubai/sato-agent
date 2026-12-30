@@ -890,7 +890,7 @@ test("the real command: text and --json, every topic, with no home folder; no fi
     for (const f of r.spy.fetches) {
       if (f.url.endsWith("/jwks.json")) continue;
       assert.equal(f.url, "https://satohub.ai/api/mcp");
-      assert.deepEqual(Object.keys(f.headers).sort(), ["accept", "content-type", "user-agent"], `${name}: no note about this agent in a header`);
+      assert.deepEqual(Object.keys(f.headers).sort(), ["accept", "content-type", "user-agent", "x-sato-kit-contract"], `${name}: no note about this agent in a header`);
       assert.ok(Object.values(RESEARCH_TOOLS).includes(JSON.parse(f.body).params.name));
     }
     if (args.includes("--json")) {

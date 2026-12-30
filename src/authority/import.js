@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { validJobId } from "../jobs.js";
 import { kindRefusal } from "../modules.js";
-import { bridgesEnabled, fold, policyShapeProblems, swapsEnabled } from "../policy.js";
+import { allowedChains, bridgesEnabled, fold, policyShapeProblems, swapsEnabled } from "../policy.js";
 import { lastLedgerRepair, ledgerLines, peekIntegrity } from "../integrity.js";
 import { withLandings } from "../landings.js";
 import { paths } from "../store.js";
@@ -25,37 +25,28 @@ export const FINISHED = Object.freeze({
 });
 
 /**
- * The grant that says what a policy.json says, at `now`. null when there is no policy, or one the kit would refuse to read.
+ * The grant that says what a policy.json says. No policy, or a limit never set = no limit. null for a policy the kit would refuse to read.
  * @returns {import("./grants.js").Grant|null}
  */
-export function grantFromPolicy(policy, now = Date.now()) {
-  if (!policy) return null;
-  const one = (p) => {
-    if (policyShapeProblems(p).length) return null;
-    const off = SPEND_OPERATIONS.filter((op) => kindRefusal(p, op) || (op === "swap" && !swapsEnabled(p)) || (op === "bridge" && !bridgesEnabled(p)));
-    return normalizeGrant({
-      schema: GRANT_SCHEMA,
-      // A policy that never chose its chains allows none (chains_not_set), never the legacy pair.
-      chains: Array.isArray(p.chains) ? p.chains : [],
-      operations: SPEND_OPERATIONS.filter((op) => !off.includes(op)),
-      off,
-      assets: null,
-      payees: p.allow_recipients ?? null,
-      max_usd_per_tx: p.max_usd_per_tx,
-      max_usd_per_day: p.max_usd_per_day,
-      max_swaps_per_day: Number.isInteger(p.max_trades_per_day) ? p.max_trades_per_day : null,
-      max_slippage_bps: Number.isInteger(p.max_slippage_bps) ? p.max_slippage_bps : null,
-      unit_caps: p.unit_caps ?? [],
-      approval: p.approval,
-      purchase_approval: p.purchase_approval,
-    });
-  };
-  const base = one(fold(policy, now));
-  if (!base) return null;
-  // The raises that still wait carry over with their times.
-  const times = [...new Set(Object.values(fold(policy, now).pending ?? {}).map((e) => Date.parse(e?.effective_at)))].filter(Number.isFinite).sort((a, b) => a - b);
-  const scheduled = times.map((t) => ({ effective_at: new Date(t).toISOString(), grant: one(fold(policy, t)) })).filter((s) => s.grant);
-  return scheduled.length ? { ...base, scheduled } : base;
+export function grantFromPolicy(policy) {
+  const p = fold(policy ?? {});
+  if (policyShapeProblems(p).length) return null;
+  const off = SPEND_OPERATIONS.filter((op) => kindRefusal(p, op) || (op === "swap" && !swapsEnabled(p)) || (op === "bridge" && !bridgesEnabled(p)));
+  return normalizeGrant({
+    schema: GRANT_SCHEMA,
+    chains: allowedChains(p),
+    operations: SPEND_OPERATIONS.filter((op) => !off.includes(op)),
+    off,
+    assets: null,
+    payees: p.allow_recipients ?? null,
+    max_usd_per_tx: p.max_usd_per_tx,
+    max_usd_per_day: p.max_usd_per_day,
+    max_swaps_per_day: Number.isInteger(p.max_trades_per_day) ? p.max_trades_per_day : null,
+    max_slippage_bps: Number.isInteger(p.max_slippage_bps) ? p.max_slippage_bps : null,
+    unit_caps: p.unit_caps ?? [],
+    approval: p.approval,
+    purchase_approval: p.purchase_approval,
+  });
 }
 
 const minReceived = (spend) => {
@@ -178,7 +169,7 @@ export function missingJobs(held, rows, now = Date.now()) {
 }
 
 /**
- * Today's folder as the authority's opening state: `{ grant, jobs, paused_until, frozen, skipped }`. `frozen` lists what stops
+ * Today's folder as the authority's opening state: `{ grant, jobs, frozen, skipped }`. `frozen` lists what stops
  * every spend now (a file that does not match its seal, a ledger line nobody can read).
  */
 export function readKitFolder({ now = Date.now() } = {}) {
@@ -203,7 +194,7 @@ export function readKitFolder({ now = Date.now() } = {}) {
   // A spend released and then found to have gone through is imported as what it is, not as failed.
   const landed = withLandings(rows);
   const found = jobsFromRows(landed);
-  return { grant: grantFromPolicy(policy, now), ...found, jobs: keepIds(found.jobs, landed), paused_until: integrity.paused ? integrity.paused_until : null, frozen };
+  return { grant: grantFromPolicy(policy), ...found, jobs: keepIds(found.jobs, landed), frozen };
 }
 
 /**

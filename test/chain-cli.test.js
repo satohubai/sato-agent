@@ -33,11 +33,11 @@ test("policy: the new chains are accepted, an unknown one is not, and adding a c
   assert.equal(policy("base").status, 0);
   const wider = policy("base,bnb,arbitrum,polygon");
   assert.equal(wider.status, 0);
-  assert.match(wider.stdout, /RAISE QUEUED, not in effect yet \(chains widened\)/);
+  assert.match(wider.stdout, /Changed, in effect now \(chains widened\)/);
   assert.ok(ledger().some((e) => e.kind === "policy" && e.status === "raised" && e.raises.includes("chains widened")));
   const narrow = policy("bnb");
   assert.equal(narrow.status, 0);
-  assert.doesNotMatch(narrow.stdout, /RAISE/, "narrowing is not a raise");
+  assert.doesNotMatch(narrow.stdout, /widened/, "narrowing is not a raise");
   const bad = policy("avalanche");
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /--chains must be one or more of: base, bnb, arbitrum, polygon, ethereum, optimism, solana \(comma-separated\)/);
@@ -53,7 +53,7 @@ test("help names the chains where each command works", () => {
   assert.match(h, /referral create --chain base\|bnb\|arbitrum\|polygon\|ethereum\|optimism\|solana/);
   assert.match(h, /checkout --to <address> --amount <usdc> --chain base\|bnb\|arbitrum\|polygon\|solana \[/);
   assert.match(h, /bridge --chain base\|arbitrum\|polygon\|ethereum\|optimism --to-chain base\|bnb\|arbitrum\|polygon\|ethereum\|optimism\|solana --asset/);
-  assert.match(h, /swap with a major on one side: USDC, ETH or WETH on Base; USDT, USDC, BNB or WBNB on BNB Chain; USDC, USDT, ETH or WETH on Arbitrum; USDC, USDT, POL or WPOL on Polygon; USDC, USDT, ETH or WETH on Ethereum; USDC, USDT, ETH or WETH on Optimism; USDC or SOL on Solana\./);
+  assert.match(h, /swap any token for any other on the same chain\. By symbol: USDC, ETH or WETH on Base; USDT, USDC, BNB or WBNB on BNB Chain; USDC, USDT, ETH or WETH on Arbitrum; USDC, USDT, POL or WPOL on Polygon; USDC, USDT, ETH or WETH on Ethereum; USDC, USDT, ETH or WETH on Optimism; USDC or SOL on Solana\./);
   assert.match(h, /paid in USDC on Base, Arbitrum and Polygon \(x402; --chain/);
   assert.match(h, /send anything in the wallet: USDC \(USDT on BNB Chain\) by default, or --asset: the chain's coin\n\s+\(ETH, BNB, POL, SOL\), a stablecoin, the wrapped coin, or ANY token by its 0x contract\n\s+address \(or Solana mint\)\. Sato Hub checks the recipient first\. No Sato Hub fee;\n\s+network gas only\./);
   assert.match(h, /send --chain base\|bnb\|arbitrum\|polygon\|ethereum\|optimism\|solana --to <address> --amount <n\|all> \[--asset <symbol\|0xToken\|mint>\]/);

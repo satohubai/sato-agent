@@ -1,4 +1,4 @@
-// When a rule runs: `every 15m|2h|1d`, `daily at HH:MM [zone]`, `weekly on <day> at HH:MM [zone]`, or five cron fields
+// When a rule runs: `every 30s|15m|2h|1d`, `daily at HH:MM [zone]`, `weekly on <day> at HH:MM [zone]`, or five cron fields
 // (`minute hour day-of-month month day-of-week [zone]`). Pure: the caller gives the clock. A zone is an IANA name; with none it is UTC.
 //
 // Daylight saving: a local time that does not exist (the hour skipped in spring) runs at the same distance after the jump
@@ -6,13 +6,13 @@
 
 import { UsageError } from "../errors.js";
 
-const UNIT = { m: 60_000, h: 3_600_000, d: 86_400_000 };
+const UNIT = { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const DAY_MS = 86_400_000;
 /** No more occurrences than this are counted one by one after a long gap. */
 export const COUNT_CAP = 10_000;
 
-const bad = (why) => new UsageError(`--schedule: ${why}. It takes "every 15m|2h|1d", "daily at 09:00 America/Chicago", "weekly on monday at 09:00 Europe/London" or five cron fields "0 9 * * 1 [zone]"`);
+const bad = (why) => new UsageError(`--schedule: ${why}. It takes "every 30s|15m|2h|1d", "daily at 09:00 America/Chicago", "weekly on monday at 09:00 Europe/London" or five cron fields "0 9 * * 1 [zone]"`);
 
 function zone(name = "UTC") {
   try {
@@ -57,10 +57,11 @@ function cron(minute, hour, dom, month, dow, tz) {
 export function parseSchedule(text) {
   const t = String(text ?? "").trim().replace(/\s+/g, " ");
   if (!t || t.length > 100) throw bad("a schedule is needed");
-  let m = /^every (\d{1,5}) ?([mhd])$/i.exec(t);
+  let m = /^every (\d{1,5}) ?([smhd])$/i.exec(t);
   if (m) {
+    // Any interval: how often it really runs is up to what calls the runner (`auto daemon` looks as often as the shortest one asks).
     const ms = Number(m[1]) * UNIT[m[2].toLowerCase()];
-    if (!(ms >= UNIT.m) || ms > 366 * DAY_MS) throw bad("the interval is from 1m to 366d");
+    if (!(ms > 0)) throw bad("the interval is above 0");
     return { kind: "every", ms };
   }
   m = /^daily at (\d{1,2}):(\d{2})(?: (\S+))?$/i.exec(t);

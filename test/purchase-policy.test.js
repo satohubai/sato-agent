@@ -5,12 +5,11 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { freshHome, raisesInForce, raisesTakeEffect } from "./helpers.js";
+import { freshHome } from "./helpers.js";
 
 const home = freshHome();
 const { initWallet, addresses } = await import("../src/wallet.js");
-const { setPolicy: setPolicyAt, loadPolicy, purchasesAsk, raisesBetween } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const { setPolicy, loadPolicy, purchasesAsk, raisesBetween } = await import("../src/policy.js");
 const { NeedsApproval, Pending, Refused } = await import("../src/errors.js");
 const { purchaseGate, checkLimits, purchaseChain } = await import("../src/purchase.js");
 const { executeOrder } = await import("../src/commerce.js");
@@ -29,6 +28,7 @@ test("unset means ask; ask -> auto is a raise and is logged; auto -> ask is not"
   const up = setPolicy({ purchases: "auto" });
   assert.deepEqual(up.raises, ["purchases: ask -> auto"]);
   assert.equal(purchasesAsk(up.policy), false);
+  assert.equal(purchasesAsk(loadPolicy()), false, "in force at once");
   assert.equal(entries().filter((e) => e.kind === "policy").at(-1).status, "raised");
   const down = setPolicy({ purchases: "ask" });
   assert.equal(down.raised, false);
@@ -127,10 +127,9 @@ test("CLI: --purchases is shown, flagged as a raise, and status says whether an 
   run("policy", "set", "--purchases", "ask");
   const up = run("policy", "set", "--purchases", "auto");
   assert.equal(up.status, 0);
-  assert.match(up.stdout, /RAISE QUEUED, not in effect yet \(purchases: ask -> auto\)/);
-  assert.match(up.stdout, /purchases: +ask the owner first/, "a raise waits a day: purchases still ask");
-  assert.match(up.stdout, /purchases: ask → auto: takes effect at /);
-  raisesTakeEffect();
+  assert.match(up.stdout, /Changed, in effect now \(purchases: ask -> auto\)\. Logged in the ledger\. Tell the owner what changed\./);
+  assert.match(up.stdout, /purchases: +buy within the limits/, "in force at once");
+  assert.doesNotMatch(up.stdout, /QUEUED|takes effect at/);
   assert.match(run("policy", "show").stdout, /purchases: +buy within the limits/);
   assert.match(run("policy", "set", "--purchases", "ask").stdout, /purchases: +ask the owner first/);
   assert.equal(run("policy", "set", "--purchases", "maybe").status, 1);

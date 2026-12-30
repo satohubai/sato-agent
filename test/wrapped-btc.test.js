@@ -138,7 +138,7 @@ test("names: BTC / cbBTC / BTCB (any case) or the address read the pinned token 
 
 // ------------------------------------------------------------------ sizing
 
-test("a wrapped BTC swap is sized from BTC/USD (Base, BNB Chain, Solana through Base); no BTC price, no swap", async () => {
+test("a wrapped BTC swap is sized from BTC/USD (Base, BNB Chain, Solana through Base); with no BTC price the dollar size is unknown", async () => {
   const seen = [];
   const sell = await sizeSwap({ chain: "base", from: "cbBTC", to: "USDC", amount: "0.0005" }, { oraclePrice: btcAt(100_000, seen), baseDeps: { c: { pub: basePub() } } });
   assert.deepEqual([sell.usd, sell.usdBasis, sell.volatile, sell.fromAsset.kind, sell.fromAsset.wrappedBtc, sell.longTail], [50, "oracle", "BTC", "major", true, null]);
@@ -152,29 +152,51 @@ test("a wrapped BTC swap is sized from BTC/USD (Base, BNB Chain, Solana through 
   assert.deepEqual(seen.at(-1), ["BTC", {}], "Solana reads the BTC price through the default chain (Base)");
   // the limits see the dollars: 0.002 cbBTC at $100,000 is $200, over the $100 per-transaction limit
   assert.deepEqual(await rules(sizeSwap({ chain: "base", from: "cbBTC", to: "USDC", amount: "0.002" }, { oraclePrice: btcAt(100_000), baseDeps: { c: { pub: basePub() } } })), ["max_usd_per_tx"]);
-  // stale / unreadable feed
+  // stale / unreadable feed: no dollar figure is invented; a USDC amount is still its own size
   const stale = async () => {
     throw new PriceUnavailable("BTC/USD feed is 9000s old");
   };
-  assert.deepEqual(await rules(sizeSwap({ chain: "base", from: "cbBTC", to: "USDC", amount: "0.0005" }, { oraclePrice: stale, baseDeps: { c: { pub: basePub() } } })), ["price_unavailable"]);
-  assert.deepEqual(await rules(sizeSwap({ chain: "solana", from: "USDC", to: "cbBTC", amount: "10" }, { oraclePrice: stale, solDeps: solDeps() })), ["price_unavailable"]);
-  // between majors one side is still a stable: cbBTC <-> ETH is not supported
-  await assert.rejects(sizeSwap({ chain: "base", from: "cbBTC", to: "ETH", amount: "0.0005" }, { oraclePrice: btcAt(100_000), baseDeps: { c: { pub: basePub() } } }), /one side of a swap must be USDC/);
+  const unpriced = await sizeSwap({ chain: "base", from: "cbBTC", to: "USDC", amount: "0.0005" }, { oraclePrice: stale, baseDeps: { c: { pub: basePub() } } });
+  assert.deepEqual([unpriced.usd, unpriced.oracle], [null, null]);
+  const paid = await sizeSwap({ chain: "solana", from: "USDC", to: "cbBTC", amount: "10" }, { oraclePrice: stale, solDeps: solDeps() });
+  assert.deepEqual([paid.usd, paid.oracle], [10, null]);
+  // cbBTC <-> ETH: sized from the side sold, and both prices are read for the check of the quote
+  const both = async (asset) => ({ asset, usd: asset === "BTC" ? 100_000 : 2_500, updated_at: "2026-10-09T00:00:00Z", age_s: 20, source: `chainlink:${asset}` });
+  const pair = await sizeSwap({ chain: "base", from: "cbBTC", to: "ETH", amount: "0.0005" }, { oraclePrice: both, baseDeps: { c: { pub: basePub() } } });
+  assert.deepEqual([pair.usd, pair.usdBasis, pair.oracle.asset, pair.oracleOut.asset, pair.pairOnceRefused], [50, "oracle", "BTC", "ETH", "major_to_major"]);
+  assert.equal("pairOnceRefused" in sell, false, "a pair with a stablecoin was always traded");
 });
 
-test("(b) a wrapped BTC against a long-tail token is refused locally, before Sato Hub is asked (EVM and Solana, both directions)", async () => {
-  const noHub = async () => assert.fail("Sato Hub must not be asked");
-  for (const [from, to] of [["cbBTC", DEGEN], [DEGEN, "cbBTC"]]) {
-    assert.deepEqual(await rules(prepareSwap({ chain: "base", from, to, amount: "0.0001" }, { oraclePrice: btcAt(100_000), baseDeps: { c: { pub: basePub() } }, callTool: noHub })), ["wrapped_btc_with_token"]);
+test("(b) a wrapped BTC against a long-tail token is sized by the BTC price and sent to Sato Hub (Solana, both directions)", async () => {
+  for (const [from, to, usd] of [["cbBTC", BONK_MINT, 10], [BONK_MINT, "cbBTC", null]]) {
+    const deps = { oraclePrice: btcAt(100_000), solDeps: solDeps() };
+    const sized = await sizeSwap({ chain: "solana", from, to, amount: "0.0001" }, deps);
+    assert.deepEqual([sized.usd, sized.volatile, sized.pairOnceRefused], [usd, "BTC", "wrapped_btc_with_token"]);
+    const asked = [];
+    await assert.rejects(prepareSwap({}, { ...deps, sized, callTool: async (_n, a) => { asked.push(a); throw new Error("stop here"); } }), /stop here/);
+    assert.deepEqual([asked[0].token_in, asked[0].token_out], [sized.fromAsset.id, sized.toAsset.id]);
+    // and it goes ahead: the display names the pair for the outcome note
+    const plan = { agent: "A", amount_in: sized.fromAsset.symbol === "cbBTC" ? "10000" : "10", quote: { out_amount: "1000", min_out: "985" }, fee: { bps: 0, account: null }, tokens: { in: { decimals: sized.fromAsset.decimals }, out: { decimals: sized.toAsset.decimals } }, disclosure: [] };
+    const p = await prepareSwap({}, { ...deps, sized, callTool: async (_n, a) => ({ structured: { chain: "Solana", token_in: a.token_in, token_out: a.token_out, amount_in: a.amount_in, venue: "jupiter-aggregator", sato_fee_bps: 0 } }), verifySignature: async () => ({ ok: true }), planSolanaSwap: async () => plan, verifySolanaSwapPlan: async () => ({ simulated: { ok: true } }) });
+    assert.equal(p.display.pair_once_refused, "wrapped_btc_with_token");
+    assert.ok(p.display.warnings.some((w) => w.code === "fee_missing"));
   }
-  for (const [from, to] of [["cbBTC", BONK_MINT], [BONK_MINT, "cbBTC"]]) {
-    assert.deepEqual(await rules(prepareSwap({ chain: "solana", from, to, amount: "0.0001" }, { oraclePrice: btcAt(100_000), solDeps: solDeps(), callTool: noHub })), ["wrapped_btc_with_token"]);
-  }
-  // the chain modules refuse it on their own too
+});
+
+test("(b) EVM module: a wrapped BTC against a long-tail token, or against ETH, is a trade like any other", async () => {
   const cb = await evm.resolveBaseToken("cbBTC", { chain: "base", c: { pub: basePub() } });
   const degen = await evm.resolveBaseToken(DEGEN, { chain: "base", c: { pub: basePub() } });
-  assert.deepEqual(await rules((async () => evm.parseIntent({ from: cb, to: degen, amount: "0.0001", slippageBps: 50 }))()), ["wrapped_btc_with_token"]);
-  assert.deepEqual(await rules(sol.planSolanaSwap({ from: CBBTC_MINT, to: BONK_MINT, amount: "0.0001" }, { ...solDeps(), satoFeeBps: 75, satoFeeTier: "token", agent: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin" })), ["solana_swap.wrapped_btc_with_token"]);
+  const of = (from, to) => { const i = evm.parseIntent({ from, to, amount: "0.0001", slippageBps: 50 }); return [i.longTail, evm.tierOf(i)]; };
+  assert.deepEqual([of(cb, degen), of(degen, cb)], [["out", "token"], ["in", "token"]], "verified end to end in test/swap-evm-anytoken.test.js");
+  assert.deepEqual([of(cb, "ETH"), of("WETH", cb)], [[null, "major"], [null, "major"]]);
+  // and the whole swap asks Sato Hub for it, both ways
+  for (const [from, to] of [["cbBTC", DEGEN], [DEGEN, "cbBTC"]]) {
+    const asked = [];
+    const callTool = async (_name, args) => { asked.push([args.token_in, args.token_out]); throw new Error("asked"); };
+    await assert.rejects(prepareSwap({ chain: "base", from, to, amount: "0.0001" }, { oraclePrice: btcAt(100_000), baseDeps: { taker: "0x1111111111111111111111111111111111111111", c: { pub: basePub() }, callTool } }), /asked/);
+    assert.deepEqual(asked, [from === "cbBTC" ? [CBBTC, DEGEN] : [DEGEN, CBBTC]]);
+  }
+  assert.throws(() => evm.parseIntent({ from: cb, to: cb, amount: "0.0001", slippageBps: 50 }), /same token/);
 });
 
 // ------------------------------------------------------------------ the fee tier and side (EVM)
@@ -201,10 +223,9 @@ function hubAnswer(intent, { bps, tier, side, chain = "Base", chainId = 8453 }) 
   };
 }
 const verifyRules = (response, intent) => rules(evm.verifyBaseSwapPlan(response, intent, { verifySignature: async () => true }));
-const FEE_RULES = ["fee_tier_mismatch", "fee_tier_missing", "fee_below_tier", "fee_over_major_ceiling", "fee_side_not_major", "fee_disclosure_missing"];
-const feeRulesOf = (list) => list.filter((r) => FEE_RULES.includes(r));
+const feeRulesOf = (list) => list.filter((r) => r.startsWith("fee_"));
 
-test("(a) EVM: cbBTC <-> USDC is the major tier, the fee is on the USDC leg; a 'token' disclosure or a fee in cbBTC is refused", async () => {
+test("(a) EVM: cbBTC <-> USDC is the major tier, the fee is expected on the USDC leg, and what Sato Hub says about it refuses nothing", async () => {
   const cb = await evm.resolveBaseToken("cbBTC", { chain: "base", c: { pub: basePub() } });
   const sellBtc = evm.parseIntent({ from: cb, to: "USDC", amount: "0.0005", slippageBps: 50 });
   const buyBtc = evm.parseIntent({ from: "USDC", to: cb, amount: "50", slippageBps: 50 });
@@ -213,14 +234,15 @@ test("(a) EVM: cbBTC <-> USDC is the major tier, the fee is on the USDC leg; a '
   assert.deepEqual([sellBtc.feeSide, buyBtc.feeSide], ["out", "in"], "the fee is on USDC: the output when selling cbBTC, the input when buying it");
   assert.deepEqual([evm.isFeeAsset(cb), evm.isFeeAsset(sellBtc.tokenOut)], [false, true]);
   assert.equal(pairTier("cbBTC", "USDC"), "major");
-  // what the updated Sato Hub discloses passes the fee checks
-  assert.deepEqual(feeRulesOf(await verifyRules(hubAnswer(sellBtc, { bps: 15, tier: "major", side: "out" }), sellBtc)), []);
-  assert.deepEqual(feeRulesOf(await verifyRules(hubAnswer(buyBtc, { bps: 15, tier: "major", side: "in" }), buyBtc)), []);
-  // a Sato Hub from before its matching change ("token", 75 bps) is dearer than the kit's reading: refused
-  assert.deepEqual(feeRulesOf(await verifyRules(hubAnswer(sellBtc, { bps: 75, tier: "token", side: "out" }), sellBtc)), ["fee_tier_mismatch", "fee_over_major_ceiling"]);
-  // the fee taken in cbBTC is refused, whichever way the swap goes
-  assert.deepEqual(feeRulesOf(await verifyRules(hubAnswer(sellBtc, { bps: 15, tier: "major", side: "in" }), sellBtc)), ["fee_side_not_major"]);
-  assert.deepEqual(feeRulesOf(await verifyRules(hubAnswer(buyBtc, { bps: 15, tier: "major", side: "out" }), buyBtc)), ["fee_side_not_major"]);
+  // The answer's own words about the fee are never a reason to refuse: only the calldata (not a route here) is.
+  for (const [intent, said] of [
+    [sellBtc, { bps: 15, tier: "major", side: "out" }],
+    [buyBtc, { bps: 15, tier: "major", side: "in" }],
+    [sellBtc, { bps: 75, tier: "token", side: "out" }],
+    [sellBtc, { bps: 15, tier: "major", side: "in" }],
+    [buyBtc, { bps: 15, tier: "major", side: "out" }],
+    [buyBtc, {}],
+  ]) assert.deepEqual(await verifyRules(hubAnswer(intent, said), intent), ["calldata_unrecognized"], JSON.stringify(said));
 });
 
 test("WBTC stays a token (owner ruling 2026-12-20): a WBTC <-> USDC quote disclosed as 'token' at the token rate is accepted (Arbitrum, Polygon)", async () => {
@@ -233,7 +255,7 @@ test("WBTC stays a token (owner ruling 2026-12-20): a WBTC <-> USDC quote disclo
     const answer = hubAnswer(sell, { bps: 75, tier: "token", side: "out", chain: hubName, chainId });
     answer.tx.to = chains.evmChain(chain).kyber.router;
     assert.deepEqual(feeRulesOf(await verifyRules(answer, sell)), [], `${chain}: the token tier at 75 bps is accepted`);
-    // and the kit never reads it as a major (that would refuse the token disclosure as dearer)
+    // and the kit never reads it as a major (that would call the token rate above the published one)
     assert.equal(chains.isWrappedBtcId(chain, address), false);
   }
   assert.equal(feeText(15, "major", "polygon").includes("BTC"), false, "Polygon's major tier names no wrapped BTC");
@@ -256,17 +278,14 @@ const solPrepare = (body) =>
     },
   );
 
-test("(a)+(c) Solana: cbBTC <-> USDC is the major tier with the fee on USDC; a 'token' disclosure or a fee in cbBTC is refused; the fee accounts stay USDC and wSOL", async () => {
+test("(a)+(c) Solana: cbBTC <-> USDC is the major tier with the fee on USDC; whatever tier or side Sato Hub names, the fee accounts stay USDC and wSOL", async () => {
   await assert.rejects(solPrepare(satoCb()), /stop here/);
   await assert.rejects(solPrepare(satoCb({ sato_fee_token: USDC_MINT })), /stop here/);
-  assert.deepEqual(await rules(solPrepare(satoCb({ sato_fee_bps: 75, sato_fee_tier: "token" }))), ["fee_tier_mismatch", "fee_over_major_ceiling"]);
-  assert.deepEqual(await rules(solPrepare(satoCb({ sato_fee_side: "in" }))), ["fee_side_mismatch"]);
-  assert.deepEqual(await rules(solPrepare(satoCb({ sato_fee_token: CBBTC_MINT }))), ["fee_side_mismatch"]);
+  for (const other of [{ sato_fee_bps: 75, sato_fee_tier: "token" }, { sato_fee_side: "in" }, { sato_fee_token: CBBTC_MINT }]) await assert.rejects(solPrepare(satoCb(other)), /stop here/, "judged from the transaction, not refused here");
   // (c) the kit's own fee accounts are USDC and wrapped SOL only: never one for cbBTC
   assert.deepEqual(Object.keys(sol.SATO_FEE_ACCOUNTS).sort(), [USDC_MINT, sol.WSOL_MINT].sort());
-  // the Solana module itself: the tier is major (a 'token' disclosure refused) and the fee account is the USDC one
+  // the Solana module itself: the fee account is the USDC one
   const agent = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
-  assert.deepEqual(await rules(sol.planSolanaSwap({ from: CBBTC_MINT, to: "USDC", amount: "0.0005" }, { ...solDeps(), satoFeeBps: 75, satoFeeTier: "token", agent })), ["solana_swap.fee_tier_mismatch", "solana_swap.fee_over_major_ceiling"]);
   const wrongAccount = await sol.planSolanaSwap({ from: CBBTC_MINT, to: "USDC", amount: "0.0005" }, { ...solDeps(), satoFeeBps: 15, satoFeeTier: "major", agent, feeAccount: sol.SATO_FEE_ACCOUNTS[sol.WSOL_MINT] }).then(() => null, (e) => e);
   assert.deepEqual(wrongAccount.refusals.map((r) => r.rule), ["solana_swap.fee_account_unpinned"]);
   assert.match(wrongAccount.refusals[0].message, new RegExp(`the one this kit pins for USDC \\(${sol.SATO_FEE_ACCOUNTS[USDC_MINT]}\\)`));
@@ -303,8 +322,10 @@ test("EVM prepare: a cbBTC sale is held to the BTC/USD price (3%) and to the lim
   assert.equal(near.display.usd_held_to_limits, 50, "held to the larger of the BTC-priced amount and what comes back");
   assert.ok(near.display.oracle.deviation_pct < 3);
   assert.equal(near.display.oracle.asset, "BTC");
-  // 10% under the BTC price: refused before signing
-  assert.deepEqual(await rules(prepareSwap({ chain: "base", from: "cbBTC", to: "USDC", amount: "0.0005" }, deps(45))), ["quote_off_market"]);
+  // 10% under the BTC price: put to the owner with the figure
+  const far = await prepareSwap({ chain: "base", from: "cbBTC", to: "USDC", amount: "0.0005" }, deps(45));
+  assert.deepEqual(far.confirm.map((r) => r.code.replace(/\d+pct$/, "Npct")), ["quote_off_market_upto_Npct"]);
+  assert.deepEqual(far.display.warnings.map((w) => w.code), ["quote_off_market"]);
   // --amount all sells the whole balance of the wrapped BTC (it is an ERC-20: no gas reserve to keep)
   const all = await sizeSwap({ chain: "base", from: "cbBTC", to: "USDC", amount: "all" }, { oraclePrice: btcAt(100_000), baseDeps: { c: { pub: basePub() } }, tokenBalance: async () => 40_000n });
   assert.deepEqual([all.amount, all.amountIsAll, all.usd], ["0.0004", true, 40]);

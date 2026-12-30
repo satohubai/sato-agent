@@ -1,24 +1,24 @@
 // `sato-agent auto …`: rules that run kit commands on a schedule or a condition (docs/automation.md).
 //
-// Creating, resuming or widening a rule is the owner's, with the same one-time code as the kit's other owner actions; a widening
-// also waits 24 hours, like a raised limit. Pausing, narrowing and removing need no approval.
+// Creating, resuming or widening a rule is the owner's, with the same one-time code as the kit's other owner actions.
+// Every change applies at once. Pausing, narrowing and removing need no approval.
 
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { flags, out, say } from "../cli/io.js";
 import { PlainError, Refused, UsageError } from "../errors.js";
-import { RAISE_DELAY_MS } from "../facts.js";
 import { sha256 } from "../integrity.js";
 import { LockTimeout, paths, withLock } from "../store.js";
 import { readStop, stopLine, stopRefusals, stopShown } from "../stop.js";
+import { warningLines } from "../swap/warnings.js";
 import { clean } from "../text.js";
-import { ACTIONS, applyChanges, buildRule, changesOf, commandText, describe, expiryAt, hiddenParts, shownUrl, spends, TYPES } from "./rules.js";
-import { countedRuns, dueTimes, earlierRun, firesOnce, runDue, spendsWithoutFee, usdInDay } from "./runner.js";
+import { ACTIONS, applies, applyChanges, buildRule, changesOf, commandText, describe, duration, expiryAt, hiddenParts, maxRulesOf, moreThan, oldDefaults, SET_FLAGS, shownUrl, span, spends, TYPES } from "./rules.js";
+import { countedRuns, dueTimes, earlierRun, firesOnce, notBefore, runDue, spendsWithoutFee, typedOn, usdInDay } from "./runner.js";
 import { next, parseSchedule } from "./schedule.js";
 import { clearOwnLeftover, commitRules, dropState, readRules, readState, runLines, runs, saveState, TAMPERED } from "./store.js";
 
-const MAX_RULES = 100;
-const TICK_MS = 60_000;
+/** How often `auto daemon` looks when neither the owner (`--every`) nor a rule's schedule asks for more. */
+const LOOK_MS = 60_000;
 const iso = (ms) => new Date(ms).toISOString();
 
 /** Is a run in progress right now? Its `started` line is not an interrupted one. */
@@ -52,13 +52,13 @@ const statusOf = (rule) => (!rule.enabled ? `off: ${rule.disabled_reason ?? "swi
 function nextOf(rule, state, now) {
   if (!rule.enabled || rule.paused) return null;
   if (rule.expires_at && now >= Date.parse(rule.expires_at)) return null;
+  const after = notBefore(rule, state);
   if (rule.schedule) {
     const due = dueTimes(rule, state.cursor, now);
-    if (due.run !== null) return { at: iso(due.run), due: true };
-    const at = next(parseSchedule(rule.schedule), Math.max(now, due.cursor), Date.parse(rule.created_at));
+    if (due.run !== null) return after > now ? { at: iso(after), due: false } : { at: iso(due.run), due: true };
+    const at = next(parseSchedule(rule.schedule), Math.max(now, due.cursor, after), Date.parse(rule.created_at));
     return at === null || (rule.expires_at && at >= Date.parse(rule.expires_at)) ? null : { at: iso(at), due: false };
   }
-  const after = state.fired_at ? Date.parse(state.fired_at) + rule.cooldown_ms : 0;
   return { at: after > now ? iso(after) : null, due: false, when: `${rule.when.kind}${rule.when.asset ? ` ${rule.when.asset} ${rule.when.side} ${rule.when.level}` : ""}` };
 }
 
@@ -71,6 +71,8 @@ function view(rule, state, past, now) {
     next: nextOf(rule, state, now),
     runs_counted: countedRuns(past, rule.id),
     failures_in_a_row: state.failures ?? 0,
+    retry_at: state.retry_at && Date.parse(state.retry_at) > now ? state.retry_at : null, // the wait after a failed run
+    caps_maybe_not_yours: oldDefaults(rule, typedOn(rule)).unsure, // saved by a kit up to v0.7.4: see `unsureLine`
     usd_last_24h: Math.round(usdInDay(past, rule.id, now) * 100) / 100, // the figure the daily cap is counted from
     last_run: mine.at(-1) ?? null,
     last_check: state.last_check ?? null,
@@ -78,8 +80,12 @@ function view(rule, state, past, now) {
 }
 
 const nextText = (n) => (!n ? "will not run" : n.due ? "due now" : n.when ? `when ${n.when}${n.at ? ` (not before ${n.at})` : ""}` : n.at);
-const listLine = (v) => `${v.id}  ${v.type}${v.name ? `  "${clean(v.name, 60)}"` : ""}  ${clean(v.status, 120)}  next: ${nextText(v.next)}\n  ${clean(v.command, 600)}`;
-const runLine = (r) => `${r.at}  ${r.rule}  ${r.state}${r.usd ? `  $${Number(r.usd).toFixed(2)}` : ""}${r.state === "missed" ? `  ${r.count} run${r.count === 1 ? "" : "s"} since ${r.from}` : ""}${r.message ? `  ${clean(r.message, 300)}` : ""}`;
+const listLine = (v) => `${v.id}  ${v.type}${v.name ? `  "${clean(v.name, 60)}"` : ""}  ${clean(v.status, 120)}  next: ${nextText(v.next)}${v.retry_at ? ` (waiting after a failed run; ${v.failures_in_a_row} failure${v.failures_in_a_row === 1 ? "" : "s"} in a row)` : ""}\n  ${clean(v.command, 600)}`;
+const runLine = (r) => `${r.at}  ${r.rule}  ${r.state}${r.usd ? `  $${Number(r.usd).toFixed(2)}` : ""}${r.state === "missed" ? `  ${r.count} run${r.count === 1 ? "" : "s"} since ${r.from}` : ""}${r.message ? `  ${clean(r.message, 700)}` : ""}${r.retry_at ? `  The rule stays on; its next try is not before ${r.retry_at}.` : ""}${(r.state === "needs_approval" ? [] : warningLines(r.warnings)).map((l) => `\n    ${clean(l, 700)}`).join("")}`;
+
+/** An older kit saved its own caps in the same place as the owner's, so one that holds the same number is kept, and said. */
+const unsureLine = (id, unsure) =>
+  `This rule was saved by an older version, which did not record whether you chose ${unsure.map((f) => `--${f}`).join(", ")} or it filled ${unsure.length === 1 ? "that" : "those"} in. ${unsure.length === 1 ? "It is" : "They are"} kept. To take ${unsure.length === 1 ? "it" : "them"} off: sato-agent auto set ${id} ${unsure.map((f) => `--${f} none`).join(" ")}`;
 
 /** Said where the state of the whole thing matters. */
 function warnings(read) {
@@ -125,7 +131,8 @@ async function add(type) {
   }
   const { sealedWallet } = await import("../integrity.js");
   if (!sealedWallet()) throw new PlainError("this folder has no sealed wallet: run `sato-agent init` first. Nothing was added.");
-  if (readRules().rules.length >= MAX_RULES) throw new PlainError(`there are already ${MAX_RULES} rules; remove one first`);
+  const { rules: have, maxRules } = readRules();
+  if (maxRules !== null && have.length >= maxRules) throw new PlainError(`there are already ${have.length} rules and the owner allows ${maxRules}: remove one, or the owner changes it with \`sato-agent auto set all --max-rules <n|none>\``);
   await authorize({ cmd: "auto add", rule: def }, ["A rule that will run with no further approval, inside the wallet's limits:", ...lines.map((l) => `  ${l}`)]);
 
   const id = `r${randomBytes(4).toString("hex")}`;
@@ -148,28 +155,48 @@ async function resume(id) {
   // Resuming arms it again: a rule that runs once counts its runs from here.
   commitRules((rules) => rules.map((r) => (r.id === rule.id ? { ...r, enabled: true, paused: false, disabled_reason: null, armed_at: iso(Date.now()) } : r)), { status: "resumed", rule: rule.id, approved_with: flags.approve });
   // What fell due while it was off stays undone.
-  saveState(rule.id, { cursor: rule.schedule ? Date.now() : undefined, failures: 0, fired_at: undefined });
+  saveState(rule.id, { cursor: rule.schedule ? Date.now() : undefined, failures: 0, failed_runs: 0, retry_at: undefined, failure_counted_at: undefined, fired_at: undefined });
   return out(`Rule ${rule.id} is on again.`, { id: rule.id, status: "on" });
 }
 
+/** `auto set all`: the same change to every rule it means something for, and how many rules there may be, under one approval. */
+async function setAll() {
+  const { rules, maxRules } = readRules();
+  const now = Date.now();
+  const asked = SET_FLAGS.filter((f) => flags[f] !== undefined);
+  const most = flags["max-rules"] === undefined ? undefined : maxRulesOf(flags["max-rules"]);
+  if (most === undefined && !asked.length) changesOf({}, {}, now); // says what `auto set` takes
+  const useless = asked.find((f) => !rules.some((r) => applies(r, f)));
+  if (useless) throw new UsageError(rules.length ? `--${useless} does not apply to any of your rules` : "there are no rules yet");
+  const plan = new Map();
+  for (const rule of rules) {
+    const mine = Object.fromEntries(asked.filter((f) => applies(rule, f)).map((f) => [f, flags[f]]));
+    if (Object.keys(mine).length) plan.set(rule.id, changesOf(rule, mine, now));
+  }
+  const typed = Object.fromEntries([...asked, ...(most === undefined ? [] : ["max-rules"])].map((f) => [f, String(flags[f])]));
+  const what = Object.entries(typed).map(([k, v]) => `--${k} ${v}`).join(" ");
+  const widens = [...plan.values()].some((p) => p.widens) || (most !== undefined && moreThan(maxRules, most));
+  const ids = [...plan.keys()];
+  if (widens) {
+    const shas = Object.fromEntries(rules.filter((r) => plan.has(r.id)).map((r) => [r.id, definitionSha(r)]));
+    await authorize({ cmd: "auto set", rule_id: "all", rules: shas, changes: typed }, [`Lets your rules do more, from this approval on: ${what}`, ...(ids.length ? [`  for: ${ids.join(", ")}`] : [])]);
+  }
+  commitRules((all) => all.map((r) => (plan.has(r.id) ? { ...applyChanges(r, plan.get(r.id).changes, now), pending: null } : r)), { status: widens ? "widened" : "narrowed", rule: "all", rules: ids, changes: typed, ...(widens ? { approved_with: flags.approve } : {}) }, { maxRules: most });
+  return out(`In force now${ids.length ? ` for ${ids.length} rule${ids.length === 1 ? "" : "s"}` : ""}: ${what}.`, { id: "all", rules: ids, applied: Object.keys(typed) });
+}
+
 async function set(id) {
+  if (id === "all") return setAll();
   const rule = ruleById(readRules().rules, id);
   const now = Date.now();
   const { typed, changes, widens } = changesOf(rule, flags, now);
-  const narrower = changes.filter((c) => !c.wider);
-  const wider = changes.filter((c) => c.wider);
   const what = Object.entries(typed).map(([k, v]) => `--${k} ${v}`).join(" ");
   if (widens) {
-    await authorize({ cmd: "auto set", rule_id: rule.id, rule_sha256: definitionSha(rule), changes: typed }, [`Lets rule ${rule.id} do more, 24 hours after this approval: ${what}`, ...describe(rule).map((l) => `  now: ${l}`)]);
+    await authorize({ cmd: "auto set", rule_id: rule.id, rule_sha256: definitionSha(rule), changes: typed }, [`Lets rule ${rule.id} do more, from this approval on: ${what}`, ...describe(rule).map((l) => `  now: ${l}`)]);
   }
-  const at = iso(now + RAISE_DELAY_MS);
-  // What narrows applies now; a change that narrows also ends an earlier widening still waiting.
-  const pending = wider.length ? { at, queued_at: iso(now), changes: wider } : null;
-  commitRules((rules) => rules.map((r) => (r.id === rule.id ? { ...applyChanges(r, narrower, now), pending } : r)), { status: wider.length ? "raise_queued" : "narrowed", rule: rule.id, changes: typed, ...(wider.length ? { approved_with: flags.approve, at } : {}) });
-  return out(
-    [narrower.length ? `In force now: ${narrower.map((c) => `--${c.flag} ${typed[c.flag]}`).join(" ")}.` : null, wider.length ? `Waiting until ${at}: ${wider.map((c) => `--${c.flag} ${typed[c.flag]}`).join(" ")}. The old value holds until then.` : null].filter(Boolean).join("\n"),
-    { id: rule.id, applied: narrower.map((c) => c.flag), pending: pending && { at, changes: Object.fromEntries(wider.map((c) => [c.flag, typed[c.flag]])) } },
-  );
+  // `pending: null` also ends a widening that an older kit left waiting: this newer choice is the owner's last word.
+  commitRules((rules) => rules.map((r) => (r.id === rule.id ? { ...applyChanges(r, changes, now), pending: null } : r)), { status: widens ? "widened" : "narrowed", rule: rule.id, changes: typed, ...(widens ? { approved_with: flags.approve } : {}) });
+  return out(`In force now: ${what}.`, { id: rule.id, applied: changes.map((c) => c.flag) });
 }
 
 function pause(id) {
@@ -196,6 +223,7 @@ function remove(id) {
 
 async function runNow() {
   const result = await runDue({ dry: Boolean(flags["dry-run"]) });
+  await tellFailures(result.runs ?? []);
   if (result.stopped) throw new Refused(stopRefusals());
   if (result.busy) return out("Another run is in progress; nothing was done here.", { busy: true, runs: [] });
   if (flags["dry-run"]) {
@@ -205,8 +233,24 @@ async function runNow() {
   return out(result.runs.map(runLine).join("\n") || "Nothing was due.", { runs: result.runs });
 }
 
-/** Low balances and the daily summary read the chain, so the daemon asks for them this often, not every minute. */
-const CHECK_EVERY_TICKS = 15;
+/** A run that was started and failed goes to the owner's alert channels: the rule stays on, and tries again after a wait. */
+async function tellFailures(done) {
+  const failed = done.filter((r) => r.finished_at && ["error", "unknown"].includes(r.state));
+  if (!failed.length) return;
+  const { anyChannel, emit } = await import("../notify/index.js");
+  if (!anyChannel()) return;
+  for (const r of failed) await emit({ type: "automation_refused", id: `${r.id}:${r.state}`, ts: r.at, data: { rule_id: r.rule, status: r.state, usd: r.usd, next: r.retry_at ? `not tried again before ${r.retry_at}` : undefined } });
+}
+
+/** Low balances and the daily summary read the chain, so the daemon asks for them this often, not at every look. */
+const CHECK_EVERY_MS = 15 * 60_000;
+
+/** How long the daemon waits between looks: what the owner gave, else a minute, or less when a rule's schedule is faster. */
+function lookEvery() {
+  if (flags.every !== undefined) return duration(flags.every, "--every");
+  const on = readRules().rules.filter((r) => r.enabled && !r.paused && r.schedule);
+  return Math.min(LOOK_MS, ...on.map((r) => parseSchedule(r.schedule)).filter((s) => s.kind === "every").map((s) => s.ms));
+}
 
 /** What has been recorded goes to the owner's alert channels, if there are any. An alert never stops the automation. */
 async function tellOwner(from, checks) {
@@ -238,15 +282,18 @@ async function daemon() {
       async () => {
         process.on("SIGINT", end);
         process.on("SIGTERM", end);
-        say("Automation is running: rules are looked at once a minute. Ctrl-C ends it after the run in progress.");
+        say(`Automation is running: rules are looked at every ${span(lookEvery())}. Ctrl-C ends it after the run in progress.`);
         let ticks = 0;
+        let told = -Infinity;
+        let checked = -Infinity;
         let count = 0;
         let problem = null;
         while (!ending) {
           try {
             const result = await runDue();
             count += result.runs.length;
-            for (const r of result.runs) say(runLine(r));
+            for (const r of result.runs) if (!r.repeated) say(runLine(r));
+            await tellFailures(result.runs);
             const note = result.stopped ? "Nothing runs: the owner's stop is on." : null;
             if (note && note !== problem) say(note);
             problem = note;
@@ -255,12 +302,19 @@ async function daemon() {
             if (note !== problem) say(note);
             problem = note;
           }
-          await tellOwner(startedAt, ticks % CHECK_EVERY_TICKS === 0);
+          // Alerts can take a while to send, so faster looks do not each wait for them.
+          if (ticks === 0 || Date.now() - told >= LOOK_MS - 1_000) {
+            const checks = Date.now() - checked >= CHECK_EVERY_MS - 1_000;
+            told = Date.now();
+            if (checks) checked = told;
+            await tellOwner(startedAt, checks);
+          }
           ticks++;
           if (flags.once || ending) break;
-          // To the next whole minute, so a daily time is met within seconds.
+          // To the next whole minute (or whatever the pace is), so a daily time is met within seconds.
+          const pace = lookEvery();
           await new Promise((resolve) => {
-            const timer = setTimeout(resolve, TICK_MS - (Date.now() % TICK_MS) + 50);
+            const timer = setTimeout(resolve, pace - (Date.now() % pace) + 50);
             wake = () => {
               clearTimeout(timer);
               resolve();
@@ -296,7 +350,8 @@ function show(id) {
   const v = view(rule, readState().rules[rule.id] ?? {}, past, Date.now());
   const recent = past.filter((r) => r.rule === rule.id).slice(-10);
   const lines = [...warnings(read), listLine(v), ...describe(rule).map((l) => `  ${l}`), `  runs counted: ${v.runs_counted}; USD in 24 h: ${v.usd_last_24h}; failures in a row: ${v.failures_in_a_row}`];
-  if (rule.pending) lines.push(`  waiting until ${rule.pending.at}: ${rule.pending.changes.map((c) => `--${c.flag} ${c.value ?? "none"}`).join(" ")}`);
+  if (rule.pending) lines.push(`  approved earlier, applies at the next run: ${rule.pending.changes.map((c) => `--${c.flag} ${c.value ?? "none"}`).join(" ")}`);
+  if (v.caps_maybe_not_yours.length) lines.push(`  ${unsureLine(rule.id, v.caps_maybe_not_yours)}`);
   if (v.last_check?.note) lines.push(`  last check: ${clean(v.last_check.note, 300)}`);
   const noFee = spendsWithoutFee(rule.id, Date.now());
   if (noFee) lines.push(`  ${noFee} swap or bridge in the last 24 hours ${noFee === 1 ? "has" : "have"} no fee on the ledger row, and ${noFee === 1 ? "is" : "are"} counted without it`);
@@ -329,6 +384,8 @@ export async function main(command, args) {
     case "auto": {
       const [sub = "list", id, ...more] = args;
       if (more.length) throw new UsageError("too many words: `sato-agent help` shows what `auto` takes");
+      if (flags.every !== undefined && sub !== "daemon") throw new UsageError("--every is how often the daemon looks: `sato-agent auto daemon --every 10s`. A rule's own times are its --schedule");
+      if (flags["max-rules"] !== undefined && !(sub === "set" && id === "all")) throw new UsageError("--max-rules is about all the rules: `sato-agent auto set all --max-rules <n|none>`");
       if (sub === "add") return add(id);
       if (sub === "list") return list();
       if (sub === "show") return show(id);

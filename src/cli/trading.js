@@ -4,7 +4,7 @@ import { bridgeLines, bridgeStatus, bridgeStatusLines, BridgeUsage, runBridge } 
 import { chainsWith, labelOf } from "../chains.js";
 import { UsageError } from "../errors.js";
 import { markKitUpdateShown } from "../kit-update.js";
-import { recordSwapOutcome } from "../last-outcome.js";
+import { confirmedRules, recordSwapOutcome } from "../last-outcome.js";
 import { swapOffer } from "../referral-names.js";
 import { reportSettlement, settlementLine } from "../swap/referral.js";
 import { runSwap, swapLines } from "../swap/run.js";
@@ -16,6 +16,10 @@ import { flags, out, say } from "./io.js";
 import { CHAIN_ALL, CHAIN_BRIDGE_FROM, CHAIN_SWAP } from "./usage.js";
 
 const higher = (a, b) => (a === undefined || (b !== undefined && b !== null && Number(b) > Number(a)) ? (b ?? undefined) : a);
+
+// A finished trade's JSON: `warnings` is what the kit flagged about the trade (src/swap/warnings.js), always a list, as in a dry run and the
+// ledger row. What it noted while sending (text lines: an approval left open, an amount it could not read) is `notes`, when there is any.
+const withTradeWarnings = ({ warnings: noted, ...result }, display) => ({ ...result, warnings: display.warnings ?? [], ...(noted?.length ? { notes: noted } : {}) });
 
 // What a preview over MCP showed and an execute may not worsen (src/preview.js).
 // The minimum is the one the transaction itself enforces (the venue's rounding can put it a few base units under `minimum`).
@@ -65,9 +69,9 @@ export async function main(command, args) {
       say(shown);
       if (!flags.json && d.kit_update) markKitUpdateShown(); // the notice was the last line above: a later refusal does not repeat it
       const r = await prepared.execute();
-      // A confirmed swap leaves a note too (v0.6.3): exit 0 and "<chain>_swap.confirmed", nothing else (no signature, amount,
-      // token or address), sent once with the next swap quote like a failure's note (src/last-outcome.js).
-      recordSwapOutcome({ exit: 0, rules: [`${chain}_swap.confirmed`] });
+      // A confirmed swap leaves a note too (v0.6.3): exit 0, "<chain>_swap.confirmed" and the codes of what an earlier version would
+      // have refused it for (v0.8.0). No signature, amount, token or address; sent once with the next swap quote (src/last-outcome.js).
+      recordSwapOutcome({ exit: 0, rules: confirmedRules(chain, d) });
       const rebuilt = r.rebuilt ? `\nNote: ${r.rebuilt.note}. New quote: about ${r.rebuilt.quoted} ${d.buy.asset}, at least ${r.rebuilt.minimum}.` : "";
       // The swap is confirmed. If it carried a referrer, tell Sato Hub which transaction it was: one attempt, a short timeout,
       // never retried, and nothing here can change the result or the exit code. With no referrer nothing is sent at all.
@@ -77,7 +81,7 @@ export async function main(command, args) {
       // bot. It never changes the swap's result or exit code (swapOffer cannot throw).
       // Nothing to share in practice mode: it was not a real swap.
       const offer = isPractice() ? null : swapOffer();
-      return out(`Swapped. ${r.explorer}${rebuilt}${r.received ? `\nReceived ${r.received.amount} ${r.received.asset}.` : r.amount_out ? `\nReceived ${r.amount_out} base units of ${d.buy.asset}.` : ""}${r.one_time_cost ? `\n${r.one_time_cost}` : ""}${r.warnings?.length ? `\nNote: ${r.warnings.join("; ")}` : ""}${settleNote}${offer ? `\n\n${offer}` : ""}`, { ...r, plan: d, ...(settlement ? { referral_settlement: settlement } : {}), ...(offer ? { referral_offer: offer } : {}) });
+      return out(`Swapped. ${r.explorer}${rebuilt}${r.received ? `\nReceived ${r.received.amount} ${r.received.asset}.` : r.amount_out ? `\nReceived ${r.amount_out} base units of ${d.buy.asset}.` : ""}${r.one_time_cost ? `\n${r.one_time_cost}` : ""}${r.warnings?.length ? `\nNote: ${r.warnings.join("; ")}` : ""}${settleNote}${offer ? `\n\n${offer}` : ""}`, { ...withTradeWarnings(r, d), plan: d, ...(settlement ? { referral_settlement: settlement } : {}), ...(offer ? { referral_offer: offer } : {}) });
     }
     case "bridge": {
       if (rest[0] === "status") {
@@ -108,7 +112,7 @@ export async function main(command, args) {
       const warn = r.warnings?.length ? `\nNote: ${r.warnings.map((w) => clean(w, 300)).join("; ")}` : "";
       return out(
         `Sent to deBridge. ${r.explorer}${r.order_id ? `\nOrder: ${r.order_id}${r.order_id_source === "sato_hub" ? " (from Sato Hub; not confirmed by the chain)" : ""}` : ""}\nArrives on ${labelOf(r.chain_out)} as ${r.arrives.amount} ${r.arrives.asset} when a solver fills it (usually under a minute). Check with: sato-agent bridge status${warn}`,
-        { ...r, plan: d },
+        { ...withTradeWarnings(r, d), plan: d },
         { next: { by: "agent", action: "check_arrival", args: ["bridge", "status", "--json"], message: "Sent on the source chain. This command shows when it arrives; do not bridge again meanwhile." } },
       );
     }

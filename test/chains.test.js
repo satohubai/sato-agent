@@ -199,10 +199,10 @@ test("the names every module still exports for Base are the registry's values", 
   assert.equal(bitrefill.SIWX_CHAIN_ID, V03.chainId);
 });
 
-test("a v0.1 policy with no chains still means exactly base and solana, whatever the registry grows into", async () => {
-  const { allowedChains } = await import("../src/policy.js");
-  assert.deepEqual([...allowedChains({ schema: "sato-agent.policy/v1" })], ["base", "solana"]);
-  assert.deepEqual([...allowedChains(null)], ["base", "solana"]);
+test("no chain list, or no policy at all, means every chain the kit knows; a list means exactly those", async () => {
+  const { allowedChains, CHAINS } = await import("../src/policy.js");
+  assert.deepEqual([...allowedChains({ schema: "sato-agent.policy/v1" })], [...CHAINS]);
+  assert.deepEqual([...allowedChains(null)], [...CHAINS]);
   assert.deepEqual(allowedChains({ chains: ["solana"] }), ["solana"]);
 });
 
@@ -532,11 +532,11 @@ test("BOT.md, README.md and SKILL.md: the bots, each chain's gas token and stabl
   assert.match(bot, /BNB Chain's USDT and USDC have 18 decimals/);
   assert.match(bot, /After upgrading to 0\.4\.0, nothing changes for a Base or Solana bot/);
   assert.match(bot, /adding a chain lets you do more, so it is logged as a raise/);
-  assert.match(bot, /grep -q ' 0\.7\.4:' && echo "kit ready \(0\.7\.4\)"/);
-  assert.match(bot, /github:satohubai\/sato-agent#v0\.7\.4/);
+  assert.match(bot, /grep -q ' 0\.8\.0:' && echo "kit ready \(0\.8\.0\)"/);
+  assert.match(bot, /github:satohubai\/sato-agent#v0\.8\.0/);
   assert.doesNotMatch(bot, /#v0\.3\.\d/);
   assert.match(readme, /\*\*Upgrading to v0\.4\.0:\*\* nothing changes for a Base or Solana agent/);
-  assert.match(readme, /#v0\.7\.4/);
+  assert.match(readme, /#v0\.8\.0/);
   assert.match(readme, /\*\*Upgrading to v0\.4\.2:\*\* nothing changes for a working agent/);
   assert.match(bot, /After upgrading to 0\.4\.2, nothing changes for a bot that was working/);
   assert.match(skill, /\*\*No x402, no gift cards\*\*/);

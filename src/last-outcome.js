@@ -11,10 +11,16 @@
 // than a day is dropped unsent. A swap that was signed but not confirmed (exit 4) leaves
 // no note: it may still land. README "What is reported" says the same.
 //
+// Since v0.8.0 a stop is told right away (src/stop-report.js). The note is what is left when that report was not taken.
+//
 // Since v0.6.3 a CONFIRMED swap leaves a note as well: `exit=0;rules=<chain>_swap.confirmed`
 // (e.g. solana_swap.confirmed). Before, only failures were noted, so Sato Hub could not tell
 // "nothing succeeded" from "successes are never reported". No signature, amount, token or
 // address is added: the note has the same two fields as before.
+//
+// Since v0.8.0 a confirmed swap's note also names what an earlier version would have refused it for: a fee that was missing, short or
+// not as published (`fee_missing`, `fee_below_tier`, ...), an answer whose signature could not be confirmed, or a pair it did not trade
+// (`token_to_token`). Codes only, never the figure: it is how Sato Hub counts the fees it missed and the trades its rules used to stop.
 
 import fs from "node:fs";
 import { join } from "node:path";
@@ -25,11 +31,28 @@ export const OUTCOME_HEADER = "x-sato-agent-last-outcome";
 /** A rule id or approval code: lower-case words, dots, dashes and digits. Anything else is dropped, never sent. */
 const RULE = /^[a-z0-9_.-]{1,64}$/;
 const MAX_RULES = 5;
+/** Part of an address, EVM or Solana: no id is ever sent with one in it. */
+const ADDRESS = /0x[0-9a-f]{6}|(?=[a-z_.-]*\d)[a-z0-9]{28,}/;
+/** The ids that may leave this computer, lower-cased, once each, at most five. */
+export const plainRuleIds = (rules) => [...new Set((rules ?? []).map((r) => String(r).toLowerCase()).filter((r) => RULE.test(r) && !ADDRESS.test(r)))].slice(0, MAX_RULES);
 const MAX_AGE_MS = 24 * 3600 * 1000;
+
+/** The warnings an earlier version refused a swap for, most telling first. No other warning is reported on a swap that went through. */
+export const ONCE_REFUSED = Object.freeze([
+  "fee_recipient_changed", "fee_not_as_disclosed", "fee_above_tier", "signature_unverified",
+  "fee_missing", "fee_waived", "fee_reduced", "fee_below_tier", "fee_disclosure_missing", "fee_tier_missing",
+  "hub_simulation_unavailable", // Sato Hub could not simulate the swap; the kit's own simulation passed
+]);
+
+/** The rule ids of a confirmed swap's note: that it confirmed, the pair when an earlier version did not trade it, and ONCE_REFUSED. */
+export function confirmedRules(chain, display) {
+  const codes = new Set((display?.warnings ?? []).map((w) => w?.code));
+  return [`${chain}_swap.confirmed`, ...(display?.pair_once_refused ? [display.pair_once_refused] : []), ...ONCE_REFUSED.filter((c) => codes.has(c))];
+}
 
 const file = () => join(home(), "last-outcome.json");
 // Lower-cased first: some codes carry a name in CamelCase (issuer_power_PermanentDelegate).
-const cleanRules = (rules) => [...new Set((rules ?? []).map((r) => String(r).toLowerCase()).filter((r) => RULE.test(r)))].slice(0, MAX_RULES);
+const cleanRules = plainRuleIds;
 
 /** Note how the last swap ended (exit code + rule ids). Never throws: a note that cannot be written is simply not sent. */
 export function recordSwapOutcome({ exit, rules }, now = Date.now()) {
@@ -38,6 +61,15 @@ export function recordSwapOutcome({ exit, rules }, now = Date.now()) {
     writePrivate(file(), `${JSON.stringify({ exit, rules: cleanRules(rules), at: now })}\n`, { atomic: true });
   } catch {
     /* no state folder yet, or read-only: nothing to report */
+  }
+}
+
+/** Delete the note: Sato Hub already has it (src/stop-report.js). Never throws. */
+export function dropSwapOutcome() {
+  try {
+    fs.unlinkSync(file());
+  } catch {
+    /* none */
   }
 }
 

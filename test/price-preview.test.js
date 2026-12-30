@@ -102,7 +102,7 @@ function assertTouchedNothing(r, name) {
   for (const f of r.spy.fetches) {
     assert.equal(f.method, "GET", name);
     assert.equal(f.body, null, name);
-    assert.deepEqual(Object.keys(f.headers).sort(), ["accept", "user-agent"], `${name}: no outcome note, key or referral in a header`);
+    assert.deepEqual(Object.keys(f.headers).sort(), ["accept", "user-agent", "x-sato-kit-contract"], `${name}: no outcome note, key or referral in a header`);
   }
   for (const f of asked(r)) {
     const u = new URL(f.url);
@@ -454,7 +454,7 @@ test("a key id nobody has vouched for reaches the screen only when it looks like
     assert.ok(!JSON.stringify([r.lines, r.json]).includes(JSON.stringify(kid).slice(1, -1)), kid);
   }
   const { body } = captured("preview");
-  const other = await ask({}, { body }, { jwks: { keys: [] }, pinned: pinnedFromJwks(FIXTURE.jwks) });
+  const other = await ask({}, { body }, { jwks: { keys: [{ ...FIXTURE.jwks.keys[0], x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" }] }, pinned: pinnedFromJwks(FIXTURE.jwks) });
   assert.match(other.text, new RegExp(`published list of keys does not match what this version of the kit holds for key ${FIXTURE.jwks.keys[0].kid}`));
 });
 

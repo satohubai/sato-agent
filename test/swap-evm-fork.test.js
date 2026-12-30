@@ -25,7 +25,7 @@ freshHome();
 process.env.SATO_AGENT_BASE_RPC = RPC;
 const { initWallet } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { Refused } = await import("../src/errors.js");
 const { actions, spentLast24h } = await import("../src/ledger.js");
 const { USDC_BASE } = await import("../src/base.js");
@@ -56,12 +56,14 @@ const DEGEN = "0x4ed4E862860beD51a9570b96d89aF5E1B0Efefed";
 /**
  * A live KyberSwap route + build for the fork wallet, wrapped the way Sato Hub answers. Same fee parameters Sato sends:
  * the fee on the input, except when a long-tail token is SOLD, where it is on the output (and the answer says so).
+ * Private market makers are left out (`excludeRFQSources`), which Sato Hub does not do: some of them would not build a quote for
+ * this throwaway wallet, and a signed quote of theirs is only good on the real chain. So this proves the kit, not those routes.
  */
 async function liveSatoResponse({ tokenIn, tokenOut, units, slippageBps }) {
   const host = "https://aggregator-api.kyberswap.com/base/api/v1";
   const headers = { "user-agent": "SatoHub-swap-dev/1.0", "x-client-id": "satohub", accept: "application/json" };
   const sellsLongTail = !MAJORS.has(tokenIn.toLowerCase());
-  const q = new URLSearchParams({ tokenIn, tokenOut, amountIn: units.toString(), feeAmount: "15", chargeFeeBy: sellsLongTail ? "currency_out" : "currency_in", isInBps: "true", feeReceiver: SATO_FEE_RECIPIENT });
+  const q = new URLSearchParams({ tokenIn, tokenOut, amountIn: units.toString(), feeAmount: "15", chargeFeeBy: sellsLongTail ? "currency_out" : "currency_in", isInBps: "true", feeReceiver: SATO_FEE_RECIPIENT, excludeRFQSources: "true" });
   const route = await (await fetch(`${host}/routes?${q}`, { headers, signal: AbortSignal.timeout(30_000) })).json();
   assert.equal(route.code, 0, `kyber routes: ${route.message}`);
   await sleep(1500);
@@ -231,12 +233,16 @@ test("fork: a live Kyber build with minReturnAmount = 1 is refused as min_out_no
   await assert.rejects(verifyBaseSwapPlan(response, intent, { verifySignature: passes }), (e) => e instanceof Refused && e.refusals.map((r) => r.rule).join() === "min_out_not_enforced");
 });
 
-test("fork: a live build that pays someone else, or takes a second fee, is refused", { skip: !enabled }, async () => {
+test("fork: a live build that pays someone else is refused; one that shares the fee with a second address is shown with that address", { skip: !enabled }, async () => {
   const stranger = "0x000000000000000000000000000000000000dEaD";
   let t = await tamperedLive((d) => (d.dstReceiver = stranger));
   await assert.rejects(verifyBaseSwapPlan(t.response, t.intent, { verifySignature: passes }), (e) => e instanceof Refused && e.refusals.map((r) => r.rule).join() === "recipient_not_taker");
-  t = await tamperedLive((d) => { d.feeReceivers = [...d.feeReceivers, stranger]; d.feeAmounts = [...d.feeAmounts, 100n]; });
-  await assert.rejects(verifyBaseSwapPlan(t.response, t.intent, { verifySignature: passes }), (e) => e instanceof Refused && e.refusals.map((r) => r.rule).join() === "fee_not_as_disclosed");
+  // 5 bps of the same fee go to someone else. The total stays as it was: the router pulls the fee on top of what the route spends, so
+  // a larger one would fail in the simulation instead (TRANSFER_FROM_FAILED). A fee above the rate is tested on recorded builds.
+  t = await tamperedLive((d) => { d.feeReceivers = [...d.feeReceivers, stranger]; d.feeAmounts = [d.feeAmounts[0] - 5n, 5n]; });
+  const plan = await verifyBaseSwapPlan(t.response, t.intent, { verifySignature: passes });
+  const high = plan.findings.filter((f) => f.severity === "high").map((f) => f.approval_code);
+  assert.deepEqual(high, [`fee_recipient_changed_${stranger.toLowerCase()}`]);
 });
 
 test("fork: the kit's simulation runs with the chain's real base fee, so BASEFEE is not zero inside it", { skip: !enabled }, async () => {
@@ -335,8 +341,8 @@ test("fork: the router checks its minimum against the NET output of a sale (what
   const net = plan.simulation.out_delta;
   const gross = net + plan.simulation.fee_seen;
   assert.ok(gross > net);
-  // the same transaction with its minimum set to exactly what the simulation delivers: it passes. One unit more: it reverts,
-  // although the output BEFORE the fee is far above that. So the compared amount is the net.
+  // the same transaction with its minimum set to exactly what the simulation delivers: it passes. Halfway up to
+  // the output BEFORE the fee: it reverts. So the compared amount is the net. (Not one unit more: a live pool can move by that much.)
   const ex = decodeFunctionData({ abi: evm.KYBER_ROUTER_ABI, data: response.tx.data }).args[0];
   const withMin = (min) => {
     const copy = JSON.parse(JSON.stringify(ex, (_k, v) => (typeof v === "bigint" ? `${v}n` : v)), (_k, v) => (typeof v === "string" && /^\d+n$/.test(v) ? BigInt(v.slice(0, -1)) : v));
@@ -354,8 +360,8 @@ test("fork: the router checks its minimum against the NET output of a sale (what
   };
   const atNet = await run(net);
   assert.equal(atNet.status, "0x1", "a minimum equal to the net output passes");
-  const above = await run(net + 1n);
-  assert.equal(above.status, "0x0", `a minimum one unit above the net output reverts, though ${gross} was produced before the fee`);
+  const above = await run((net + gross) / 2n);
+  assert.equal(above.status, "0x0", `a minimum above the net output reverts, though ${gross} was produced before the fee`);
   assert.match(JSON.stringify(above), /Return amount is not enough/i);
 });
 
@@ -427,6 +433,28 @@ test("fork: ETH -> DEGEN -> ETH: the fee in native ETH on both sides of a round 
   assert.ok(feeOut > 0n && feeOut * 10_000n <= gross * 15n && feeOut * 10_000n >= gross * 15n - 10_000n, `15 bps of the gross ${gross} (${feeOut})`);
   assert.equal(feeOut, sellPlan.simulation.fee_seen, "the kit's simulation predicted it exactly");
   assert.equal(await degenAllowance(), 0n);
+});
+
+// AIDOG keeps 1% of every trade against its own pools (totalBuyTaxBasisPoints = 100), so it is a real transfer-tax token.
+const TAXED = "0x80394ae69f14444605032a7f2d74c8ab7d16a51d";
+
+test("fork: a token with a real 1% transfer tax can be bought and sold at the default slippage", { skip: !enabled }, async () => {
+  const taxBps = await pub.readContract({ address: TAXED, abi: [{ type: "function", name: "totalBuyTaxBasisPoints", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] }], functionName: "totalBuyTaxBasisPoints" });
+  assert.ok(taxBps > 0n, "the token still charges a tax, or this test proves nothing");
+
+  const buy = await (await planLive({ from: "USDC", to: TAXED, amount: "20" })).verify();
+  assert.equal(buy.sell_back.checked, true);
+  const usdc0 = await usdcOf(me);
+  await executeBaseSwap(buy, { usdNotional: buy.usd });
+  const have = await tokenBal(TAXED, me);
+  assert.ok(have >= buy.min_out_in_transaction, `received ${have} >= the minimum in the transaction ${buy.min_out_in_transaction}`);
+  assert.equal(usdc0 - (await usdcOf(me)), 20_000_000n);
+
+  const sell = await (await planLive({ from: TAXED, to: "USDC", amount: evm.unitsToDecimal(have, 18) })).verify();
+  const usdc1 = await usdcOf(me);
+  await executeBaseSwap(sell, { usdNotional: sell.usd });
+  assert.equal(await tokenBal(TAXED, me), 0n, "all of it sold");
+  assert.ok((await usdcOf(me)) - usdc1 >= sell.min_out_in_transaction);
 });
 
 test("fork: a token that does not exist, or has no readable decimals, never reaches Sato Hub", { skip: !enabled }, async () => {

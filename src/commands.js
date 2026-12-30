@@ -6,7 +6,7 @@
 //                  in to Bitrefill when there is no valid session
 //        local     changes only this agent's own files
 //        spend     can sign something that leaves this computer: after an error, look before doing anything else
-//        owner     carries out a choice only the owner makes (limits, ending a pause, repairing a folder)
+//        owner     carries out a choice only the owner makes (limits, ending a stop, repairing a folder)
 //        recovery  the wallet's keys: never part of machine-readable output
 // dry    what `--dry-run` does. Up to v0.6.7 every command accepted the flag, and `perps open --dry-run` placed a real order.
 //        honoured  the command stops before it signs a payment, spends, or saves anything as done (test/dry-run.test.js names the
@@ -41,7 +41,7 @@ export const COMMANDS = Object.freeze([
   { name: "restore", kind: "recovery", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "put a wallet back from the owner's backup, read from a file (`--from`) or standard input" },
   { name: "keys migrate", kind: "recovery", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "move this wallet's private keys to the operating system's keychain or back to the wallet file" },
   { name: "repair", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "rebuild a frozen folder's seal; only when the owner asks" },
-  { name: "unpause", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["status"], summary: "end a 24-hour pause early, with the owner's approval" },
+  { name: "unpause", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["status"], summary: "from older versions: nothing is paused any more, so it has nothing to do and says so" },
   { name: "stop", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2], verify: ["status"], summary: "end every new spend from this folder at once; needs no approval and no network" },
   { name: "resume", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["status"], summary: "end a stop, with the owner's approval" },
   // Practice mode (docs/practice.md). These act on the practice folder only; `--practice` on any other command uses it.
@@ -52,8 +52,8 @@ export const COMMANDS = Object.freeze([
   { name: "address", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "the wallet's addresses on the owner's chains" },
   { name: "balance", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "balances on the owner's chains" },
   { name: "policy show", kind: "read", dry: "same", words: null, bare: true, exits: [0, 1, 2, 3], summary: "the owner's choices and limits" },
-  { name: "policy set", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "save the owner's choices; anything that lets the agent do more waits 24 hours" },
-  { name: "policy cancel", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "cancel every change that is still waiting" },
+  { name: "policy set", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "save the owner's choices, all optional; they take effect at once" },
+  { name: "policy cancel", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], summary: "from older versions: no change waits any more, so it has nothing to do and says so" },
   { name: "send", kind: "spend", dry: "honoured", words: 0, exits: SPEND_EXITS, verify: HISTORY, summary: "send an asset from the wallet" },
   { name: "pay", kind: "spend", dry: "honoured", words: 1, exits: SPEND_EXITS, verify: HISTORY, summary: "pay for an x402 resource in USDC" },
   { name: "sell resolve", kind: "local", dry: "refused", words: 1, exits: [0, 1, 2, 3], verify: ["sell", "status"], summary: "look on the chain for the payment of a sale whose settlement is unknown, and record what it shows; signs and sends nothing" },
@@ -107,11 +107,11 @@ export const COMMANDS = Object.freeze([
   { name: "research contracts", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "contract addresses on one chain, with their source; needs no wallet" },
   { name: "research number", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one figure Sato Hub has published, and how it is measured; needs no wallet" },
   { name: "research compare", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one stage on two chains, refused when they are not like for like; needs no wallet" },
-  { name: "mcp", kind: "read", dry: "refused", words: 0, exits: [0, 1, 2], summary: "a local MCP server: it looks things up, and acts with the action tools the owner turns on; an MCP host starts it" },
-  { name: "mcp actions", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["mcp", "actions"], summary: "show, turn on (owner's approval, then 24 hours) or turn off (at once) the MCP server's action tools" },
+  { name: "mcp", kind: "read", dry: "refused", words: 0, exits: [0, 1, 2], summary: "a local MCP server: it looks things up, and has action tools unless the owner turned them off; an MCP host starts it" },
+  { name: "mcp actions", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["mcp", "actions"], summary: "show the MCP server's action tools (on by default), turn them off, or on again with the owner's approval; both take effect at once" },
   { name: "history", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "every action, with its explorer link" },
   { name: "proof", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "a shareable card of confirmed actions" },
-  { name: "status", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "choices, spend in the last 24 hours, unfinished spends, pauses, recent spends" },
+  { name: "status", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "choices, spend in the last 24 hours, unfinished spends, any freeze, recent spends" },
   { name: "overview", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "one view of balances, limits, unfinished spends, open commitments and perps" },
   { name: "report",kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], writes: "with --out it writes the report to the new file you name", summary: "what the agent did, what is left of the limits, fees and what needs you" },
   { name: "chains", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "what the kit does on each chain and why the rest is off; reads no wallet" },
@@ -138,10 +138,10 @@ export const COMMANDS = Object.freeze([
   { name: "auto runs", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "what the rules have run, missed or been refused" },
   { name: "auto pause", kind: "local", dry: "refused", words: 1, exits: [0, 1, 2, 3], verify: ["auto", "list"], summary: "stop a rule from running until it is resumed; needs no approval" },
   { name: "auto resume", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["auto", "list"], summary: "let a paused or switched-off rule run again, with the owner's approval" },
-  { name: "auto set", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["auto", "list"], summary: "change a rule's caps; anything that lets it do more needs approval and waits 24 hours" },
+  { name: "auto set", kind: "owner", dry: "refused", words: 1, exits: [0, 1, 2, 3, 5], verify: ["auto", "list"], summary: "change or remove the caps of one rule, or of all of them; anything that lets a rule do more needs approval" },
   { name: "auto remove", kind: "local", dry: "refused", words: 1, exits: [0, 1, 2, 3], verify: ["auto", "list"], summary: "remove a rule, or all of them; needs no approval" },
   { name: "auto run-due", kind: "local", dry: "honoured", words: 0, exits: [0, 1, 2, 3], verify: ["auto", "runs"], summary: "run the rules that are due, once, and exit" },
-  { name: "auto daemon", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], verify: ["auto", "runs"], summary: "keep running what is due, once a minute, until it is stopped" },
+  { name: "auto daemon", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], verify: ["auto", "runs"], summary: "keep running what is due until it is stopped; looks once a minute, or more often when a rule or --every asks" },
   { name: "settings show", kind: "read", dry: "same", words: null, bare: true, exits: [0, 1, 2, 3], summary: "the shipping address, referral address and passport id saved here" },
   { name: "settings set", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["settings", "show"], summary: "save a shipping address or a referral address" },
   { name: "referral create", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, saved: ["referral", "show"], summary: "make this agent's own referral name (a signed message)" },
@@ -158,8 +158,8 @@ export const COMMANDS = Object.freeze([
   { name: "giftcard status", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "a gift card's delivery, by invoice id" },
   { name: "order", kind: "spend", dry: "honoured", words: 1, forms: { available: { dry: "same", words: 0, looks: true } }, exits: SPEND_EXITS, verify: ["orders"], summary: "order an Amazon product in USDC" },
   { name: "orders", kind: "read", dry: "same", words: 1, exits: [0, 1, 2, 3], summary: "the orders placed here" },
-  { name: "perps setup", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "status"], look: SETUP, summary: "one setup command for Hyperliquid perps: the owner's limits, then the fee approval and trading key" },
-  { name: "perps enable", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "status"], look: ENABLE, summary: "approve the trading key and the fee on Hyperliquid" },
+  { name: "perps setup", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "status"], look: SETUP, summary: "turn Hyperliquid perps on with any limits the owner names: the same steps as perps enable" },
+  { name: "perps enable", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "status"], look: ENABLE, summary: "turn Hyperliquid perps on: the fee approval, then the trading key (no limits are needed)" },
   { name: "perps status", kind: "read", dry: "same", words: 0, exits: [0, 1, 2, 3], summary: "whether perps are ready, step by step" },
   { name: "perps revoke", kind: "spend", dry: "refused", words: 0, exits: SPEND_EXITS, verify: ["perps", "status"], summary: "take the trading key and the fee approval back" },
   { name: "perps open", kind: "spend", dry: "honoured",words: 0, exits: SPEND_EXITS, verify: ["perps", "orders"], unread: ["perps", "positions"], summary: "open a perp position" },
@@ -176,8 +176,8 @@ export const COMMANDS = Object.freeze([
   { name: "exchange order-status", kind: "read", dry: "same", words: 1, exits: [0, 1, 2], summary: "one exchange order" },
   { name: "exchange cancel", kind: "spend", dry: "refused", words: 1, exits: SPEND_EXITS, verify: ["exchange", "orders"], summary: "cancel an exchange order, or with --all every open one; also while stopped" },
   { name: "exchange reconcile", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2, 3], verify: ["exchange", "orders"], summary: "look up exchange orders that are not over and record what became of them; places nothing" },
-  { name: "exchange enable", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["exchange", "status"], summary: "let this agent place exchange orders inside limits, with the owner's approval" },
-  { name: "exchange limits", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["exchange", "status"], summary: "show or change the exchange limits; a raise needs approval and waits 24 hours" },
+  { name: "exchange enable", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["exchange", "status"], summary: "let this agent place exchange orders, with the owner's approval; limits are optional" },
+  { name: "exchange limits", kind: "owner", dry: "refused", words: 0, exits: [0, 1, 2, 3, 5], verify: ["exchange", "status"], summary: "show or change the exchange limits; a raise needs approval" },
   { name: "exchange disable", kind: "local", dry: "refused", words: 0, exits: [0, 1, 2], verify: ["exchange", "status"], summary: "end new exchange orders at once" },
   { name: "doctor", kind: "read", dry: "same", words: null, exits: [0, 1, 2, 3], summary: "health check, no network call" },
   { name: "version", kind: "read", dry: "same", words: 0, exits: [0, 2], summary: "the kit's version; also --version and -v" },

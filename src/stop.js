@@ -99,7 +99,7 @@ const sinceText = (s) => (s.since ? ` since ${s.since}` : "");
 /** What `stopShown` returned, as the line `status`, `doctor`, `repair`, `restore` and `unpause` print. */
 export const stopLine = (shown) =>
   shown.reason === "owner"
-    ? `the owner's stop is on${sinceText(shown)}: this kit signs and sends nothing new from this folder. Only \`resume\` ends it, with the owner's approval; \`unpause\`, \`repair\` and \`restore\` do not.`
+    ? `the owner's stop is on${sinceText(shown)}: this kit signs and sends nothing new from this folder. Only \`resume\` ends it, with the owner's approval; \`repair\` and \`restore\` do not.`
     : "the kit cannot read whether this folder was stopped, so it counts as stopped and nothing new is signed. Tell the owner.";
 
 /** One sentence on why it counts as stopped. */

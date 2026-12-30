@@ -11,7 +11,7 @@ import { freshHome, raisesInForce } from "./helpers.js";
 freshHome();
 const { initWallet } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { Refused } = await import("../src/errors.js");
 const { WSOL_MINT } = await import("../src/swap/solana.js");
 const { USDC_MINT } = await import("../src/solana.js");
@@ -123,11 +123,14 @@ test("Solana: with the gate off (the default) nothing stops a swap, not even a `
   for (const g of [NO, SOL_CAUTION, { verdict: "unknown" }, undefined]) assert.equal((await solRun(g)).reachedJupiter, true, JSON.stringify(g));
 });
 
-test("Solana: the gate is read only from an answer whose signature was verified", async () => {
+test("Solana: an answer whose signature was not verified cannot clear the owner's check gate, and its `no` still stops", async () => {
   setGate("no", "refuse");
-  const planned = { n: 0 };
-  const deps = { ...solDeps({ verdict: "go" }, planned), verifySignature: async () => { throw new Error("bad_signature"); } };
-  assert.deepEqual(await rules(prepareSwap({ chain: "solana", from: "USDC", to: "SOL", amount: "11" }, deps)), ["signature_unverified"]);
+  for (const [verdict, rule] of [["go", "check_unavailable"], ["no", "check_no"]]) {
+    const planned = { n: 0 };
+    const deps = { ...solDeps({ verdict }, planned), verifySignature: async () => { throw new Error("bad_signature"); } };
+    assert.deepEqual(await rules(prepareSwap({ chain: "solana", from: "USDC", to: "SOL", amount: "11" }, deps)), [rule], verdict);
+    assert.equal(planned.n, 0);
+  }
 });
 
 test("Solana: a caution is a line in the swap's output (the part and the rule), and a go is not", async () => {

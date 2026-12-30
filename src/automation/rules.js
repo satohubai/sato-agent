@@ -11,14 +11,22 @@ import { parseSchedule } from "./schedule.js";
 
 export const TYPES = ["recurring", "when", "limit", "stop", "rebalance"];
 export const MISSED = ["skip", "run_one"];
-export const DEFAULT_MAX_FAILURES = 3;
-export const DEFAULT_COOLDOWN_MS = 3_600_000;
-export const DEFAULT_MAX_SWAPS = 3;
+/** How far off its weight an asset is before a rebalance swaps, in percentage points. The owner can set any other, 0 included. */
 export const DEFAULT_DRIFT_PCT = 5;
-/** What is left in the gas coin and never counted by a rebalance, in USD. */
+/** What is left in the gas coin and never counted by a rebalance, in USD. The owner can set any other, 0 included. */
 export const DEFAULT_KEEP_GAS_USD = 2;
+/**
+ * The form of a rule since v0.8.0: a cap the owner did not set is null and never binds. A rule without it was saved by a kit up to
+ * v0.7.4, which wrote its own defaults (OLD_DEFAULTS) where the owner typed nothing (`oldDefaults` below).
+ */
+export const RULE_FORMAT = 2;
+const OLD_DEFAULTS = { "max-failures": 3, cooldown: 3_600_000, "max-swaps": 3 };
 
-const UNIT = { m: 60_000, h: 3_600_000, d: 86_400_000 };
+/** After a run that started and failed, the next waits this long, twice as long each time it fails again, up to RETRY_MAX_MS. */
+export const RETRY_FIRST_MS = 60_000;
+export const RETRY_MAX_MS = 3_600_000;
+
+const UNIT = { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 
 /**
  * The commands a rule may run. `takes`: its options (true = required). `spends`: it can move money, so the owner's caps, the dry run
@@ -43,12 +51,14 @@ export const ACTIONS = Object.freeze({
 const ACTION_FLAGS = ["chain", "from", "to", "amount", "asset", "slippage-bps", "url", "method", "data", "market", "side", "size", "leverage"];
 /** Flags no rule can hold. */
 const NEVER = ["skip-check", "header", "collect", "give-up", "dry-run-child"];
+/** Automation's own flags that are about every rule or the daemon, not about one rule. */
+const NOT_A_RULES = { "max-rules": "auto set all --max-rules <n|none>", every: "auto daemon --every <10s>" };
 const CONDITION_FLAGS = ["price", "balance", "changes", "slug", "above", "below"];
 const BY_TYPE = {
   recurring: ["schedule", "missed"],
   when: [...CONDITION_FLAGS, "cooldown", "repeat", "once"],
-  limit: ["max-price", "min-price", "once"],
-  stop: ["trigger", "max-price", "min-price", "once"],
+  limit: ["max-price", "min-price", "once", "cooldown"],
+  stop: ["trigger", "max-price", "min-price", "once", "cooldown"],
   rebalance: ["schedule", "missed", "weights", "drift", "max-swaps", "keep-gas"],
 };
 const TYPE_FLAGS = [...new Set(Object.values(BY_TYPE).flat())];
@@ -58,15 +68,31 @@ const positive = (v, what) => {
   if (!/^\d{1,15}(\.\d{1,18})?$/.test(String(v)) || !(Number(v) > 0)) throw need(`${what} must be a number above 0`);
   return Number(v);
 };
-const whole = (v, what, max = 1_000_000) => {
-  if (!/^\d{1,7}$/.test(String(v)) || Number(v) < 1 || Number(v) > max) throw need(`${what} must be a whole number from 1 to ${max}`);
+const orZero = (v, what) => (/^0+(\.0+)?$/.test(String(v)) ? 0 : positive(v, what));
+const whole = (v, what) => {
+  if (!/^\d{1,15}$/.test(String(v)) || Number(v) < 1) throw need(`${what} must be a whole number, 1 or more`);
   return Number(v);
 };
 export function duration(v, what) {
-  const m = /^(\d{1,5})([mhd])$/.exec(String(v));
-  if (!m || !(Number(m[1]) > 0)) throw need(`${what} is written like 30m, 6h or 7d`);
+  const m = /^(\d{1,5})([smhd])$/.exec(String(v));
+  if (!m || !(Number(m[1]) > 0)) throw need(`${what} is written like 30s, 30m, 6h or 7d`);
   return Number(m[1]) * UNIT[m[2]];
 }
+/** A cap the owner may leave out: null (no cap) when it is not given or is `none`, else what `read` makes of it. */
+const orNone = (v, what, read) => (v === undefined || v === "none" ? null : read(v, what));
+/** Any slippage a swap itself takes (src/swap/run.js). */
+const slippageBps = (v) => {
+  if (!/^\d{1,4}$/.test(String(v)) || Number(v) < 1) throw need("--slippage-bps must be a whole number of basis points from 1 to 9999");
+  return String(Number(v));
+};
+/** `--retry-wait`: null (the growing wait) for `auto` or nothing, 0 for `none`, else a fixed wait. */
+const retryWait = (v) => (v === undefined || v === "auto" ? null : v === "none" ? 0 : duration(v, "--retry-wait"));
+const driftOf = (v) => {
+  const drift = orZero(v, "--drift");
+  if (drift >= 100) throw need("--drift is a number of percentage points under 100");
+  return drift;
+};
+const keepGas = (v) => (v === "none" ? 0 : orZero(v, "--keep-gas"));
 /** A date, or a time from now (`30d`), as the owner typed it. */
 export function expiryAt(typed, from) {
   if (typed === null) return null;
@@ -199,16 +225,13 @@ function rebalanceOf(flags) {
   }
   const total = Object.values(weights).reduce((a, b) => a + b, 0);
   if (Object.keys(weights).length < 2 || Math.abs(total - 100) > 0.001) throw need("--weights needs at least two assets, adding up to 100");
-  const drift = flags.drift === undefined ? DEFAULT_DRIFT_PCT : positive(flags.drift, "--drift");
-  if (drift > 50) throw need("--drift is a number of percentage points, at most 50");
-  const slippage = flags["slippage-bps"] === undefined ? null : String(whole(flags["slippage-bps"], "--slippage-bps", 500));
   return {
     chain,
     weights,
-    drift_pct: drift,
-    max_swaps: flags["max-swaps"] === undefined ? DEFAULT_MAX_SWAPS : whole(flags["max-swaps"], "--max-swaps", 10),
-    keep_gas_usd: flags["keep-gas"] === undefined ? DEFAULT_KEEP_GAS_USD : positive(flags["keep-gas"], "--keep-gas"),
-    slippage_bps: slippage,
+    drift_pct: flags.drift === undefined ? DEFAULT_DRIFT_PCT : driftOf(flags.drift),
+    max_swaps: orNone(flags["max-swaps"], "--max-swaps", whole),
+    keep_gas_usd: flags["keep-gas"] === undefined ? DEFAULT_KEEP_GAS_USD : keepGas(flags["keep-gas"]),
+    slippage_bps: flags["slippage-bps"] === undefined ? null : slippageBps(flags["slippage-bps"]),
   };
 }
 
@@ -231,6 +254,7 @@ export function capsOf(flags) {
 export function buildRule(type, flags) {
   if (!TYPES.includes(type)) throw need(`auto add <${TYPES.join("|")}>`);
   for (const f of NEVER) if (flags[f] !== undefined) throw need(`--${f} cannot be part of a rule`);
+  for (const [f, where] of Object.entries(NOT_A_RULES)) if (flags[f] !== undefined) throw need(`--${f} is not part of a rule: \`sato-agent ${where}\``);
   for (const f of TYPE_FLAGS) if (flags[f] !== undefined && !BY_TYPE[type].includes(f)) throw need(`--${f} is not an option of \`auto add ${type}\``);
   const def = { type, name: flags.name ? String(flags.name).slice(0, 60) : null };
 
@@ -258,12 +282,41 @@ export function buildRule(type, flags) {
     // Once is the default; `--once` says it out loud.
     if (flags.once && flags.repeat) throw need("--once and --repeat say opposite things: give one, or neither (then it runs once)");
     def.repeat = Boolean(flags.repeat) && type === "when";
-    def.cooldown_ms = flags.cooldown === undefined ? DEFAULT_COOLDOWN_MS : duration(flags.cooldown, "--cooldown");
+    def.cooldown_ms = orNone(flags.cooldown, "--cooldown", duration);
   }
-  def.max_failures = flags["max-failures"] === undefined ? DEFAULT_MAX_FAILURES : whole(flags["max-failures"], "--max-failures", 100);
+  def.max_failures = orNone(flags["max-failures"], "--max-failures", whole);
+  def.retry_wait_ms = retryWait(flags["retry-wait"]);
   def.caps = capsOf(flags);
+  def.format = RULE_FORMAT;
   return def;
 }
+
+const savedAt = { "max-failures": (r) => r.max_failures, cooldown: (r) => r.cooldown_ms, "max-swaps": (r) => r.rebalance?.max_swaps };
+
+/**
+ * The caps of a rule saved by a kit up to v0.7.4 that hold exactly what that kit filled in. `kit`: it did, for certain, so they do
+ * not bind (a limit or stop order took no --cooldown). `unsure`: the owner may have typed the same number, so they stay.
+ * `typed`: the flags the ledger shows the owner set on this rule later (`auto set`), which are theirs whatever the number.
+ */
+export function oldDefaults(rule, typed = []) {
+  if (rule.format) return { kit: [], unsure: [] };
+  const same = Object.keys(OLD_DEFAULTS).filter((f) => savedAt[f](rule) === OLD_DEFAULTS[f] && !typed.includes(f));
+  const byKit = (f) => f === "cooldown" && (rule.type === "limit" || rule.type === "stop");
+  return { kit: same.filter(byKit), unsure: same.filter((f) => !byKit(f)) };
+}
+
+/** The least time between two firings of a condition, in milliseconds. 0: none was set. */
+export const cooldownOf = (rule, typed = []) => (oldDefaults(rule, typed).kit.includes("cooldown") ? 0 : (rule.cooldown_ms ?? 0));
+
+/**
+ * The least time between two failures that count toward --max-failures, in milliseconds. A limit or stop order saved by a kit up to
+ * v0.7.4 tried once an hour, so its 3 failures took hours. It now looks every minute: counted at that pace, a few minutes without a
+ * price would switch a stop-loss off.
+ */
+export const failureSpacingOf = (rule, typed = []) => (oldDefaults(rule, typed).kit.includes("cooldown") ? OLD_DEFAULTS.cooldown : 0);
+
+/** How long a rule waits after its `tries`th failure in a row of a run that started. */
+export const retryWaitOf = (rule, tries) => rule.retry_wait_ms ?? Math.min(RETRY_FIRST_MS * 2 ** Math.min(tries - 1, 20), RETRY_MAX_MS);
 
 /** Can this rule move money? */
 export const spends = (def) => Boolean(ACTIONS[def.action.do]?.spends);
@@ -304,7 +357,17 @@ export function commandText(def, extra) {
   return ["sato-agent", ...words, ...shown, ...positionals.map((p) => quoted(shownUrl(p)))].join(" ");
 }
 
-const span = (ms) => (ms % UNIT.d === 0 ? `${ms / UNIT.d}d` : ms % UNIT.h === 0 ? `${ms / UNIT.h}h` : `${ms / UNIT.m}m`);
+export const span = (ms) => {
+  const unit = ["d", "h", "m"].find((u) => ms % UNIT[u] === 0) ?? "s";
+  return `${ms / UNIT[unit]}${unit}`;
+};
+
+/** What a rule does after a failure, in one line. */
+function failureText(def) {
+  const wait = def.retry_wait_ms === 0 ? "it does not wait before the next one" : `the next one waits ${def.retry_wait_ms ? span(def.retry_wait_ms) : `${span(RETRY_FIRST_MS)}, then twice as long each time, up to ${span(RETRY_MAX_MS)}`}, since a failed try can cost network fees`;
+  const after = spends(def) ? ` After a run that was started and failed, ${wait}.` : "";
+  return `${def.max_failures == null ? "It stays on after a failure." : `It turns itself off after ${def.max_failures} failure${def.max_failures === 1 ? "" : "s"} in a row.`}${after}`;
+}
 
 function capsText(caps) {
   const parts = [
@@ -327,7 +390,7 @@ export function describe(def) {
       : `the ${w.kind === "price" ? `independent (${priceName()}) price of ${w.asset} in USD` : `${w.asset} balance on ${labelOf(w.chain)}`} is at or ${w.side} ${w.level}`;
   const lines = [];
   if (def.type === "recurring") lines.push(`Runs ${what()} on the schedule "${def.schedule}".`);
-  if (def.type === "when") lines.push(`When ${condition}, runs ${what()}. ${def.repeat ? `It can run again after ${span(def.cooldown_ms)} while the condition holds.` : "It runs once."}`);
+  if (def.type === "when") lines.push(`When ${condition}, runs ${what()}. ${!def.repeat ? "It runs once." : def.cooldown_ms ? `It can run again after ${span(def.cooldown_ms)} while the condition holds.` : "It runs again at every look while the condition holds (`--cooldown 1h` would space the runs)."}`);
   if (def.type === "limit" || def.type === "stop") {
     lines.push(`A ${def.type} order: when ${condition}, runs ${what()} once.`);
     if (def.bound) lines.push(`The swap is refused unless the least it can pay out is ${def.bound.min_out} ${String(def.action.args.to).toUpperCase()} (a price no ${def.bound.max_price !== undefined ? `higher than ${def.bound.max_price}` : `lower than ${def.bound.min_price}`}).`);
@@ -337,45 +400,56 @@ export function describe(def) {
   if (w && !def.repeat) lines.push("A run that was refused, or that failed with nothing spent, does not use up its one time; a run that was cut off does, whatever it did. `auto resume` lets it run once more.");
   if (def.type === "rebalance") {
     const r = def.rebalance;
-    lines.push(`On the schedule "${def.schedule}", brings ${labelOf(r.chain)} holdings back to ${Object.entries(r.weights).map(([s, p]) => `${p}% ${s}`).join(", ")} when one is off by more than ${r.drift_pct} points, with at most ${r.max_swaps} swaps a run. $${r.keep_gas_usd} of the gas coin is left out. Stablecoins are counted as $1.`);
+    lines.push(`On the schedule "${def.schedule}", brings ${labelOf(r.chain)} holdings back to ${Object.entries(r.weights).map(([s, p]) => `${p}% ${s}`).join(", ")} when one is off by more than ${r.drift_pct} points${r.max_swaps == null ? "" : `, with at most ${r.max_swaps} swap${r.max_swaps === 1 ? "" : "s"} a run`}. ${r.keep_gas_usd > 0 ? `$${r.keep_gas_usd} of the gas coin is left out.` : "None of the gas coin is kept back."} Stablecoins are counted as $1.`);
   }
   if (def.missed) lines.push(def.missed === "skip" ? "A run missed while this was not running is recorded, not made up." : "After a gap, at most one missed run is made up.");
   for (const h of hiddenParts(def)) lines.push(`The ${h.what} is not shown here: ${h.bytes} bytes, sha256 ${h.sha256}. \`sato-agent auto show <id>\` prints it in full in a terminal.`);
-  lines.push(capsText(def.caps), `It turns itself off after ${def.max_failures} failures in a row.`);
+  lines.push(capsText(def.caps), failureText(def));
   if (spends(def)) lines.push("Every run is held to the wallet's limits, checks and fees as if it were typed, and asks no one.");
   return lines;
 }
 
-/** The fields `auto set` can change, and whether a new value lets the rule do more. */
+/** A cap lets more through when it goes up or away. Null: no cap. */
+export const moreThan = (was, is) => (was ?? null) !== null && (is === null || is > was);
+const isRebalance = (def) => def.type === "rebalance";
+const missedOf = (v) => {
+  if (!MISSED.includes(v)) throw need("--missed is skip or run_one");
+  return v;
+};
+
+/** The fields `auto set` can change, how each is read, and whether a new value lets the rule do more. */
 const CHANGES = {
-  "max-usd-per-run": { at: ["caps", "max_usd_per_run"], wider: (was, is) => was !== null && (is === null || is > was) },
-  "max-usd-per-day": { at: ["caps", "max_usd_per_day"], wider: (was, is) => was !== null && (is === null || is > was) },
-  "max-runs": { at: ["caps", "max_runs"], wider: (was, is) => was !== null && (is === null || is > was) },
+  "max-usd-per-run": { at: ["caps", "max_usd_per_run"], wider: moreThan },
+  "max-usd-per-day": { at: ["caps", "max_usd_per_day"], wider: moreThan },
+  "max-runs": { at: ["caps", "max_runs"], wider: moreThan },
   expires: { at: ["caps", "expires"], wider: (was, is, rule, now) => rule.expires_at !== null && (is === null || Date.parse(expiryAt(is, now)) > Date.parse(rule.expires_at)) },
-  "max-failures": { at: ["max_failures"], wider: (was, is) => is > was },
-  cooldown: { at: ["cooldown_ms"], wider: (was, is) => is < was, of: (def) => def.cooldown_ms !== undefined },
-  missed: { at: ["missed"], wider: (was, is) => was === "skip" && is === "run_one", of: (def) => def.missed !== undefined },
+  "max-failures": { at: ["max_failures"], read: (v) => orNone(v, "--max-failures", whole), wider: moreThan },
+  "retry-wait": { at: ["retry_wait_ms"], read: retryWait, wider: (was, is, rule) => retryWaitOf({ retry_wait_ms: is }, 1) < retryWaitOf(rule, 1) || (is !== null && is < RETRY_MAX_MS && (was ?? null) === null) },
+  cooldown: { at: ["cooldown_ms"], read: (v) => orNone(v, "--cooldown", duration), wider: (was, is) => (is ?? 0) < (was ?? 0), of: (def) => def.cooldown_ms !== undefined },
+  missed: { at: ["missed"], read: missedOf, wider: (was, is) => was === "skip" && is === "run_one", of: (def) => def.missed !== undefined },
+  "max-swaps": { at: ["rebalance", "max_swaps"], read: (v) => orNone(v, "--max-swaps", whole), wider: moreThan, of: isRebalance },
+  drift: { at: ["rebalance", "drift_pct"], read: driftOf, wider: (was, is) => is < was, of: isRebalance },
+  "keep-gas": { at: ["rebalance", "keep_gas_usd"], read: keepGas, wider: (was, is) => is < was, of: isRebalance },
 };
 export const SET_FLAGS = Object.freeze(Object.keys(CHANGES));
 
+/** Does this `auto set` flag mean anything for this rule? */
+export const applies = (rule, flag) => !CHANGES[flag].of || CHANGES[flag].of(rule);
+/** `--max-rules` of `auto set all`: how many rules this folder may hold, or null for any number. */
+export const maxRulesOf = (v) => orNone(v, "--max-rules", whole);
+
 /** `auto set`'s flags against a rule: `{ typed, changes: [{ flag, at, value, wider }], widens }`. */
 export function changesOf(rule, flags, now) {
+  if (flags["max-rules"] !== undefined) throw need("--max-rules is about all the rules: `sato-agent auto set all --max-rules <n|none>`");
   const typed = Object.fromEntries(SET_FLAGS.filter((f) => flags[f] !== undefined).map((f) => [f, String(flags[f])]));
-  if (!Object.keys(typed).length) throw need(`auto set <id> takes ${SET_FLAGS.map((f) => `--${f}`).join(", ")} (a cap can be \`none\`)`);
+  if (!Object.keys(typed).length) throw need(`auto set <id|all> takes ${SET_FLAGS.map((f) => `--${f}`).join(", ")} (a cap can be \`none\`), and \`all\` also --max-rules`);
   const caps = capsOf(flags);
   const changes = [];
   let widens = false;
   for (const [flag, text] of Object.entries(typed)) {
     const spec = CHANGES[flag];
-    if (spec.of && !spec.of(rule)) throw need(`--${flag} does not apply to a ${rule.type} rule`);
-    let value;
-    if (spec.at[0] === "caps") value = caps[spec.at[1]];
-    else if (flag === "max-failures") value = whole(text, "--max-failures", 100);
-    else if (flag === "cooldown") value = duration(text, "--cooldown");
-    else {
-      if (!MISSED.includes(text)) throw need("--missed is skip or run_one");
-      value = text;
-    }
+    if (!applies(rule, flag)) throw need(`--${flag} does not apply to a ${rule.type} rule`);
+    const value = spec.read ? spec.read(text) : caps[spec.at[1]];
     const was = spec.at.reduce((o, k) => o[k], rule);
     const wider = spec.wider(was, value, rule, now);
     widens ||= wider;

@@ -9,16 +9,16 @@ signature stay in the kit, so they work the same way from Python as from a termi
 1. Install the kit first (Node 20.18 or newer). This package does not contain it.
 
    ```sh
-   npm install -g --ignore-scripts sato-agent@0.7.4
+   npm install -g --ignore-scripts sato-agent@0.8.0
    # Or from GitHub, pinned, in a folder of its own:
-   #   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.7.4
+   #   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.8.0
    ```
 
 2. Install this package. It is on PyPI as `sato-agent`.
 
    ```sh
-   python -m pip install sato-agent==0.7.4            # no dependencies
-   python -m pip install "sato-agent[mcp]==0.7.4"     # adds the official MCP SDK, for SatoAgentMCP
+   python -m pip install sato-agent==0.8.0            # no dependencies
+   python -m pip install "sato-agent[mcp]==0.8.0"     # adds the official MCP SDK, for SatoAgentMCP
    ```
 
 Python 3.10 or newer.
@@ -95,15 +95,15 @@ async def main():
 asyncio.run(main())
 ```
 
-The server offers read tools from the start. For the action tools, which can spend, the owner runs
-`sato-agent mcp actions on` once (it takes effect 24 hours later); no tool raises a limit. `call_tool` returns the same
+The server offers read tools and the action tools, which can spend, from the start. An action asks for the owner's approval
+until the owner automates it. `sato-agent mcp actions off` turns the action tools off; no tool raises a limit. `call_tool` returns the same
 document as the command line and raises the same exceptions. The server gets the kit's own
 `SATO_AGENT_*` variables, `env` and the SDK's short default environment, and no others, so your model
 provider's key is not passed to it.
 
 ## Frameworks
 
-In [`examples/`](https://github.com/satohubai/sato-agent/tree/v0.7.4/python/examples). Each hands a model lookups only, so none of them signs or spends.
+In [`examples/`](https://github.com/satohubai/sato-agent/tree/v0.8.0/python/examples). Each hands a model lookups only, so none of them signs or spends.
 
 | File | For |
 |---|---|

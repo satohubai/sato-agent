@@ -28,3 +28,12 @@ export function userAgentOverride(env = process.env) {
 export function userAgent(env = process.env) {
   return userAgentOverride(env) ?? USER_AGENT;
 }
+
+// Which shape of answers this version reads. Sato Hub answers a request that names a contract in exactly that shape, so a later
+// change on its side cannot stop a kit that is already installed. A kit that sends no number is older than v0.8.0. It is raised
+// only when the kit needs an answer the old shape does not have, never with an ordinary release.
+export const CONTRACT_HEADER = "x-sato-kit-contract";
+export const HUB_CONTRACT = 1;
+
+/** The headers every request to Sato Hub carries: who asks, and the shape of answer it reads. Never used for another server. */
+export const hubHeaders = (env = process.env) => ({ "user-agent": userAgent(env), [CONTRACT_HEADER]: String(HUB_CONTRACT) });

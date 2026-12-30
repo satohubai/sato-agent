@@ -118,26 +118,38 @@ export const kitUpdateCommand = (version) => `npm install --ignore-scripts --pre
 /** The same version from GitHub, for a computer that installs from there. */
 export const kitUpdateSource = (version) => `github:satohubai/sato-agent#v${version}`;
 
+/** The longest that line may be: what every place that prints it cuts it at. */
+export const KIT_UPDATE_LINE_MAX = 1000;
+
 /**
  * The one line shown when a verified Sato Hub answer says a newer kit is needed (src/kit-update.js). `notice` is what
  * readKitUpdate returned. Information only: it changes no check, limit or approval, and the kit never updates itself.
+ *
+ * It starts with what to do and the command. The same line is shown with a swap that goes ahead, so it says when to send the swap
+ * again: one that went through must not be sent twice. Whoever prints the line cuts it at KIT_UPDATE_LINE_MAX characters, so the
+ * room is taken from the link and then from Sato Hub's reason, never from the command.
  */
 export function kitUpdateLine(notice) {
   if (!notice) return null;
-  let reason = clean(notice.reason, 240);
+  const start = `Please update Sato Agent to the latest version: \`${kitUpdateCommand(notice.min_version)}\`. If this swap did not go through, send it again after the update.`;
+  const about = ` You have ${notice.installed}; the update is ${notice.min_version}. Tell the owner: the kit does not update itself. To install from GitHub instead, end the command in ${kitUpdateSource(notice.min_version)}.`;
+  const link = notice.url && notice.url.length <= 200 ? ` Details: ${notice.url}` : "";
+  const says = " Sato Hub says: ";
+  const room = KIT_UPDATE_LINE_MAX - start.length - about.length - says.length - link.length - 2; // "…" or "." after the reason
+  let reason = room > 0 ? clean(notice.reason, Math.min(240, room)) : "";
   if (reason && !/[.!?…]$/.test(reason)) reason += ".";
-  return `A newer Sato Agent kit is available (you run ${notice.installed}, this route needs ${notice.min_version} or later). Sato Hub says: ${reason} Update: ${kitUpdateCommand(notice.min_version)} (from GitHub instead: the same command ending in ${kitUpdateSource(notice.min_version)})${notice.url ? ` (details: ${notice.url})` : ""}. Nothing about this swap's checks changes; tell the owner, the kit does not update itself.`;
+  return `${start}${about}${reason ? `${says}${reason}` : ""}${link}`;
 }
 
 /**
- * Sato Hub's launch pause (v0.5.3): while it is on, a swap or bridge request is answered with `withheld: { rule: "P0", reason }`,
- * no venue and no transaction. Returns the plain sentence to show the owner (the server's reason, cleaned and cut, then what that
- * means for the bot), or null when the answer is not the pause. `action` is "swap" or "bridge".
+ * Sato Hub's launch pause (v0.5.3): while it is on, a request for a swap, a bridge or a perp opening is answered with
+ * `withheld: { rule: "P0", reason }`, no venue and no transaction. Returns the plain sentence to show the owner (that new trades are
+ * paused, the server's reason, cleaned and cut, then what still works), or null when the answer is not the pause.
  */
-export function satoPausedMessage(body, action = "swap") {
+export function satoPausedMessage(body) {
   if (!body || typeof body !== "object" || body.withheld?.rule !== "P0") return null;
   let reason = typeof body.withheld.reason === "string" ? clean(body.withheld.reason, 200) : "";
   if (reason && !/[.!?…]$/.test(reason)) reason += ".";
   // The reason is the server's own text, read before its signature is checked (nothing is signed either way): say whose words it is.
-  return `${reason ? `Sato Hub says: ${reason} ` : "Sato Hub has paused swaps and bridges for now. "}Nothing was built or signed. Try again later; do not ${action === "bridge" ? "bridge" : "swap"} another way.`;
+  return `Sato Hub has paused new trades for now. ${reason ? `Sato Hub says: ${reason} ` : ""}Nothing was built or signed. Closing perp positions, sends and x402 payments still work.`;
 }

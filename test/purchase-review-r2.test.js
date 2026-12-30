@@ -12,7 +12,7 @@ import { CODE, bitrefillWorld } from "./bitrefill-world.js";
 const home = freshHome();
 const { initWallet } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const B = await import("../src/bitrefill.js");
 
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));

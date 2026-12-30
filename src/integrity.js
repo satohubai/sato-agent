@@ -21,10 +21,9 @@
 //
 // If anything is missing, cut short, out of order or does not match, every spend is refused (ledger_tampered, policy_tampered,
 // wallet_tampered, wallet_missing) until the owner asks for `sato-agent repair`. Deleting a file never unlocks spending: a wallet
-// with no seal next to it is refused, never treated as a new install. A repair that cannot see the last 24 hours (a broken
-// ledger) pauses spending for 24 hours from the repair, and so does a restore into a folder that never held that wallet. The owner
-// can end such a pause early with an approved `sato-agent unpause` (src/policy.js unpausePlan / endPause): never while frozen, never
-// with limits looser than the owner's recorded ones, never shortening a raise's wait, and never touching the 24-hour total.
+// with no seal next to it is refused, never treated as a new install. A repair, a restore or an upgrade never pauses spending: once
+// the folder is sealed again the agent works at once, under the owner's own limits if they set any. Pauses written by v0.6.0 to
+// v0.7.4 (`paused_until` on a ledger line) stay in the ledger as history and stop nothing.
 //
 // Honest scope: there is no secret in this. Any key would sit on this same computer, readable by the same user, so a program
 // running as this user that recomputes every hash and rewrites the seal leaves a consistent record. What it catches is the
@@ -34,16 +33,14 @@
 import fs from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { home, parsePrivate, paths, withLockSync, writePrivate } from "./store.js";
+import { home, paths, withLockSync, writePrivate } from "./store.js";
 import { speaksOfModules } from "./modules.js";
-import { policyShapeProblems, queuedFromNothing, raisesBetween } from "./policy.js";
+import { policyShapeProblems, raisesBetween, stricterPolicy } from "./policy.js";
 import { PlainError } from "./errors.js";
 import { hideRpcInRow } from "./rpc-redact.js";
 
 export const ZERO_HASH = "0".repeat(64);
 export const INTEGRITY_SCHEMA = "sato-agent.integrity/v1";
-/** How long spending stays paused after a repair or a restore that cannot see what the wallet spent before. */
-export const PAUSE_MS = 24 * 60 * 60 * 1000;
 
 const LOCK = { name: "ledger" };
 const UNREADABLE = Symbol("unreadable");
@@ -129,17 +126,28 @@ export const lastLedgerRepair = (rows) => rows.findLastIndex((r) => r?.kind === 
 const upgradeLine = (rows) => rows.findLastIndex((r) => r?.kind === "integrity" && r.status === "started");
 
 /**
- * The last policy the ledger recorded (`to` of the last policy line), or null. Lines before the latest repair of a broken
- * ledger do not count: a line planted in a ledger that no longer matched its seal must not come back as "the owner's limits".
+ * The last policy the ledger recorded, or null: `to` of a policy line, or `policy` of the line an upgrade or a repair wrote (the
+ * limits it left in force). Lines before the latest repair of a broken ledger do not count: a line planted in a ledger that no
+ * longer matched its seal must not come back as "the owner's limits". Nor do lines from before the upgrade sealed the folder.
  */
 export function lastRecordedPolicy(rows = ledgerLines().rows) {
-  // (nor do lines from before the upgrade sealed the folder: once sealed, the upgrade's own policy line says what was kept)
-  const trusted = Math.max(lastLedgerRepair(rows), upgradeLine(rows));
-  for (let i = rows.length - 1; i > trusted; i--) {
+  const trusted = Math.max(lastLedgerRepair(rows), upgradeLine(rows), 0);
+  for (let i = rows.length - 1; i >= trusted; i--) {
     const r = rows[i];
-    if (r?.kind === "policy" && r.to && typeof r.to === "object") return r.to;
+    const p = r?.kind === "policy" ? r.to : r?.kind === "integrity" ? r.policy : null;
+    if (p && typeof p === "object") return p;
   }
   return null;
+}
+
+/**
+ * The recorded policy, wherever its line is, whose file has exactly the digest the seal holds, or null. The digest vouches for it,
+ * so it is the owner's own even on a line `lastRecordedPolicy` does not trust (a folder sealed or repaired by a version that did
+ * not write the limits down).
+ */
+function policyWithDigest(rows, digest) {
+  if (typeof digest !== "string") return null;
+  return rows.findLast((r) => r?.kind === "policy" && r.to && typeof r.to === "object" && sha256(policyFileText(r.to)) === digest)?.to ?? null;
 }
 
 /**
@@ -206,30 +214,28 @@ function chose(text) {
 }
 
 /**
- * Did the owner of this folder ever choose modules (src/modules.js)? true, false, or "unknown" when what would say so is gone or does not
- * match its seal. `integ`: null when there is no seal, UNREADABLE when it is damaged. `wallet`: is there a wallet file. `neverSealed`: the
- * folder is one that no version with a seal has written to; modules came long after the seal, so nobody chose any there.
+ * Did the owner of this folder ever choose modules (src/modules.js)? Only what says so counts: the policy, a ledger line, or the seal's
+ * mark. Files that are gone or damaged are no sign of a choice (they stop spending by themselves, until a repair). `integ`: null when
+ * there is no seal, UNREADABLE when it is damaged.
  */
-function choiceOf({ policyText, integ, L, wallet, neverSealed }) {
+function choiceOf({ policyText, integ, L }) {
   if (chose(policyText).modules_chosen || L.rows.some((r) => r?.kind === "policy" && (speaksOfModules(r.to) || speaksOfModules(r.from)))) return true;
-  if (integ && integ !== UNREADABLE && integ.modules_chosen) return integ.modules_chosen;
-  if (neverSealed) return false;
-  if (integ === UNREADABLE) return "unknown";
-  // A wallet that no seal names: the seal it had is gone, and with it the mark.
-  if (wallet && !integ?.wallet) return "unknown";
-  if (!integ || (policyText === null ? null : sha256(policyText)) === (integ.policy_sha256 ?? null)) return false;
-  // The policy is not the sealed one, so the ledger has to say it, and it can only while it is the one that was sealed.
-  return verifyLedger(L, integ.ledger) === null ? false : "unknown";
+  // Versions up to v0.7.4 also marked "unknown", after a repair that could not tell: not a choice.
+  return Boolean(integ) && integ !== UNREADABLE && integ.modules_chosen === true;
 }
 
 /**
- * The same from the files as they are now, for the check before a command (src/grants.js). The wallet file is not opened, only looked for,
- * so an old-looking ledger is taken for an older folder's here; `walletNotSealed` tells the two apart.
+ * The same from the files as they are now, for the check before a command (src/grants.js). "unknown" while neither policy.json nor the
+ * ledger is what was sealed: the line that named the modules may be the one that is gone. Only until a repair, which settles it.
  */
 export function choiceMade() {
+  const policyText = readText(paths.policy());
   const integ = readJsonOr(paths.integrity());
   const L = ledgerLines();
-  return choiceOf({ policyText: readText(paths.policy()), integ, L, wallet: fs.existsSync(paths.wallet()), neverSealed: integ === null && isLegacy(L) });
+  if (choiceOf({ policyText, integ, L })) return true;
+  if (!integ || integ === UNREADABLE) return false;
+  const digest = policyText === null ? null : sha256(policyText);
+  return digest !== (integ.policy_sha256 ?? null) && verifyLedger(L, integ.ledger) !== null ? "unknown" : false;
 }
 
 /** What the seal of a pre-chain folder should say about policy.json: its digest, or the recorded policy's when the file allows more. */
@@ -258,7 +264,7 @@ const ledgerProblem = (detail) => ({
   rule: "ledger_tampered",
   limit: null,
   observed: detail,
-  message: `spending is frozen: the spend record (ledger.jsonl) does not match its seal: ${detail}. That happens when the ledger is edited, cut short or deleted, or when a Grok Reset brought back an older copy of this computer. Tell the owner. Only the owner can ask for \`sato-agent repair\`; spending then stays paused for 24 hours, because the missing lines could hide spends, unless the owner then approves \`sato-agent unpause\` to end that pause.`,
+  message: `spending is frozen: the spend record (ledger.jsonl) does not match its seal: ${detail}. That happens when the ledger is edited, cut short or deleted, or when a Grok Reset brought back an older copy of this computer. Tell the owner. Only the owner can ask for \`sato-agent repair\`; spending works again as soon as it is done.`,
 });
 const policyProblem = (detail) => ({
   rule: "policy_tampered",
@@ -305,42 +311,19 @@ function problemsNow() {
     const digest = policyText === null ? null : sha256(policyText);
     const want = integ.policy_sha256 ?? null;
     if (digest !== want) problems.push(policyProblem(policyText === null ? "is missing" : want === null ? "appeared outside the kit" : "was changed outside the kit"));
-    if (!sealedWallet && wallet !== null && wallet !== UNREADABLE) problems.push({ rule: "wallet_tampered", limit: null, observed: wallet.evm, message: `spending is frozen: a wallet file (${wallet.evm} / ${wallet.solana}) is here that the kit did not create or restore in this folder. Tell the owner. Only the owner can ask for \`sato-agent repair\` to keep it as this folder's wallet; spending then stays paused for 24 hours.` });
+    if (!sealedWallet && wallet !== null && wallet !== UNREADABLE) problems.push({ rule: "wallet_tampered", limit: null, observed: wallet.evm, message: `spending is frozen: a wallet file (${wallet.evm} / ${wallet.solana}) is here that the kit did not create or restore in this folder. Tell the owner. Only the owner can ask for \`sato-agent repair\` to keep it as this folder's wallet.` });
   }
   const w = walletProblem(wallet, expected);
   if (w) problems.unshift(w);
-  const { pausedUntil, pauseAt } = pauseIn(L.rows);
-  return { problems, adoptable, sealed: integ !== null && integ !== UNREADABLE, wallet: sealedWallet, expected, pausedUntil, pauseAt, pauseCause: pauseCauseOf(L.rows[pauseAt]), policyText, L, integ, walletNow: wallet };
+  return { problems, adoptable, sealed: integ !== null && integ !== UNREADABLE, wallet: sealedWallet, expected, policyText, L, integ, walletNow: wallet };
 }
 
 /**
- * The pause these ledger lines put spending under: a repair or a restore that could not see the wallet's last 24 hours pauses it; a
- * later line never shortens a pause, except the owner's approved `unpause` line, which ends the pause it was shown (up to that time)
- * and nothing later.
- */
-function pauseIn(rows) {
-  let pausedUntil = null;
-  let pauseAt = -1;
-  const pinned = lastLedgerRepair(rows);
-  rows.forEach((r, i) => {
-    if ((r?.kind === "integrity" || r?.kind === "wallet") && typeof r.paused_until === "string") {
-      const t = Date.parse(r.paused_until);
-      if (Number.isFinite(t) && (pausedUntil === null || t > pausedUntil)) [pausedUntil, pauseAt] = [t, i];
-    } else if (i > pinned && r?.kind === "integrity" && r.status === PAUSE_ENDED && typeof r.ended_pause_until === "string") {
-      // (a line before the latest repair of a broken ledger is not trusted to end anything)
-      const t = Date.parse(r.ended_pause_until);
-      if (pausedUntil !== null && Number.isFinite(t) && pausedUntil <= t) [pausedUntil, pauseAt] = [null, -1];
-    }
-  });
-  return { pausedUntil, pauseAt };
-}
-
-/**
- * What `overview` shows of the seal: the wallet it names, the ledger and policy.json held against it, and the pause. It opens no wallet
+ * What `overview` shows of the seal: the wallet it names, the ledger and policy.json held against it. It opens no wallet
  * file (so it does not check that file; `status` does), takes no lock, seals nothing and writes nothing. Read without the lock, so it
  * reads again when the seal changed under it. Never the check before a spend: that is reserve().
  */
-export function peekSeal({ now = Date.now() } = {}) {
+export function peekSeal() {
   for (let left = 3; ; left--) {
     const before = readText(paths.integrity());
     const L = ledgerLines();
@@ -357,35 +340,19 @@ export function peekSeal({ now = Date.now() } = {}) {
       const want = integ.policy_sha256 ?? null;
       if (digest !== want) problems.push(policyProblem(policyText === null ? "is missing" : want === null ? "appeared outside the kit" : "was changed outside the kit"));
     }
-    const { pausedUntil, pauseAt } = pauseIn(L.rows);
     return {
       problems,
       sealed,
       wallet: sealed ? (integ.wallet ?? null) : null,
-      paused_until: pausedUntil !== null && now < pausedUntil ? new Date(pausedUntil).toISOString() : null,
-      pause_cause: pausedUntil !== null && now < pausedUntil ? pauseCauseOf(L.rows[pauseAt]) : null,
+      // Whether perps were ever set up here, by the seal alone: perps.json holds a key and is not opened for a look.
+      perps_set_up: sealed && typeof integ.perps_sha256 === "string",
     };
   }
 }
 
-/** The ledger status of the line the owner's approved `unpause` writes: it ends the pause in force when it was written. */
-export const PAUSE_ENDED = "pause_ended";
-
-/** What started a pause, from the line that set it: "upgrade", "repair" or "restore" (null when none, or not known). */
-function pauseCauseOf(r) {
-  if (r?.kind === "integrity" && r.status === "started") return "upgrade";
-  if (r?.kind === "integrity" && r.status === "repaired") return "repair";
-  if (r?.kind === "wallet" && r.status === "restored") return "restore";
-  return null;
-}
-
-const CAUSE_TEXT = { upgrade: "the upgrade that sealed this folder", repair: "a repair", restore: "a restore of the wallet into this folder" };
-/** "the upgrade that sealed this folder", for the cause of a pause; the three possible causes when it is not known. */
-export const pauseCauseText = (cause) => CAUSE_TEXT[cause] ?? "a repair, a restore or the upgrade that sealed this folder";
-
 /**
  * problemsNow, after sealing a pre-chain folder first if it is one (with nothing wrong in it): the upgrade happens at the first
- * read, under the ledger lock, so its pause is in force before any spend is decided.
+ * read, under the ledger lock.
  */
 function current() {
   const s = problemsNow();
@@ -398,7 +365,7 @@ function current() {
 export const expectedWallet = () => withLedgerLock(() => current().expected);
 
 /**
- * One consistent read for a spend: the problems, the pause, and the policy text and ledger rows that were checked, read once each
+ * One consistent read for a spend: the problems, and the policy text and ledger rows that were checked, read once each
  * under the ledger lock. reserve() decides on these bytes, so a file swapped between "checked" and "used" cannot slip through.
  */
 export function snapshot() {
@@ -406,9 +373,6 @@ export function snapshot() {
     const s = current();
     return {
       problems: s.problems,
-      paused_until: s.pausedUntil === null ? null : new Date(s.pausedUntil).toISOString(),
-      pause_cause: s.pauseCause,
-      pause_at: s.pauseAt,
       wallet: s.wallet,
       modules_chosen: s.integ?.modules_chosen,
       policyText: s.policyText,
@@ -419,24 +383,25 @@ export function snapshot() {
 }
 
 /**
- * The integrity of this folder right now: `problems` (each a refusal: rule, message) stop every spend; `paused_until` (an ISO time
- * or null) is a pause after a repair or a restore, `pause_cause` what started it. `sealed_wallet` is the wallet this folder was sealed with.
+ * The integrity of this folder right now: `problems` (each a refusal: rule, message) stop every spend. `sealed_wallet` is the wallet
+ * this folder was sealed with.
  */
-export function inspect({ now = Date.now() } = {}) {
+export function inspect() {
   const s = withLedgerLock(current);
-  const paused = s.pausedUntil !== null && now < s.pausedUntil;
-  return { problems: s.problems, adoptable: s.adoptable, sealed: s.sealed, sealed_wallet: s.wallet, paused_until: s.pausedUntil === null ? null : new Date(s.pausedUntil).toISOString(), pause_cause: s.pauseCause, paused };
+  return { problems: s.problems, adoptable: s.adoptable, sealed: s.sealed, sealed_wallet: s.wallet };
 }
 
 /**
  * `inspect`, strictly read-only (for `doctor`): an older folder that the first read would seal is reported as `adoptable` and
- * left as it is, so `doctor` never seals a folder or starts the upgrade pause.
+ * left as it is, so `doctor` never seals a folder.
  */
-export function peekIntegrity({ now = Date.now() } = {}) {
+export function peekIntegrity() {
   const s = withLedgerLock(problemsNow);
-  const paused = s.pausedUntil !== null && now < s.pausedUntil;
-  return { problems: s.problems, adoptable: s.adoptable, sealed: s.sealed, paused_until: s.pausedUntil === null ? null : new Date(s.pausedUntil).toISOString(), pause_cause: s.pauseCause, paused };
+  return { problems: s.problems, adoptable: s.adoptable, sealed: s.sealed };
 }
+
+/** With no policy.json: did the owner's limits go missing (spending is frozen), so nobody may say that none were set? */
+export const limitsMissing = (problems) => problems.some((p) => p.rule === "policy_tampered" || p.rule === "ledger_tampered");
 
 /** A wallet with no seal that names it: the refusal for everything that signs with it (or shows its keys). */
 export const unsealedWallet = () => ({
@@ -460,27 +425,8 @@ export const walletNotSealed = () =>
     return named.length ? named : [unsealedWallet()];
   });
 
-/** The sentence that tells the owner how to end a pause now, wherever a pause is shown. */
-export const UNPAUSE_HINT =
-  "The owner can end the pause now: run `sato-agent unpause`, show the owner what it prints, and run it again with `--approve <code>` only after their yes in this chat.";
-
-/** The refusal for a pause, or null. It leads with the way out, so the agent tells the owner instead of only saying "wait a day". */
-export function pauseRefusal(state, now = Date.now()) {
-  if (!state.paused_until || now >= Date.parse(state.paused_until)) return null;
-  return {
-    rule: "spending_paused",
-    limit: state.paused_until,
-    observed: null,
-    message: `spending is paused until ${state.paused_until} (24 hours after ${pauseCauseText(state.pause_cause)}). ${UNPAUSE_HINT} Otherwise it ends by itself at that time. Why it exists: the kit cannot see everything this wallet spent before then.`,
-  };
-}
-
-/** Every refusal integrity gives right now (problems first, then a pause). Empty = spending may go on. */
-export function integrityRefusals(now = Date.now()) {
-  const s = inspect({ now });
-  const p = pauseRefusal(s, now);
-  return [...s.problems, ...(p ? [p] : [])];
-}
+/** Every refusal integrity gives right now. Empty = spending may go on. */
+export const integrityRefusals = () => inspect().problems;
 
 function writeSeal(seal) {
   writePrivate(paths.integrity(), JSON.stringify({ schema: INTEGRITY_SCHEMA, ...seal, updated_at: new Date().toISOString() }, null, 2) + "\n", { atomic: true });
@@ -496,38 +442,36 @@ function appendRaw(row, L) {
   return { text, lines: L.raw.length + 1 };
 }
 
-/** Seal a pre-chain ledger as it is (the one-time step of an upgrade to v0.6.0). */
-function adopt(L) {
-  // A pre-chain policy.json with no recorded change behind it has nothing to be checked against: the owner sets the limits again.
-  if (!lastRecordedPolicy(L.rows) && readText(paths.policy()) !== null) {
-    writePrivate(`${paths.policy()}.unrecorded-${stamp(Date.now())}`, readText(paths.policy()));
-    fs.rmSync(paths.policy(), { force: true });
+/** A policy file's text, parsed, when it is one the kit could have written; null otherwise. */
+function usablePolicy(text) {
+  try {
+    const p = JSON.parse(text);
+    return policyShapeProblems(p).length ? null : p;
+  } catch {
+    return null;
   }
+}
+
+/** Seal a pre-chain ledger as it is (the one-time step of an upgrade to v0.6.0 or later). */
+function adopt(L) {
   const now = Date.now();
-  const pausedUntil = now + PAUSE_MS;
-  // The old policy (it matches the last recorded change, or is stricter: adopt() runs only then) is not kept in force as it is:
-  // nothing is allowed until the pause ends, and each part of it is queued for that moment, shown as pending in status.
-  const oldText = readText(paths.policy());
-  const newText = oldText === null ? null : policyFileText(queuedFromNothing(parsePrivate(oldText, paths.policy()), now, pausedUntil));
-  if (newText !== null) writePrivate(paths.policy(), newText, { atomic: true });
+  // The owner's limits stay in force as they are (they match the last recorded change, or are stricter: adopt() runs only then). A
+  // policy.json that no recorded change stands behind and that has fields the kit never writes is kept aside.
+  let policyText = readText(paths.policy());
+  if (policyText !== null && !lastRecordedPolicy(L.rows) && !usablePolicy(policyText)) {
+    writePrivate(`${paths.policy()}.unrecorded-${stamp(now)}`, policyText);
+    fs.rmSync(paths.policy(), { force: true });
+    policyText = null;
+  }
   const w = walletAddresses();
   const wallet = w && w !== UNREADABLE ? { evm: w.evm, solana: w.solana } : null;
-  // Sealing a pre-chain ledger is never free: nothing tells a real one from a ledger and seal deleted and rewritten by hand, so
-  // spending is paused for 24 hours, once, as after a repair.
-  const row = { id: randomUUID(), ts: new Date(now).toISOString(), kind: "integrity", status: "started", legacy_lines: L.raw.length, ...(wallet ? { wallet } : {}), paused_until: new Date(pausedUntil).toISOString() };
+  // The limits left in force are written down here: no line before this one counts, and a later repair needs them.
+  const inForce = policyText === null ? null : usablePolicy(policyText);
+  const row = { id: randomUUID(), ts: new Date(now).toISOString(), kind: "integrity", status: "started", legacy_lines: L.raw.length, ...(wallet ? { wallet } : {}), ...(inForce ? { policy: inForce } : {}) };
   // The first chained line carries the hash of every byte before it, so the old lines cannot change afterwards either.
   const text = serialize({ ...row, prev: sha256(L.text) });
-  let lines = L.raw.length + 1;
-  let head = sha256(text);
-  let body = `${text}\n`;
-  if (newText !== null) {
-    const p = serialize({ id: randomUUID(), ts: new Date(now).toISOString(), kind: "policy", status: "queued_at_upgrade", from: JSON.parse(oldText), to: JSON.parse(newText), prev: head });
-    body += `${p}\n`;
-    lines += 1;
-    head = sha256(p);
-  }
-  fs.appendFileSync(paths.ledger(), body, { mode: 0o600 });
-  writeSeal({ wallet, policy_sha256: newText === null ? null : sha256(newText), ledger: { lines, head }, ...chose(newText) });
+  fs.appendFileSync(paths.ledger(), `${text}\n`, { mode: 0o600 });
+  writeSeal({ wallet, policy_sha256: policyText === null ? null : sha256(policyText), ledger: { lines: L.raw.length + 1, head: sha256(text) }, ...chose(policyText) });
   // From now on this folder can never pass for a pre-chain one, even with the seal and the ledger deleted.
   stampWallet();
 }
@@ -768,16 +712,17 @@ const stamp = (now) => new Date(now).toISOString().replace(/[:.]/g, "-");
  * Bring a frozen folder back to a state the kit can seal, without ever giving the 24-hour total back:
  *   - a different, missing or unreadable wallet file is never accepted (restore the original, or use a new NAME);
  *   - a policy.json changed outside the kit is kept aside as policy.json.tampered-<time>; the limits from the last recorded change
- *     are put back when the ledger still matches, otherwise the owner sets them again;
- *   - a ledger that does not match is kept as it is (nothing is deleted), and a repair line pins every byte before it. Spending is
- *     then paused for 24 hours, because the missing lines could hide spends; so is keeping a wallet file the kit did not create.
+ *     are put back, and when no recorded change can be read, the limits in the file it found. Limits the owner set are never dropped
+ *     while a copy of them can be read;
+ *   - a ledger that does not match is kept as it is (nothing is deleted), and a repair line pins every byte before it.
+ * Spending works again as soon as the repair is done.
  * Returns what was found and done. Throws PlainError when only the owner's backup (or a new NAME) can fix it.
  */
 export function repair({ now = Date.now() } = {}) {
   return withLedgerLock(() => {
     const s = problemsNow();
     const found = s.problems;
-    if (!found.length) return { repaired: false, problems: [], actions: [], paused_until: null };
+    if (!found.length) return { repaired: false, problems: [], actions: [] };
     const wallet = s.walletNow;
     const integ = s.integ;
     // The wallet this folder holds or held: its seal, or (without a readable seal) its ledger's wallet lines.
@@ -799,21 +744,33 @@ export function repair({ now = Date.now() } = {}) {
         writePrivate(`${paths.policy()}.tampered-${stamp(now)}`, policyText);
         actions.push(`kept the policy.json it found as policy.json.tampered-${stamp(now)}`);
       }
-      const to = ledgerBroken ? null : lastRecordedPolicy(L.rows);
+      const vouched = policyWithDigest(L.rows, integ && integ !== UNREADABLE ? integ.policy_sha256 : null);
+      // While the ledger matches its seal, its last change is the owner's. Once it does not, only a line the seal's digest vouches for is
+      // known to be: the last line may have been planted, or cut off.
+      const recorded = ledgerBroken ? (vouched ?? lastRecordedPolicy(L.rows)) : (lastRecordedPolicy(L.rows) ?? vouched);
+      const to = recorded && !policyShapeProblems(recorded).length ? recorded : null;
+      const inFile = policyText === null ? null : usablePolicy(policyText);
+      const kept = to ? null : inFile;
       if (to) {
-        policyText = policyFileText(to);
-        actions.push(`put back the limits from the last recorded change (${to.set_at ?? "time not recorded"})`);
+        // With a damaged record, a limit that is tighter in the file stays: it may be a change whose line was lost.
+        const merged = ledgerBroken && inFile ? stricterPolicy(to, inFile) : { policy: to, parts: [] };
+        policyText = policyFileText(merged.policy);
+        actions.push(`put back the limits from the last recorded change (${to.set_at ?? "time not recorded"})${merged.parts.length ? `, and kept the tighter ones in the file it found (${merged.parts.join(", ")})` : ""}${ledgerBroken ? "; the record they come from was damaged, so show the owner `sato-agent policy show`" : ""}`);
+      } else if (kept) {
+        policyText = policyFileText(kept);
+        actions.push("kept the limits in the file it found, because no earlier record of them can be read: show the owner `sato-agent policy show`");
       } else {
         policyText = null;
-        actions.push("removed the limits, because nothing the kit can still vouch for says what they were: the owner sets them again with `policy set`");
+        actions.push("no copy of the limits can be read, so none are set now and spending has no limit; if the owner had set limits, they set them again with `sato-agent policy set`");
       }
     }
-    const pause = ledgerBroken || walletUnrecorded;
-    const pausedUntil = pause ? new Date(Math.max(now + PAUSE_MS, s.pausedUntil ?? 0)).toISOString() : null;
+    if (ledgerBroken && policyText === null && !policyBroken) actions.push("found no limits here, so none are set now; if the owner had set limits, they set them again with `sato-agent policy set`");
+    if (ledgerBroken && policyText !== null) actions.push("spends missing from the damaged record cannot be counted toward the 24-hour limit");
     if (ledgerBroken) actions.push("kept the ledger as it was and sealed it from here; every line before the repair is pinned");
     if (walletUnrecorded) actions.push(`kept ${wallet.evm} / ${wallet.solana} as this folder's wallet`);
-    if (pause) actions.push(`paused spending until ${pausedUntil}`);
     const sealWallet = sealed ?? (wallet && wallet !== UNREADABLE ? { evm: wallet.evm, solana: wallet.solana } : null);
+    // The limits this repair leaves in force go on its own line, for the next one: a repaired ledger's older lines no longer count.
+    const inForce = policyText === null ? null : usablePolicy(policyText);
     const row = {
       id: randomUUID(),
       ts: new Date(now).toISOString(),
@@ -822,17 +779,15 @@ export function repair({ now = Date.now() } = {}) {
       problems: found.map((p) => ({ rule: p.rule, observed: p.observed })),
       actions,
       ...(sealWallet ? { wallet: sealWallet } : {}),
-      ...(pausedUntil ? { paused_until: pausedUntil } : {}),
+      ...(inForce ? { policy: inForce } : {}),
     };
     if (policyText !== s.policyText) {
       if (policyText === null) fs.rmSync(paths.policy(), { force: true });
       else writePrivate(paths.policy(), policyText, { atomic: true });
     }
     const policy = policyText === null ? null : sha256(policyText);
-    // The choice of modules, from what was found and not from what is left: a choice that was made, or that nothing can rule out, stays
-    // marked. A wallet file that was never stamped as sealed is from a folder older than the choice.
-    const choice = choiceOf({ policyText: s.policyText, integ, L, wallet: wallet !== null, neverSealed: wallet !== null && !wallet.sealed });
-    const mark = choice ? { modules_chosen: choice } : {};
+    // The choice of modules, from what was found and not from what is left: a choice that was made stays marked.
+    const mark = choiceOf({ policyText: s.policyText, integ, L }) ? { modules_chosen: true } : {};
     if (ledgerBroken) {
       // The repair line pins every byte before it; a line left cut off is closed first.
       if (L.cut) fs.appendFileSync(paths.ledger(), "\n", { mode: 0o600 });
@@ -853,12 +808,10 @@ export function repair({ now = Date.now() } = {}) {
       // The ledger matches (or is a pre-chain one, sealed by this write): an ordinary line, then the seal's wallet and digest.
       appendRow(row);
       const now2 = readJsonOr(paths.integrity());
-      // A pre-chain folder was just sealed by that write: the upgrade queued the restored policy and sealed it, so its digest stands.
-      const upgraded = !(integ && integ !== UNREADABLE);
-      writeSeal({ ...(now2 && now2 !== UNREADABLE ? strip(now2) : {}), wallet: sealWallet, ...(upgraded ? {} : { policy_sha256: policy }), ...mark });
+      writeSeal({ ...(now2 && now2 !== UNREADABLE ? strip(now2) : {}), wallet: sealWallet, policy_sha256: policy, ...mark });
     }
     stampWallet();
-    return { repaired: true, problems: found, actions, paused_until: pausedUntil };
+    return { repaired: true, problems: found, actions };
   });
 }
 

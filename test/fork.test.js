@@ -18,7 +18,7 @@ freshHome();
 process.env.SATO_AGENT_BASE_RPC = RPC;
 const { initWallet } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt, Refused } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { USDC_BASE, IDENTITY_REGISTRY, sendUsdc, dryRunSendUsdc, registerAgent, registrationUri } = await import("../src/base.js");
 
 let anvil;
@@ -57,8 +57,10 @@ after(() => anvil?.kill());
 
 test("sends USDC on a Base fork, inside the owner's limits", { skip: !enabled }, async () => {
   const to = "0x000000000000000000000000000000000000dEaD";
-  await assert.rejects(sendUsdc({ to, amount: "1" }), (e) => e instanceof Refused);
+  // A new agent has no limits: a send goes through before the owner has set any, and still counts once they do.
+  assert.match((await sendUsdc({ to, amount: "1" })).tx, /^0x[0-9a-f]{64}$/);
   setPolicy({ chains: "base", perTx: "20", perDay: "30" });
+  await assert.rejects(sendUsdc({ to, amount: "21" }), (e) => e instanceof Refused && e.refusals[0].rule === "max_usd_per_tx");
   const before = await pub.readContract({ address: USDC_BASE, abi: erc20Abi, functionName: "balanceOf", args: [to] });
   // A dry run simulates against the real contract and moves nothing.
   const dry = await dryRunSendUsdc({ to, amount: "12.5" });
@@ -69,7 +71,7 @@ test("sends USDC on a Base fork, inside the owner's limits", { skip: !enabled },
   const after = await pub.readContract({ address: USDC_BASE, abi: erc20Abi, functionName: "balanceOf", args: [to] });
   assert.equal(after - before, 12_500_000n);
   assert.match(r.tx, /^0x[0-9a-f]{64}$/);
-  // 12.5 spent; another 20 would pass the per-tx limit but break the daily one.
+  // 13.5 spent; another 20 would pass the per-tx limit but break the daily one.
   await assert.rejects(sendUsdc({ to, amount: "20" }), (e) => e instanceof Refused && e.refusals[0].rule === "max_usd_per_day");
 });
 

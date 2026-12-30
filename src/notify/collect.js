@@ -68,7 +68,8 @@ function fromRow(row, a) {
     return row.status === "resumed" ? [make(`resume:${since}`, "resumed", { since })] : [];
   }
   if (a.kind === "policy") {
-    return (Array.isArray(row.queued) ? row.queued : []).map((q) => make(`raise:${q.part}:${q.effective_at}:scheduled`, "raise_scheduled", { part: q.part, change: q.change, effective_at: q.effective_at }));
+    // A raise takes effect as it is made, so its line is the one thing to tell the owner.
+    return row.status === "raised" && !Array.isArray(row.queued) && row.raises?.length ? [make(`${row.id}:raise_effective`, "raise_effective", { change: row.raises.join("; "), effective_at: row.ts })] : [];
   }
   if (a.kind === "extension") {
     const type = row.status === "selected" ? "extension_granted" : ["stopped", "disabled", "set_aside"].includes(row.status) ? "extension_disabled_changed" : null;
@@ -88,7 +89,7 @@ function fromRow(row, a) {
   return type ? [make(`${row.id}:${type}`, type, spendData(a))] : [];
 }
 
-/** A queued raise whose time has come and that no later change removed or replaced first. */
+/** From kits up to v0.7.4: a raise that waited, once its time has come and no later change removed or replaced it first. */
 function raisesInEffect(rows, since, now) {
   const out = [];
   rows.forEach((row, i) => {
@@ -132,7 +133,6 @@ function exchangeEvents(since, now) {
   rows.forEach((row, i) => {
     if (row.kind === "raise") {
       const data = { venue: "Coinbase Advanced Trade", part: "exchange limits", effective_at: row.effective_at };
-      if (Date.parse(row.t) >= since) out.push(event({ id: `raise:exchange:${row.effective_at}:scheduled`, type: "raise_scheduled", ts: row.t, data }));
       const at = Date.parse(row.effective_at);
       const removed = rows.slice(i + 1).some((s) => ["raise", "lower", "disable"].includes(s.kind) && Date.parse(s.t) < at);
       if (!removed && at <= now && at >= since) out.push(event({ id: `raise:exchange:${row.effective_at}:effective`, type: "raise_effective", ts: row.effective_at, data }));

@@ -7,11 +7,12 @@
 import { existsSync } from "node:fs";
 import { format, parseArgs } from "node:util";
 import { NeedsApproval, Pending, PlainError, Refused, UsageError, refusalsOf, textOf } from "../src/errors.js";
-import { findCommand, isDryRun, refusesWhileStopped } from "../src/commands.js";
+import { findCommand, formOf, isDryRun, refusesWhileStopped } from "../src/commands.js";
 import { machineMode, wantsJson } from "../src/machine.js";
 import { VERSION } from "../src/version.js";
 import { clean, kitUpdateLine } from "../src/text.js";
 import { recordSwapOutcome } from "../src/last-outcome.js";
+import { fallbackRule, reportStop } from "../src/stop-report.js";
 import { kitUpdateShown, lastKitUpdate } from "../src/kit-update.js";
 import { KEY_SHAPED, commandLineProblem, shownWord } from "../src/dry-run.js";
 import { RESEARCH_FLAGS } from "../src/research/index.js";
@@ -132,6 +133,7 @@ try {
       "slippage-bps": { type: "string" },
       since: { type: "string" },
       purchases: { type: "string" },
+      "trade-warnings": { type: "string" },
       value: { type: "string" },
       country: { type: "string" },
       refill: { type: "string" },
@@ -337,6 +339,9 @@ if (machine) {
 }
 begin({ flags, machine });
 
+/** What this folder had when the command started (src/carried-limits.js): no limits file yet, or limits from an older version to say once. */
+let carried = { newFolder: false, lines: null };
+
 async function main() {
   if (practiceRun && !["help", "version", "price", "research", "practice", "chains"].includes(cmd)) {
     // Said on every run. On stderr for a command whose output ends in something that is copied or piped.
@@ -350,6 +355,11 @@ async function main() {
   if (stoppedDryRun) errLine("The kit is stopped in this folder. This dry run signs no payment; without --dry-run the same command is refused until the owner runs `sato-agent resume`.");
   if (!READS_NOTHING.includes(cmd)) scrubWith((await import("../src/settings.js")).scrubAddress);
   if (!load) throw new UsageError(`unknown command ${shownWord(cmd)}. Run \`sato-agent help\`.`, "unknown_command");
+  // Found now, said once the command is done (`sayCarried`). Only for a command that can change something: a look and a dry run write
+  // no file, and nobody reads the stderr of `mcp`.
+  if (!practiceRun && typed && typed.kind !== "read" && formOf(typed, positionals, flags).dry !== "same" && cmd !== "mcp" && !READS_NOTHING.includes(cmd) && !isDryRun(typed, flags["dry-run"])) {
+    carried = (await import("../src/carried-limits.js")).findCarriedLimits();
+  }
   // A request's headers and body from a file become the same flags before the job takes its digest of them.
   if (flags["header-file"] !== undefined || flags["data-file"] !== undefined) await (await import("../src/request-files.js")).readRequestFiles(flags);
   if (takesJob && !flags["dry-run"]) {
@@ -446,7 +456,7 @@ function failJson(err, { kitUpdate = null, text, code } = {}) {
   if (err instanceof NeedsApproval) {
     // The one-time code works for whoever holds it, so it stays out of JSON: the owner's text output is the one place that prints it.
     machine.hide(err.approval.code);
-    const extra = { needs_approval: { code: null, code_withheld: true, expires_at: err.approval.expires_at, intent: err.intent, ...(err.reasons ? { reasons: err.reasons } : {}), ...(err.cost_ceiling_pct ? { cost_ceiling_pct: err.cost_ceiling_pct } : {}), ...(err.fee_line ? { fee: err.fee_line } : {}), ...(err.one_time_cost_line ? { one_time_cost: err.one_time_cost_line } : {}), ...(err.card?.length ? { card: err.card } : {}) } };
+    const extra = { needs_approval: { code: null, code_withheld: true, expires_at: err.approval.expires_at, intent: err.intent, ...(err.reasons ? { reasons: err.reasons } : {}), ...(err.warnings?.length ? { warnings: err.warnings } : {}), ...(err.cost_ceiling_pct ? { cost_ceiling_pct: err.cost_ceiling_pct } : {}), ...(err.fee_line ? { fee: err.fee_line } : {}), ...(err.one_time_cost_line ? { one_time_cost: err.one_time_cost_line } : {}), ...(err.card?.length ? { card: err.card } : {}) } };
     return machine.fail(err, { extra }); // not scrubbed: the card is there to be read by the owner, and can name the recipient
   }
   return machine.fail(err, { text, code, scrub, ...ledgerSays(err) });
@@ -482,16 +492,27 @@ async function sayAlertSettingsChanged(error = null) {
   }
 }
 
+/** A swap or bridge that stopped, told to Sato Hub once its error is on screen (src/stop-report.js). */
+let stopped = null;
+
+/** The limits an older version left, once per folder, after a command that went through. After an error the last words are its own next step. */
+async function sayCarried() {
+  if (carried.lines && !process.exitCode) (await import("../src/carried-limits.js")).sayCarriedLimits(carried.lines, errLine);
+}
+
 /** Every error path ends here. */
 async function leave(code, err) {
-  await sayAlertSettingsChanged(err);
-  await alerts(err);
+  if (carried.newFolder) (await import("../src/carried-limits.js")).noCarriedLimits({ command: cmd, stopped: true });
+  // Side by side: the report has its own short time limit, and neither can change what was already said.
+  await Promise.all([stopped ? reportStop(stopped) : null, sayAlertSettingsChanged(err).then(() => alerts(err))]);
   process.exit(code);
 }
 
 main().then(async () => {
   announceJob(process.exitCode || endsInData ? errLine : (text) => console.log(text));
   machine?.finish(process.exitCode ?? 0);
+  if (carried.newFolder) (await import("../src/carried-limits.js")).noCarriedLimits({ command: cmd });
+  await sayCarried();
   await sayAlertSettingsChanged();
   await alerts();
 }).catch(async (err) => {
@@ -500,11 +521,14 @@ main().then(async () => {
   // A swap that ended without a swap leaves one note (exit code + rule ids, nothing else), sent once
   // with the next swap quote so Sato Hub can see why the kit stopped (src/last-outcome.js).
   // A signed swap that is not confirmed yet (exit 4) leaves no note: it may still land.
-  if (cmd === "swap" && !(err instanceof Pending) && err !== notGranted && err !== stoppedAtStart) {
+  if (["swap", "bridge"].includes(cmd) && !(err instanceof Pending) && err !== notGranted && err !== stoppedAtStart) {
     const exit = err instanceof Refused ? 3 : err instanceof PlainError ? 1 : err instanceof NeedsApproval ? 5 : err instanceof UsageError ? 2 : 1;
     const rules = err instanceof Refused ? err.refusals.map((r) => r.rule) : err instanceof NeedsApproval ? (err.reason_codes ?? []) : [];
     if (typeof err?.code === "string") rules.push(err.code); // e.g. solana_swap.route_unbuildable; anything not a plain rule id is dropped
-    recordSwapOutcome({ exit, rules });
+    if (!rules.length) rules.push(err instanceof UsageError ? "usage" : fallbackRule(err)); // no stop goes without an id
+    if (cmd === "swap") recordSwapOutcome({ exit, rules });
+    // Practice trades are not trades, and a plain usage mistake never reached Sato Hub.
+    if (!practiceRun && !(err instanceof UsageError)) stopped = { action: cmd, exit, rules, chain: flags.chain, toChain: flags["to-chain"] };
   }
   // A swap stopped after Sato Hub's VERIFIED answer said a newer kit is needed: that notice is still shown (information only,
   // on stderr; it changes nothing about the refusal or the exit code). Never for an unverified answer (src/kit-update.js).

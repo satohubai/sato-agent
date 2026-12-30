@@ -157,8 +157,14 @@ test("a folder made and used by v0.6.7 opens here with the same facts and the sa
   assert.deepEqual(isFacts.addresses, wasFacts.addresses);
   assert.deepEqual(isFacts.history, wasFacts.history);
   assert.deepEqual(isFacts.spent, wasFacts.spent);
-  for (const l of wasFacts.limits) assert.ok(isFacts.limits.includes(l), `status still says: ${l}`);
-  assert.deepEqual(await decisions(now), wasDecisions);
+  // The one thing that changes: the raise that was waiting in the old folder is in force on the first read. All else reads as before.
+  for (const l of wasFacts.limits.filter((x) => !/RAISE PENDING|^per transaction:|^per 24 hours:/.test(x))) assert.ok(isFacts.limits.includes(l), `status still says: ${l}`);
+  assert.ok(isFacts.limits.includes("per transaction: $9") && isFacts.limits.includes("per 24 hours:    $20"), isFacts.limits.join("\n"));
+  assert.doesNotMatch(isFacts.limits.join("\n"), /PENDING|takes effect/);
+  // $6 and a second $4 were over the old limits and are under the raised ones; the chain the owner did not choose is still refused.
+  const allowed = { status: 0, rules: [] };
+  const isDecisions = { ...wasDecisions, "over the per-transaction limit": allowed, "over the 24-hour total": allowed };
+  assert.deepEqual(await decisions(now), isDecisions);
 
   const doctor = JSON.parse((await ok(now("doctor", "--json"))).stdout);
   assert.doesNotMatch(JSON.stringify(doctor), /wallet_tampered|ledger_tampered|policy_tampered|frozen_since|spending_paused/);
@@ -166,7 +172,7 @@ test("a folder made and used by v0.6.7 opens here with the same facts and the sa
 
   // commands new in this version that only look, then the same questions again: nothing they leave behind changes an answer
   for (const args of [["overview"], ["report"], ["chains"], ["jobs"]]) await ok(now(...args));
-  assert.deepEqual(await decisions(now), wasDecisions);
+  assert.deepEqual(await decisions(now), isDecisions);
   const files = readdirSync(folder);
   for (const f of oldFiles.filter((x) => !/lock|tmp|approvals/.test(x))) assert.ok(files.includes(f), `${f} is still there`);
 
@@ -182,7 +188,7 @@ test("a folder made and used by v0.6.7 opens here with the same facts and the sa
   assert.equal(asked.status, 5, asked.stderr);
   const code = /--approve ([0-9a-f]{8})/.exec(asked.stderr + asked.stdout)[1];
   await ok(now("resume", "--approve", code));
-  assert.deepEqual(await decisions(now), wasDecisions);
+  assert.deepEqual(await decisions(now), isDecisions);
 
   const second = await ok(now(...send("1")));
   assert.match(second.stdout, /Sent 1 USDC on base/);
@@ -190,7 +196,12 @@ test("a folder made and used by v0.6.7 opens here with the same facts and the sa
   const end = await facts(now);
   assert.deepEqual(end.history.filter((h) => h[0] === "send").map((h) => [h[1], Number(h[5])]), [["confirmed", 4], ["confirmed", 1]]);
   assert.match(end.spent.join(""), /\$5\b/);
-  const over = await now(...send("3"));
-  assert.equal(over.status, 3, "4 and 1 are spent of 7: 3 more is refused");
-  assert.match(over.stderr, /REFUSED max_usd_per_day/);
+  // The raised limits ($9 a payment, $20 a day) are the ones that bind.
+  const over = await now(...send("10"));
+  assert.equal(over.status, 3, "10 is over $9 a payment");
+  assert.match(over.stderr, /REFUSED max_usd_per_tx/);
+  await ok(now(...send("9")));
+  const day = await now(...send("7"));
+  assert.equal(day.status, 3, "4, 1 and 9 are spent of 20: 7 more is refused");
+  assert.match(day.stderr, /REFUSED max_usd_per_day/);
 });

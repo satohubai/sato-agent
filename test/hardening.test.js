@@ -1,5 +1,4 @@
-// v0.6.0 wallet hardening, offline: raises wait 24 hours (queued, shown, cancellable; tightening is instant), the ledger is
-// hash-chained and sealed with the policy and the wallet (anything missing, cut short, reordered or edited freezes spending until
+// Wallet hardening, offline: every change to the limits is in force at once and a raise is logged as one, the ledger is hash-chained and sealed with the policy and the wallet (anything missing, cut short, reordered or edited freezes spending until
 // `repair`, which never gives the 24-hour total back), backup and restore, and the approval wait. Nothing reaches a chain.
 
 import assert from "node:assert/strict";
@@ -15,7 +14,7 @@ import { freshHome } from "./helpers.js";
 const BIN = fileURLToPath(new URL("../bin/sato-agent.js", import.meta.url));
 const PRELOAD = fileURLToPath(new URL("./approval-preload.js", import.meta.url));
 freshHome();
-const { setPolicy, loadPolicy, cancelPending, evaluate, RAISE_DELAY_MS, PARTS } = await import("../src/policy.js");
+const { setPolicy, loadPolicy, evaluate, PARTS } = await import("../src/policy.js");
 const { initWallet, restoreWallet, backupKeys, parseBackup, addresses, evmAccount } = await import("../src/wallet.js");
 const { record, reserve, spentLast24h, entries } = await import("../src/ledger.js");
 const I = await import("../src/integrity.js");
@@ -24,7 +23,6 @@ const { paths } = await import("../src/store.js");
 const { requestApproval, consumeApproval, approvalTiming, APPROVAL_MIN_WAIT_MS } = await import("../src/approvals.js");
 
 const DEAD = "0x000000000000000000000000000000000000dEaD";
-const DAY = 24 * 60 * 60 * 1000;
 const rules = (list) => list.map((r) => r.rule);
 const frozenRules = () => rules(I.inspect().problems);
 /** A new agent folder with a wallet and limits, as after setup. */
@@ -42,43 +40,57 @@ const spend = async (usd = 1) => reserve(loadPolicy(), { kind: "send", chain: "b
 const cli = (args, { home = process.env.SATO_AGENT_HOME, input, env = {} } = {}) =>
   spawnSync(process.execPath, ["--import", PRELOAD, BIN, ...args], { env: { ...process.env, SATO_AGENT_HOME: home, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/x", SATO_AGENT_BASE_RPC: "http://127.0.0.1:9", SATO_AGENT_SOLANA_RPC: "http://127.0.0.1:9", ...(args.includes("--reveal") ? { SATO_TEST_TTY: "1" } : {}), ...env }, input, encoding: "utf8" });
 
-// ------------------------------------------------------------------ time-lock
+// ------------------------------------------------------------------ changes to the limits
 
-test("the raise delay is 24 hours, and there is no way to skip it from the command line", () => {
-  assert.equal(RAISE_DELAY_MS, DAY);
+const lastPolicyRow = () => entries().filter((e) => e.kind === "policy").at(-1);
+
+test("the help says every change takes effect at once, and offers no way around an approval", () => {
   const help = cli(["help"]).stdout;
   assert.doesNotMatch(help, /--now|--skip-delay|--force/);
-  assert.match(help, /A raise \(anything that lets the agent do more\) takes effect 24 hours later/);
+  assert.match(help, /Every change takes effect at once/);
+  assert.doesNotMatch(help, /24 hours later/);
 });
 
-test("a raise is queued, not applied: the old limit holds until the time, then the new one does", () => {
+test("a raise is in force at once, and the ledger keeps it as a raise: from, to and what it loosened", () => {
   agent();
-  const t0 = Date.now();
+  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 4, chain: "base" }, 18)), ["max_usd_per_day"], "before: over the limit");
   const r = setPolicy({ perDay: "100" });
   assert.equal(r.raised, true);
   assert.deepEqual(r.raises, ["max_usd_per_day"]);
-  assert.equal(r.queued.length, 1);
-  assert.equal(r.queued[0].part, "per_day");
-  assert.equal(r.queued[0].change, "per 24 hours: $20 → $100");
-  assert.ok(Math.abs(Date.parse(r.queued[0].effective_at) - (t0 + DAY)) < 5000);
-  assert.equal(r.policy.max_usd_per_day, 20, "in force now: the old limit");
-  assert.equal(loadPolicy().max_usd_per_day, 20);
-  assert.equal(loadPolicy({ now: Date.parse(r.queued[0].effective_at) - 1 }).max_usd_per_day, 20);
-  const later = loadPolicy({ now: Date.parse(r.queued[0].effective_at) });
-  assert.equal(later.max_usd_per_day, 100);
-  assert.equal(later.pending, undefined);
-  // The ledger keeps the raise log, with when it takes effect.
-  const row = entries().filter((e) => e.kind === "policy").at(-1);
+  assert.deepEqual(r.changes, ["per 24 hours: $20 → $100"]);
+  assert.equal("queued" in r, false);
+  assert.equal(r.policy.max_usd_per_day, 100);
+  assert.equal(loadPolicy().max_usd_per_day, 100);
+  assert.equal(Object.hasOwn(JSON.parse(read("policy.json")), "pending"), false);
+  const row = lastPolicyRow();
   assert.equal(row.status, "raised");
   assert.deepEqual(row.raises, ["max_usd_per_day"]);
-  assert.equal(row.queued[0].effective_at, r.queued[0].effective_at);
+  assert.equal("queued" in row, false);
+  assert.deepEqual([row.from.max_usd_per_day, row.to.max_usd_per_day], [20, 100]);
   // evaluate (and so every spend) uses the policy in force
-  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 4, chain: "base" }, 18)), ["max_usd_per_day"]);
+  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 4, chain: "base" }, 18)), []);
+  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 4, chain: "base" }, 97)), ["max_usd_per_day"], "and the new limit binds");
 });
 
-test("every kind of loosening waits; each is its own part", () => {
-  agent({ chains: "base", perTx: "5", perDay: "20", allowRecipients: [DEAD], checkGate: "caution", onCheckUnavailable: "refuse", approval: "ask", swapSlippageBps: "100", maxTradesPerDay: "3" });
-  setPolicy({ swaps: "off", bridges: "off" });
+test("every kind of loosening is a raise, in force at once and logged; each is its own part", () => {
+  /** Each raise is made from the same starting point: a new folder with `start`, then `tighten`. */
+  const raise = (start, tighten, opts, part) => {
+    agent(start);
+    if (tighten) setPolicy(tighten);
+    const before = loadPolicy();
+    const r = setPolicy(opts);
+    const what = `${JSON.stringify(opts)}: ${JSON.stringify(r.changes)}`;
+    assert.equal(r.raised, true, what);
+    assert.ok(r.changes.length > 0, what);
+    const now = loadPolicy();
+    assert.deepEqual(now, r.policy, what);
+    const p = PARTS.find((x) => x.key === part);
+    assert.ok(p.fields.some((f) => JSON.stringify(now[f]) !== JSON.stringify(before[f])), `${what}: ${part} is in force`);
+    assert.ok(r.changes.includes(p.text(before, now)), `${what} names ${part}`);
+    const row = lastPolicyRow();
+    assert.deepEqual([row.status, row.raises], ["raised", r.raises], what);
+  };
+  const START = { chains: "base", perTx: "5", perDay: "20", allowRecipients: [DEAD], checkGate: "caution", onCheckUnavailable: "refuse", approval: "ask", swapSlippageBps: "100", maxTradesPerDay: "3" };
   const cases = [
     [{ perTx: "none" }, "per_tx"],
     [{ perDay: "none" }, "per_day"],
@@ -94,122 +106,84 @@ test("every kind of loosening waits; each is its own part", () => {
     [{ bridges: "on" }, "bridges"],
     [{ unitCaps: [`base:${DEAD}:none:5`] }, "unit_caps"],
   ];
-  for (const [opts, part] of cases) {
-    const r = setPolicy(opts);
-    assert.ok(r.queued.some((q) => q.part === part), `${JSON.stringify(opts)} queues ${part}`);
-    cancelPending();
-  }
+  for (const [opts, part] of cases) raise(START, { swaps: "off", bridges: "off" }, opts, part);
   // slippage and trade caps (with swaps on)
-  setPolicy({ swaps: "on" }, { now: Date.now() - DAY - 1000 }); // a day ago: in force
-  for (const [opts, part] of [[{ swapSlippageBps: "200" }, "slippage"], [{ swapSlippageBps: "none" }, "slippage"], [{ maxTradesPerDay: "none" }, "trades"]]) {
-    assert.ok(setPolicy(opts).queued.some((q) => q.part === part), part);
-    cancelPending();
-  }
-  // modules: a first choice takes some away (at once), and another one after it waits
-  assert.deepEqual(setPolicy({ modules: "payments" }).queued, []);
-  assert.deepEqual(setPolicy({ modules: "payments,trading" }).queued.map((q) => q.part), ["modules"]);
-  cancelPending();
-  // perps (Hyperliquid, slice 4): turning them on and each perps part, from "not set" and from a value in force
+  for (const [opts, part] of [[{ swapSlippageBps: "200" }, "slippage"], [{ swapSlippageBps: "none" }, "slippage"], [{ maxTradesPerDay: "none" }, "trades"]]) raise(START, null, opts, part);
+  // modules: a first choice only takes some away; another one after it is a raise
+  agent();
+  assert.equal(setPolicy({ modules: "payments" }).raised, false);
+  raise(START, { modules: "payments" }, { modules: "payments,trading" }, "modules");
+  // perps (Hyperliquid, slice 4): turning them on and each perps part
   const PERPS = { perpMarkets: "BTC", perpMaxOrder: "100", perpMaxDay: "200", perpMaxLeverage: "2", perpMaxOrdersPerDay: "5" };
-  setPolicy(PERPS, { now: Date.now() - DAY - 1000 }); // a day ago: in force, perps still off
-  for (const [opts, part] of [[{ perps: "on" }, "perps"], [{ perpMarkets: "BTC,ETH" }, "perp_markets"], [{ perpMaxOrder: "none" }, "perp_order"], [{ perpMaxDay: "300" }, "perp_day"], [{ perpMaxLeverage: "3" }, "perp_leverage"], [{ perpMaxOrdersPerDay: "none" }, "perp_orders"]]) {
-    assert.ok(setPolicy(opts).queued.some((q) => q.part === part), part);
-    cancelPending();
-  }
-  // the network fee cap: setting one is at once; raising or removing it waits
-  assert.deepEqual(setPolicy({ maxGasUsdPerTx: "5" }).queued, []);
-  for (const maxGasUsdPerTx of ["6", "none"]) {
-    assert.ok(setPolicy({ maxGasUsdPerTx }).queued.some((q) => q.part === "gas"), maxGasUsdPerTx);
-    cancelPending();
-  }
-  assert.equal(PARTS.length, 21); // the gas cap and the MCP action tools (test/mcp-actions.test.js has the latter's wait)
+  raise(START, { perps: "off" }, { perps: "on" }, "perps"); // on unless turned off, so only undoing an "off" is a raise
+  for (const [opts, part] of [[{ perpMarkets: "BTC,ETH" }, "perp_markets"], [{ perpMaxOrder: "none" }, "perp_order"], [{ perpMaxDay: "300" }, "perp_day"], [{ perpMaxLeverage: "3" }, "perp_leverage"], [{ perpMaxOrdersPerDay: "none" }, "perp_orders"]]) raise(START, PERPS, opts, part);
+  // the network fee cap: setting one is no raise; raising or removing it is
+  agent();
+  assert.equal(setPolicy({ maxGasUsdPerTx: "5" }).raised, false);
+  for (const maxGasUsdPerTx of ["6", "none"]) raise(START, { maxGasUsdPerTx: "5" }, { maxGasUsdPerTx }, "gas");
+  assert.ok(["gas", "mcp_actions"].every((k) => PARTS.some((p) => p.key === k))); // test/mcp-actions.test.js has the latter
+  assert.equal(new Set(PARTS.map((p) => p.key)).size, PARTS.length);
 });
 
-test("tightening is instant, and drops a raise queued for the same part; a mixed change splits", () => {
+test("tightening is in force at once and is not logged as a raise; a mixed change applies whole and names only what it loosened", () => {
   agent();
   setPolicy({ perDay: "100" });
   const down = setPolicy({ perDay: "10" });
-  assert.equal(down.raised, false);
-  assert.deepEqual(down.queued, []);
+  assert.deepEqual([down.raised, down.raises, down.changes], [false, [], []]);
   assert.equal(loadPolicy().max_usd_per_day, 10);
-  assert.equal(loadPolicy().pending, undefined, "the owner's latest word on the part wins");
+  assert.equal(lastPolicyRow().status, "changed");
   // one command that tightens one part and loosens another
   const mixed = setPolicy({ perTx: "2", perDay: "50", chains: "base" });
-  assert.deepEqual(mixed.queued.map((q) => q.part), ["per_day"]);
+  assert.deepEqual(mixed.raises, ["max_usd_per_day"]);
   const now = loadPolicy();
-  assert.equal(now.max_usd_per_tx, 2, "tightened at once");
-  assert.deepEqual(now.chains, ["base"], "a chain removed at once");
-  assert.equal(now.max_usd_per_day, 10, "the raise waits");
-  // a list: the removal is instant, the addition waits
+  assert.equal(now.max_usd_per_tx, 2);
+  assert.deepEqual(now.chains, ["base"]);
+  assert.equal(now.max_usd_per_day, 50);
+  // a list: one chain taken away and another added in the same command
   const swap = setPolicy({ chains: "solana" });
-  assert.deepEqual(swap.queued.map((q) => q.part), ["chains"]);
-  assert.deepEqual(loadPolicy().chains, [], "base is removed now; solana arrives in 24 hours");
+  assert.deepEqual(swap.raises, ["chains widened"]);
+  assert.deepEqual(loadPolicy().chains, ["solana"]);
   assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 1, chain: "base" }, 0)), ["chain_not_allowed"]);
-});
-
-test("asking again for the same raise keeps its clock; another value restarts it; untouched parts keep theirs", () => {
-  agent();
-  const t1 = Date.now();
-  const a = setPolicy({ perDay: "100" }, { now: t1 });
-  const b = setPolicy({ perDay: "100", perTx: "3" }, { now: t1 + 60_000 });
-  assert.equal(b.queued[0]?.effective_at ?? loadPolicy({ now: t1 + 60_000 }).pending.per_day.effective_at, a.queued[0].effective_at);
-  setPolicy({ chains: "base,solana,bnb" }, { now: t1 + 120_000 });
-  assert.equal(loadPolicy({ now: t1 + 120_000 }).pending.per_day.effective_at, a.queued[0].effective_at, "a raise on another part leaves this one's clock");
-  const c = setPolicy({ perDay: "150" }, { now: t1 + 180_000 });
-  assert.equal(c.queued.find((q) => q.part === "per_day").effective_at, new Date(t1 + 180_000 + DAY).toISOString());
-});
-
-test("policy cancel drops every waiting raise and is logged; a raise already in force stays", () => {
-  agent();
-  setPolicy({ perTx: "50" }, { now: Date.now() - DAY - 1000 }); // queued a day ago: in force
-  setPolicy({ perDay: "100", chains: "base,solana,bnb" });
-  const c = cancelPending();
-  assert.deepEqual(c.cancelled.map((q) => q.part).sort(), ["chains", "per_day"]);
-  const p = loadPolicy();
-  assert.equal(p.pending, undefined);
-  assert.equal(p.max_usd_per_tx, 50);
-  assert.equal(p.max_usd_per_day, 20);
-  assert.equal(entries().filter((e) => e.kind === "policy").at(-1).status, "cancelled");
-  assert.deepEqual(cancelPending().cancelled, [], "nothing left to cancel");
+  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 1, chain: "solana" }, 0)), []);
 });
 
 test("turning a check gate on from off is never a raise, whatever it does when the check can't run", () => {
   agent();
   const r = setPolicy({ checkGate: "no", onCheckUnavailable: "allow" });
   assert.equal(r.raised, false);
-  assert.deepEqual(r.queued, []);
+  assert.equal(lastPolicyRow().status, "changed");
   assert.equal(loadPolicy().check_gate, "no");
 });
 
-test("the first policy takes effect at once (there is nothing to raise from)", () => {
+test("the first policy takes effect at once, and choosing no limit is not a raise (there was none)", () => {
   freshHome();
   initWallet();
   const r = setPolicy({ chains: "base", perTx: "none", perDay: "none" });
   assert.equal(r.first, true);
-  assert.deepEqual(r.queued, []);
+  assert.deepEqual(r.raises, []);
   assert.equal(loadPolicy().max_usd_per_tx, null);
 });
 
-test("CLI: a queued raise is announced in words for the owner, shown in status, policy show and before a spend, and policy cancel cancels it", () => {
+test("CLI: a raise is in force at once: said so, shown in policy show and status, nothing pending; policy cancel has nothing to cancel", () => {
   agent();
   const set = cli(["policy", "set", "--per-day", "100"]);
-  assert.equal(set.status, 0);
-  assert.match(set.stdout, /⚠ RAISE QUEUED, not in effect yet \(max_usd_per_day\)/);
-  assert.match(set.stdout, /Tell the owner now, in these words: "A change that lets me do more was requested: per 24 hours: \$20 → \$100 \(takes effect /);
-  assert.match(set.stdout, /say 'cancel the raise' and I will run policy cancel/);
-  assert.match(set.stdout, /per 24 hours: {4}\$20/, "the limit in force is the old one");
+  assert.equal(set.status, 0, set.stderr);
+  assert.match(set.stdout, /Changed, in effect now \(.*\)\. Logged in the ledger\. Tell the owner what changed\./);
+  assert.match(set.stdout, /per 24 hours: {4}\$100/, "the limit in force is the new one");
   const j = JSON.parse(cli(["policy", "set", "--per-tx", "50", "--json"]).stdout);
-  assert.match(j.announce, /per transaction: \$5 → \$50/);
-  assert.equal(j.queued[0].part, "per_tx");
-  assert.match(cli(["status"]).stdout, /⚠ RAISE PENDING: per 24 hours: \$20 → \$100\. It takes effect at .* \(in 2[34] h \d+ min\)/);
-  assert.equal(JSON.parse(cli(["status", "--json"]).stdout).pending.length, 2);
-  assert.match(cli(["policy", "show"]).stdout, /RAISE PENDING: per transaction: \$5 → \$50/);
-  const sendOut = cli(["send", "--chain", "base", "--to", DEAD, "--amount", "1", "--dry-run"]).stdout;
-  assert.match(sendOut, /RAISE PENDING/, "shown before a spend too");
+  assert.deepEqual([j.raised, j.raises], [true, ["max_usd_per_tx"]]);
+  for (const gone of ["announce", "queued"]) assert.equal(gone in j, false, gone);
+  const st = cli(["status"]).stdout;
+  assert.doesNotMatch(st, /PENDING|QUEUED/);
+  assert.match(st, /\$100/);
+  assert.equal("pending" in JSON.parse(cli(["status", "--json"]).stdout), false);
+  assert.match(cli(["policy", "show"]).stdout, /per transaction: +\$50/);
+  const before = read("policy.json");
   const c = cli(["policy", "cancel"]);
-  assert.match(c.stdout, /Cancelled 2 pending raises/);
-  assert.doesNotMatch(cli(["status"]).stdout, /RAISE PENDING/);
-  assert.match(cli(["policy", "cancel"]).stdout, /No raise is pending/);
+  assert.equal(c.status, 0);
+  assert.match(c.stdout, /No change is waiting: every change to the limits takes effect at once/);
+  assert.deepEqual(JSON.parse(cli(["policy", "cancel", "--json"]).stdout).cancelled, []);
+  assert.equal(read("policy.json"), before, "and it changes nothing");
 });
 
 // ------------------------------------------------------------------ the seal
@@ -278,7 +252,6 @@ test("policy.json edited by hand, deleted, or added: policy_tampered; limits do 
   assert.match(I.inspect().problems[0].message, /was changed outside the kit/);
   await assert.rejects(spend(1), (e) => e.refusals?.[0]?.rule === "policy_tampered");
   assert.throws(() => setPolicy({ perDay: "5" }), (e) => e instanceof Refused && e.refusals[0].rule === "policy_tampered");
-  assert.throws(() => cancelPending(), Refused);
   fs.rmSync(file("policy.json"));
   assert.match(I.inspect().problems[0].message, /is missing/);
   assert.throws(() => loadPolicy(), (e) => e instanceof Refused && e.refusals[0].rule === "policy_tampered", "a spend never reads an unsealed policy");
@@ -314,7 +287,7 @@ test("repair after a hand-edited policy: the recorded limits come back, the edit
   write("policy.json", read("policy.json").replace('"max_usd_per_tx": 5', '"max_usd_per_tx": 5000'));
   const r = I.repair();
   assert.equal(r.repaired, true);
-  assert.equal(r.paused_until, null, "the ledger still matches: no pause");
+  assert.equal("paused_until" in r, false);
   assert.ok(fs.readdirSync(process.env.SATO_AGENT_HOME).some((f) => f.startsWith("policy.json.tampered-")));
   assert.equal(loadPolicy().max_usd_per_tx, 5);
   assert.deepEqual(frozenRules(), []);
@@ -323,55 +296,112 @@ test("repair after a hand-edited policy: the recorded limits come back, the edit
   assert.equal(I.repair().repaired, false, "nothing left to repair");
 });
 
-test("repair after a broken ledger: every line kept and pinned, spending paused 24 hours, never a reset of the total", async () => {
+test("repair after a broken ledger: every line kept and pinned, the limits and the spends it can read still count, and spending works at once", async () => {
   agent();
+  await spend(3);
   await spend(4);
   const kept = read("ledger.jsonl").split("\n").slice(0, -2).join("\n") + "\n"; // the last spend line removed
   write("ledger.jsonl", kept);
-  const t = Date.now();
-  const r = I.repair({ now: t });
+  await assert.rejects(spend(0.01), (e) => e.refusals?.[0]?.rule === "ledger_tampered", "frozen until the repair");
+  const r = I.repair();
   assert.equal(r.repaired, true);
-  assert.equal(r.paused_until, new Date(t + DAY).toISOString());
+  assert.ok(r.actions.some((a) => /spends missing from the damaged record cannot be counted toward the 24-hour limit/.test(a)), "and it says what it cannot know");
   assert.ok(read("ledger.jsonl").startsWith(kept), "nothing before the repair is deleted or rewritten");
   assert.deepEqual(frozenRules(), [], "sealed again");
-  const s = I.inspect();
-  assert.equal(s.paused, true);
-  await assert.rejects(spend(0.01), (e) => e.refusals?.[0]?.rule === "spending_paused");
-  assert.match(I.integrityRefusals()[0].message, /paused until/);
-  assert.equal(I.inspect({ now: t + DAY }).paused, false, "and over after 24 hours");
+  assert.deepEqual(I.integrityRefusals(), [], "no pause");
+  assert.equal(loadPolicy().max_usd_per_day, 20, "the owner's limits are kept");
+  assert.equal(spentLast24h().usd, 3, "never a reset of the total");
+  await assert.rejects(spend(6), (e) => e.refusals?.[0]?.rule === "max_usd_per_tx");
+  await spend(0.01);
   // the lines before the repair are pinned: editing them now freezes again
   write("ledger.jsonl", read("ledger.jsonl").replace('"kind":"wallet"', '"kind":"wallat"'));
   assert.ok(frozenRules().includes("ledger_tampered"));
 });
 
-test("repair with a broken ledger AND a changed policy: the limits are removed (set them again), and a raise still waits", () => {
+test("repair with a broken ledger AND a changed policy: the limits a readable record still holds come back; with none, the found file is kept and said so", () => {
+  // The ledger lost its last line only: the recorded change is still readable, and it wins over the edited file.
+  agent();
+  record({ kind: "check", status: "skipped" });
+  write("ledger.jsonl", read("ledger.jsonl").split("\n").slice(0, -2).join("\n") + "\n");
+  write("policy.json", read("policy.json").replace('"max_usd_per_day": 20', '"max_usd_per_day": 9999'));
+  const r = I.repair();
+  assert.ok(r.actions.some((a) => /put back the limits from the last recorded change .*show the owner `sato-agent policy show`/.test(a)), r.actions.join(" | "));
+  assert.equal(loadPolicy().max_usd_per_day, 20);
+  assert.deepEqual(frozenRules(), []);
+  // The ledger emptied: no record to compare with. The limits are never dropped: the file it found is kept, and the owner is told to look.
   agent();
   write("ledger.jsonl", "");
   write("policy.json", read("policy.json").replace('"max_usd_per_day": 20', '"max_usd_per_day": 9999'));
-  const r = I.repair();
-  assert.ok(r.actions.some((a) => /removed the limits/.test(a)));
-  assert.equal(loadPolicy(), null);
+  const bare = I.repair();
+  assert.ok(bare.actions.some((a) => /kept the limits in the file it found, because no earlier record of them can be read: show the owner `sato-agent policy show`/.test(a)), bare.actions.join(" | "));
+  assert.deepEqual([loadPolicy().max_usd_per_tx, loadPolicy().max_usd_per_day], [5, 9999]);
+  assert.ok(fs.readdirSync(process.env.SATO_AGENT_HOME).some((f) => f.startsWith("policy.json.tampered-")));
   assert.deepEqual(frozenRules(), []);
-  // nothing recorded is trusted after the repair, and the folder has a history: setting them again waits like a raise
-  // (neither the limits nor the ledger can say any more whether modules were chosen, so the owner says which: test/modules.test.js)
-  assert.throws(() => setPolicy({ chains: "base", perTx: "5", perDay: "20" }), /also set --modules/);
-  const again = setPolicy({ chains: "base", perTx: "5", perDay: "20", modules: "trading,payments,identity" });
-  assert.equal(again.first, false);
-  assert.ok(again.queued.some((q) => q.part === "per_tx") && again.queued.some((q) => q.part === "chains"));
-  assert.deepEqual(loadPolicy().chains, [], "nothing is allowed until the wait is over");
-  assert.ok(I.inspect().paused, "and spending stays paused");
+  // The owner sets the limit again: in force at once.
+  setPolicy({ perDay: "20" });
+  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 4, chain: "base" }, 18)), ["max_usd_per_day"]);
 });
 
-test("a wallet, and no ledger or seal next to it, is frozen (never a fresh install); repair then pauses", () => {
+test("repair of a damaged ledger never comes back looser than the limits the seal vouches for, or than the file it found", () => {
+  const limits = () => [loadPolicy().max_usd_per_tx, loadPolicy().max_usd_per_day];
+  const plant = (over) => fs.appendFileSync(file("ledger.jsonl"), `${JSON.stringify({ kind: "policy", status: "changed", to: { ...loadPolicy(), ...over } })}\n`);
+  // The seal is readable, a looser line was added to the ledger, and policy.json is gone.
+  agent();
+  plant({ max_usd_per_tx: null, max_usd_per_day: null });
+  fs.rmSync(file("policy.json"));
+  I.repair();
+  assert.deepEqual(limits(), [5, 20], "the seal's own digest names the owner's limits");
+  // A crash in the middle of a tightening: policy.json has it, its ledger line was cut off, the seal is the older one.
+  agent({ chains: "base,solana", perTx: "100" });
+  const [seal, ledger] = [read("integrity.json"), read("ledger.jsonl")];
+  setPolicy({ perTx: "20" });
+  write("integrity.json", seal);
+  write("ledger.jsonl", ledger + '{"kind":"pol');
+  const r = I.repair();
+  assert.equal(loadPolicy().max_usd_per_tx, 20);
+  assert.ok(r.actions.some((a) => /kept the tighter ones in the file it found \(per_tx\)/.test(a)), r.actions.join(" | "));
+  // No seal, and an older copy of the ledger with looser limits.
+  agent({ chains: "base,solana", perTx: "100" });
+  const older = read("ledger.jsonl");
+  setPolicy({ perTx: "20" });
+  write("ledger.jsonl", older);
+  fs.rmSync(file("integrity.json"));
+  I.repair();
+  assert.equal(loadPolicy().max_usd_per_tx, 20);
+  assert.deepEqual(frozenRules(), []);
+});
+
+test("repair never takes a part of the file that allows something the vouched limits do not", () => {
+  const [mine, theirs] = ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"];
+  // Damaged ledger; the file it finds was edited: another recipient and another chain, and a tighter dollar limit.
+  const damaged = (over) => {
+    const edited = { ...JSON.parse(read("policy.json")), ...over };
+    write("policy.json", JSON.stringify(edited));
+    fs.appendFileSync(file("ledger.jsonl"), '{"kind":"pol');
+  };
+  agent({ chains: "base", perTx: "50", allowRecipients: [mine] });
+  const [recipients, chains] = [loadPolicy().allow_recipients, loadPolicy().chains];
+  assert.equal(recipients.length, 1);
+  damaged({ allow_recipients: [theirs], chains: ["solana"], max_usd_per_tx: 20 });
+  I.repair();
+  const after = loadPolicy();
+  assert.deepEqual(after.allow_recipients, recipients, "the owner's list stays; the other address never gets in");
+  assert.deepEqual(after.chains, chains);
+  assert.equal(after.max_usd_per_tx, 20, "a limit that is only tighter is still kept");
+});
+
+test("a wallet, and no ledger or seal next to it, is frozen (never a fresh install); repair ends it, with no pause", async () => {
   freshHome();
   initWallet();
   ["ledger.jsonl", "integrity.json"].forEach((f) => fs.rmSync(file(f)));
   assert.deepEqual(frozenRules(), ["ledger_tampered"]);
   assert.match(I.inspect().problems[0].message, /the seal file \(integrity\.json\) is missing/, "its wallet file says it was sealed: never a pre-chain folder");
   assert.throws(() => setPolicy({ chains: "base", perTx: "none", perDay: "none" }), Refused, "no limits can be set on it either");
+  await assert.rejects(spend(1), (e) => e.refusals?.[0]?.rule === "ledger_tampered");
   const r = I.repair();
-  assert.ok(r.paused_until);
+  assert.equal(r.repaired, true);
   assert.deepEqual(frozenRules(), []);
+  await spend(1);
 });
 
 test("a forged repair line appended without moving the seal does not unfreeze", () => {
@@ -394,10 +424,15 @@ test("CLI: frozen → status says so; policy set is refused (exit 3); repair (ex
   const r = cli(["repair"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /What was wrong:\n {2}ledger_tampered/);
-  assert.match(r.stdout, /paused spending until /);
   assert.match(r.stdout, /Tell the owner what was wrong and what repair did/);
-  assert.match(cli(["status"]).stdout, /⏸ spending paused until/);
-  assert.equal(cli(["send", "--chain", "base", "--to", DEAD, "--amount", "1", "--dry-run"]).status, 3);
+  assert.doesNotMatch(r.stdout, /paused/);
+  const after = cli(["status"]).stdout;
+  assert.doesNotMatch(after, /FROZEN|paused until/);
+  assert.match(after, /\$20/, "the limits are still there");
+  const over = cli(["send", "--chain", "base", "--to", DEAD, "--amount", "6", "--dry-run"]);
+  assert.equal(over.status, 3, "and still bind");
+  assert.match(over.stdout + over.stderr, /max_usd_per_tx/);
+  assert.doesNotMatch(over.stdout + over.stderr, /ledger_tampered|spending_paused/);
   assert.match(cli(["repair"]).stdout, /Nothing to repair/);
 });
 
@@ -418,14 +453,13 @@ function legacyFolder({ edit } = {}) {
   return home;
 }
 
-test("upgrade: a pre-chain ledger is sealed as it is on the first read, its 24-hour total kept, its old lines pinned, and spending paused once for 24 hours", async () => {
+test("upgrade: a pre-chain ledger is sealed as it is on the first read, its 24-hour total kept, its old lines pinned, its limits in force and spending not paused", async () => {
   legacyFolder();
   assert.deepEqual(frozenRules(), [], "an upgraded folder is not frozen");
   assert.equal(spentLast24h().usd, 7);
-  // never free: nothing tells a real pre-chain ledger from one rewritten by hand, so the upgrade pauses spending once
-  assert.ok(I.inspect().paused);
-  await assert.rejects(spend(1), (e) => e.refusals?.[0]?.rule === "spending_paused");
-  assert.match(I.integrityRefusals()[0].message, /the upgrade that sealed this folder/);
+  assert.deepEqual(I.integrityRefusals(), [], "and not paused");
+  assert.deepEqual([loadPolicy().max_usd_per_tx, loadPolicy().max_usd_per_day, loadPolicy().chains], [5, 20, ["base"]]);
+  await assert.rejects(spend(6), (e) => e.refusals?.[0]?.rule === "max_usd_per_tx");
   record({ kind: "check", status: "skipped" });
   const L = I.ledgerLines();
   const start = L.rows.findIndex((r) => r.kind === "integrity" && r.status === "started");
@@ -440,11 +474,12 @@ test("upgrade: a pre-chain ledger is sealed as it is on the first read, its 24-h
 test("upgrade: a policy.json hand-edited before the upgrade to allow more than recorded is frozen; a stricter edit is accepted", () => {
   legacyFolder({ edit: (t) => t.replace('"max_usd_per_day": 20', '"max_usd_per_day": null') });
   assert.deepEqual(frozenRules(), ["policy_tampered"]);
-  const r = I.repair();
-  assert.equal(r.paused_until, null, "the repair itself adds no pause (the upgrade's own pause applies)");
-  assert.equal(loadPolicy().pending.per_day.values.max_usd_per_day, 20, "the recorded limit comes back, queued for the end of the upgrade's pause");
+  I.repair();
+  assert.equal(loadPolicy().max_usd_per_day, 20, "the recorded limit comes back, in force at once");
+  assert.deepEqual(I.integrityRefusals(), []);
   legacyFolder({ edit: (t) => t.replace('"max_usd_per_day": 20', '"max_usd_per_day": 2') });
   assert.deepEqual(frozenRules(), []);
+  assert.equal(loadPolicy().max_usd_per_day, 2);
 });
 
 test("upgrade: a legacy ledger with the chain stripped by hand (an integrity line left in) is not taken for a pre-chain one", () => {
@@ -589,7 +624,7 @@ test("an EVM key in wallet.json that viem cannot use is never echoed in an error
   assert.throws(() => evmAccount(), (e) => !e.message.includes(BigInt(bad).toString()) && !e.message.toLowerCase().includes(bad.slice(2)) && /cannot be read/.test(e.message));
 });
 
-test("restore into a new folder: the same addresses come back, spending is paused 24 hours (the past is unknown), and it is logged", async () => {
+test("restore into a new folder: the same addresses come back, spending is not paused, and it is logged", async () => {
   const home = agent();
   const text = cli(["backup", "--reveal"], { home }).stdout;
   const before = addresses();
@@ -597,14 +632,15 @@ test("restore into a new folder: the same addresses come back, spending is pause
   const r = cli(["restore"], { home, input: text });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /Restored this agent's wallet/);
-  assert.match(r.stdout, /Spending is paused until/);
+  assert.doesNotMatch(r.stdout, /paused/);
   assert.doesNotMatch(r.stdout + r.stderr, /private key|0x[0-9a-f]{64}/i, "restore never prints a key");
   process.env.SATO_AGENT_HOME = home;
   assert.deepEqual(addresses(), before);
   assert.equal(entries().find((e) => e.kind === "wallet").status, "restored");
-  assert.ok(I.inspect().paused);
-  setPolicy({ chains: "base", perTx: "none", perDay: "none" });
-  await assert.rejects(spend(1), (e) => e.refusals?.[0]?.rule === "spending_paused", "a first policy right after a restore cannot spend either");
+  assert.deepEqual(I.integrityRefusals(), []);
+  await spend(1);
+  setPolicy({ chains: "base", perTx: "5", perDay: "none" });
+  await assert.rejects(spend(6), (e) => e.refusals?.[0]?.rule === "max_usd_per_tx", "limits set after a restore bind at once");
   assert.match(cli(["status"]).stdout, /restored from a backup/);
 });
 
@@ -623,7 +659,7 @@ test("restore puts back this folder's own wallet file with no pause; a different
   assert.equal(back.status, 0, back.stderr);
   assert.doesNotMatch(back.stdout, /paused/);
   assert.deepEqual(frozenRules(), []);
-  assert.equal(I.inspect().paused, false);
+  assert.equal(loadPolicy().max_usd_per_day, 20, "the limits are the ones the owner set");
 });
 
 test("restore refuses a wallet another bot folder on this computer already uses", () => {
@@ -782,26 +818,25 @@ test("R1 H2: with the seal deleted or unreadable, the ledger still names the fol
   }
 });
 
-test("R1 M1: with no seal to vouch for it, a loosened policy.json is not kept by repair", () => {
+test("R1 M1: with no seal to vouch for it, a loosened policy.json is not kept by repair: the last recorded limits come back", () => {
   agent();
   fs.rmSync(file("integrity.json"));
   write("policy.json", read("policy.json").replace('"max_usd_per_day": 20', '"max_usd_per_day": null'));
   const r = I.repair();
-  assert.ok(r.actions.some((a) => /removed the limits/.test(a)));
-  assert.equal(loadPolicy(), null);
-  assert.ok(r.paused_until);
+  assert.ok(r.actions.some((a) => /put back the limits from the last recorded change/.test(a)), r.actions.join(" | "));
+  assert.equal(loadPolicy().max_usd_per_day, 20);
 });
 
 test("R1 M1: a policy line planted before a repair never comes back as 'the last recorded change'", () => {
   agent();
-  const loose = { ...loadPolicy(), max_usd_per_tx: null, max_usd_per_day: null };
-  fs.appendFileSync(file("ledger.jsonl"), JSON.stringify({ kind: "policy", status: "changed", to: loose }) + "\n");
+  const own = loadPolicy();
+  assert.ok(own.max_usd_per_tx > 0 && own.max_usd_per_day > 0);
+  fs.appendFileSync(file("ledger.jsonl"), JSON.stringify({ kind: "policy", status: "changed", to: { ...own, max_usd_per_tx: null, max_usd_per_day: null } }) + "\n");
   I.repair();
   fs.rmSync(file("policy.json"));
-  const r = I.repair();
-  assert.ok(!r.actions.some((a) => /put back/.test(a)), r.actions.join(" | "));
-  assert.equal(loadPolicy(), null);
-  assert.equal(I.lastRecordedPolicy(), null);
+  I.repair();
+  // What comes back is what the owner set, which the first repair wrote down; never the planted line.
+  for (const p of [loadPolicy(), I.lastRecordedPolicy()]) assert.deepEqual([p.max_usd_per_tx, p.max_usd_per_day], [own.max_usd_per_tx, own.max_usd_per_day]);
 });
 
 // ------------------------------------------------------------------ v0.6.0 docs
@@ -811,7 +846,7 @@ test("v0.6.0: the docs say what the limits protect against (and what not), the b
   const bot = fs.readFileSync(ROOT("BOT.md"), "utf8");
   const readme = fs.readFileSync(ROOT("README.md"), "utf8");
   const skill = fs.readFileSync(ROOT("skills/sato-agent/SKILL.md"), "utf8");
-  assert.equal(JSON.parse(fs.readFileSync(ROOT("package.json"), "utf8")).version, "0.7.4");
+  assert.equal(JSON.parse(fs.readFileSync(ROOT("package.json"), "utf8")).version, "0.8.0");
   for (const [name, text] of [["BOT.md", bot], ["README.md", readme]]) {
     assert.match(text, /What the limits protect against/, name);
     assert.match(text, /[Ff]und (it|the wallet) like a spending account/, name);
@@ -827,8 +862,9 @@ test("v0.6.0: the docs say what the limits protect against (and what not), the b
   assert.match(skill, /Upgrading to 0\.6\.0/);
   assert.match(bot, /backup --reveal/);
   assert.match(bot, /restore <<'BACKUP'/);
-  assert.match(bot, /policy cancel/);
-  assert.match(bot, /Tell the owner now/);
+  // the raise queue is gone: every change is in force at once, and the bot never offers to cancel or wait for one
+  assert.match(bot, /takes effect at once/);
+  assert.doesNotMatch(bot, /policy cancel|24 hours later/);
   // the words the owner's copy rules ban, in what this release added
   // (each section up to the next heading: the Rules quote those words in "never call ... safe")
   const section = (text, head) => {
@@ -842,18 +878,21 @@ test("v0.6.0: the docs say what the limits protect against (and what not), the b
 
 // ------------------------------------------------------------------ review round 2
 
-test("R2 H-A: a sealed folder dressed up as pre-chain (seal deleted, ledger rewritten, wallet version set back to 1) is paused, and its unrecorded policy dropped", async () => {
+test("R2 H-A: a sealed folder dressed up as pre-chain (seal deleted, ledger rewritten, wallet version set back to 1) is sealed again as it is, and the limits left in the file bind", async () => {
   agent();
   await spend(5);
   fs.rmSync(file("integrity.json"));
   write("ledger.jsonl", "{}\n");
   write("wallet.json", read("wallet.json").replace(`"version": ${I.SEALED_WALLET_VERSION}`, '"version": 1'));
   write("policy.json", read("policy.json").replace('"max_usd_per_tx": 5', '"max_usd_per_tx": null'));
-  const s = I.inspect();
-  assert.equal(s.paused, true, "the upgrade is never free");
-  assert.equal(loadPolicy(), null, "a policy with no recorded change behind it is not kept");
-  await assert.rejects(spend(500), (e) => e instanceof Refused);
-  assert.ok(fs.readdirSync(process.env.SATO_AGENT_HOME).some((f) => f.startsWith("policy.json.unrecorded-")), "kept aside, not deleted");
+  // Someone who can rewrite every file here can also write the limits. What the kit keeps to: the limits it finds are never dropped,
+  // and the folder is sealed again, so the next edit freezes it.
+  assert.deepEqual(I.inspect().problems, []);
+  assert.deepEqual([loadPolicy().max_usd_per_tx, loadPolicy().max_usd_per_day], [null, 20]);
+  await assert.rejects(spend(500), (e) => e instanceof Refused && e.refusals[0].rule === "max_usd_per_day");
+  assert.equal(JSON.parse(read("wallet.json")).version, I.SEALED_WALLET_VERSION);
+  write("policy.json", read("policy.json").replace('"max_usd_per_day": 20', '"max_usd_per_day": null'));
+  assert.deepEqual(frozenRules(), ["policy_tampered"]);
 });
 
 test("R2 H-B: a policy.json swapped to approval auto is never acted on: the send is refused, nothing is reserved", () => {
@@ -874,66 +913,115 @@ test("R2 H-C: with no seal, a ledger naming a second wallet is frozen, and repai
   assert.match(I.inspect().problems.find((p) => p.rule === "wallet_tampered").message, /names more than one wallet/);
 });
 
-test("R2 M-A: after a repair removed the limits, setting them again waits like a raise (never an instant 'first policy')", async () => {
+test("R2 M-A: after a repair, setting limits binds at once", async () => {
   agent();
   fs.appendFileSync(file("ledger.jsonl"), "{}\n");
   I.repair();
-  fs.rmSync(file("policy.json"));
-  I.repair();
-  const r = setPolicy({ chains: "base", perTx: "none", perDay: "none" });
-  assert.equal(r.first, false);
-  assert.ok(r.queued.length >= 3, r.queued.map((q) => q.part).join(","));
-  assert.match(r.raises[0], /this folder has a history/);
-  const p = loadPolicy();
-  assert.deepEqual(p.chains, []);
-  assert.equal(loadPolicy({ now: Date.now() + DAY + 1000 }).max_usd_per_day, null, "in force a day later");
+  setPolicy({ chains: "base", perTx: "5", perDay: "none" });
+  assert.deepEqual([loadPolicy().chains, loadPolicy().max_usd_per_tx], [["base"], 5]);
+  await assert.rejects(spend(6), (e) => e.refusals?.[0]?.rule === "max_usd_per_tx");
 });
 
-test("R2 M-B: an unreadable line pinned under a repair no longer stops spending once the pause is over", () => {
+test("R2 M-B: an unreadable line pinned under a repair no longer stops spending", async () => {
   agent();
   fs.appendFileSync(file("ledger.jsonl"), "junk\n");
   assert.ok(spentLast24h().unreadable.length);
-  const t = Date.now();
-  I.repair({ now: t });
+  await assert.rejects(spend(1), (e) => e instanceof Refused);
+  I.repair();
   assert.deepEqual(spentLast24h().unreadable, []);
-  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 1, chain: "base" }, { ...spentLast24h(), paused_until: null })), []);
+  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 1, chain: "base" }, spentLast24h())), []);
+  await spend(1);
 });
 
-test("R2 L-A: a folder wiped and restored from a copy: spending paused, and the first limits wait like a raise", () => {
+test("R2 L-A: a folder wiped and restored from a copy: not paused, and the first limits are in force at once", () => {
   const home = agent();
   const copy = read("wallet.json");
   fs.rmSync(home, { recursive: true });
   const r = cli(["restore"], { home, input: copy });
   assert.equal(r.status, 0, r.stderr);
   process.env.SATO_AGENT_HOME = home;
-  assert.ok(I.inspect().paused);
-  const set = setPolicy({ chains: "base", perTx: "none", perDay: "none" });
-  assert.equal(set.first, false);
-  assert.deepEqual(loadPolicy().chains, []);
+  assert.deepEqual(I.integrityRefusals(), []);
+  setPolicy({ chains: "base", perTx: "none", perDay: "none" });
+  assert.deepEqual(loadPolicy().chains, ["base"]);
+  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 1, chain: "solana" }, 0)), ["chain_not_allowed"]);
 });
 
 // ------------------------------------------------------------------ review round 3
 
-test("R3 M-1: the upgrade keeps nothing in force from an older policy: each part is queued for the end of the pause and shown as pending", () => {
+test("R3 M-1: the upgrade keeps an older folder's policy exactly as it is, in force at once and shown", () => {
   legacyFolder();
   const old = JSON.parse(read("policy.json"));
-  const s = I.inspect(); // sealed at the first read
-  assert.ok(s.paused);
+  I.inspect(); // sealed at the first read
+  assert.deepEqual(JSON.parse(read("policy.json")), old, "the file is not rewritten");
   const now = loadPolicy();
-  assert.deepEqual(now.chains, [], "nothing allowed during the pause");
-  const parts = Object.keys(now.pending).sort();
-  assert.ok(parts.includes("per_tx") && parts.includes("per_day") && parts.includes("chains"), parts.join(","));
-  for (const e of Object.values(now.pending)) assert.equal(e.effective_at, s.paused_until, "they arrive when the pause ends");
-  const after = loadPolicy({ now: Date.parse(s.paused_until) });
-  assert.equal(after.max_usd_per_day, old.max_usd_per_day);
-  assert.deepEqual(after.chains, old.chains);
-  assert.equal(after.pending, undefined);
-  assert.match(cli(["status"]).stdout, /RAISE PENDING: per 24 hours: \$0 → \$20/);
-  // the older lines no longer count as recorded limits: the upgrade's own line does
-  assert.equal(I.lastRecordedPolicy().pending.per_day.values.max_usd_per_day, 20);
+  assert.equal(now.max_usd_per_day, old.max_usd_per_day);
+  assert.deepEqual(now.chains, old.chains);
+  const st = cli(["status"]).stdout;
+  assert.match(st, /per 24 hours: +\$20/);
+  assert.doesNotMatch(st, /PENDING|paused/);
 });
 
-test("R3 M-1: a hand-written older ledger with a loose policy line gets nothing in force without it showing as pending", () => {
+test("R3 M-1: after an upgrade, a deleted policy.json freezes spending and repair puts the limits back", async () => {
+  legacyFolder();
+  I.inspect();
+  fs.rmSync(file("policy.json"));
+  await assert.rejects(spend(500), (e) => e.refusals?.[0]?.rule === "policy_tampered");
+  I.repair();
+  assert.equal(loadPolicy()?.max_usd_per_day, 20, "the ledger still holds them");
+});
+
+test("after a repair of a broken ledger, a deleted policy.json is still put back by the next repair", () => {
+  agent();
+  const day = loadPolicy().max_usd_per_day;
+  assert.ok(day > 0);
+  fs.appendFileSync(file("ledger.jsonl"), '{"kind":"planted"}\n');
+  I.repair();
+  assert.equal(loadPolicy().max_usd_per_day, day);
+  fs.rmSync(file("policy.json"));
+  I.repair();
+  assert.equal(loadPolicy()?.max_usd_per_day, day, "the repair wrote down the limits it left in force");
+  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: day + 1, chain: "base" }, 0)).includes("max_usd_per_day"), true);
+});
+
+test("limits recorded only before a line that no longer counts come back when the seal's digest names them, and only then", () => {
+  for (const vouched of [true, false]) {
+    agent();
+    const day = loadPolicy().max_usd_per_day;
+    fs.appendFileSync(file("ledger.jsonl"), '{"kind":"planted"}\n');
+    I.repair();
+    // As an older version left it: the repair line says nothing about the limits.
+    const lines = read("ledger.jsonl").trimEnd().split("\n");
+    const { policy, ...old } = JSON.parse(lines.at(-1));
+    assert.equal(policy.max_usd_per_day, day);
+    lines[lines.length - 1] = JSON.stringify(old);
+    write("ledger.jsonl", lines.join("\n") + "\n");
+    const seal = JSON.parse(read("integrity.json"));
+    seal.ledger.head = I.sha256(lines.at(-1));
+    if (!vouched) seal.policy_sha256 = "0".repeat(64);
+    write("integrity.json", JSON.stringify(seal));
+    fs.rmSync(file("policy.json"));
+    const r = I.repair();
+    if (vouched) assert.equal(loadPolicy()?.max_usd_per_day, day);
+    else {
+      assert.equal(loadPolicy(), null);
+      assert.match(r.actions.join("\n"), /none are set now and spending has no limit/);
+      setPolicy({ perTx: "5" }); // set again: in force at once
+      assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 6, chain: "base" }, 0)), ["max_usd_per_tx"]);
+    }
+  }
+});
+
+test("limits that went missing are never shown as 'none set'", () => {
+  agent();
+  fs.rmSync(file("policy.json"));
+  const overview = cli(["overview"]).stdout;
+  assert.match(overview, /FROZEN/);
+  assert.match(overview, /Limits: could not be read/);
+  assert.doesNotMatch(overview, /none set by the owner|per payment none/);
+  assert.doesNotMatch(cli(["status"]).stdout, /per payment none/);
+});
+
+test("R3 M-1: a hand-written older ledger with a loose policy line: what is in force is shown to the owner as it is", () => {
   agent();
   const loose = { ...loadPolicy(), max_usd_per_tx: null, max_usd_per_day: null, approval: "auto" };
   fs.rmSync(file("integrity.json"));
@@ -941,11 +1029,11 @@ test("R3 M-1: a hand-written older ledger with a loose policy line gets nothing 
   write("policy.json", I.policyFileText(loose));
   write("wallet.json", read("wallet.json").replace(`"version": ${I.SEALED_WALLET_VERSION}`, '"version": 1'));
   I.inspect();
-  const p = loadPolicy();
-  assert.equal(p.max_usd_per_day, 0);
-  assert.ok(p.pending.per_day && p.pending.approval, "the loose parts are pending, for the owner to see and cancel");
-  cancelPending();
-  assert.equal(loadPolicy({ now: Date.now() + 2 * DAY }).max_usd_per_day, 0);
+  assert.equal(loadPolicy().max_usd_per_day, null);
+  assert.match(cli(["policy", "show"]).stdout, /per 24 hours: +no limit/);
+  // The owner sets a limit: in force at once.
+  setPolicy({ perDay: "0.5" });
+  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 1, chain: "base" }, 0)), ["max_usd_per_day"]);
 });
 
 // ------------------------------------------------------------------ review round 4
@@ -959,14 +1047,12 @@ function handMadeOlderFolder(to) {
   write("policy.json", I.policyFileText(to));
 }
 
-test("R4: a policy with its limits missing reads as 'no limit', so the upgrade queues them (shown as pending), never lets them through unseen", () => {
+test("R4: an older policy with its limits missing reads as 'no limit', and policy show says so; the chain list in it still binds", () => {
   handMadeOlderFolder({ chains: ["base"], allow_recipients: null, check_gate: "off", approval: "auto", swaps_off: false, bridges_off: false });
-  const s = I.inspect();
-  const p = loadPolicy();
-  assert.ok(p.pending.per_tx && p.pending.per_day, Object.keys(p.pending).join(","));
-  assert.equal(p.pending.per_day.values.max_usd_per_day, null);
-  assert.deepEqual(rules(evaluate(loadPolicy({ now: Date.parse(s.paused_until) - 1 }), { usd: 5000, chain: "base", to: DEAD }, 0)).sort(), ["allow_recipients", "chain_not_allowed", "max_usd_per_day", "max_usd_per_tx"].sort(), "nothing allowed during the pause");
-  assert.match(cli(["status"]).stdout, /RAISE PENDING: per 24 hours: \$0 → no limit/);
+  assert.deepEqual(I.inspect().problems, []);
+  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 5000, chain: "base", to: DEAD }, 0)), []);
+  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 5000, chain: "solana" }, 0)), ["chain_not_allowed"]);
+  assert.match(cli(["policy", "show"]).stdout, /per 24 hours: +no limit/);
 });
 
 test("R4: a limit or list of a shape the kit never writes fails closed: frozen before an upgrade, refused (policy_invalid) by evaluate", () => {
@@ -980,7 +1066,6 @@ test("R4: a limit or list of a shape the kit never writes fails closed: frozen b
 
 test("R4: an older policy with no allowlist key is read as 'any recipient' (no crash on the first read)", () => {
   handMadeOlderFolder({ chains: ["base"], max_usd_per_tx: 5, max_usd_per_day: 20, check_gate: "off", approval: "auto", swaps_off: false, bridges_off: false });
-  const s = I.inspect();
-  assert.ok(s.paused);
-  assert.equal(loadPolicy().pending.recipients.values.allow_recipients, null);
+  assert.deepEqual(I.inspect().problems, []);
+  assert.deepEqual(rules(evaluate(loadPolicy(), { usd: 1, chain: "base", to: DEAD }, 0)), []);
 });

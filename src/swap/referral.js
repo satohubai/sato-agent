@@ -11,7 +11,7 @@
 // approval, the limits, the exit code, or wait on Sato Hub for more than a few seconds after the swap is already done.
 
 import { MCP_URL } from "../satohub.js";
-import { userAgent } from "../version.js";
+import { hubHeaders } from "../version.js";
 import { clean } from "../text.js";
 import { normalizeReferrer, referrer as savedReferrer, shortReferrer } from "../settings.js";
 
@@ -95,7 +95,7 @@ export async function settleReferral({ routeId, chain, tx }, deps = {}) {
     const res = await (deps.fetchImpl ?? fetch)(`${origin}${SETTLE_PATH}`, {
       method: "POST",
       redirect: "error", // never on to another address. fetch gives a redirect no name or code of its own, so it reads as no answer
-      headers: { "content-type": "application/json", accept: "application/json", "user-agent": userAgent() },
+      headers: { "content-type": "application/json", accept: "application/json", ...hubHeaders() },
       body: JSON.stringify({ route_id: String(routeId), chain, tx: String(tx) }),
       signal: AbortSignal.timeout(deps.timeoutMs ?? SETTLE_TIMEOUT_MS),
     });

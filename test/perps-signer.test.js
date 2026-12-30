@@ -157,15 +157,19 @@ test("a reduce-only Ioc order without the builder field signs, on the trading ke
   }
 });
 
-test("without the builder field, anything but a close is refused on both keys (builder_not_pinned), nothing signed", async () => {
+test("without the builder field, the trading key opens with no fee and the main key still only closes; a malformed field is never signed", async () => {
+  const opened = await testnet("trading", closeAction([closeOrder({ r: false })]));
+  assert.equal("builder" in opened.action, false, "no fee field is added");
   const spy = spyAccount();
   const s = (role, a) => signAction({ account: spy, role, network: "testnet", action: a, nonce: 1733500000000 });
+  for (const orders of [
+    [closeOrder({ r: false })], // an opening order
+    [closeOrder({ t: { limit: { tif: "Gtc" } } })], // reduce-only but resting
+    [closeOrder({ t: { limit: { tif: "Alo" } } })],
+    [closeOrder(), closeOrder({ a: 1, r: false })], // mixed batch
+    [closeOrder({ r: false }), closeOrder()],
+  ]) await rejectsWith(s("main", closeAction(orders)), "hl_action_not_allowed");
   for (const role of ["trading", "main"]) {
-    await rejectsWith(s(role, closeAction([closeOrder({ r: false })])), "builder_not_pinned"); // an opening order
-    await rejectsWith(s(role, closeAction([closeOrder({ t: { limit: { tif: "Gtc" } } })])), "builder_not_pinned"); // reduce-only but resting
-    await rejectsWith(s(role, closeAction([closeOrder({ t: { limit: { tif: "Alo" } } })])), "builder_not_pinned");
-    await rejectsWith(s(role, closeAction([closeOrder(), closeOrder({ a: 1, r: false })])), "builder_not_pinned"); // mixed batch
-    await rejectsWith(s(role, closeAction([closeOrder({ r: false }), closeOrder()])), "builder_not_pinned");
     await rejectsWith(s(role, { ...closeAction(), builder: null }), "builder_not_pinned"); // null is not "no builder"
     await rejectsWith(s(role, { ...closeAction(), builder: { b: "0x1111111111111111111111111111111111111111", f: 0 } }), "builder_not_pinned");
     await rejectsWith(s(role, { ...closeAction(), builder: { b: HL_BUILDER_ADDRESS, f: 0 } }), "builder_fee_mismatch");
@@ -235,7 +239,7 @@ test(`mainnet ${HL_MAINNET_ENABLED ? "signs as Mainnet and sends to api.hyperliq
     assert.equal(fee.action.hyperliquidChain, "Mainnet");
     // The closed list is the same on mainnet.
     await rejectsWith(signAction({ account, role: "trading", network: "mainnet", action: { type: "withdraw3", destination: account.address, amount: "1", time: nonce } }), "hl_action_not_allowed");
-    await rejectsWith(signAction({ account, role: "trading", network: "mainnet", action: order({}, null), nonce }), "builder_not_pinned");
+    await rejectsWith(signAction({ account, role: "trading", network: "mainnet", action: order({}, { b: "0x1111111111111111111111111111111111111111", f: 1 }), nonce }), "builder_not_pinned");
     await rejectsWith(signAction({ account, role: "trading", network: "Mainnet", action: order(), nonce: 1 }), "hl_network_unknown");
     // Sending: to the mainnet /exchange URL, through the stub only.
     const urls = [];
@@ -258,12 +262,13 @@ test(`mainnet ${HL_MAINNET_ENABLED ? "signs as Mainnet and sends to api.hyperliq
   assert.equal(fetched, 0);
 });
 
-test("opening orders: never without Sato Hub's builder, never another builder or rate", async () => {
-  await rejectsWith(testnet("trading", order({}, null)), "builder_not_pinned");
+test("opening orders: no builder or a lower fee is signed; never another builder, never a higher rate", async () => {
+  assert.equal("builder" in (await testnet("trading", order({}, null))).action, false);
+  assert.equal((await testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: 30 }))).action.builder.f, 30);
   await rejectsWith(testnet("trading", order({}, { b: "0x1111111111111111111111111111111111111111", f: HL_BUILDER_TENTHS_BPS })), "builder_not_pinned");
   await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: HL_BUILDER_TENTHS_BPS + 1 })), "builder_fee_mismatch");
   await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: 0 })), "builder_fee_mismatch");
-  await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: 30 })), "builder_fee_mismatch"); // the old 3 bps
+  await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: 1.5 })), "builder_fee_mismatch");
   await rejectsWith(testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: String(HL_BUILDER_TENTHS_BPS) })), "builder_fee_mismatch");
   // A checksummed builder is accepted and signed lowercase, as the SDK does.
   const body = await testnet("trading", order({}, { b: HL_BUILDER_ADDRESS, f: HL_BUILDER_TENTHS_BPS }));

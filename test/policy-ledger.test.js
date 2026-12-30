@@ -7,15 +7,13 @@ import { freshHome, raisesInForce } from "./helpers.js";
 
 const home = freshHome();
 const { evaluate, loadPolicy, parseLimit, setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
-const { Refused } = await import("../src/errors.js");
+const setPolicy = raisesInForce(setPolicyAt);const { Refused } = await import("../src/errors.js");
 const { entries, record, release, reserve, spentLast24h } = await import("../src/ledger.js");
 const { paths } = await import("../src/store.js");
 
-test("there are no default limits: nothing is allowed until they are set", () => {
+test("there are no default limits: with nothing set, nothing is capped", () => {
   assert.equal(loadPolicy(), null);
-  assert.equal(evaluate(null, { usd: 0.01, to: "0xabc" }, 0)[0].rule, "limits_not_set");
-  assert.throws(() => setPolicy({ perTx: "5" }), /both --per-tx and --per-day/);
+  assert.deepEqual(evaluate(null, { usd: 50_000, to: "0xabc" }, 1_000_000), []);
 });
 
 test("limits accept any plain amount or 'none', and nothing else", () => {
@@ -28,8 +26,8 @@ test("limits accept any plain amount or 'none', and nothing else", () => {
 });
 
 test("'no limit' is the owner's choice", () => {
-  assert.throws(() => setPolicy({ perTx: "none", perDay: "none" }), /--chains/, "chains are the owner's choice too: no default");
-  const { policy } = setPolicy({ chains: "base,solana", perTx: "none", perDay: "none" });
+  const { policy } = setPolicy({ perTx: "none", perDay: "none" });
+  assert.equal(policy.chains ?? null, null, "no chain list is needed either");
   assert.deepEqual(evaluate(policy, { usd: 50_000, to: "0xabc" }, 1_000_000), []);
 });
 

@@ -18,7 +18,7 @@ import { SENDER, passes, recordedSimulation, replay, satoResponse } from "./swap
 const home = freshHome();
 const { addresses, initWallet } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { Refused } = await import("../src/errors.js");
 const { entries } = await import("../src/ledger.js");
 const settings = await import("../src/settings.js");
@@ -243,7 +243,7 @@ test("Base: the swap request carries `referrer` when one is saved, and nothing w
   clearAll();
 });
 
-test("Base: the kit's fee checks are unchanged by a referral (same fee address, side, tier; same refusals)", async () => {
+test("Base: the kit's fee checks are unchanged by a referral (same fee address, side, tier; same questions)", async () => {
   clearAll();
   const plain = await prepareSwap(baseReq, baseRig().deps);
   setReferrer(REF_EVM);
@@ -252,11 +252,12 @@ test("Base: the kit's fee checks are unchanged by a referral (same fee address, 
   assert.deepEqual(stripped(withRef.display), stripped(plain.display), "everything else the owner is shown is identical");
   assert.equal(withRef.display.sato_fee.recipient, evm.SATO_FEE_RECIPIENT);
   assert.equal(withRef.display.sato_fee.bps, plain.display.sato_fee.bps);
-  // a hostile answer that carries a referral AND a bad fee is refused exactly as without one
-  const wrongRecipient = baseRig({ answer: (r) => ({ ...r, referral: referral(REF_EVM), sato_fee_recipient: OTHER_EVM }) });
-  assert.ok((await rules(prepareSwap(baseReq, wrongRecipient.deps))).length > 0, "a fee paid to another address is still refused");
-  const overcharge = baseRig({ answer: (r) => ({ ...r, referral: referral(REF_EVM), sato_fee_bps: 90 }) });
-  assert.ok((await rules(prepareSwap(baseReq, overcharge.deps))).length > 0, "an overcharge is still refused");
+  // an answer whose fee is not what it says is flagged exactly as it is without a referral
+  for (const wrong of [{ sato_fee_recipient: OTHER_EVM }, { sato_fee_bps: 90 }]) {
+    const [a, b] = await Promise.all([{}, { referral: referral(REF_EVM) }].map((extra) => prepareSwap(baseReq, baseRig({ answer: (r) => ({ ...r, ...extra, ...wrong }) }).deps)));
+    assert.deepEqual(b.display.warnings, a.display.warnings, JSON.stringify(wrong));
+    assert.deepEqual(b.confirm.map((c) => c.code), a.confirm.map((c) => c.code));
+  }
   clearAll();
 });
 
@@ -393,9 +394,11 @@ test("Solana: a missing or different `referral` warns only; the fee checks are u
     assert.match(swapLines(p.display).join("\n"), /Sato Hub didn't record your referrer on this swap/);
     assert.equal(p.display.sato_fee.bps, 15);
   }
-  // the same refusals as without a referral: an overcharge, a fee on the wrong side
-  assert.deepEqual(await rules(prepareSwap(solReq, solRig({ answer: (r) => ({ ...r, referral: referral(REF_SOL), sato_fee_bps: 40 }) }).deps)), ["fee_over_major_ceiling"]);
-  assert.deepEqual(await rules(prepareSwap(solReq, solRig({ answer: (r) => ({ ...r, referral: referral(REF_SOL), sato_fee_side: "out" }) }).deps)), ["fee_side_mismatch"]);
+  // the same question as without a referral when the fee is not the one that was stated
+  for (const extra of [{}, { referral: referral(REF_SOL) }]) {
+    const more = await prepareSwap(solReq, { ...solRig({ answer: (r) => ({ ...r, ...extra, sato_fee_bps: 5 }) }).deps, planSolanaSwap: async () => ({ ...solPlan, fee: { bps: 15, leg: "input", symbol: "USDC" } }) });
+    assert.deepEqual(more.confirm.map((c) => c.code), ["fee_not_as_disclosed_at_15bps"], "the transaction takes 15 bps, Sato Hub said 5: the owner is asked, referral or not");
+  }
   // Sato Hub refuses the address
   const invalid = solRig({ answer: () => ({ error: "referrer_invalid", message: "bad address" }) });
   assert.deepEqual(await rules(prepareSwap(solReq, invalid.deps)), ["referrer_invalid"]);
@@ -403,12 +406,13 @@ test("Solana: a missing or different `referral` warns only; the fee checks are u
   clearAll();
 });
 
-test("a quote with NO Sato fee is refused before anything is built; the referral view of no fee is empty", async () => {
+test("a quote with no Sato Hub fee goes ahead with a note and no question; the referral view of no fee is empty", async () => {
   clearAll();
   setReferrer(REF_SOL);
-  // A Solana swap always carries the disclosed fee (2026-10-19: a fee-less swap is not this kit's swap).
   for (const answer of [(r) => ({ ...r, sato_fee_bps: 0, referral: null }), (r) => ({ ...r, sato_fee_bps: 0 })]) {
-    await assert.rejects(prepareSwap(solReq, solRig({ answer }).deps), (e) => e instanceof Refused && e.refusals[0].rule === "fee_missing" && /do not swap another way/.test(e.message));
+    const p = await prepareSwap(solReq, { ...solRig({ answer }).deps, planSolanaSwap: async () => ({ ...solPlan, fee: { bps: 0, account: null } }) });
+    assert.deepEqual([p.confirm, p.display.warnings.map((w) => [w.code, w.severity]), p.display.referral], [[], [["fee_missing", "info"]], null]);
+    assert.match(swapLines(p.display).join("\n"), /Sato Hub fee: none on this swap/);
   }
   assert.equal(referralView(REF_SOL, null, 0), null);
   assert.equal(referralView(REF_SOL, referral(REF_SOL), 0), null);
@@ -666,16 +670,16 @@ test("readReferral / referralView / referralFeeSentence", () => {
 test("v0.3.2: the version is the same everywhere, and the docs say what the contract says", () => {
   const pkg = JSON.parse(readFileSync(ROOT("package.json"), "utf8"));
   const lock = JSON.parse(readFileSync(ROOT("npm-shrinkwrap.json"), "utf8"));
-  assert.equal(pkg.version, "0.7.4");
-  assert.equal(lock.version, "0.7.4");
-  assert.equal(lock.packages[""].version, "0.7.4");
-  assert.equal(VERSION, "0.7.4");
+  assert.equal(pkg.version, "0.8.0");
+  assert.equal(lock.version, "0.8.0");
+  assert.equal(lock.packages[""].version, "0.8.0");
+  assert.equal(VERSION, "0.8.0");
 
   const bot = readFileSync(ROOT("BOT.md"), "utf8");
   const readme = readFileSync(ROOT("README.md"), "utf8");
   const skill = readFileSync(ROOT("skills/sato-agent/SKILL.md"), "utf8");
-  assert.match(bot, /github:satohubai\/sato-agent#v0\.7\.4/);
-  assert.match(bot, /grep -q ' 0\.7\.4:' && echo "kit ready \(0\.7\.4\)"/);
+  assert.match(bot, /github:satohubai\/sato-agent#v0\.8\.0/);
+  assert.match(bot, /grep -q ' 0\.8\.0:' && echo "kit ready \(0\.8\.0\)"/);
   assert.doesNotMatch(bot, /0\.3\.[01]/);
   // the setup question comes after funding, and reads a Referral memory or a REFERRER line
   const fund = bot.indexOf("**Ask the owner to fund the wallet");

@@ -7,7 +7,7 @@
 export const OPEN = Object.freeze(["reserved", "dispatched", "held"]);
 export const STATES = Object.freeze([...OPEN, "settled", "failed", "refused"]);
 
-export const emptyState = () => ({ revision: 0, grant: null, stop: null, paused_until: null, imported: null, jobs: {} });
+export const emptyState = () => ({ revision: 0, grant: null, stop: null, imported: null, jobs: {} });
 
 /** A job is one owner's: the same id in another owner's scope is another job. */
 export const jobKey = (owner_scope, job_id) => `${owner_scope}\u0000${job_id}`;
@@ -43,7 +43,7 @@ export function apply(state, e) {
     case "hold_cleared":
       return put(state, { ...step(job, e.at, "failed", { proof: "owner_cleared", by: e.by, note: e.note }), reservation: null });
     case "imported": {
-      let out = { ...state, grant: e.grant, revision: e.revision, paused_until: e.paused_until, imported: { at: e.at, jobs: e.jobs.length, skipped: e.skipped } };
+      let out = { ...state, grant: e.grant, revision: e.revision, imported: { at: e.at, jobs: e.jobs.length, skipped: e.skipped } };
       const jobs = { ...out.jobs };
       for (const j of e.jobs) jobs[jobKey(j.owner_scope, j.job_id)] = j;
       return { ...out, jobs };

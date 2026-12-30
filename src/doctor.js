@@ -1,7 +1,7 @@
 // `sato-agent doctor`: a short, read-only health report for the owner or the bot.
 //
-// It prints the kit version, the spending pause, the chains the owner chose, the last swap note (src/last-outcome.js) and
-// whether perps is on. It changes no record: it never seals an older folder, never starts a pause, never deletes the last-swap
+// It prints the kit version, the chains the owner chose, the last swap note (src/last-outcome.js) and
+// whether perps is on. It changes no record: it never seals an older folder, never deletes the last-swap
 // note, and never asks the network anything. It reads the wallet file only for its two addresses, as `status` does (the
 // integrity check parses wallet.json; only the addresses leave it), and never prints a key. For a wallet kept in the keychain
 // it also reads the entry, to say whether it can be had; nothing of it leaves. It holds the ledger lock briefly
@@ -12,7 +12,7 @@ import { VERSION } from "./version.js";
 import { home, paths, readJson } from "./store.js";
 import { describeStore, newStoreNote } from "./keystore/index.js";
 import { describeTradingKeys, tradingKeyLine } from "./perps/agent-key.js";
-import { peekIntegrity, pauseCauseText } from "./integrity.js";
+import { limitsMissing, peekIntegrity, peekSeal } from "./integrity.js";
 import { loadPolicy, perpsOn } from "./policy.js";
 import { labelOf } from "./chains.js";
 import { peekSwapOutcome } from "./last-outcome.js";
@@ -27,23 +27,25 @@ const RULE_TEXT = {
   max_gas_usd_per_tx: "the network fee was over the owner's cap, or could not be worked out",
   max_slippage_bps: "the slippage asked for was above the owner's cap",
   chain_not_allowed: "the owner has not chosen this chain",
-  chains_not_set: "the owner has not chosen any chain yet",
-  limits_not_set: "the owner has not set spending limits yet",
+  // The next three are from kits up to v0.7.4, which an outcome saved before the update can still name. This version has none of them.
+  chains_not_set: "no chain had been chosen, which older versions needed; this version does not",
+  limits_not_set: "no spending limits had been set, which older versions needed; this version does not",
   swaps_not_enabled: "swaps are off in the owner's choices",
-  spending_paused: "spending was paused (after an upgrade, a repair or a restore)",
+  spending_paused: "an older version had paused spending after an upgrade, a repair or a restore; this version never does",
   kit_stopped: "the kit was stopped (`stop`)",
-  signature_unverified: "Sato Hub's answer could not be shown to be signed by Sato Hub",
+  signature_unverified: "Sato Hub's signature on the answer could not be confirmed (older versions stopped there; this version asks the owner)",
   signature_stale: "Sato Hub's signed answer was too old",
   sato_paused: "Sato Hub had paused swaps",
   sato_quote_unavailable: "Sato Hub did not return a quote",
-  sato_no_quote: "Sato Hub got no quote from Jupiter for the swap (it may be temporary; if it keeps happening, the amount may be too small or the token may have no pool)",
+  sato_no_quote: "Sato Hub could not get a quote for the swap (it may be temporary; if it keeps happening, the amount may be too small or the token may have no pool)",
   response_mismatch: "Sato Hub's answer was about a different swap",
-  fee_missing: "the quote carried no Sato Hub fee",
-  fee_disclosure_missing: "the quote did not state its fee",
+  fee_missing: "the quote carried no Sato Hub fee (older versions stopped there; this version goes ahead)",
+  fee_disclosure_missing: "the quote did not state its fee (older versions stopped there; this version goes ahead)",
   insufficient_balance: "the wallet held less than the amount asked for",
-  simulation_not_ok: "the simulation did not pass",
-  tx_withheld: "Sato Hub returned no transaction (no route)",
-  "solana_swap.jupiter_instruction_unrecognized": "the kit did not recognise an instruction in Jupiter's route (an update may fix this)",
+  simulation_not_ok: "Sato Hub had not simulated the swap (older versions stopped there; this version runs its own simulation)",
+  tx_withheld: "Sato Hub held the transaction back",
+  no_transaction: "Sato Hub had no transaction for the swap (often no route for that pair or amount)",
+  "solana_swap.jupiter_instruction_unrecognized": "the route had a step that version could not read; update Sato Agent, then send the swap again",
   "solana_swap.sim_failed": "the Solana simulation failed (often slippage or too little balance)",
   "solana_swap.route_unbuildable": "no buildable route was found",
   "solana_swap.no_buildable_route": "no buildable route was found",
@@ -52,7 +54,8 @@ const RULE_TEXT = {
   "solana_swap.plan_stale": "the swap was built too long ago to sign, and the rebuilt one was too",
   "swap.link_not_resolved": "Sato Hub could not tell which token the link is for",
   "swap.link_unavailable": "Sato Hub could not look up the link",
-  "solana_swap.no_route": "Jupiter found no route",
+  "solana_swap.no_route": "no route was found",
+  "solana_swap.jupiter_retired": "an update was needed; update Sato Agent, then send the swap again",
   "solana_swap.token_not_a_mint": "the address given is not a token mint",
 };
 
@@ -91,7 +94,7 @@ export function doctorReport({ now = Date.now() } = {}) {
     key_store_note: null,
     stopped: stopShown(), // also without a folder to look into: a way to it that cannot be read counts as stopped
     frozen: [],
-    pause: { paused: false, until: null, cause: null, sealed: null },
+    choices: "none", // the owner's choices (policy.json): "set", "none", or "unreadable" when they are gone or damaged
     chains: null,
     perps: null,
     trading_keys: [], // the Hyperliquid trading keys and where each is kept, in the words of key_store
@@ -115,22 +118,25 @@ export function doctorReport({ now = Date.now() } = {}) {
   report.trading_keys = describeTradingKeys();
 
   try {
-    const s = peekIntegrity({ now });
+    const s = peekIntegrity();
     report.frozen = s.problems.map((p) => p.rule);
-    report.pause = { paused: s.paused, until: s.paused ? s.paused_until : null, cause: s.paused ? s.pause_cause : null, sealed: s.sealed, ...(s.adoptable ? { not_sealed_yet: true } : {}) };
+    report.seal = { sealed: s.sealed, ...(s.adoptable ? { not_sealed_yet: true } : {}) };
   } catch (err) {
-    report.pause = { paused: null, until: null, cause: null, sealed: null, error: clean(err.message, 200) };
+    report.seal = { sealed: null, error: clean(err.message, 200) };
   }
 
   let policy = null;
   try {
-    policy = loadPolicy({ unverified: true, now });
+    policy = loadPolicy({ unverified: true });
+    // Asked of the seal, without the lock: gone choices are never told as "the owner chose nothing".
+    report.choices = policy ? "set" : limitsMissing(peekSeal().problems) ? "unreadable" : "none";
   } catch {
-    policy = null;
+    report.choices = "unreadable";
   }
-  // A v0.1 policy has no `chains` field: shown as not set, never as the legacy default the spend checks fall back to.
+  // null = the owner named no chains, so every chain is open; or their choices could not be read (`choices`).
   report.chains = policy && Array.isArray(policy.chains) ? policy.chains.map((c) => clean(String(c), 40)) : null;
-  report.perps = policy ? (perpsOn(policy) ? "on" : "off") : null;
+  // On unless the owner turned them off, so a folder with no choices at all has them on too.
+  report.perps = report.choices === "unreadable" ? null : perpsOn(policy) ? "on" : "off";
 
   const o = peekSwapOutcome(now);
   if (o) {
@@ -162,12 +168,11 @@ export function doctorLines(r) {
   for (const k of r.trading_keys ?? []) lines.push(`trading key:  ${tradingKeyLine(k)}`);
   if (r.trading_keys === null) lines.push("trading key:  the perps file could not be read, so where it is kept is not known");
   if (r.frozen.length) lines.push(`⛔ frozen:     ${r.frozen.join(", ")} (\`status\` says what to do)`);
-  if (r.pause.error) lines.push(`pause:        could not be read (${r.pause.error})`);
-  else if (r.pause.paused) lines.push(`pause:        spending paused until ${r.pause.until}, after ${pauseCauseText(r.pause.cause)} (\`status\` says how to end it early)`);
-  else if (r.pause.not_sealed_yet) lines.push("pause:        none yet; this folder is from before v0.6 and will be sealed (with a 24-hour pause) by the next command that reads it");
-  else lines.push("pause:        none (spending is not paused by the kit)");
-  lines.push(`chains:       ${r.chains === null ? "not set (`policy set --chains ...`)" : r.chains.length ? r.chains.map(chainLabel).join(", ") : "none"}`);
-  lines.push(`perps:        ${r.perps === null ? "off (no choices set yet)" : r.perps === "on" ? "on in the owner's choices (`perps status` for details)" : "off"}`);
+  if (r.seal.error) lines.push(`seal:         could not be read (${r.seal.error})`);
+  else if (r.seal.not_sealed_yet) lines.push("seal:         none yet; this folder is from before v0.6 and will be sealed by the next command that reads it");
+  const unread = r.choices === "unreadable" ? "not known: the owner's choices could not be read" : null;
+  lines.push(`chains:       ${unread ?? (r.chains === null ? "every chain (the owner named none)" : r.chains.length ? r.chains.map(chainLabel).join(", ") : "none")}`);
+  lines.push(`perps:        ${unread ?? (r.perps === "on" ? "on (`perps status` says whether they are set up)" : "off (the owner turned them off; `policy set --perps on` turns them on again)")}`);
   if (!r.last_swap) lines.push("last swap:    no note (none in the last day, or it was already sent with the next quote)");
   else {
     const s = r.last_swap;

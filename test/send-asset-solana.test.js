@@ -12,7 +12,7 @@ import { freshHome, raisesInForce } from "./helpers.js";
 freshHome();
 const { initWallet, addresses, solanaSecret } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { Pending, Refused } = await import("../src/errors.js");
 const { actions, entries, spentLast24h } = await import("../src/ledger.js");
 const { PriceUnavailable } = await import("../src/price.js");
@@ -163,7 +163,7 @@ test("SOL --amount all keeps the rent-exempt minimum and twice the network fee, 
   assert.equal(row.expires_by_height, 1, "the last valid block height of the blockhash it was built with, for `reconcile`");
 });
 
-test("SOL: a first transfer below the rent-exempt minimum, an amount that strands the wallet below it, and no SOL price are all refused", async () => {
+test("SOL: a first transfer below the rent-exempt minimum, and an amount that strands the wallet below it are refused; no SOL price means an unpriced send", async () => {
   const fresh = chain({ lamports: 2_000_000_000n });
   assert.equal(await rule(plan({ amount: "0.0005", asset: "SOL" }, fresh)), "below_rent_minimum");
   assert.equal((await plan({ amount: "0.001", asset: "SOL" }, fresh)).units, 1_000_000n, "above the minimum it opens the account");
@@ -172,7 +172,8 @@ test("SOL: a first transfer below the rent-exempt minimum, an amount that strand
   const down = async () => {
     throw new PriceUnavailable("stale");
   };
-  assert.equal(await rule(plan({ amount: "0.01", asset: "SOL" }, fresh, { oraclePrice: down })), "price_unavailable");
+  const p = await plan({ amount: "0.01", asset: "SOL" }, fresh, { oraclePrice: down });
+  assert.deepEqual([p.usd, p.unpriced, p.units], [null, true, 10_000_000n]);
 });
 
 // ------------------------------------------------------------------ USDC and other SPL tokens
@@ -244,7 +245,8 @@ test("cbBTC (the pinned mint) is priced from BTC/USD, by name or mint, and count
   const stale = async () => {
     throw new PriceUnavailable("BTC/USD is stale");
   };
-  assert.equal(await rule(plan({ amount: "0.01", asset: "cbBTC" }, w, { oraclePrice: stale })), "price_unavailable");
+  const unpriced = await plan({ amount: "0.01", asset: "cbBTC" }, w, { oraclePrice: stale });
+  assert.deepEqual([unpriced.usd, unpriced.unpriced], [null, true], "no figure is made up");
   // the chain's decimals (or program) must be the pin's
   const odd = chain({ held: [await tokenAccount(CBBTC, 100_000_000n)], accounts: { [CBBTC]: mintAccount({ decimals: 9 }) } });
   assert.equal(await rule(plan({ amount: "0.01", asset: "cbBTC" }, odd, { oraclePrice: btc() })), "wrapped_btc_mismatch");

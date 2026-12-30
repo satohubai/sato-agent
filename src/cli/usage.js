@@ -2,7 +2,7 @@
 
 import { chainKeys, chainsWith, getChain, labelList, labelOf, majorSymbols, orList, pipeList } from "../chains.js";
 import { reasonFor } from "../coverage/chains.js";
-import { BRIDGE_SOURCES, RAISE_DELAY_MS, REFERRAL_SHARE_PERCENT } from "../facts.js";
+import { BRIDGE_SOURCES, REFERRAL_SHARE_PERCENT } from "../facts.js";
 import { PERPS_HELP } from "../perps/terms.js";
 import { PRICE_USAGE } from "../price-preview.js";
 import { RESEARCH_HELP } from "../research/index.js";
@@ -43,25 +43,15 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          screen, only to a person at a terminal (refused for a pipe, --json or under \`mcp\`).
                                          Without a flag it explains both and prints no key. Each backup is recorded in the ledger
   restore [--from <file>]                put a wallet back from the owner's backup: the same wallet into its own folder,
-  init --import                          or into a new folder (then spending is paused for 24 hours, because the kit
-                                         cannot see what it spent before). A folder that holds or held another wallet
-                                         never takes this one. The key is read from the file or from standard input, never
-                                         from the command line
+  init --import                          or into a new folder. A folder that holds or held another wallet never takes this
+                                         one. The key is read from the file or from standard input, never from the command line
   keys migrate --to keychain|file        (preview for the keychain) move the private keys into the keychain (macOS, or Linux
                                          with secret-tool; it must be unlocked to sign), or back into wallet.json (mode 600).
                                          The addresses stay; no key is printed; running it again finishes a move that was cut
                                          off. New wallets use the file unless SATO_AGENT_KEYSTORE=keychain
   repair                                 after a freeze (ledger_tampered, policy_tampered): only when the owner asks. Puts
-                                         back the last recorded limits, keeps every file it finds, and pauses spending for
-                                         24 hours when the spend record could be missing lines (it never resets the total)
-  unpause [--approve <code>]             end a 24-hour pause (after the upgrade that sealed this folder, a repair or a restore)
-                                         now, with the owner's approval. Without --approve it changes nothing: it prints the
-                                         plan (until when, why, the limits in force after it: after the upgrade, the ones the
-                                         folder's older record shows, never looser and at most $25 per transaction and $100 per
-                                         24 hours before their time) and stops with exit 5 and a one-time code; the
-                                         same command with --approve <code> ends the pause. Never while frozen (repair first);
-                                         the 24-hour total is kept; it never shortens a raise's 24 hours, nor the wait of
-                                         limits set after a restore or a repair
+                                         back the last recorded limits and keeps every file it finds (it never resets the
+                                         24-hour total). The agent can spend again as soon as it is done
   stop                                   end every new spend from this folder at once: anyone may run it, it needs no approval
                                          and no network, and it works with damaged files. Nothing new is signed or sent, also
                                          not what was previewed or approved before. Lookups, reconcile, backup, policy set and
@@ -70,28 +60,32 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          was already sent cannot be taken back; reconcile shows what became of it
   resume [--approve <code>]              end the stop, with the owner's approval. Without --approve it changes nothing: it prints
                                          what it would do and stops with exit 5 and a one-time code. Approval codes from before
-                                         it no longer work. It never ends a pause or a freeze. The kit cannot tell who types a
+                                         it no longer work. It never ends a freeze. The kit cannot tell who types a
                                          command, and whoever can write to this folder could take the stop away by hand
   address                             the wallet address(es) for this agent's chain(s)
   balance                                stablecoin + gas balance on this agent's chain(s)
   policy show
-  policy set --chains <${CHAIN_SET}> --per-tx <usd|none> --per-day <usd|none>
+  policy set [--chains <${CHAIN_SET}>|all] [--per-tx <usd|none>] [--per-day <usd|none>]
              [--allow <addr,addr> | --allow any] [--check-gate off|no|caution]
              [--on-check-unavailable allow|refuse] [--approval auto|ask]
-             [--swaps on|off] [--swap-slippage-bps <1-500>|none] [--max-trades-per-day <n|none>]
+             [--swaps on|off] [--swap-slippage-bps <1-9999>|none] [--max-trades-per-day <n|none>]
              [--max-gas-usd-per-tx <usd|none>]  optional cap on one EVM transaction's network fee; gas is not in the USD limits
              [--unit-cap <chain>:<token>:<per send|none>:<per 24h>|none]  repeatable: a standing cap, in the token's smallest units,
                                          for sends of a token with no price (read when SATO_AGENT_AUTHORITY=on)
              [--bridges on|off]
-             [--purchases ask|auto]
-             [--perps on|off --perp-markets <BTC,ETH> --perp-max-order <usd|none> --perp-max-day <usd|none>
-              --perp-max-leverage <n> --perp-max-orders-per-day <n|none>]
-                                         the owner's choices; nothing is spent until chains and both limits are set.
+             [--purchases ask|auto] [--trade-warnings ask|auto]
+             [--perps on|off] [--perp-markets <BTC,ETH|any>] [--perp-max-order <usd|none>] [--perp-max-day <usd|none>]
+             [--perp-max-leverage <n|none>] [--perp-max-orders-per-day <n|none>]
+                                         the owner's choices, all optional. Nothing here is needed before the agent can trade:
+                                         with no choices it may use every chain, with no spending limit.
                                          --purchases: gift cards, Amazon orders, checkouts and links paid through buy ask
                                          the owner first unless BOTH --purchases and --approval are auto (auto is a raise).
-                                         A raise (anything that lets the agent do more) takes effect ${RAISE_DELAY_MS / 3_600_000} hours later and
-                                         shows as pending in status; a tightening takes effect at once
-  policy cancel                          cancel every raise that is still pending
+                                         --trade-warnings: what the kit finds about a trade (a high cost, a wide slippage limit, an
+                                         issuer power over a token) is shown as info, caution (from 3%) or high (from 10%). ask, the
+                                         default: caution and high wait for the owner's yes. auto: the trade goes ahead, with the
+                                         warnings shown and recorded (auto is a raise).
+                                         --perps: each perps limit is optional; Hyperliquid's own maximum leverage always applies.
+                                         Every change takes effect at once
   wallet list                            the signers this kit can use (its own wallet, or yours), which is chosen, and addresses
   wallet use <local|id> <evm|solana>     choose one, with the owner's approval (docs/wallets.md)
   wallet pair <evm|solana> | wallet unpair
@@ -147,14 +141,15 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
   swap --chain ${CHAIN_SWAP} --from <asset> --to <asset> --amount <n|all> [--slippage-bps <n>] [--min-out <n>] [--no-referrer] [--approve <code>] [--dry-run]
                                          (--no-referrer: leave the saved referral address out of this one swap)
                                          (--min-out: refused unless the least the swap can pay out is at least this much)
-                                         swap with a major on one side: ${SWAP_MAJORS}. The other
-                                         side can be any token, by its 0x address (on --chain), its mint (Solana) or a link; Sato Hub's
+                                         swap any token for any other on the same chain. By symbol: ${SWAP_MAJORS}.
+                                         Any other token by its 0x address (on --chain), its mint (Solana) or a link; Sato Hub's
                                          resolver reads a link and the chain is re-read for decimals and program. A stablecoin <-> the
                                          chain's coin (ETH, SOL, BNB, POL) is checked against an independent price; a token has none, so its size is
                                          measured from the quote. --amount all sells the whole balance of a token. Slippage is picked
-                                         per trade (50 bps between majors, 150 with a token; --slippage-bps overrides, at most 500).
-                                         A trade with high slippage, a large price impact, a poor sell-back test or an issuer power
-                                         over the token needs the owner's approval (exit 5) even when the agent acts on its own.
+                                         per trade (50 bps between majors, 150 with a token; --slippage-bps overrides, up to the
+                                         owner's cap when they set one). A trade with high slippage, a large price impact, a poor
+                                         sell-back test or an issuer power over the token comes with a warning: it waits for the
+                                         owner's yes (exit 5), or goes ahead when they chose \`policy set --trade-warnings auto\`.
   ${PRICE_USAGE}
                                          an estimate of what a swap on Base would give, from Sato Hub, before there is a wallet:
                                          it reads no wallet or settings, writes nothing, and sends the chain, the tokens and the amount,
@@ -170,8 +165,8 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
                                          asset is USDC or ETH (swap USDT or POL to USDC first); --receive picks what arrives (default: the
                                          destination's stablecoin; a coin only to the same coin unless --receive says). The order shows what
                                          leaves the wallet, the fixed fee, the exact amount that arrives and the total cost; a bridge that
-                                         costs over 3% of what it moves needs the owner's approval (exit 5) even in auto mode, and one that
-                                         would deliver less than half is refused. The order is checked field by field before it is signed.
+                                         costs over 3% of what it moves, or delivers less than half, is flagged: it asks the owner (exit 5),
+                                         or goes ahead with \`--trade-warnings auto\`. The order is checked field by field before it is signed.
                                          "Sent" is not "arrived": a solver fills the order (usually under a minute) and \`bridge status\`
                                          asks deBridge. --amount all moves the whole balance of a stablecoin. Sato Hub fee: up to 0.25%,
                                          taken from the amount sent
@@ -322,11 +317,13 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
   ${RESEARCH_HELP}
   mcp                                    a local MCP server over standard input and output, for an MCP host to start: price,
                                          research, token, check, recommend, the Sato Hub data commands, kit_status and mcp_status.
-                                         It looks things up. Action tools (send, swap, bridge, pay, checkout, gift cards, perps,
-                                         exchange orders, pausing a rule) come with \`mcp actions on\`, run by the owner, and are
-                                         never offered with \`mcp --read-only\`. No tool approves anything or changes a module or a limit
-  mcp actions [on|off] [--approve <code>] the action tools of \`mcp\`: on needs the owner's approval and starts 24 hours later; off is
-                                         at once. Without a word, it says which it is
+                                         Its action tools (send, swap, bridge, pay, checkout, gift cards, perps, exchange orders,
+                                         pausing a rule) act inside the owner's limits. A spend asks the owner first until they
+                                         choose \`policy set --approval auto\` (purchases: --purchases auto). They are there unless
+                                         the owner ran \`mcp actions off\`, or it was started with \`mcp --read-only\`. What needs the
+                                         owner's yes comes back as a request for them. No tool approves anything or changes a module or a limit
+  mcp actions [on|off] [--approve <code>] the action tools of \`mcp\`: on unless the owner turned them off. off works at once; on
+                                         again needs the owner's approval. Without a word, it says which it is
   practice start|status|reset|stop       try the kit before funding it (docs/practice.md): a separate folder with a
                                          throwaway wallet, play money and a simulated network. Add --practice to any command
                                          to use it (or set SATO_AGENT_PRACTICE=1). Nothing is sent to a real network
@@ -374,10 +371,11 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
   exchange order-status <id>             one of them, by order id or job id
   exchange cancel <id> | --all           cancel; also while the kit is stopped
   exchange reconcile                     looks up orders that are not over and records what became of them
-  exchange enable --per-order <usd>      the owner, once, with an approval code; starts after 24 hours. --products BTC-USD,ETH-USD
-      --per-day <usd>
-  exchange limits | disable              show or change the limits (a raise: approval and 24 hours), or end new orders at once
-  doctor                                 health check: kit version, pause, chains, last swap note, perps. No network call;
+  exchange enable                        the owner, once, with an approval code; starts at once. Limits are optional: none when
+      [--per-order <usd|none>]           not given. --products BTC-USD,ETH-USD
+      [--per-day <usd|none>]
+  exchange limits | disable              show or change the limits (a raise needs approval), or end new orders at once
+  doctor                                 health check: kit version, any freeze, chains, last swap note, perps. No network call;
                                          reads the wallet file only for its two addresses, as status does; never prints a
                                          key; holds the ledger lock briefly; changes no record
   version | --version | -v               the kit's version. Reads no wallet, makes no folder
@@ -397,9 +395,12 @@ export const HELP = `sato-agent ${VERSION}: an onchain wallet for an always-on a
   auto list | show <id> | runs [<id>] | next
                                          the rules, one rule, what ran, and what runs next. They only look
   auto pause <id> | remove <id|all>      no approval
-  auto resume <id> | set <id> ...        the owner's approval; a wider cap also waits 24 hours, a narrower one applies at once
+  auto resume <id> | set <id|all> ...    the owner's approval (a narrower cap needs none); a change applies at once. A rule has only
+                                         the caps the owner gives it, and \`none\` takes one off. \`set all\` changes every rule the
+                                         flag fits, and --max-rules <n|none> how many rules there may be
   auto run-due [--dry-run]               runs what is due and ends (safe to call from cron)
-  auto daemon                            looks once a minute until it is ended; one per folder
+  auto daemon [--every <time>]           keeps running what is due until it is ended; one per folder. It looks once a minute, or as
+                                         often as the fastest rule or --every asks
 ${PERPS_HELP}
 
 --dry-run works only on send, pay, swap, bridge, buy, checkout, order, giftcard buy, perps open, perps close, passport set-wallet, exchange order, auto add and auto run-due: it runs every check (and, for send, swap, order and checkout, the simulation; for pay, the quoted price) without signing a payment or spending. For perps open and close it reads Hyperliquid and shows the order it would send; it does not ask Sato Hub for the plan. perps close-all, enable and revoke refuse the flag (exit 2), as does every other command that signs, spends, saves or registers something. Read-only commands ignore it, and so do two that can write a little with or without it: giftcard search, detail and status (sign in to Bitrefill when needed) and bridge status (updates its own ledger row). A command that acts also refuses a word it does not know (exit 2): it may be a mistyped --dry-run. A dry run asks the other side for a real quote: a swap or bridge quote is recorded by Sato Hub; an order dry run sends the shipping address to Sato Hub and creates a Crossmint quote. giftcard buy --dry-run signs in to Bitrefill (a sign-in message, not a payment) and creates an unpaid invoice; it pays and signs no payment.

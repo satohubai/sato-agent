@@ -248,7 +248,9 @@ test("the same for Solana's simulation ids and for a bridge", async () => {
     };
     const short = await run(1_080_000n);
     assert.deepEqual(short.refusals?.map((r) => r.message), ["this swap sells 2 USDC, but the wallet holds 1.08 USDC on Solana; nothing was signed. If it only just arrived, try again in a few seconds"], short.stack);
-    assert.equal(await run(2_000_000n), error);
+    const own = await run(2_000_000n);
+    if (error instanceof Refused) assert.deepEqual([own.refusals.map((r) => r.rule), /tried three times/.test(own.message)], [["solana_swap.sim_failed"], true], "no reason known: tried again from a fresh quote, then its own stop");
+    else assert.equal(own, error);
   }
 
   // A bridge: the whole plan runs on fakes, and its own simulation says that the transfer fails.

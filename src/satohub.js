@@ -12,7 +12,7 @@
 
 import { isKnownChain } from "./chains.js";
 import { OUTCOME_HEADER, takeSwapOutcome } from "./last-outcome.js";
-import { userAgent } from "./version.js";
+import { hubHeaders } from "./version.js";
 import { isPractice } from "./store.js";
 
 export const DEFAULT_MCP_URL = "https://satohub.ai/api/mcp";
@@ -26,7 +26,7 @@ export async function callTool(name, args, { timeoutMs = 30_000 } = {}) {
   const outcome = name === "onchain_agent_swap" ? takeSwapOutcome() : null;
   const res = await fetch(MCP_URL, {
     method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "user-agent": userAgent(), ...(outcome ? { [OUTCOME_HEADER]: outcome } : {}) },
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...hubHeaders(), ...(outcome ? { [OUTCOME_HEADER]: outcome } : {}) },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
     signal: AbortSignal.timeout(timeoutMs),
   });

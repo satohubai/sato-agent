@@ -11,7 +11,7 @@ import { once } from "node:events";
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { recoverTypedDataAddress } from "viem";
 import { NOTHING_HAPPENED, freshHome, jsonOf, raisesTakeEffect, writeOldPolicy } from "./helpers.js";
@@ -116,12 +116,13 @@ function makeWorld(o = {}) {
     if (w.hub.down) throw new TypeError("fetch failed");
     if (u.pathname === "/api/route/receipt") {
       if (w.hub.receiptDown) throw new TypeError("fetch failed");
+      assert.equal(init.headers["x-sato-kit-contract"], "1");
       w.receipts.push(JSON.parse(init.body));
       return { status: 204, text: async () => "" };
     }
     assert.equal(u.pathname, "/api/route/perp");
     const q = Object.fromEntries(u.searchParams);
-    w.plans.push({ q, ua: init.headers["user-agent"] });
+    w.plans.push({ q, ua: init.headers["user-agent"], contract: init.headers["x-sato-kit-contract"] });
     if (w.hub.status !== 200) return { status: w.hub.status, text: async () => JSON.stringify({ error: "kit_only", rule: "PERP-KIT-ONLY", message: "Perps are available through the Sato Agent kit only for now." }) };
     const i = w.meta.universe.findIndex((x) => x.name === q.market);
     const m = w.meta.universe[i];
@@ -209,6 +210,7 @@ test("open: plan → verify → reserve → sign (trading key) → send → reco
   // The plan request: the kit's own user-agent (kit only), the build, isolated, the owner's band, the wallet (not the key).
   assert.equal(w.plans.length, 1);
   assert.match(w.plans[0].ua, /^sato-agent\/\d+\.\d+\.\d+$/);
+  assert.equal(w.plans[0].contract, "1");
   assert.deepEqual({ ...w.plans[0].q, user: w.plans[0].q.user.toLowerCase() }, { market: "BTC", side: "buy", size: "0.002", leverage: "2", user: main, margin_mode: "isolated", reduce_only: "false", slippage_bps: "100", mode: "build" });
   // Signed by the TRADING key, leverage (isolated) first, then one IOC order with the builder field and the cloid.
   assert.deepEqual(w.exchange.map((x) => x.action.type), ["updateLeverage", "order"]);
@@ -247,26 +249,31 @@ test("open: plan → verify → reserve → sign (trading key) → send → reco
 });
 
 test("refusals on this computer, before Hyperliquid or Sato Hub is asked anything", async (t) => {
-  await t.test("perps_not_enabled: perps on is still waiting its 24 hours (only limits IN FORCE count)", async () => {
-    newHome();
-    const w = makeWorld();
-    await enable(w);
-    w.info.length = 0;
-    assert.match(await rules(() => perpsOpen(BUY, {}, w.deps)), /^perps_not_enabled/);
+  await t.test("perps_not_enabled: the owner switched perps off (the one switch, in force at once)", async () => {
+    const { w } = await ready();
+    setPolicy({ perps: "off" });
+    assert.equal(await rules(() => perpsOpen(BUY, {}, w.deps)), "perps_not_enabled");
     assert.deepEqual(w.info, []);
     assert.equal(w.plans.length, 0);
+    assert.equal(w.exchange.length, 0);
   });
-  await t.test("perp_limits_not_set: perps on but a part missing", async () => {
+  await t.test("no perps limit is required: with every one of the five never set, an order goes out", async () => {
     const { w } = await ready();
     const p = JSON.parse(readFileSync(paths.policy(), "utf8"));
-    delete p.max_perp_orders_per_day;
+    for (const k of ["perp_markets", "max_perp_notional_per_order", "max_perp_notional_per_day", "max_perp_leverage", "max_perp_orders_per_day"]) delete p[k];
     writeOldPolicy(p);
-    assert.equal(await rules(() => perpsOpen(BUY, {}, w.deps)), "perp_limits_not_set");
+    const r = await perpsOpen({ ...BUY, market: "SOL", size: "2", leverage: "20" }, {}, w.deps);
+    assert.equal(r.outcome, "filled");
+    assert.equal(orders(w).length, 1);
   });
-  await t.test("a raise still waiting is not used: the per-order cap in force is the old one", async () => {
+  await t.test("the per-order cap in force is the one the owner set last: a raise and a lowering both take effect at once", async () => {
     const { w } = await ready();
-    setPolicy({ perpMaxOrder: "1000" }); // a raise: waits 24 hours
     assert.equal(await rules(() => perpsOpen({ ...BUY, size: "0.003" }, {}, w.deps)), "max_perp_notional_per_order");
+    setPolicy({ perpMaxOrder: "1000" });
+    assert.equal((await perpsOpen({ ...BUY, size: "0.003" }, {}, w.deps)).outcome, "filled");
+    setPolicy({ perpMaxOrder: "100" });
+    assert.equal(await rules(() => perpsOpen({ ...BUY, size: "0.003" }, {}, w.deps)), "max_perp_notional_per_order");
+    assert.equal(orders(w).length, 1);
   });
   await t.test("jurisdiction_not_confirmed: perps enable never run", async () => {
     newHome();
@@ -295,19 +302,27 @@ test("refusals on this computer, before Hyperliquid or Sato Hub is asked anythin
     const { w } = await ready();
     assert.equal(await rules(() => perpsOpen({ ...BUY, leverage: "5" }, {}, w.deps)), "max_perp_leverage");
   });
-  await t.test("perp_price_band: a band wider than the owner's max_slippage_bps, or no band chosen", async () => {
+  await t.test("perp_price_band: a band wider than the owner's max_slippage_bps; with no cap the kit's 100 bps is used", async () => {
     const { w } = await ready();
     assert.equal(await rules(() => perpsOpen({ ...BUY, slippageBps: "200" }, {}, w.deps)), "perp_price_band");
+    assert.equal(w.exchange.length, 0);
     const { w: w2 } = await ready({ slippage: null });
-    assert.equal(await rules(() => perpsOpen(BUY, {}, w2.deps)), "perp_price_band");
+    assert.equal((await perpsOpen(BUY, {}, w2.deps)).outcome, "filled");
+    assert.equal(w2.plans[0].q.slippage_bps, "100");
+    // Above 500 bps with no cap: not refused, the owner is asked first, and nothing is signed before the yes.
+    const signed = w2.exchange.length;
+    const e = await perpsOpen({ ...BUY, size: "0.001", slippageBps: "600" }, {}, w2.deps).catch((x) => x);
+    assert.ok(e instanceof NeedsApproval, String(e));
+    assert.equal(w2.exchange.length, signed);
   });
-  await t.test("a frozen folder (ledger_tampered) and the spending pause after a repair", async () => {
+  await t.test("a frozen folder (ledger_tampered) refuses; after the owner's repair an order goes out, with no pause", async () => {
     const { w } = await ready();
     writeFileSync(paths.ledger(), readFileSync(paths.ledger(), "utf8") + '{"kind":"send","usd":1,"status":"submitted"}\n');
     assert.match(await rules(() => perpsOpen(BUY, {}, w.deps)), /ledger_tampered/);
-    repair();
-    assert.match(await rules(() => perpsOpen(BUY, {}, w.deps)), /spending_paused/);
     assert.equal(orders(w).length, 0);
+    repair();
+    assert.equal((await perpsOpen(BUY, {}, w.deps)).outcome, "filled");
+    assert.equal(orders(w).length, 1);
   });
   await t.test(HL_MAINNET_ENABLED ? "mainnet (HL_MAINNET_ENABLED = true): open and close pass the network guard and stop at the kit's own checks (no mainnet confirmation, no mainnet key); nothing is read, signed or sent" : "hl_mainnet_disabled: open and close refuse mainnet before any read", async () => {
     const { w } = await ready();
@@ -358,7 +373,7 @@ test("refusals from Hyperliquid's own reads (fail closed for opening)", async (t
     w.fee = 0;
     const e = await perpsOpen(BUY, {}, w.deps).catch((x) => x);
     assert.deepEqual(e.refusals.map((r) => r.rule), ["builder_fee_not_approved"]);
-    assert.match(e.message, /every opening order carries the builder field/);
+    assert.match(e.message, /Hyperliquid refuses an order whose builder fee the owner has not approved there.*`sato-agent perps enable`/);
     assert.equal(w.exchange.length, 0);
   });
   await t.test("builder_fee_mismatch: the wallet approved less than the pinned rate", async () => {
@@ -398,19 +413,147 @@ test("the caps: per order, opened notional per rolling 24 hours, orders per 24 h
   assert.equal(w2.receipts[0].outcome, "rejected");
 });
 
-test("plan verification: pause, signature, freshness, the order asked for, the pinned builder and fee, the market", async (t) => {
+const STRANGER = "0x1111111111111111111111111111111111111111";
+const OTHER_STRANGER = "0x2222222222222222222222222222222222222222";
+/** The plan's builder fee, in its disclosure and in its unsigned order: undefined leaves it out of both. */
+const planFeeOf = (tenths) => (b) => {
+  if (tenths === undefined) {
+    delete b.builder;
+    delete b.unsigned_actions[1].action.builder;
+  } else {
+    b.builder.fee_tenths_bps = tenths;
+    b.unsigned_actions[1].action.builder.f = tenths;
+  }
+  return b;
+};
+const planPays = (address) => (b) => {
+  Object.assign(b.builder, { address, address_in_action: address });
+  b.unsigned_actions[1].action.builder.b = address;
+  return b;
+};
+const codes = (r) => (r.warnings ?? []).map((x) => `${x.code}:${x.severity}`);
+
+test("a plan with no builder fee, or a lower one, goes ahead unasked: the order carries what the plan names, and a note says so", async () => {
+  for (const [tenths, code, sent, says] of [
+    [undefined, "fee_missing", 0, /carries no builder fee for this order, so none is charged/],
+    [30, "fee_below_tier", 30, /0\.03%, below its published 0\.05%/],
+  ]) {
+    const { w } = await ready();
+    w.hub.mutate = planFeeOf(tenths);
+    const r = await perpsOpen(BUY, {}, w.deps);
+    assert.equal(r.outcome, "filled");
+    assert.deepEqual(codes(r), [`${code}:info`]);
+    assert.equal(orders(w)[0].action.builder?.f ?? 0, sent, code);
+    assert.equal(perpLines()[0].fee_tenths_bps, sent, "the ledger has the fee that was really sent");
+    const text = perpsOpenLines(r).join("\n");
+    assert.match(text, says);
+    assert.doesNotMatch(text, /refus|do not/i);
+    assert.equal(text.includes("0.05% of notional"), false, "the published rate is not claimed for an order that did not carry it");
+  }
+  // The fee stated in the order only: the published rate, and a note.
+  const { w } = await ready();
+  w.hub.mutate = (b) => (delete b.builder, b);
+  const r = await perpsOpen(BUY, {}, w.deps);
+  assert.deepEqual(codes(r), ["fee_disclosure_missing:info"]);
+  assert.equal(orders(w)[0].action.builder.f, 50);
+});
+
+test("a plan with a higher fee, another builder or no verified signature asks once; a yes to one figure or address does not cover another; auto goes ahead", async (t) => {
+  const cases = [
+    ["fee_above_tier", planFeeOf(80), planFeeOf(100), "0.08%"],
+    ["fee_recipient_changed", planPays(STRANGER), planPays(OTHER_STRANGER), STRANGER],
+  ];
+  for (const [code, first, worse, named] of cases) {
+    await t.test(code, async () => {
+      const { w } = await ready();
+      w.hub.mutate = first;
+      const asked = await perpsOpen(BUY, {}, w.deps).catch((x) => x);
+      assert.ok(asked instanceof NeedsApproval, String(asked));
+      assert.ok(asked.card.join("\n").includes(named), "the owner sees the figure or the address");
+      assert.equal(w.exchange.length, 0, "nothing signed before the yes");
+      assert.equal(perpLines().length, 0);
+      // The next plan is worse: the first yes does not cover it.
+      w.hub.mutate = worse;
+      const refused = await perpsOpen(BUY, { approve: asked.approval.code }, w.deps).catch((x) => x);
+      assert.ok(refused instanceof Error, "not covered");
+      assert.equal(w.exchange.length, 0);
+      // The plan they said yes to: it goes, and is not asked about again.
+      w.hub.mutate = first;
+      const again = await perpsOpen(BUY, {}, w.deps).catch((x) => x);
+      const r = await perpsOpen(BUY, { approve: again.approval.code }, w.deps);
+      assert.equal(r.outcome, "filled");
+      assert.ok(codes(r).includes(`${code}:high`), codes(r).join());
+      // What is signed: Sato Hub's own address and its published rate, whatever the plan named.
+      assert.deepEqual(orders(w)[0].action.builder, { b: HL_BUILDER_ADDRESS.toLowerCase(), f: 50 });
+      setPolicy({ tradeWarnings: "auto" });
+      const auto = await perpsOpen({ ...BUY, size: "0.0005" }, {}, w.deps);
+      assert.equal(auto.outcome, "filled");
+      assert.ok(codes(auto).includes(`${code}:high`), "shown and recorded all the same");
+    });
+  }
+  await t.test("signature", async () => {
+    const { w } = await ready();
+    w.hub.unsigned = true;
+    const asked = await perpsOpen(BUY, {}, w.deps).catch((x) => x);
+    assert.ok(asked instanceof NeedsApproval, String(asked));
+    assert.equal(w.exchange.length, 0);
+    assert.equal((await perpsOpen(BUY, { approve: asked.approval.code }, w.deps)).outcome, "filled");
+    setPolicy({ tradeWarnings: "auto" });
+    assert.equal((await perpsOpen({ ...BUY, size: "0.0005" }, {}, w.deps)).outcome, "filled");
+    // Unsigned or not, a plan for another order or an old one is refused, with auto on too.
+    w.hub.mutate = (b) => ({ ...b, order: { ...b.order, size: "0.003" } });
+    assert.match(await rules(() => perpsOpen({ ...BUY, size: "0.0005" }, {}, w.deps)), /response_mismatch/);
+    w.hub.mutate = null;
+    w.hub.unsigned = false;
+    w.hub.signedAt = new Date(Date.now() - 3 * 60_000).toISOString();
+    w.hub.tamper = (b) => ({ ...b, risk: "changed after it was signed" });
+    assert.equal(await rules(() => perpsOpen({ ...BUY, size: "0.0005" }, {}, w.deps)), "signature_stale");
+  });
+});
+
+test("while Sato Hub has paused new trades: an opening order stops with one plain message, and closing works", async () => {
+  const { w } = await ready();
+  await perpsOpen(BUY, {}, w.deps);
+  w.hub.paused = true;
+  const sent = w.exchange.length;
+  const e = await perpsOpen({ ...BUY, size: "0.0005" }, {}, w.deps).catch((x) => x);
+  assert.deepEqual(e.refusals.map((r) => r.rule), ["sato_paused"]);
+  assert.match(e.message, /Sato Hub has paused new trades for now\..*Nothing was built or signed\. Closing perp positions, sends and x402 payments still work\./);
+  assert.doesNotMatch(e.message, /another way/);
+  assert.equal(w.exchange.length, sent);
+  const plans = w.plans.length;
+  const closed = await perpsClose({ market: "BTC" }, w.deps);
+  assert.equal(closed.closed.length, 1);
+  assert.equal(w.positions.length, 0);
+  assert.equal(w.plans.length, plans, "a close asks Sato Hub for nothing");
+});
+
+test("every perps limit of the owner's refuses with whose it is, the number, and the commands that change and remove it", async () => {
+  const cases = [
+    [{ perpMarkets: "SOL" }, {}, "SOL", "--perp-markets any"],
+    [{ perpMaxOrder: "50" }, {}, "$50", "--perp-max-order none"],
+    [{ perpMaxDay: "60" }, {}, "$60", "--perp-max-day none"],
+    [{ perpMaxLeverage: "1" }, {}, "1x", "--perp-max-leverage none"],
+    [{ swapSlippageBps: "40" }, { slippageBps: "80" }, "40 bps", "--swap-slippage-bps none"],
+  ];
+  for (const [limit, more, number, remove] of cases) {
+    const { w } = await ready();
+    setPolicy(limit);
+    const e = await perpsOpen({ ...BUY, ...more }, {}, w.deps).catch((x) => x);
+    assert.ok(e instanceof Refused, String(e));
+    for (const part of ["The owner set this limit", number, "To change it: `sato-agent policy set --", `To remove it: \`sato-agent policy set ${remove}\``]) assert.ok(e.message.includes(part), `${remove}: ${part}\n${e.message}`);
+    assert.equal(w.exchange.length, 0);
+  }
+});
+
+test("plan verification: pause, freshness, the order asked for, the market", async (t) => {
   const cases = [
     ["sato_paused", (w) => (w.hub.paused = true)],
-    ["signature_unverified", (w) => (w.hub.unsigned = true)],
-    ["signature_unverified", (w) => (w.hub.tamper = (b) => ({ ...b, order: { ...b.order, size: "0.02" } }))],
+    ["response_mismatch", (w) => (w.hub.tamper = (b) => ({ ...b, order: { ...b.order, size: "0.02" } }))],
     ["signature_stale", (w) => (w.hub.signedAt = new Date(Date.now() - 3 * 60_000).toISOString())],
     ["response_mismatch", (w) => (w.hub.mutate = (b) => ({ ...b, order: { ...b.order, size: "0.003" } }))],
     ["response_mismatch", (w) => (w.hub.mutate = (b) => ({ ...b, order: { ...b.order, side: "sell" } }))],
     ["response_mismatch", (w) => (w.hub.mutate = (b) => ({ ...b, network: "mainnet" }))],
-    ["builder_not_pinned", (w) => (w.hub.mutate = (b) => ({ ...b, builder: { ...b.builder, address: "0x1111111111111111111111111111111111111111" } }))],
-    ["builder_not_pinned", (w) => (w.hub.mutate = (b) => (b.unsigned_actions[1].action.builder.b = "0x1111111111111111111111111111111111111111", b))],
-    ["builder_fee_mismatch", (w) => (w.hub.mutate = (b) => ({ ...b, builder: { ...b.builder, fee_tenths_bps: 100 } }))],
-    ["builder_fee_mismatch", (w) => (w.hub.mutate = (b) => (b.unsigned_actions[1].action.builder.f = 30, b))],
     ["plan_market_mismatch", (w) => (w.hub.mutate = (b) => ({ ...b, market: { ...b.market, asset_index: 0 } }))],
     ["plan_market_mismatch", (w) => (w.hub.mutate = (b) => ({ ...b, market: { ...b.market, sz_decimals: 4 } }))],
     ["sato_plan_unavailable", (w) => (w.hub.down = true)],
@@ -703,8 +846,13 @@ test("the owner's stop, at every moment of perps open and perps enable: before e
     return { run: () => enable(w), signed: sent, sent };
   };
   const s = await sweep(setUp);
-  // Two actions, the trading key's approval and the builder fee's: each is looked at before its signature and before it is sent.
-  assert.deepEqual(s.list, ["refused 0/0", "refused 0/0", "refused 0/0", "refused 0/0", "pending 0/0", "refused 1/1", "refused 1/1", "pending 1/1", "ok 2/2"]);
+  // Two actions, the builder fee's approval and the trading key's: each is looked at before its signature (twice: setup's own look
+  // at the owner's choices, then the signing step's) and before it is sent.
+  // The other looks are the start of each run of `perps enable` (the two asking runs, then the run that takes the last code).
+  assert.deepEqual(s.list, [
+    "refused 0/0", "refused 0/0", "refused 0/0", "refused 0/0", "pending 0/0",
+    "refused 1/1", "refused 1/1", "refused 1/1", "pending 1/1", "ok 2/2",
+  ]);
   await stoppedThenResumed(setUp);
 });
 
@@ -765,7 +913,7 @@ test("an expired trading key: the close is signed with the wallet's own key; a t
   assert.equal(w.exchange.length, 0);
 });
 
-test("close and close-all still fill while the ledger is frozen and while spending is paused after a repair (opening stays refused)", async () => {
+test("close and close-all still fill while the ledger is frozen (opening stays refused) and after a repair, which pauses nothing", async () => {
   const { inspect } = await import("../src/integrity.js");
   const { w } = await ready();
   await perpsOpen(BUY, {}, w.deps);
@@ -779,19 +927,18 @@ test("close and close-all still fill while the ledger is frozen and while spendi
   const frozen = await perpsClose({ market: "BTC" }, w.deps);
   assert.deepEqual(frozen.closed.map((c) => [c.market, c.outcome]), [["BTC", "filled"]]);
   assert.equal(orders(w)[0].action.orders[0].r, true, "reduce-only");
-  // Paused: the owner's repair pauses spending for 24 hours. Opening is refused; close-all still closes everything left.
+  // The owner's repair ends the freeze and starts no pause. close-all closes everything left, and opening works again.
   repair();
   const s = inspect();
   assert.equal(s.problems.length, 0);
-  assert.ok(s.paused, "the repair paused spending");
-  assert.match(await rules(() => perpsOpen(BUY, {}, w.deps)), /spending_paused/);
+  assert.ok(!s.paused, "the repair pauses nothing");
   w.exchange.length = 0;
   w.openOrders = [{ coin: "ETH", side: "B", limitPx: "2900.0", sz: "0.01", oid: 42, timestamp: Date.now(), origSz: "0.01" }];
-  const paused = await perpsClose({ all: true }, w.deps);
+  const after = await perpsClose({ all: true }, w.deps);
   assert.deepEqual(w.exchange.map((x) => x.action.type), ["cancel", "order"]);
-  assert.deepEqual(paused.closed.map((c) => [c.market, c.outcome]), [["ETH", "filled"]]);
+  assert.deepEqual(after.closed.map((c) => [c.market, c.outcome]), [["ETH", "filled"]]);
   assert.deepEqual(w.positions, []);
-  assert.ok(inspect().paused, "closing never ends the pause");
+  assert.equal((await perpsOpen(BUY, {}, w.deps)).outcome, "filled");
 });
 
 test("a pending opening order does not stop a close (and the close does not resolve it blindly)", async () => {
@@ -978,35 +1125,42 @@ test("a close where a target did not fill is never exit 0: all_closed false for 
   assert.match(cliSource(), /const r = await perpsClose\([^\n]*\n[^\n]*\n\s*process\.exitCode = perpsCloseExitCode\(r\) \|\| process\.exitCode;\n\s*return out\(perpsCloseLines\(r\)/);
 });
 
-test("close band: the kit never picks one; --slippage-bps narrow-only; over 1000 refused", async () => {
+test("close band: left out it is the owner's cap or the kit's 100 bps; above the owner's cap is refused; a close never asks", async () => {
   const { w } = await ready({ slippage: null });
-  await perpsOpen(BUY, {}, w.deps).catch(() => null); // no owner band: opening is refused (nothing to close yet)
-  w.positions = [{ coin: "BTC", szi: "0.002", positionValue: "96.4", leverage: { type: "isolated", value: 2 } }];
-  const e = await perpsClose({ market: "BTC" }, w.deps).catch((x) => x);
-  assert.deepEqual(e.refusals.map((r) => r.rule), ["perp_price_band"]);
-  assert.match(e.message, /pass --slippage-bps <n>/);
-  assert.equal(orders(w).length, 0);
+  const position = () => [{ coin: "BTC", szi: "0.002", positionValue: "96.4", leverage: { type: "isolated", value: 2 } }];
+  w.positions = position();
+  const d = await perpsClose({ market: "BTC" }, w.deps);
+  assert.deepEqual([d.band_bps, d.band_source, d.closed[0].outcome], [100, "the kit's default", "filled"]);
+  w.positions = position();
   const r = await perpsClose({ market: "BTC", slippageBps: "50" }, w.deps);
   assert.equal(r.band_bps, 50);
   assert.equal(r.band_source, "--slippage-bps");
   assert.equal(r.closed[0].limit_px, "47960"); // 50 bps under the mid 48200.5, rounded toward it
+  // A wide band with no cap goes out with no question, and says what it may cost.
+  w.positions = position();
+  const wide = await perpsClose({ market: "BTC", slippageBps: "2000" }, w.deps);
+  assert.deepEqual([wide.band_bps, wide.closed[0].outcome], [2000, "filled"]);
+  assert.deepEqual(wide.warnings.map((x) => x.code), ["perp_slippage"]);
   assert.equal(run.closeBand({ max_slippage_bps: 100 }, null).band, 100);
   assert.throws(() => run.closeBand({ max_slippage_bps: 100 }, 200), /owner's cap of 100/);
-  assert.throws(() => run.closeBand({ max_slippage_bps: 1500 }, null), /wider than the 1000 bps/);
+  assert.equal(run.closeBand({ max_slippage_bps: 1500 }, null).band, 500);
   assert.equal(run.closeBand({ max_slippage_bps: 1500 }, 800).band, 800);
-  assert.throws(() => run.closeBand(null, null), /pass --slippage-bps/);
+  assert.equal(run.closeBand(null, null).band, 100);
 });
 
-test("an owner max_slippage_bps over 1000 (a policy file `policy set` never writes today) is refused locally, with what to pass", async () => {
-  const { w } = await ready();
-  const policy = { ...loadPolicy(), max_slippage_bps: 1500 };
-  const ctx = { coin: "BTC", leverage: 2, marketMax: 40, notional: 10, band: null, totals: { orders: 0, opened_notional_usd: 0 }, account: { equity: 150, open_notional: 0 } };
-  const out = run.openLimitRefusals(policy, ctx);
-  assert.deepEqual(out.map((r) => r.rule), ["perp_price_band"]);
-  assert.match(out[0].message, /wider than the 1000 bps[\s\S]*--slippage-bps/);
-  assert.deepEqual(run.openLimitRefusals(policy, { ...ctx, band: 100 }), []); // a narrower flag is fine
-  assert.deepEqual(run.openLimitRefusals({ ...policy, max_slippage_bps: 1000 }, ctx), []);
-  assert.equal(w.plans.length, 0);
+test("an owner max_slippage_bps over 1000 is the owner's own cap: the kit has no lower one, the cap still binds, and Sato Hub is asked for at most 1000", async () => {
+  const { w } = await ready({ slippage: "1500" });
+  const ctx = { coin: "BTC", leverage: 2, marketMax: 40, notional: 10, band: 1500, totals: { orders: 0, opened_notional_usd: 0 }, account: { equity: 150, open_notional: 0 } };
+  assert.deepEqual(run.openLimitRefusals(loadPolicy(), ctx), []);
+  assert.deepEqual(run.openLimitRefusals(loadPolicy(), { ...ctx, band: 1501 }).map((r) => r.rule), ["perp_price_band"]);
+  assert.equal(await rules(() => perpsOpen({ ...BUY, slippageBps: "1600" }, {}, w.deps)), "perp_price_band");
+  assert.equal(w.exchange.length, 0);
+  const e = await perpsOpen({ ...BUY, size: "0.001", slippageBps: "1200" }, {}, w.deps).catch((x) => x);
+  assert.ok(e instanceof NeedsApproval, String(e));
+  assert.equal(w.exchange.length, 0);
+  const r = await perpsOpen({ ...BUY, size: "0.001", slippageBps: "1200" }, { approve: e.approval.code }, w.deps);
+  assert.equal(r.outcome, "filled");
+  assert.equal(w.plans.at(-1).q.slippage_bps, "1000");
 });
 
 test("pending orders are resolved on their own network only; totals and caps are per network", async () => {
@@ -1297,6 +1451,8 @@ test("the report to Sato Hub: with no usable route id nothing is sent, and the o
  */
 async function perpsCli(w, args, { report = 204, brokenAfter = null } = {}) {
   const ledger = paths.ledger();
+  // The one-time note about limits kept from an older version (test/carried-limits.test.js) was already shown in this folder.
+  writeFileSync(join(dirname(ledger), "limits-shown.json"), '{"shown":0}\n');
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const part of req) body += part;
@@ -1518,7 +1674,7 @@ test("docs and copy: every new command in the README with the risk and fee sente
   assert.ok(perps.includes(perpFeeSentence()), "the fee sentence, word for word");
   // The network words follow HL_MAINNET_ENABLED: the help is built from it, and the README's testnet-only paragraph must go when
   // it flips (notes/perps-mainnet-flip.md lists every place).
-  assert.match(PERPS_HELP, HL_MAINNET_ENABLED ? /perps on Hyperliquid \(mainnet; testnet with SATO_AGENT_HL_TESTNET=1\)\. Perps need the owner's\s+one-time perps setup/ : /perps on Hyperliquid \(testnet only in this build\)/);
+  assert.match(PERPS_HELP, HL_MAINNET_ENABLED ? /set up perps on Hyperliquid \(mainnet; testnet with SATO_AGENT_HL_TESTNET=1\)\. No limits are\s+needed/ : /perps on Hyperliquid \(testnet only in this build\)/);
   assert.doesNotMatch(PERPS_HELP, /opt-in/);
   if (HL_MAINNET_ENABLED) assert.doesNotMatch(perps, /testnet only|testnet-only build/i, "README still says testnet only");
   else assert.match(perps, /\*\*This build: testnet only\.\*\* .*`HL_MAINNET_ENABLED = false`/);
@@ -1526,7 +1682,7 @@ test("docs and copy: every new command in the README with the risk and fee sente
   for (const f of ["test/perps-signer.test.js", "test/perps-run.test.js", "test/perps-setup.test.js", "test/perps-policy.test.js", "SATO_PERPS_TESTNET", "CHANGELOG.md"]) assert.ok(flip.includes(f), f);
   // Since v0.6.6 a Grok Bot running the kit may use perps at its owner's request (owner ruling 2026-12-19); the flow is pinned
   // in test/perps-setup.test.js ("v0.6.6: a Grok Bot running the kit may use perps ...").
-  assert.match(read("skills/sato-agent/SKILL.md"), /Perps on Hyperliquid \(0\.6\.6\)/);
+  assert.match(read("skills/sato-agent/SKILL.md"), /Perps on Hyperliquid/);
   const sample = { network: "testnet", market: "BTC", side: "buy", size: "0.002", leverage: 2, mid: 1, limit_px: "1", band_bps: 100, cloid: "0x", oid: 1, outcome: "filled", filled_size: "0.002", avg_px: "1", venue_words: null, route_id: "r", builder: { rate: "0.05%", address: HL_BUILDER_ADDRESS }, notes: [] };
   const BANNED = /\breturns?\b|P&L|\bPnL\b|win rate|strateg|\bsignals?\b|\bsafe(ly|ty)?\b|\bsecur(e|ed|ity|ely)\b|guarantee|risk-free|takes your key/i;
   for (const [name, text] of [

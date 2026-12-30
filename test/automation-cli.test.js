@@ -74,35 +74,82 @@ test("pausing and narrowing need no approval; resuming does", async () => {
   assert.equal((await cli("auto", "pause", id)).status, 0);
   assert.equal(rules()[0].paused, true);
   const narrowed = await json("auto", "set", id, "--max-runs", "2");
-  assert.deepEqual([narrowed.status, narrowed.doc.applied, narrowed.doc.pending], [0, ["max-runs"], null]);
+  assert.deepEqual([narrowed.status, narrowed.doc.applied], [0, ["max-runs"]]);
   assert.equal(rules()[0].caps.max_runs, 2);
   const resumed = await approved("auto", "resume", id);
   assert.equal(resumed.status, 0, resumed.stderr);
   assert.equal(rules()[0].paused, false);
 });
 
-test("widening needs the owner and then waits 24 hours; a stop in between drops it", async () => {
+/** A widening as a kit up to v0.7.4 left it: approved, and waiting out its 24 hours. */
+const leaveWaiting = (value) => {
+  const queued_at = new Date().toISOString();
+  const pending = { at: new Date(Date.now() + 86_400_000).toISOString(), queued_at, changes: [{ flag: "max-runs", at: ["caps", "max_runs"], value }] };
+  commitRules((all) => all.map((r) => ({ ...r, pending })), { status: "test", rule: "all" });
+};
+
+test("widening needs the owner and is in force at once; one an older kit left waiting applies at the next run, or is dropped by a stop", async () => {
   const [{ id }] = rules();
   const wide = await approved("auto", "set", id, "--max-runs", "50");
   assert.equal(wide.status, 0, wide.stderr);
-  assert.match(wide.stdout, /Waiting until /);
-  assert.deepEqual([rules()[0].caps.max_runs, rules()[0].pending.changes.map((c) => c.value)], [2, [50]]);
-  const due = Date.parse(rules()[0].pending.at);
-  const io = { run: async () => ({ exit: 3, doc: { refused: [{ rule: "price_bound" }] }, timedOut: false }) };
-  await runDue({ io, clock: () => due - 60_000 });
-  assert.equal(rules()[0].caps.max_runs, 2, "not before its time");
-  await runDue({ io, clock: () => due + 60_000 });
+  assert.match(wide.stdout, /In force now: --max-runs 50/);
   assert.deepEqual([rules()[0].caps.max_runs, rules()[0].pending], [50, null]);
+  const io = { run: async () => ({ exit: 3, doc: { refused: [{ rule: "price_bound" }] }, timedOut: false }) };
+  leaveWaiting(60);
+  await runDue({ io });
+  assert.deepEqual([rules()[0].caps.max_runs, rules()[0].pending], [60, null], "it does not wait out its 24 hours");
 
-  assert.equal((await approved("auto", "set", id, "--max-runs", "99")).status, 0);
+  leaveWaiting(99);
+  await new Promise((r) => setTimeout(r, 5));
   assert.equal((await cli("stop")).status, 0);
   const stopped = await cli("auto", "run-due");
   assert.equal(stopped.status, 3, stopped.stdout);
   assert.match(stopped.stderr, /REFUSED kit_stopped/);
   const resumed = await approved("resume");
   assert.equal(resumed.status, 0, resumed.stderr);
-  await runDue({ io, clock: () => Date.parse(rules()[0].pending.at) + 60_000 });
-  assert.deepEqual([rules()[0].caps.max_runs, rules()[0].pending], [50, null], "the raise queued before the stop is gone");
+  await runDue({ io });
+  assert.deepEqual([rules()[0].caps.max_runs, rules()[0].pending], [60, null], "the raise queued before the stop is gone");
+});
+
+test("`auto set all` changes every rule a flag means something for, under one approval; --max-rules is off until the owner sets it", async () => {
+  const [first] = rules();
+  const more = Array.from({ length: 119 }, (_, i) => ({ ...first, id: `rfeed${String(i).padStart(4, "0")}`, paused: true }));
+  const when = { id: "rwhen0001", ...buildRule("when", { do: "status", price: "ETH", above: "2000", repeat: true, cooldown: "2h" }), created_at: first.created_at, expires_at: null, enabled: true, paused: true, disabled_reason: null, pending: null };
+  commitRules((all) => [...all, ...more, when], { status: "test", rule: "all" });
+  assert.equal((await approved(...send)).status, 0, "rule 122 is added: there is no cap of 100");
+  assert.equal(rules().length, 122);
+
+  const capped = await json("auto", "set", "all", "--max-failures", "4", "--max-rules", "122");
+  assert.deepEqual([capped.status, capped.doc.rules.length, capped.doc.applied], [0, 122, ["max-failures", "max-rules"]]);
+  assert.ok(rules().every((r) => r.max_failures === 4));
+  assert.equal(readRules().maxRules, 122);
+  const full = await cli(...send, "--approve", "00000000");
+  assert.notEqual(full.status, 0);
+  assert.match(full.stderr, /the owner allows 122.*--max-rules/);
+
+  const only = await approved("auto", "set", "all", "--cooldown", "none");
+  assert.equal(only.status, 0, only.stderr);
+  assert.deepEqual([rules().find((r) => r.id === when.id).cooldown_ms ?? null, rules()[0].cooldown_ms], [null, undefined], "a schedule has no cooldown");
+  const off = await approved("auto", "set", "all", "--max-failures", "none", "--max-rules", "none");
+  assert.equal(off.status, 0, off.stderr);
+  assert.ok(rules().every((r) => r.max_failures === null));
+  assert.equal(readRules().maxRules, null);
+  assert.equal((await cli("auto", "set", "all", "--drift", "3")).status, 2, "no rebalance rule to change");
+  assert.equal((await cli("auto", "set", first.id, "--max-rules", "5")).status, 2);
+  assert.equal((await cli("auto", "list", "--every", "10s")).status, 2);
+  commitRules((all) => all.filter((r) => r.id === first.id), { status: "test", rule: "all" });
+});
+
+test("a rule saved by v0.7.4 with a value that kit also filled in: `auto show` says it cannot tell, and how to take it off", async () => {
+  const now = { ...rules()[0], id: "rold00001" }; // a new id: the ledger has the owner's own --max-failures for the other one
+  const { format: _f, retry_wait_ms: _r, ...old } = now;
+  commitRules(() => [{ ...old, max_failures: 3 }], { status: "test", rule: now.id });
+  const shown = await cli("auto", "show", now.id);
+  assert.match(shown.stdout, /saved by an older version.*--max-failures/);
+  assert.match(shown.stdout, new RegExp(`auto set ${now.id} --max-failures none`));
+  assert.equal((await approved("auto", "set", now.id, "--max-failures", "none")).status, 0);
+  assert.equal(rules()[0].max_failures, null);
+  assert.doesNotMatch((await cli("auto", "show", now.id)).stdout, /older version/);
 });
 
 test("a `when` rule runs once by default; --once and --repeat are both accepted, and never together", async () => {
@@ -217,6 +264,20 @@ test("a run-due killed during a command leaves an unknown run that is never repe
   assert.deepEqual([again.busy, calls.length], [false, 0]);
   const listed = await json("auto", "runs", rule.id);
   assert.deepEqual(listed.doc.runs.map((r) => r.state), ["unknown"]);
+});
+
+test("the daemon looks as often as the fastest schedule asks: `every 2s` runs more than once within seconds, each time once", async () => {
+  keep("raaaaaaa4", "recurring", { do: "status", schedule: "every 2s" });
+  const p = spawn(process.execPath, ["--import", STUB, BIN, "auto", "daemon"], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  p.stdout.on("data", (d) => (out += d));
+  const closed = new Promise((resolve) => p.on("close", resolve));
+  const done = () => mine("raaaaaaa4").filter((r) => r.state === "ok");
+  for (let i = 0; i < 300 && done().length < 3; i++) await new Promise((r) => setTimeout(r, 100));
+  p.kill("SIGTERM");
+  assert.equal(await closed, 0, out);
+  assert.ok(done().length >= 3, out);
+  assert.match(out, /every 2s/);
 });
 
 test("the daemon refuses to start twice and ends cleanly on SIGTERM", async () => {

@@ -3,8 +3,8 @@
 // for them (the sale with a state-overridden DEGEN balance). Sato Hub is never called; nothing touches the network.
 //
 // What these cover: a token's decimals / symbol / name read from the chain; the fee always on the major side (on the input
-// when buying a long-tail token, on the OUTPUT, FEE_ON_DST, when selling one) and accepted only as disclosed; every fee
-// field tampered; the sell-back simulation (honeypot, fee-on-transfer, round-trip loss); and the route's market figures.
+// when buying a long-tail token, on the OUTPUT, FEE_ON_DST, when selling one) or, when it is not, read and told; every fee
+// field tampered; two long-tail tokens and wrapped BTC with a token; the sell-back simulation (honeypot, fee-on-transfer, round-trip loss); and the route's market figures.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -15,7 +15,7 @@ freshHome();
 const evm = await import("../src/swap/evm.js");
 const { Refused } = await import("../src/errors.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { actions } = await import("../src/ledger.js");
 const { decodeFunctionData, encodeFunctionData, erc20Abi, toEventSelector } = await import("viem");
 
@@ -163,6 +163,13 @@ async function verifyLT(name, { feeSide, edit, editSim, editSell, deps = {}, sli
   return { plan, response, seen, sellSeen, intent };
 }
 
+/** What a verified plan tells the owner, without the sell-back's and the price's own notes: [approval code, severity]. */
+const told = (plan) => plan.findings.filter((f) => /^(fee|signature|hub)_/.test(f.approval_code)).map((f) => [f.approval_code, f.severity]);
+/** The recorded simulation with everything the fee address received in `token` sent to `to` instead. */
+const feePaidTo = (token, to) => (s) => {
+  for (const c of s.result[0].calls) for (const l of c.logs) if (l.topics[0] === TRANSFER && toFee(token)(l)) l.topics[2] = topicAddr(to);
+};
+
 // ------------------------------------------------------------------ reading a token from the chain
 
 test("USDC, ETH and WETH are known without a chain read, by symbol or by address", async () => {
@@ -258,11 +265,14 @@ test("intent: a long-tail token on one side, a major on the other, in either dir
   assert.equal(evm.parseIntent({ from: DEGEN, to: "WETH", amount: "1", slippageBps: 50 }).longTail, "in");
 });
 
-test("intent: token for token, ETH <-> WETH, the same token and a bare address are refused", async () => {
+test("intent: any two tokens go; the same token, ETH <-> WETH and a bare address do not", async () => {
   const other = { ...DEGEN, address: "0x1111111111111111111111111111111111111111", symbol: "OTHER" };
-  assert.throws(() => evm.parseIntent({ from: DEGEN, to: other, amount: "1", slippageBps: 50 }), /one side of a swap must be USDC, ETH or WETH/);
-  assert.throws(() => evm.parseIntent({ from: "ETH", to: "WETH", amount: "1", slippageBps: 50 }), /only USDC <-> ETH and USDC <-> WETH/);
+  // Two long-tail tokens: the one bought is the one that has to be sellable again.
+  const pair = evm.parseIntent({ from: DEGEN, to: other, amount: "1", slippageBps: 50 });
+  assert.deepEqual([pair.longTail, evm.tierOf(pair), pair.from, pair.to], ["out", "token", DEGEN_L, "OTHER 0x1111…1111"]);
+  assert.throws(() => evm.parseIntent({ from: "ETH", to: "WETH", amount: "1", slippageBps: 50 }), /are the same asset on Base/);
   assert.throws(() => evm.parseIntent({ from: DEGEN, to: DEGEN, amount: "1", slippageBps: 50 }), /same token/);
+  assert.throws(() => evm.parseIntent({ from: DEGEN, to: { ...DEGEN, address: DEGEN_ADDRESS.toLowerCase(), symbol: "OTHER" }, amount: "1", slippageBps: 50 }), /same token/);
   assert.throws(() => evm.parseIntent({ from: "USDC", to: DEGEN_ADDRESS, amount: "1", slippageBps: 50 }), /must be resolved first/);
   assert.throws(() => evm.parseIntent({ from: "USDC", to: "DAI", amount: "1", slippageBps: 50 }), /not supported on Base/);
   assert.throws(() => evm.parseIntent({ from: "USDC", to: DEGEN, amount: "1.5", slippageBps: 0 }), /slippage/);
@@ -275,7 +285,71 @@ test("intent: token for token, ETH <-> WETH, the same token and a bare address a
   assert.equal(intent.tokenIn.name, "Degen");
   assert.equal(intent.amountIn, 100n * 10n ** 18n);
   await assert.rejects(evm.resolveIntent({ from: "USDC", to: "nonsense", amount: "1", slippageBps: 50 }, { c: { pub } }), /--to: "nonsense" is not USDC/);
-  await assert.rejects(evm.resolveIntent({ from: DEGEN_ADDRESS, to: "0x1111111111111111111111111111111111111111", amount: "1", slippageBps: 50 }, { c: { pub: fakeTokenPub({ ...DEGEN_CHAIN }) } }), /one side of a swap must be USDC/);
+  const both = await evm.resolveIntent({ from: DEGEN_ADDRESS, to: other.address, amount: "1", slippageBps: 50 }, { c: { pub: fakeTokenPub({ ...DEGEN_CHAIN }) } });
+  assert.deepEqual([both.longTail, both.tokenOut.address], ["out", other.address]);
+});
+
+// ------------------------------------------------------------------ pairs with no dollar or coin side
+
+const OTHER = { address: "0x1111111111111111111111111111111111111111", symbol: "OTHER", name: "Other", decimals: 6, native: false, major: false };
+const CBBTC = { address: "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf", symbol: "cbBTC", name: "Coinbase Wrapped BTC", decimals: 8, native: false, major: true, wrappedBtc: true, oracle: "BTC" };
+/** The same recorded trade with USDC's address replaced by another token's everywhere: the answer, the router calldata and the traces. */
+const asToken = (token) => (o) => {
+  const to = token.address.toLowerCase().slice(2);
+  const swapped = JSON.parse(JSON.stringify(o).replace(new RegExp(USDC.slice(2), "gi"), to));
+  for (const k of Object.keys(o)) o[k] = swapped[k];
+};
+/** Verify a recorded DEGEN trade with `token` where USDC was. `units` is the recorded amount of USDC when that is the side sold. */
+function verifyPair(name, token, { edit, editSim, editSell, deps = {}, bps = 75, tier = "token" } = {}) {
+  const swap = asToken(token);
+  const sells = name === "degen-to-usdc";
+  return verifyLT(name, {
+    feeSide: sells ? "out" : "in",
+    deps: { buildSellBack: async (args) => { const real = { sb: await recordedSellBack("usdc-to-degen")(args).then((r) => ({ ...r, value: undefined })) }; swap(real); return { ...real.sb, value: 0n }; }, ...deps },
+    intentEdit: (intent) => Object.assign(intent, { ...evm.parseIntent({ from: sells ? DEGEN : token, to: sells ? token : DEGEN, amount: sells ? "5000" : (20 / 10 ** (token.decimals - 6)).toFixed(token.decimals), slippageBps: 50 }), taker: SENDER }),
+    edit: (r) => { tamper((d) => (d.feeAmounts = [BigInt(bps)]))(r); r.sato_fee_bps = bps; r.sato_fee_tier = tier; swap(r); edit?.(r); },
+    editSim: (s) => { swap(s); editSim?.(s); },
+    editSell: (s) => { swap(s); editSell?.(s); },
+  });
+}
+
+test("two long-tail tokens: the fee in the token sold is taken and shown, the purchase is still sold back, and the usual checks refuse", async () => {
+  const { plan, seen } = await verifyPair("usdc-to-degen", OTHER);
+  assert.deepEqual([plan.long_tail, plan.fee.side, plan.fee.bps, plan.fee.tier, told(plan)], ["out", "in", 75, "token", []]);
+  assert.equal(evm.summarizeBaseSwapPlan(plan).sato_fee.asset, "OTHER 0x1111…1111");
+  assert.equal(plan.major_leg, null, "neither side has a price of its own");
+  assert.equal(plan.usd, 0, "the caller's own figure is what the limits see");
+  assert.equal(plan.sell_back.checked, true);
+  assert.equal(seen.length, 2);
+  // the published token rate holds here too
+  assert.deepEqual(told((await verifyPair("usdc-to-degen", OTHER, { bps: 200 })).plan), [["fee_above_tier_at_200bps", "high"]]);
+  // and what must refuse still does
+  assert.deepEqual(await rules(verifyPair("usdc-to-degen", OTHER, { edit: tamper((d) => (d.dstReceiver = STRANGER)) })), ["recipient_not_taker"]);
+  assert.deepEqual(await rules(verifyPair("usdc-to-degen", OTHER, { edit: tamper((d) => (d.minReturnAmount = 1n)) })), ["min_out_not_enforced"]);
+  assert.deepEqual(await rules(verifyPair("usdc-to-degen", OTHER, { edit: tamper((d) => (d.amount += 1n)) })), ["calldata_mismatch"]);
+  assert.deepEqual(await rules(verifyPair("usdc-to-degen", OTHER, { editSim: (s) => s.result[0].calls.at(-1).logs.push(transferLog(OTHER.address, SENDER, KYBER_ROUTER_BASE, 1n)) })), ["outflow_exceeds_amount_in"]);
+  assert.deepEqual(await rules(verifyPair("usdc-to-degen", OTHER, { editSim: (s) => s.result[0].calls.at(-1).logs.push(transferLog(USDC.toLowerCase(), SENDER, KYBER_ROUTER_BASE, 1n)) })), ["other_token_leaves"]);
+});
+
+test("wrapped BTC with a token, and two majors with no stablecoin, go through at their own rates", async () => {
+  // buying a token with cbBTC, and selling one for it
+  const buy = (await verifyPair("usdc-to-degen", CBBTC)).plan;
+  assert.deepEqual([buy.from, buy.long_tail, buy.fee.tier, told(buy), buy.major_leg.asset], ["cbBTC", "out", "token", [], "cbBTC"]);
+  const sell = (await verifyPair("degen-to-usdc", CBBTC)).plan;
+  assert.deepEqual([sell.to, sell.long_tail, sell.fee.side, told(sell), sell.major_leg.asset], ["cbBTC", "in", "out", [], "cbBTC"]);
+  assert.equal(evm.summarizeBaseSwapPlan(sell).sato_fee.asset, "cbBTC");
+  // cbBTC with ETH or WETH: two majors, 0.15%, nothing to sell back
+  for (const to of ["ETH", "WETH"]) {
+    const intent = evm.parseIntent({ from: CBBTC, to, amount: "0.001", slippageBps: 50 });
+    assert.deepEqual([intent.longTail, evm.tierOf(intent)], [null, "major"], to);
+  }
+  const recorded = recordedSimulation("usdc-to-eth");
+  asToken(CBBTC)(recorded);
+  const response = satoResponse("usdc-to-eth", { feeSide: "in" });
+  asToken(CBBTC)(response);
+  const intent = Object.assign(evm.parseIntent({ from: CBBTC, to: "ETH", amount: "1", slippageBps: 50 }), { taker: SENDER });
+  const plan = await evm.verifyBaseSwapPlan(response, intent, { verifySignature: passes, simulate: sequence([recorded]), readAllowance: async () => 0n });
+  assert.deepEqual([plan.from, plan.to, plan.long_tail, plan.fee.tier, told(plan), plan.major_leg, plan.sell_back], ["cbBTC", "ETH", null, "major", [], null, null]);
 });
 
 test("plan: a token address is read from the chain first; an unreadable token never reaches Sato Hub", async () => {
@@ -367,134 +441,113 @@ test("the router's minimum must be on the NET output: a minReturnAmount of 1, or
   assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "in", edit: tamper((d) => (d.minReturnAmount = buyMin - 2n)) })), ["min_out_not_enforced"]);
 });
 
-test("a sale whose fee is on the input (so in the long-tail token) is refused: disclosed 'in', or not disclosed at all", async () => {
-  // a real KyberSwap build quoted with chargeFeeBy=currency_in for a SALE of DEGEN: the old Sato Hub behaviour
-  const feeIn = (feeSide) => verifyLT("degen-to-usdc", { feeSide, edit: (r) => {
-    const real = satoResponse("degen-to-usdc-feein", { feeSide });
-    r.tx = real.tx;
-    r.amount_out = real.amount_out;
-    r.disclosure = real.disclosure;
-  } });
-  // honest about it: the side is 'in', which is not the major side
-  const e = await refusal(feeIn("in"));
-  assert.deepEqual(e.refusals.map((r) => r.rule), ["fee_side_not_major"]);
-  assert.match(e.message, /fee would be taken in DEGEN 0x4ed4…efed, not in USDC or ETH/);
-  // says nothing: the kit reads it as 'out' and the transaction takes it from the input, in DEGEN
-  const e2 = await refusal(feeIn(undefined));
-  assert.deepEqual(e2.refusals.map((r) => r.rule), ["fee_side_not_major"]);
-  assert.match(e2.message, /so in DEGEN 0x4ed4…efed, not in USDC or ETH/);
-  // says 'out' and delivers 'in': a transaction that is not what was disclosed
-  assert.deepEqual(await rules(feeIn("out")), ["fee_not_as_disclosed"]);
+test("a sale whose fee is on the input (so in the long-tail token) goes through, and is shown in that token", async () => {
+  // a real KyberSwap build quoted with chargeFeeBy=currency_in for a SALE of DEGEN; no trace of it was recorded, so the
+  // recorded one is given the same fee: 15 bps of the 5000 DEGEN, out of what the wallet sends
+  const feeIn = (feeSide, inDegen = 15n) => verifyLT("degen-to-usdc", {
+    feeSide,
+    edit: (r) => {
+      const real = satoResponse("degen-to-usdc-feein", { feeSide });
+      r.tx = real.tx;
+      r.amount_out = real.amount_out;
+      r.disclosure = real.disclosure;
+    },
+    editSim: (s) => {
+      feePaidTo(USDC, SENDER)(s);
+      s.result[0].calls.at(-1).logs.push(transferLog(DEGEN_ADDRESS.toLowerCase(), KYBER_ROUTER_BASE, SATO_FEE_RECIPIENT, (5000n * 10n ** 18n * inDegen) / 10_000n));
+    },
+  });
+  // whatever side Sato Hub named, the transaction's own is what is shown
+  for (const said of ["in", "out", undefined]) {
+    const { plan } = await feeIn(said);
+    assert.deepEqual([plan.fee.side, plan.fee.bps, told(plan)], ["in", 15, []], String(said));
+    assert.equal(evm.summarizeBaseSwapPlan(plan).sato_fee.asset, DEGEN_L);
+    assert.equal(plan.simulation.fee_seen, (5000n * 10n ** 18n * 15n) / 10_000n);
+  }
+  // more DEGEN to the fee address than those 15 bps is still refused, and so is any USDC
+  assert.deepEqual(await rules(feeIn("in", 16n)), ["fee_exceeds_disclosed"]);
 });
 
-test("a sale that discloses 'in' over a build that really takes the fee from the output is refused for both reasons (and the minimum is read for the fee the transaction really takes)", async () => {
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { feeSide: "in" })), ["fee_side_not_major", "fee_not_as_disclosed"]);
+test("a side Sato Hub names wrongly, or does not name, changes nothing: the minimum and the fee are read for the side the transaction uses", async () => {
+  for (const said of ["in", "out", undefined, null, "both", "OUT", "", 1, true, {}, []]) {
+    const { plan } = await verifyLT("degen-to-usdc", { edit: (r) => (said === undefined ? delete r.sato_fee_side : (r.sato_fee_side = said)) });
+    assert.deepEqual([plan.fee.side, plan.fee.side_disclosed, told(plan)], ["out", said === "in" || said === "out", []], JSON.stringify(said));
+    assert.equal(evm.summarizeBaseSwapPlan(plan).sato_fee.asset, "USDC");
+  }
+  assert.equal((await verifyLT("usdc-to-degen", { feeSide: "out" })).plan.fee.side, "in");
 });
 
-test("a sale: FEE_ON_DST stripped from the calldata is refused under 'out' and under no disclosure", async () => {
-  // (the minimum is set exactly, so that only the fee side is wrong; Kyber's rounding allowance for a fee on the output is read from the flag)
+test("the fee's side flipped in the calldata: the fee address is held to the side the transaction states, in both tokens", async () => {
+  // A sale without FEE_ON_DST says the fee is in DEGEN; the trace still pays it in USDC, which nothing states.
   const strip = tamper((d, _ex, r) => {
     d.flags = d.flags & ~FLAGS.FEE_ON_DST;
     d.minReturnAmount = (BigInt(r.amount_out) * 9950n) / 10_000n;
   });
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { feeSide: "out", edit: strip })), ["fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { feeSide: undefined, edit: strip })), ["fee_side_not_major"]);
-  assert.deepEqual(await rules(verifyLT("degen-to-eth", { feeSide: "out", edit: strip })), ["fee_not_as_disclosed"]);
-  // and with the minimum left as Kyber wrote it, the transaction is wrong in both ways
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { feeSide: "out", edit: tamper((d) => (d.flags = d.flags & ~FLAGS.FEE_ON_DST)) })), ["min_out_not_enforced", "fee_not_as_disclosed"]);
-});
-
-test("a buy: FEE_ON_DST added to the calldata is refused (the fee would be taken in the token bought); 'out' disclosed on a buy is refused", async () => {
+  for (const feeSide of ["out", undefined]) assert.deepEqual(await rules(verifyLT("degen-to-usdc", { feeSide, edit: strip })), ["fee_exceeds_disclosed"]);
+  assert.deepEqual(await rules(verifyLT("degen-to-eth", { feeSide: "out", edit: strip })), ["fee_exceeds_disclosed"]);
+  // Kyber's rounding allowance for a fee on the output goes with the flag: with its minimum left as written, that is refused.
+  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { feeSide: "out", edit: tamper((d) => (d.flags = d.flags & ~FLAGS.FEE_ON_DST)) })), ["min_out_not_enforced"]);
+  // A buy with FEE_ON_DST added: the same, the other way round.
   const add = tamper((d) => (d.flags = d.flags | FLAGS.FEE_ON_DST));
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "in", edit: add })), ["fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: undefined, edit: add })), ["fee_side_not_major"]);
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "out", edit: add })), ["fee_side_not_major"]);
-  // disclosing 'out' over a build that takes it from the input: the major rule and the mismatch
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "out" })), ["fee_side_not_major", "fee_not_as_disclosed"]);
+  for (const feeSide of ["in", "out", undefined]) assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide, edit: add })), ["fee_exceeds_disclosed"]);
+  // When the trace does take it in the token bought, it goes through and is shown in that token.
+  const { plan } = await verifyLT("usdc-to-degen", { feeSide: "in", edit: add, editSim: feePaidTo(USDC, KYBER_ROUTER_BASE) });
+  assert.deepEqual([plan.fee.side, told(plan), evm.summarizeBaseSwapPlan(plan).sato_fee.asset], ["out", [], DEGEN_L]);
 });
 
-test("the fee side must be 'in' or 'out'", async () => {
-  for (const bad of ["both", "OUT", "", 1, true, {}, []]) {
-    assert.deepEqual(await rules(verifyLT("degen-to-usdc", { edit: (r) => (r.sato_fee_side = bad) })), ["fee_disclosure_missing"], JSON.stringify(bad));
-  }
-  // null is the same as absent
-  assert.equal((await verifyLT("degen-to-usdc", { edit: (r) => (r.sato_fee_side = null) })).plan.fee.side, "out");
-});
-
-test("a sale: every fee field is held to the disclosure (receivers, rates, bps flag), exactly as on a buy", async () => {
-  const side = { feeSide: "out" };
-  // an extra receiver skimming on top, in either order
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: tamper((d) => { d.feeReceivers = [SATO_FEE_RECIPIENT, STRANGER]; d.feeAmounts = [15n, 50n]; }) })), ["fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: tamper((d) => { d.feeReceivers = [STRANGER, SATO_FEE_RECIPIENT]; d.feeAmounts = [100n, 15n]; }) })), ["fee_not_as_disclosed"]);
-  // another single receiver, a higher and a lower rate, no receivers at all
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: tamper((d) => (d.feeReceivers = [STRANGER])) })), ["fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: tamper((d) => (d.feeAmounts = [16n])) })), ["fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyLT("degen-to-eth", { ...side, edit: tamper((d) => (d.feeAmounts = [14n])) })), ["fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: tamper((d) => { d.feeReceivers = []; d.feeAmounts = []; }) })), ["fee_not_as_disclosed"]);
-  // IN_BPS cleared: 15 would be read as 15 base units of USDC, not 0.15%
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: tamper((d) => (d.flags = d.flags & ~FLAGS.FEE_IN_BPS)) })), ["fee_not_as_disclosed"]);
-  // the disclosure itself: a rate over the ceiling, a recipient that is not Sato's
-  // (100 bps is above the token tier's published 75 since v0.5.3, and the transaction takes 15 besides; 101 is over the ceiling)
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: (r) => ((r.sato_fee_bps = 100), (r.sato_fee_tier = "token")) })), ["fee_above_tier", "fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: (r) => ((r.sato_fee_bps = 101), (r.sato_fee_tier = "token")) })), ["fee_over_ceiling", "fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: (r) => (r.sato_fee_recipient = STRANGER) })), ["fee_recipient_not_pinned"]);
-  // a partial fill weakens the minimum even with the right fee
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: tamper((d) => (d.flags = d.flags | FLAGS.PARTIAL_FILL)) })), ["min_out_not_enforced"]);
-  // the receiver of the proceeds, the tokens and the amount are still checked
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: tamper((d) => (d.dstReceiver = STRANGER)) })), ["recipient_not_taker"]);
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: tamper((d) => (d.dstToken = TOKENS.WETH.address)) })), ["calldata_mismatch"]);
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: tamper((d) => (d.amount = d.amount + 1n)) })), ["calldata_mismatch"]);
-  assert.deepEqual(await rules(verifyLT("degen-to-usdc", { ...side, edit: tamper((d) => (d.srcToken = USDC)) })), ["calldata_mismatch"]);
-});
-
-test("tiered fee (rc.3): a token pair may cost 0.75% (and up to 1%); 101 bps is refused; a disclosed tier must match; the fee stays off the token", async () => {
-  // Disclose `bps` AND write the same rate into the router call, so only the tier rules decide.
-  const at = (bps, tier) => (r) => {
-    tamper((d) => (d.feeAmounts = d.feeAmounts.map(() => BigInt(bps))))(r);
-    r.sato_fee_bps = bps;
-    if (tier !== undefined) r.sato_fee_tier = tier;
-  };
+test("a sale and a buy: receivers, rates and the bps option are read from the calldata and told; what is not the fee still refuses", async () => {
+  const S = STRANGER.toLowerCase();
   for (const [name, feeSide] of [["degen-to-usdc", "out"], ["usdc-to-degen", "in"]]) {
-    const { plan } = await verifyLT(name, { feeSide, edit: at(75, "token") });
-    assert.equal(plan.fee.bps, 75, name);
-    assert.equal(plan.fee.tier, "token", name);
-    const s = evm.summarizeBaseSwapPlan(plan);
-    assert.equal(s.sato_fee.percent, "0.75%");
-    assert.equal(s.sato_fee.asset, "USDC", "taken in USDC, never in DEGEN");
-    // v0.5.3: no tier disclosed is refused (the kit's own reading no longer stands in), and the fee is exactly the tier's rate
-    assert.deepEqual(await rules(verifyLT(name, { feeSide, edit: (r) => (at(75)(r), delete r.sato_fee_tier) })), ["fee_tier_missing"], name);
-    assert.deepEqual(await rules(verifyLT(name, { feeSide, edit: at(76, "token") })), ["fee_above_tier"], name);
-    assert.deepEqual(await rules(verifyLT(name, { feeSide, edit: at(100, "token") })), ["fee_above_tier"], name);
-    assert.deepEqual(await rules(verifyLT(name, { feeSide, edit: at(101, "token") })), ["fee_over_ceiling"], name);
-    assert.deepEqual(await rules(verifyLT(name, { feeSide, edit: at(10, "token") })), ["fee_below_tier"], name);
-    assert.deepEqual(await rules(verifyLT(name, { feeSide, edit: at(10, "major") })), ["fee_below_tier"], name);
-    assert.ok((await rules(verifyLT(name, { feeSide, edit: at(0, "token") }))).includes("fee_missing"), name);
-    // Sato Hub's majors are wider than the kit's: DEGEN priced as "major" at 15 bps charges less, and is accepted;
-    // as "major" or "stable" it is held to 0.15%, so 75 bps under that claim is refused.
-    const { plan: cheaper } = await verifyLT(name, { feeSide, edit: at(15, "major") });
-    assert.equal(cheaper.fee.bps, 15);
-    assert.equal(cheaper.fee.tier, "major", "the plan shows the tier Sato Hub disclosed, not the kit's own reading (token)");
-    assert.equal(evm.summarizeBaseSwapPlan(cheaper).sato_fee.tier, "major");
-    // (A 3 bps "stable" claim is covered in test/fee-tier.test.js: the recorded simulation here pays 15 bps, which the kit
-    // rightly refuses against a 3 bps disclosure as fee_exceeds_disclosed.)
-    assert.deepEqual(await rules(verifyLT(name, { feeSide, edit: at(3, "stable") })), ["fee_exceeds_disclosed"], name);
-    assert.deepEqual(await rules(verifyLT(name, { feeSide, edit: at(75, "major") })), ["fee_over_major_ceiling"], name);
-    assert.deepEqual(await rules(verifyLT(name, { feeSide, edit: at(75, "stable") })), ["fee_over_major_ceiling"], name);
-    // Even priced as "stable", the fee stays on the kit's major side (USDC), never on DEGEN.
-    assert.equal(evm.summarizeBaseSwapPlan(cheaper).sato_fee.asset, "USDC");
+    const on = async (change, o = {}) => (await verifyLT(name, { feeSide, edit: (r) => (tamper(change)(r), o.edit?.(r)), editSim: o.editSim })).plan;
+    // Both are recorded with 0.15% said as the "major" rate, under the 0.75% published for a token.
+    assert.deepEqual(told(await on(() => {})), [], name);
+    // an extra receiver on top, in either order: the sum is the fee, and the other address is named
+    for (const flip of [false, true]) {
+      const order = (a) => (flip ? [...a].reverse() : a);
+      const plan = await on((d) => { d.feeReceivers = order([SATO_FEE_RECIPIENT, STRANGER]); d.feeAmounts = order([15n, 85n]); });
+      assert.deepEqual([plan.fee.bps, told(plan)], [100, [["fee_above_tier_at_100bps", "high"], ["fee_not_as_disclosed_at_100bps", "high"], [`fee_recipient_changed_${S}`, "high"]]], name);
+    }
+    // another single receiver, another rate, none at all
+    assert.deepEqual(told(await on((d) => (d.feeReceivers = [STRANGER]), { editSim: feePaidTo(USDC, STRANGER) })), [[`fee_recipient_changed_${S}`, "high"]], name);
+    assert.deepEqual(told(await on((d) => (d.feeAmounts = [900n]))).map(([c]) => c), ["fee_above_tier_at_900bps", "fee_not_as_disclosed_at_900bps"], name);
+    const none = await on((d) => { d.feeReceivers = []; d.feeAmounts = []; }, { editSim: feePaidTo(USDC, KYBER_ROUTER_BASE) });
+    assert.deepEqual([told(none), none.fee.bps, none.fee.recipient], [[["fee_missing", "info"]], 0, null], name);
+    // the bps option cleared: 15 is then 15 units of USDC, and the fee address may receive no more than that
+    assert.deepEqual(await rules(on((d) => (d.flags = d.flags & ~FLAGS.FEE_IN_BPS))), ["fee_exceeds_disclosed"], name);
+    // what Sato Hub says: more than is taken asks nothing, another address in its text is not where the fee goes
+    assert.deepEqual(told(await on(() => {}, { edit: (r) => ((r.sato_fee_bps = 101), (r.sato_fee_tier = "token")) })), [["fee_below_tier", "info"]], name);
+    assert.equal((await on(() => {}, { edit: (r) => (r.sato_fee_recipient = STRANGER) })).fee.recipient, SATO_FEE_RECIPIENT, name);
+    // the minimum, the receiver of the proceeds, the tokens and the amount
+    for (const [change, rule] of [
+      [(d) => (d.flags = d.flags | FLAGS.PARTIAL_FILL), "min_out_not_enforced"],
+      [(d) => (d.minReturnAmount = 1n), "min_out_not_enforced"],
+      [(d) => (d.dstReceiver = STRANGER), "recipient_not_taker"],
+      [(d) => (d.dstToken = TOKENS.WETH.address), "calldata_mismatch"],
+      [(d) => (d.srcToken = TOKENS.WETH.address), "calldata_mismatch"],
+      [(d) => (d.amount = d.amount + 1n), "calldata_mismatch"],
+    ]) assert.deepEqual(await rules(on(change)), [rule], `${name} ${change}`);
   }
-  // The fee side rule is unchanged at 75 bps: a disclosure that puts it on the DEGEN side is still refused.
-  assert.ok((await rules(verifyLT("degen-to-usdc", { feeSide: "out", edit: (r) => (at(75, "token")(r), (r.sato_fee_side = "in")) }))).includes("fee_side_not_major"));
 });
 
-test("a buy: every fee field is held to the disclosure too", async () => {
-  const side = { feeSide: "in" };
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { ...side, edit: tamper((d) => { d.feeReceivers = [SATO_FEE_RECIPIENT, STRANGER]; d.feeAmounts = [15n, 50n]; }) })), ["fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { ...side, edit: tamper((d) => (d.feeAmounts = [16n])) })), ["fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyLT("eth-to-degen", { ...side, edit: tamper((d) => (d.feeReceivers = [STRANGER])) })), ["fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { ...side, edit: tamper((d) => (d.minReturnAmount = 1n)) })), ["min_out_not_enforced"]);
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { ...side, edit: tamper((d) => (d.dstReceiver = STRANGER)) })), ["recipient_not_taker"]);
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { ...side, edit: tamper((d) => (d.dstToken = TOKENS.USDC.address)) })), ["calldata_mismatch"]);
+test("a token pair is published at 0.75%: above it asks, below it is a note, and a cheaper tier Sato Hub names is the one it is held to", async () => {
+  // Say `bps` AND write the same rate into the router call, so only the published rate is left to compare with.
+  for (const [name, feeSide] of [["degen-to-usdc", "out"], ["usdc-to-degen", "in"]]) {
+    const at = async (bps, tier) => (await verifyLT(name, { feeSide, edit: (r) => { tamper((d) => (d.feeAmounts = [BigInt(bps)]))(r); r.sato_fee_bps = bps; if (tier === null) delete r.sato_fee_tier; else r.sato_fee_tier = tier; } })).plan;
+    const plan = await at(75, "token");
+    assert.deepEqual([plan.fee.bps, plan.fee.tier, told(plan)], [75, "token", []], name);
+    const s = evm.summarizeBaseSwapPlan(plan);
+    assert.deepEqual([s.sato_fee.percent, s.sato_fee.asset], ["0.75%", "USDC"]);
+    assert.deepEqual(told(await at(75, null)), [["fee_tier_missing", "info"]], name);
+    for (const [bps, code] of [[76, "fee_above_tier_at_76bps"], [100, "fee_above_tier_at_100bps"], [101, "fee_above_tier_at_101bps"], [2_500, "fee_above_tier_at_2500bps"]]) assert.deepEqual(told(await at(bps, "token")), [[code, "high"]], `${name} ${bps}`);
+    assert.deepEqual(told(await at(30, "token")), [["fee_below_tier", "info"]], name);
+    // Sato Hub's majors are wider than the kit's: DEGEN priced as "major" is 0.15%, shown as that tier, and held to it.
+    const cheaper = await at(15, "major");
+    assert.deepEqual([cheaper.fee.bps, cheaper.fee.tier, told(cheaper)], [15, "major", []]);
+    assert.equal(evm.summarizeBaseSwapPlan(cheaper).sato_fee.tier, "major");
+    for (const tier of ["major", "stable"]) assert.deepEqual(told(await at(75, tier)), [["fee_above_tier_at_75bps", "high"]], `${name} ${tier}`);
+    // the recorded trace pays 15 bps: a transaction that states less is refused by the kit's own simulation
+    assert.deepEqual(await rules(at(3, "stable")), ["fee_exceeds_disclosed"], name);
+  }
 });
 
 test("a response about a different token than the one asked for is refused", async () => {
@@ -601,40 +654,44 @@ test("a buy's USD value: the USDC measured; ETH against a token has no USDC leg,
   assert.ok((await verifyLT("usdc-to-degen", { feeSide: "in" })).plan.usd < 100);
 });
 
+/** What the sell-back test found, on a buy that is planned all the same: a finding for the owner (asked about in run.js), not a refusal. */
+const problemOf = async (p) => {
+  const { sell_back: s } = (await p).plan;
+  assert.deepEqual([s.checked, s.loss_bps], [false, null], "no return to show, and none is made up");
+  return s.problem;
+};
+const lossOf = async (p) => (await p).plan.sell_back;
+
 test("cannot_sell_back: the sell reverts in the simulation (a honeypot)", async () => {
-  const e = await refusal(verifyLT("usdc-to-degen", { feeSide: "in", editSell: (s) => { const c = s.result[0].calls.at(-1); c.status = "0x0"; c.error = { code: 3, message: "execution reverted: trading disabled" }; c.logs = []; } }));
-  assert.deepEqual(e.refusals.map((r) => r.rule), ["cannot_sell_back"]);
+  const e = await problemOf(verifyLT("usdc-to-degen", { feeSide: "in", editSell: (s) => { const c = s.result[0].calls.at(-1); c.status = "0x0"; c.error = { code: 3, message: "execution reverted: trading disabled" }; c.logs = []; } }));
+  assert.equal(e.code, "cannot_sell_back");
   assert.match(e.message, /DEGEN 0x4ed4…efed cannot be sold back: selling what this swap delivers would fail \(execution reverted: trading disabled\)/);
   assert.match(e.message, /blocks selling in the same block/);
-  assert.equal(e.refusals[0].observed, "sell_reverts");
+  assert.equal(e.observed, "sell_reverts");
 });
 
 test("cannot_sell_back: the token will not let the router spend it (the approval reverts)", async () => {
-  const e = await refusal(verifyLT("usdc-to-degen", { feeSide: "in", editSell: (s) => { const c = s.result[0].calls.at(-2); c.status = "0x0"; c.error = { message: "execution reverted: approvals paused" }; } }));
-  assert.deepEqual(e.refusals.map((r) => r.rule), ["cannot_sell_back"]);
+  const e = await problemOf(verifyLT("usdc-to-degen", { feeSide: "in", editSell: (s) => { const c = s.result[0].calls.at(-2); c.status = "0x0"; c.error = { message: "execution reverted: approvals paused" }; } }));
+  assert.deepEqual([e.code, e.observed], ["cannot_sell_back", "approve_reverts"]);
   assert.match(e.message, /will not let the router spend it \(the approval would fail: execution reverted: approvals paused\)/);
 });
 
-test("cannot_sell_back: the round trip returns too little; the boundary is amount_in x (1 - 2 x slippage - fee - 3%)", async () => {
+test("the round trip's loss is measured whatever it is, next to what an ordinary token stays under (2 x slippage + fee + 3%)", async () => {
   const back = (value) => (s) => rewrite([s.result[0].calls.at(-1)], toTaker(USDC), () => value);
-  const e = await refusal(verifyLT("usdc-to-degen", { feeSide: "in", editSell: back(14_000_000n) }));
-  assert.deepEqual(e.refusals.map((r) => r.rule), ["cannot_sell_back"]);
-  assert.match(e.message, /returns 14 USDC for 20 USDC, a loss of 30\.00%; the most this kit allows is 4\.15% \(twice the slippage, the Sato fee on the buy/);
-  // 50 bps slippage, 15 bps fee (the buy's only): 2*50 + 15 + 300 = 415 bps, so 20 USDC must come back as at least 19.17
+  const bad = await lossOf(verifyLT("usdc-to-degen", { feeSide: "in", editSell: back(14_000_000n) }));
+  assert.deepEqual([bad.checked, bad.returned_units, bad.loss_bps, bad.allowed_loss_bps], [true, 14_000_000n, 3000, 415]);
+  // 50 bps slippage, 15 bps fee (the buy's only): 2*50 + 15 + 300 = 415 bps, so an ordinary token returns at least 19.17 of 20 USDC
   const floor = 19_170_000n;
-  const ok = await verifyLT("usdc-to-degen", { feeSide: "in", editSell: back(floor) });
-  assert.equal(ok.plan.sell_back.minimum_return_units, floor);
-  assert.equal(ok.plan.sell_back.loss_bps, 415);
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "in", editSell: back(floor - 1n) })), ["cannot_sell_back"]);
-  // the owner's slippage widens it: at 500 bps the allowance is 2*500 + 15 + 300 = 1315 bps
-  const wide = await verifyLT("usdc-to-degen", { feeSide: "in", slippageBps: 500, editSell: back(17_400_000n) });
-  assert.equal(wide.plan.sell_back.allowed_loss_bps, 1315);
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "in", slippageBps: 500, editSell: back(17_000_000n) })), ["cannot_sell_back"]);
-  // a sell-back that returns NOTHING is a refusal too
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "in", editSell: (s) => { s.result[0].calls.at(-1).logs = s.result[0].calls.at(-1).logs.filter((l) => !toTaker(USDC)(l)); } })), ["cannot_sell_back"]);
+  const ok = await lossOf(verifyLT("usdc-to-degen", { feeSide: "in", editSell: back(floor) }));
+  assert.deepEqual([ok.minimum_return_units, ok.loss_bps], [floor, 415]);
+  // the owner's slippage widens it: at 500 bps it is 2*500 + 15 + 300 = 1315 bps
+  assert.equal((await lossOf(verifyLT("usdc-to-degen", { feeSide: "in", slippageBps: 500, editSell: back(17_400_000n) }))).allowed_loss_bps, 1315);
+  // a sell-back that returns NOTHING is a loss of everything, never "no figure"
+  const none = await lossOf(verifyLT("usdc-to-degen", { feeSide: "in", editSell: (s) => { s.result[0].calls.at(-1).logs = s.result[0].calls.at(-1).logs.filter((l) => !toTaker(USDC)(l)); } }));
+  assert.deepEqual([none.checked, none.returned_units, none.loss_bps], [true, 0n, 10_000]);
 });
 
-test("cannot_sell_back at 75 bps: a hidden 1% sell tax is caught (the allowance counts ONE fee, the buy's)", async () => {
+test("the sell-back at 75 bps: a hidden 1% sell tax is over what is usual (which counts ONE fee, the buy's)", async () => {
   const back = (value) => (s) => rewrite([s.result[0].calls.at(-1)], toTaker(USDC), () => value);
   const at75 = (r) => {
     tamper((d) => (d.feeAmounts = d.feeAmounts.map(() => 75n)))(r);
@@ -647,39 +704,251 @@ test("cannot_sell_back at 75 bps: a hidden 1% sell tax is caught (the allowance 
   // The same route plus a 1% tax the token takes on selling: 20 x (1 - 0.0475 - 0.01) = 18.85 back. Under the old
   // 2 x fee allowance (550 bps, a floor of 18.90) a slightly smaller tax still slipped through; 18.95 shows it:
   // it loses 525 bps, within 550 and over 475.
-  const e = await refusal(verifyLT("usdc-to-degen", { feeSide: "in", edit: at75, editSell: back(18_950_000n) }));
-  assert.deepEqual(e.refusals.map((r) => r.rule), ["cannot_sell_back"]);
-  assert.match(e.message, /a loss of 5\.25%; the most this kit allows is 4\.75%/);
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "in", edit: at75, editSell: back(18_850_000n) })), ["cannot_sell_back"], "the full 1% tax");
+  const taxed = await lossOf(verifyLT("usdc-to-degen", { feeSide: "in", edit: at75, editSell: back(18_950_000n) }));
+  assert.deepEqual([taxed.loss_bps, taxed.allowed_loss_bps], [525, 475]);
+  assert.equal((await lossOf(verifyLT("usdc-to-degen", { feeSide: "in", edit: at75, editSell: back(18_850_000n) }))).loss_bps, 575, "the full 1% tax");
 });
 
-test("cannot_sell_back, on the ETH side: the proceeds in ETH are read from the traced native transfer", async () => {
+test("the sell-back on the ETH side: the proceeds in ETH are read from the traced native transfer", async () => {
   const back = (value) => (s) => rewrite([s.result[0].calls.at(-1)], toTaker(NATIVE_PLACEHOLDER), () => value);
-  // 0.01 ETH in; allowed loss 415 bps => at least 0.009585 ETH back
-  const floor = 9_585_000_000_000_000n;
-  await verifyLT("eth-to-degen", { feeSide: "in", editSell: back(floor) });
-  assert.deepEqual(await rules(verifyLT("eth-to-degen", { feeSide: "in", editSell: back(floor - 1n) })), ["cannot_sell_back"]);
+  // 0.01 ETH in; 415 bps is 0.009585 ETH back
+  const eth = await lossOf(verifyLT("eth-to-degen", { feeSide: "in", editSell: back(9_585_000_000_000_000n) }));
+  assert.deepEqual([eth.loss_bps, eth.minimum_return_units, eth.asset], [415, 9_585_000_000_000_000n, "ETH"]);
+  assert.equal((await lossOf(verifyLT("eth-to-degen", { feeSide: "in", editSell: back(5_000_000_000_000_000n) }))).loss_bps, 5000);
 });
 
-test("cannot_sell_back: the sell leg may not take anything else from the wallet", async () => {
+test("a sell-back leg that would take anything else from the wallet gives no result: it is only ever simulated, and is not trusted", async () => {
   const dai = "0x50c5725949a6f0c72e6c4a641f24049a917db0cb";
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "in", editSell: (s) => s.result[0].calls.at(-1).logs.push(transferLog(dai, SENDER, KYBER_ROUTER_BASE, 5n)) })), ["other_token_leaves"]);
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "in", editSell: (s) => s.result[0].calls.at(-1).logs.push(transferLog(DEGEN_ADDRESS.toLowerCase(), SENDER, KYBER_ROUTER_BASE, 10n ** 30n)) })), ["outflow_exceeds_amount_in"]);
+  for (const [log, re] of [
+    [transferLog(dai, SENDER, KYBER_ROUTER_BASE, 5n), /the sell-back would also take 0x50c5\w+ from the wallet/],
+    [transferLog(DEGEN_ADDRESS.toLowerCase(), SENDER, KYBER_ROUTER_BASE, 10n ** 30n), /the sell-back would take more DEGEN than it was asked to sell/],
+  ]) {
+    const e = await problemOf(verifyLT("usdc-to-degen", { feeSide: "in", editSell: (s) => s.result[0].calls.at(-1).logs.push(log) }));
+    assert.equal(e.code, "sell_back_unavailable");
+    assert.match(e.message, re);
+  }
+  // the SAME moves in the swap itself, which is what gets signed, are still refused
+  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "in", editSim: (s) => s.result[0].calls.at(-1).logs.push(transferLog(dai, SENDER, KYBER_ROUTER_BASE, 5n)) })), ["other_token_leaves"]);
 });
 
-test("transfer_fee_detected: the buy pays out more than reaches the wallet", async () => {
+test("a transfer tax within the minimum: said with both figures, and the minimum stays as it was", async () => {
   // the router's Swapped event says it paid R; the token keeps 3% of the transfer, so the wallet holds 0.97 R
   const skim = (num) => (s) => rewrite([s.result[0].calls.at(-1)], toTaker(DEGEN_ADDRESS), (v) => (v * num) / 1000n);
-  const e = await refusal(verifyLT("usdc-to-degen", { feeSide: "in", slippageBps: 500, editSim: skim(970n) }));
-  assert.deepEqual(e.refusals.map((r) => r.rule), ["transfer_fee_detected"]);
-  assert.match(e.message, /the swap pays out [\d.]+ DEGEN 0x4ed4…efed but only [\d.]+ reaches the wallet: the token keeps part of every transfer/);
-  // rounding-sized differences are not a fee: 10 bps is the edge and passes, 20 bps does not. (The sell-back that follows a
-  // pass is served for the smaller amount: the recorded sell is rescaled to it.)
-  const small = { feeSide: "in", slippageBps: 500, deps: { buildSellBack: adaptiveSellBack("usdc-to-degen") }, editSell: (s) => rewrite([s.result[0].calls.at(-1)], fromTaker(DEGEN_ADDRESS), (v) => (v * 999n) / 1000n) };
-  await verifyLT("usdc-to-degen", { ...small, editSim: skim(999n) });
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "in", slippageBps: 500, editSim: skim(998n) })), ["transfer_fee_detected"]);
+  const at = async (num) => {
+    const rescale = (s) => rewrite([s.result[0].calls.at(-1)], fromTaker(DEGEN_ADDRESS), (v) => (v * num) / 1000n);
+    return (await verifyLT("usdc-to-degen", { feeSide: "in", slippageBps: 500, editSim: skim(num), deps: { buildSellBack: adaptiveSellBack("usdc-to-degen") }, editSell: rescale })).plan;
+  };
+  const plan = await at(970n);
+  assert.deepEqual(plan.findings.map((f) => [f.code, f.approval_code, f.severity]), [["transfer_tax", "transfer_tax_upto_3pct", "caution"]]);
+  assert.match(plan.findings[0].message, /^DEGEN 0x4ed4…efed keeps part of every transfer: the swap pays out [\d.]+ and [\d.]+ reaches the wallet, 3% less\. You receive at least [\d.]+\./);
+  assert.equal(plan.min_out, (await verifyLT("usdc-to-degen", { feeSide: "in", slippageBps: 500 })).plan.min_out);
+  // rounding-sized differences are not a tax: 10 bps is the edge and is not said, 20 bps is
+  assert.deepEqual((await at(999n)).findings, []);
+  assert.deepEqual((await at(998n)).findings.map((f) => f.code), ["transfer_tax"]);
   // a sale of a token is not checked this way: the wallet is the one paying the token's fee, and min_out holds the output
-  await verifyLT("degen-to-usdc", { feeSide: "out" });
+  assert.deepEqual((await verifyLT("degen-to-usdc", { feeSide: "out" })).plan.findings, []);
+});
+
+// ------------------------------------------------------------------ a tax the router's minimum does not allow for
+
+const SWAPPED = toEventSelector("Swapped(address,address,address,address,uint256,uint256)");
+/** The real router measures `returnAmount` as what the receiver got: put `to` there (the event's last word). */
+const setReturned = (call, to) => {
+  for (const l of call.logs) if (l.topics[0] === SWAPPED) l.data = `${l.data.slice(0, -64)}${to.toString(16).padStart(64, "0")}`;
+};
+const bought = (sim) => BigInt(sim.result[0].calls.at(-1).logs.find(toTaker(DEGEN_ADDRESS)).data);
+/** The recorded buy when the router's own minimum stops it. */
+const tooLittle = (name = "usdc-to-degen") => {
+  const s = recordedSimulation(name);
+  Object.assign(s.result[0].calls.at(-1), { status: "0x0", logs: [], error: { code: 3, message: "execution reverted: Return amount is not enough" } });
+  return s;
+};
+/** The buy as a token with a tax delivers it: `num`/1000 arrives, the rest goes to the token's own wallet, the router reports what arrived. */
+const taxedBuy = (num) => {
+  const s = recordedSimulation("usdc-to-degen");
+  const call = s.result[0].calls.at(-1);
+  const gross = bought(s);
+  const net = (gross * num) / 1000n;
+  rewrite([call], toTaker(DEGEN_ADDRESS), () => net);
+  call.logs.push(transferLog(DEGEN_ADDRESS, KYBER_ROUTER_BASE, STRANGER, gross - net));
+  setReturned(call, net);
+  return s;
+};
+/** The same buy at a worse price: every DEGEN transfer is smaller, nothing goes missing on the way. */
+const poorBuy = (num) => {
+  const s = recordedSimulation("usdc-to-degen");
+  const call = s.result[0].calls.at(-1);
+  rewrite([call], (l) => l.address.toLowerCase() === DEGEN_ADDRESS.toLowerCase(), (v) => (v * num) / 1000n);
+  setReturned(call, bought(s));
+  return s;
+};
+const taxedSellBack = (num) => {
+  const s = recordedSimulation("usdc-to-degen-sellback");
+  const calls = s.result[0].calls;
+  rewrite(calls.slice(0, 2), toTaker(DEGEN_ADDRESS), (v) => (v * num) / 1000n);
+  rewrite([calls.at(-1)], fromTaker(DEGEN_ADDRESS), (v) => (v * num) / 1000n);
+  return s;
+};
+const buyWith = (sims, seen = [], more = {}) => verifyLT("usdc-to-degen", { feeSide: "in", ...more, deps: { simulate: sequence(sims, seen), buildSellBack: adaptiveSellBack("usdc-to-degen") } });
+const minIn = (data) => decodeBuild(data).desc.minReturnAmount;
+
+test("buying a token with a 3% tax: the signed minimum drops by that share only, and the transaction signed is the one simulated", async () => {
+  const plain = (await verifyLT("usdc-to-degen", { feeSide: "in" })).plan;
+  const seen = [];
+  const { plan, response } = await buyWith([tooLittle(), taxedBuy(970n), taxedBuy(970n), taxedSellBack(970n)], seen);
+  assert.equal(seen.length, 4, "as quoted, without a minimum to read the tax, the transaction to sign, and the sell-back");
+  const gross = bought(recordedSimulation("usdc-to-degen"));
+  const paid = gross < plain.quoted_out ? gross : plain.quoted_out;
+  const expected = (plain.min_out * plan.simulation.out_delta) / paid;
+  assert.equal(plan.min_out, expected);
+  assert.ok(plan.min_out >= (plain.min_out * 9_690n) / 10_000n && plan.min_out < plain.min_out, "3% lower, no more");
+  assert.equal(minIn(plan.tx.data), plan.min_out, "the minimum shown is the one written into the transaction");
+  assert.ok(plan.simulation.out_delta >= plan.min_out);
+  const swapOf = (i) => seen[i].calls[1].data;
+  assert.equal(swapOf(0), response.tx.data);
+  assert.equal(minIn(swapOf(1)), 1n);
+  assert.equal(swapOf(2), plan.tx.data, "simulated exactly as it will be signed");
+  assert.equal(swapOf(3), plan.tx.data, "and so is the buy the sell-back follows");
+  // only that one field changed
+  const was = decodeBuild(response.tx.data);
+  was.desc.minReturnAmount = plan.min_out;
+  assert.equal(encodeBuild(was), plan.tx.data);
+  const [f] = plan.findings;
+  assert.deepEqual([f.code, f.severity], ["transfer_tax", "caution"]);
+  assert.ok(f.message.includes(`You receive at least ${evm.unitsToDecimal(plan.min_out, 18)}.`), f.message);
+});
+
+test("a price that is only worse is never taken for a tax: refused as before, alone or together with one", async () => {
+  const seen = [];
+  assert.deepEqual(await rules(buyWith([tooLittle(), poorBuy(970n)], seen)), ["simulation_failed"]);
+  assert.equal(seen.length, 2, "nothing was planned with a lower minimum");
+  // a 3% tax and a pool that pays 3% less: the tax explains only half of what is missing
+  const both = poorBuy(970n);
+  const call = both.result[0].calls.at(-1);
+  const net = (bought(both) * 970n) / 1000n;
+  rewrite([call], toTaker(DEGEN_ADDRESS), () => net);
+  setReturned(call, net);
+  assert.deepEqual(await rules(buyWith([tooLittle(), both])), ["simulation_failed"]);
+});
+
+test("an unrelated move of the token in the same call (its own burn) does not lower the minimum further", async () => {
+  const withBurn = () => {
+    const s = taxedBuy(970n);
+    s.result[0].calls.at(-1).logs.push(transferLog(DEGEN_ADDRESS, "0x00000000000000000000000000000000000000AA", STRANGER, 10n ** 24n));
+    return s;
+  };
+  const { plan } = await buyWith([tooLittle(), withBurn(), withBurn(), taxedSellBack(970n)]);
+  assert.equal(plan.min_out, (await buyWith([tooLittle(), taxedBuy(970n), taxedBuy(970n), taxedSellBack(970n)])).plan.min_out);
+});
+
+test("a tax that changes between the two simulations is refused, whichever way it moves", async () => {
+  assert.deepEqual(await rules(buyWith([tooLittle(), taxedBuy(900n), taxedBuy(970n), taxedSellBack(970n)])), ["transfer_tax_changed"]);
+  assert.deepEqual(await rules(buyWith([tooLittle(), taxedBuy(970n), taxedBuy(900n), taxedSellBack(900n)])), ["output_below_min_out"]);
+});
+
+test("the simulation of the lowered transaction gets every balance check: anything else leaving the wallet is refused", async () => {
+  const thief = taxedBuy(970n);
+  thief.result[0].calls.at(-1).logs.push(transferLog("0x50c5725949a6f0c72e6c4a641f24049a917db0cb", SENDER, STRANGER, 5n));
+  assert.deepEqual(await rules(buyWith([tooLittle(), taxedBuy(970n), thief])), ["other_token_leaves"]);
+  assert.deepEqual(await rules(buyWith([tooLittle(), thief])), ["simulation_failed"], "also when only the measuring run shows it");
+});
+
+test("selling a taxed token: refused with the exact --slippage-bps that lets it through, and that figure works", async () => {
+  const taxedSale = (num) => {
+    const s = recordedSimulation("degen-to-usdc");
+    const call = s.result[0].calls.at(-1);
+    rewrite([call], (l) => l.address.toLowerCase() === USDC.toLowerCase(), (v) => (v * num) / 1000n);
+    setReturned(call, BigInt(call.logs.find(toTaker(USDC)).data));
+    return s;
+  };
+  const sell = (sims, more = {}) => verifyLT("degen-to-usdc", { feeSide: "out", ...more, deps: { simulate: sequence(sims) } });
+  const e = await refusal(sell([tooLittle("degen-to-usdc"), taxedSale(960n)]));
+  assert.deepEqual(e.refusals.map((r) => r.rule), ["simulation_failed"]);
+  assert.match(e.message, /Selling DEGEN 0x4ed4…efed returns [\d.]+ USDC in the simulation, \d+(\.\d+)?% under the quote of [\d.]+ USDC: the token keeps part of every transfer, or the price moved\. To sell it anyway, add --slippage-bps \d+: the sale then pays at least [\d.]+ USDC\. Nothing was signed/);
+  const bps = Number(/--slippage-bps (\d+)/.exec(e.message)[1]);
+  assert.ok(bps > 400 && bps <= 500, String(bps));
+  // the same sale quoted with that slippage (its minimum in the calldata, as Sato Hub would build it) goes through
+  const wider = tamper((d, _ex, r) => (d.minReturnAmount = (BigInt(r.amount_out) * BigInt(10_000 - bps)) / 10_000n));
+  const { plan } = await sell([taxedSale(960n)], { slippageBps: bps, edit: wider });
+  assert.ok(plan.simulation.out_delta >= plan.min_out);
+  // over the owner's own cap (500 here), the message names the setting too; over what Sato Hub quotes with, it says it cannot be sold
+  const over = await refusal(sell([tooLittle("degen-to-usdc"), taxedSale(900n)]));
+  assert.match(over.message, /The owner's slippage cap is 500 bps: `sato-agent policy set --swap-slippage-bps 10\d\d` raises it\./);
+  const tooFar = await refusal(sell([tooLittle("degen-to-usdc"), taxedSale(400n)]));
+  assert.match(tooFar.message, /Sato Hub quotes with 5000 at most, so it cannot be sold here right now/);
+  assert.doesNotMatch(tooFar.message, /To sell it anyway/);
+});
+
+// ------------------------------------------------------------------ the whole path: quote, the owner's choice, signing (scripted chain), the ledger row
+
+const { initWallet } = await import("../src/wallet.js");
+const { runSwap } = await import("../src/swap/run.js");
+const { NeedsApproval } = await import("../src/errors.js");
+const { loadPolicy } = await import("../src/policy.js");
+initWallet();
+const whole = (tradeWarnings, name, verify, more = {}) => {
+  const state = {};
+  const deps = {
+    policy: { ...loadPolicy(), trade_warnings: tradeWarnings },
+    baseDeps: { c: { pub: fakeTokenPub(DEGEN_CHAIN) } },
+    planAndVerifyBaseSwap: async () => (await verify()).plan,
+    executeBaseSwap: async (plan, d) => {
+      const logs = [transferLog(plan.token_out.address, KYBER_ROUTER_BASE, SENDER, plan.simulation.out_delta)];
+      const chain = fakeChain({ address: SENDER, receipts: ["success", { status: "success", spends: plan.amount_in, logs }] });
+      Object.assign(state, chain.state, { sent: chain.state.sent, plan });
+      return executeBaseSwap(plan, { ...d, c: chain.c });
+    },
+    ...more,
+  };
+  const c = CASES[name];
+  const word = (t) => (typeof t === "string" ? t : t.address);
+  return { state, req: { chain: "base", from: word(c.from), to: word(c.to), amount: c.amount, slippageBps: 50 }, deps };
+};
+const taxedVerify = () => buyWith([tooLittle(), taxedBuy(970n), taxedBuy(970n), taxedSellBack(970n)]);
+
+test("a taxed token, from quote to ledger: \"ask\" asks, its code finishes the trade; \"auto\" goes through; the row carries the warning", async () => {
+  const ask = whole("ask", "usdc-to-degen", taxedVerify);
+  const e = await runSwap(ask.req, {}, ask.deps).then(() => null, (x) => x);
+  assert.ok(e instanceof NeedsApproval, String(e?.stack));
+  assert.ok(e.intent.confirm_reasons.includes("transfer_tax_upto_3pct"));
+  assert.match(e.message, /keeps part of every transfer/);
+  assert.equal(ask.state.sent, undefined, "nothing was signed");
+  const auto = whole("auto", "usdc-to-degen", taxedVerify);
+  for (const [rig, opts] of [[ask, { approve: e.approval.code }], [auto, {}]]) {
+    await (await runSwap(rig.req, opts, rig.deps)).prepared.execute();
+    assert.equal(rig.state.sent.length, 2, "one approval, one swap");
+    assert.equal(rig.state.sent[1].data, rig.state.plan.tx.data);
+    const row = lastSwap();
+    assert.equal(row.status, "confirmed");
+    assert.equal(row.min_out_units, rig.state.plan.min_out.toString());
+    const w = row.warnings.find((x) => x.code === "transfer_tax");
+    assert.deepEqual([Object.keys(w), w.severity], [["code", "severity", "message"], "caution"]);
+  }
+});
+
+test("a buy whose only Sato Hub code is token_out_unknown: shown and recorded, and nobody is asked", async () => {
+  const note = (r) => (r.warnings = [{ code: "token_out_unknown", severity: "caution", message: "Sato Hub has no record of this token." }]);
+  const rig = whole("ask", "usdc-to-degen", () => verifyLT("usdc-to-degen", { feeSide: "in", edit: note, deps: { market: true } }));
+  const { prepared } = await runSwap(rig.req, {}, rig.deps);
+  assert.ok(prepared.display.warnings.some((w) => w.code === "token_out_unknown"));
+  assert.deepEqual(prepared.confirm, []);
+  await prepared.execute();
+  assert.equal(rig.state.sent.length, 2);
+  assert.ok(lastSwap().warnings.some((w) => w.code === "token_out_unknown"));
+});
+
+test("a token sale Sato Hub warns about: \"ask\" asks and the code finishes it, \"auto\" goes through, both with the warning on the row", async () => {
+  const thin = (r) => (r.warnings = [{ code: "pool_thin", severity: "high", message: "The pool behind this route is small." }]);
+  const make = (setting) => whole(setting, "degen-to-usdc", () => verifyLT("degen-to-usdc", { feeSide: "out", edit: thin, deps: { market: true } }), { publicQuote: async () => 4_960_000n });
+  const ask = make("ask");
+  const e = await runSwap(ask.req, {}, ask.deps).then(() => null, (x) => x);
+  assert.ok(e instanceof NeedsApproval, String(e?.stack));
+  assert.deepEqual(e.warnings.map((w) => [w.code, w.severity]), [["pool_thin", "high"]]);
+  for (const [rig, opts] of [[ask, { approve: e.approval.code }], [make("auto"), {}]]) {
+    await (await runSwap(rig.req, opts, rig.deps)).prepared.execute();
+    assert.equal(rig.state.sent.length, 2);
+    assert.deepEqual(lastSwap().warnings.map((w) => w.code), ["pool_thin"]);
+  }
 });
 
 test("when the sell does not fit because the second run bought a little less, the amount is measured again once", async () => {
@@ -706,14 +975,12 @@ test("when the sell does not fit because the second run bought a little less, th
   assert.equal(builds[1], secondBought, "then what the second run really delivered");
   assert.equal(plan.sell_back.attempts, 2);
   assert.equal(plan.sell_back.sold_units, secondBought);
-  // a sell that reverts although the buy delivered enough is a refusal, not a retry
+  // a sell that reverts although the buy delivered enough is the answer, not a retry
   const stuck = clone(sell);
   stuck.result[0].calls.at(-1).status = "0x0";
   const asked = [];
-  await assert.rejects(
-    evm.verifyBaseSwapPlan(satoResponse("usdc-to-degen", { feeSide: "in" }), intent, { verifySignature: passes, simulate: sequence([sim1, stuck]), readAllowance: async () => 0n, buildSellBack: async (a) => (asked.push(a), recordedSellBack("usdc-to-degen")(a)) }),
-    (e) => e instanceof Refused && e.refusals[0].rule === "cannot_sell_back",
-  );
+  const once = await evm.verifyBaseSwapPlan(satoResponse("usdc-to-degen", { feeSide: "in" }), intent, { verifySignature: passes, simulate: sequence([sim1, stuck]), readAllowance: async () => 0n, buildSellBack: async (a) => (asked.push(a), recordedSellBack("usdc-to-degen")(a)) });
+  assert.equal(once.sell_back.problem.code, "cannot_sell_back");
   assert.equal(asked.length, 1);
 });
 
@@ -747,7 +1014,7 @@ test("a swap or a sell-back that ran out of gas in the simulation runs once more
   assert.deepEqual(back.seen.map((r) => r.splitAt), [undefined, 2, 2]);
   // a failure that left plenty of gas is final at once, and one that fails at the cap too is refused after one more run
   const revert = await run([buy(), fail(sell(), 300_000)]);
-  assert.deepEqual([revert.error.refusals[0].rule, revert.seen.length], ["cannot_sell_back", 2]);
+  assert.deepEqual([revert.plan?.sell_back.problem.code, revert.seen.length], ["cannot_sell_back", 2]);
   const plain = await run([fail(buy(), 1_499_999)]);
   assert.deepEqual([plain.error.refusals[0].rule, plain.seen.length], ["simulation_failed", 1]);
   const both = await run([fail(buy(), 1_880_000), fail(buy(), 7_900_000)]);
@@ -760,28 +1027,27 @@ test("a swap or a sell-back that ran out of gas in the simulation runs once more
   assert.match(down.message, /With 2,?000,?000 gas the simulation failed: .*Call failed/);
 });
 
-test("no route to sell it back, or no answer from KyberSwap: refused, in plain words, and never signed", async () => {
+test("no route to sell it back, or no answer from KyberSwap: said in plain words, and the two are never mixed up", async () => {
   const run = (build) => verifyLT("usdc-to-degen", { feeSide: "in", deps: { buildSellBack: build } });
-  const noRoute = await refusal(run(async () => { throw new evm.SellBackError("no_route", "KyberSwap has no route to sell it back: route not found"); }));
-  assert.deepEqual(noRoute.refusals.map((r) => r.rule), ["cannot_sell_back"]);
-  assert.match(noRoute.message, /DEGEN 0x4ed4…efed cannot be sold back: KyberSwap has no route to sell it back.*does not buy a token it cannot test selling/);
-  assert.equal(noRoute.refusals[0].observed, "no_route");
+  const noRoute = await problemOf(run(async () => { throw new evm.SellBackError("no_route", "KyberSwap has no route to sell it back: route not found"); }));
+  assert.deepEqual([noRoute.code, noRoute.observed], ["cannot_sell_back", "no_route"]);
+  assert.match(noRoute.message, /DEGEN 0x4ed4…efed cannot be sold back right now: KyberSwap has no route to sell it back/);
   for (const err of [new evm.SellBackError("unavailable", "KyberSwap's API answered 503 for the route to sell it back"), new Error("boom")]) {
-    const e = await refusal(run(async () => { throw err; }));
-    assert.deepEqual(e.refusals.map((r) => r.rule), ["sell_back_unavailable"]);
+    const e = await problemOf(run(async () => { throw err; }));
+    assert.equal(e.code, "sell_back_unavailable");
     assert.match(e.message, /could not check that DEGEN 0x4ed4…efed can be sold back/);
-    assert.match(e.message, /does not buy a token it cannot test selling/);
   }
-  assert.deepEqual(await rules(run(async () => ({ to: KYBER_ROUTER_BASE, data: "0x" }))), ["sell_back_unavailable"]);
-  assert.deepEqual(await rules(run(async () => null)), ["sell_back_unavailable"]);
-  // the second simulation failing to run is its own refusal: the kit never signs a buy it could not test
+  for (const answer of [{ to: KYBER_ROUTER_BASE, data: "0x" }, null]) assert.equal((await problemOf(run(async () => answer))).code, "sell_back_unavailable");
+  // the second simulation failing to run is a test that did not run, said as that
   let n = 0;
   const secondFails = async () => {
     if (++n === 2) throw new Error("rpc down");
     return clone(recordedSimulation("usdc-to-degen").result);
   };
-  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "in", deps: { simulate: secondFails } })), ["simulation_unavailable"]);
+  assert.equal((await problemOf(verifyLT("usdc-to-degen", { feeSide: "in", deps: { simulate: secondFails } }))).code, "sell_back_unavailable");
   assert.equal(n, 2);
+  // the FIRST one failing is the swap's own simulation: still a refusal
+  assert.deepEqual(await rules(verifyLT("usdc-to-degen", { feeSide: "in", deps: { simulate: async () => { throw new Error("rpc down"); } } })), ["simulation_unavailable"]);
 });
 
 test("the sell-back route is held to the same calldata rules: pinned router and executor, the agent's own wallet, no fee, no permit", async () => {
@@ -792,21 +1058,33 @@ test("the sell-back route is held to the same calldata rules: pinned router and 
     real.data = encodeBuild(ex);
     return real;
   };
-  const run = (build) => verifyLT("usdc-to-degen", { feeSide: "in", deps: { buildSellBack: build } });
-  await run(sb(() => {}));
-  assert.deepEqual(await rules(run(sb((d) => (d.dstReceiver = STRANGER)))), ["recipient_not_taker"]);
-  assert.deepEqual(await rules(run(sb((d) => { d.feeReceivers = [STRANGER]; d.feeAmounts = [30n]; }))), ["fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(run(sb((d) => (d.permit = "0x1234")))), ["calldata_mismatch"]);
-  assert.deepEqual(await rules(run(sb((_d, ex) => (ex.callTarget = STRANGER)))), ["executor_not_pinned"]);
-  assert.deepEqual(await rules(run(sb((d) => (d.dstToken = TOKENS.WETH.address)))), ["calldata_mismatch"]);
-  assert.deepEqual(await rules(run(sb((d) => (d.srcToken = USDC)))), ["calldata_mismatch"]);
-  assert.deepEqual(await rules(run(sb((d) => (d.amount = d.amount - 1n)))), ["calldata_mismatch"]);
-  assert.deepEqual(await rules(run(sb((d) => (d.flags = d.flags | FLAGS.PARTIAL_FILL)))), ["min_out_not_enforced"]);
-  assert.deepEqual(await rules(run(sb((d) => (d.flags = d.flags | FLAGS.FEE_ON_DST)))), ["fee_not_as_disclosed"]);
-  assert.deepEqual(await rules(run(async (args) => ({ ...(await recordedSellBack("usdc-to-degen")(args)), to: "0x0000000000001fF3684f28c67538d4D072C22734" }))), ["router_not_pinned"]);
-  assert.deepEqual(await rules(run(async (args) => ({ ...(await recordedSellBack("usdc-to-degen")(args)), value: 1n }))), ["value_mismatch"]);
-  const e = await refusal(run(sb((d) => (d.dstReceiver = STRANGER))));
-  assert.match(e.message, /in the sell-back route:/);
+  // A leg that breaks a rule is never simulated (one simulation, the buy's) and is never signed in any case: the test has no result.
+  const run = async (build) => {
+    const seen = [];
+    const sims = [recordedSimulation("usdc-to-degen"), recordedSimulation("usdc-to-degen-sellback")];
+    const { plan } = await verifyLT("usdc-to-degen", { feeSide: "in", deps: { buildSellBack: build, simulate: sequence(sims, seen) } });
+    return { sell_back: plan.sell_back, simulations: seen.length };
+  };
+  const good = await run(sb(() => {}));
+  assert.deepEqual([good.sell_back.checked, good.simulations], [true, 2]);
+  const recorded = recordedSellBack("usdc-to-degen");
+  for (const [what, build, re] of [
+    ["another receiver", sb((d) => (d.dstReceiver = STRANGER)), /in the sell-back route:/],
+    ["a fee", sb((d) => { d.feeReceivers = [STRANGER]; d.feeAmounts = [30n]; }), /in the sell-back route:/],
+    ["a permit", sb((d) => (d.permit = "0x1234")), /in the sell-back route:/],
+    ["another executor", sb((_d, ex) => (ex.callTarget = STRANGER)), /in the sell-back route:/],
+    ["another token out", sb((d) => (d.dstToken = TOKENS.WETH.address)), /in the sell-back route:/],
+    ["another token in", sb((d) => (d.srcToken = USDC)), /in the sell-back route:/],
+    ["another amount", sb((d) => (d.amount = d.amount - 1n)), /in the sell-back route:/],
+    ["a partial fill", sb((d) => (d.flags = d.flags | FLAGS.PARTIAL_FILL)), /in the sell-back route:/],
+    ["a fee on the output", sb((d) => (d.flags = d.flags | FLAGS.FEE_ON_DST)), /in the sell-back route:/],
+    ["another router", async (args) => ({ ...(await recorded(args)), to: "0x0000000000001fF3684f28c67538d4D072C22734" }), /a contract other than the pinned KyberSwap router/],
+    ["ETH sent along", async (args) => ({ ...(await recorded(args)), value: 1n }), /would also send ETH/],
+  ]) {
+    const r = await run(build);
+    assert.deepEqual([r.sell_back.checked, r.sell_back.problem?.code, r.simulations], [false, "sell_back_unavailable", 1], what);
+    assert.match(r.sell_back.problem.message, re, what);
+  }
 });
 
 test("a swap of USDC <-> ETH between the majors has no sell-back and asks KyberSwap for nothing", async () => {
@@ -895,8 +1173,37 @@ test("the default builder maps KyberSwap's answers: no route -> no_route; a busy
   assert.equal((await kind({ throws: Object.assign(new Error("timed out"), { name: "TimeoutError" }) })).kind, "unavailable");
   // and through verify: an outage is sell_back_unavailable, a route that does not exist is cannot_sell_back
   const v = (opts) => verifyLT("usdc-to-degen", { feeSide: "in", deps: { buildSellBack: undefined, kyberFetch: kyberStub("usdc-to-degen", opts).f } });
-  assert.deepEqual(await rules(v({ routeStatus: 503, routeBody: {} })), ["sell_back_unavailable"]);
-  assert.deepEqual(await rules(v({ routeBody: { code: 4008, message: "route not found" } })), ["cannot_sell_back"]);
+  assert.equal((await problemOf(v({ routeStatus: 503, routeBody: {} }))).code, "sell_back_unavailable");
+  assert.equal((await problemOf(v({ routeBody: { code: 4008, message: "route not found" } }))).code, "cannot_sell_back");
+});
+
+test("a sell-back route KyberSwap finds and will not build is asked for once more without private market makers, and only then", async () => {
+  const [route, build] = [load("usdc-to-degen-sellback-route"), load("usdc-to-degen-sellback-build")];
+  const refused = { code: 4222, message: "quoted amount is smaller than estimated" };
+  /** `answers`: what each route and each build request gets, in order. */
+  const ask = async ({ routes, builds }) => {
+    const urls = [];
+    const kyberFetch = async (url) => {
+      urls.push(new URL(url));
+      const body = (String(url).includes("/routes?") ? routes : builds).shift();
+      if (body instanceof Error) throw body;
+      return { status: 200, json: async () => body };
+    };
+    const got = await evm.buildKyberSellBack({ tokenIn: DEGEN, tokenOut: TOKENS.USDC, amountIn: 1000n, taker: SENDER }, { kyberFetch }).catch((e) => e);
+    return { got, without: urls.filter((u) => u.pathname.endsWith("/routes")).map((u) => u.searchParams.get("excludeRFQSources")) };
+  };
+  const served = await ask({ routes: [route, route], builds: [refused, build] });
+  assert.equal(served.got.to, KYBER_ROUTER_BASE);
+  assert.deepEqual(served.without, [null, "true"]);
+  // Refused both times: the first answer is the one reported. No answer to the second: an outage, not "cannot be sold".
+  const twice = await ask({ routes: [route, route], builds: [refused, { code: 4000, message: "other" }] });
+  assert.deepEqual([twice.got.kind, twice.without], ["no_route", [null, "true"]]);
+  assert.match(twice.got.message, /quoted amount is smaller than estimated/);
+  const cut = await ask({ routes: [route, new Error("socket hang up")], builds: [refused] });
+  assert.equal(cut.got.kind, "unavailable");
+  // No route at all, or an outage on the first try, is asked once.
+  assert.deepEqual((await ask({ routes: [{ code: 4008, message: "route not found" }], builds: [] })).without, [null]);
+  assert.deepEqual((await ask({ routes: [route], builds: [new Error("down")] })).without, [null]);
 });
 
 // ------------------------------------------------------------------ the sell-back request: two blocks, a real prevRandao
@@ -1042,19 +1349,21 @@ test("a swap that reverts after a DEGEN approval resets the DEGEN approval to 0"
   assert.equal(state.allowance, 0n);
 });
 
-test("the refusal messages of this feature are plain words, with none of the words the kit never uses", async () => {
+test("the refusals and warnings of this feature are plain words, with none of the words the kit never uses", async () => {
   const msgs = [];
   const grab = async (p) => {
     try {
-      await p;
+      const { plan } = await p;
+      msgs.push(...plan.findings.map((f) => f.message), ...(plan.sell_back?.problem ? [plan.sell_back.problem.message] : []));
     } catch (e) {
       msgs.push(e.message);
     }
   };
   await grab(verifyLT("degen-to-usdc", { feeSide: "in" }));
   await grab(verifyLT("usdc-to-degen", { feeSide: "in", editSell: (s) => { s.result[0].calls.at(-1).status = "0x0"; } }));
-  await grab(verifyLT("usdc-to-degen", { feeSide: "in", editSell: (s) => rewrite([s.result[0].calls.at(-1)], toTaker(USDC), () => 1n) }));
-  await grab(verifyLT("usdc-to-degen", { feeSide: "in", slippageBps: 500, editSim: (s) => rewrite([s.result[0].calls.at(-1)], toTaker(DEGEN_ADDRESS), (v) => v / 2n) }));
+  await grab(taxedVerify());
+  await grab(verifyLT("usdc-to-degen", { feeSide: "in", deps: { buildSellBack: async () => null } }));
+  await grab(buyWith([tooLittle(), taxedBuy(900n), taxedBuy(970n)]));
   await grab(evm.resolveBaseToken(DEGEN_ADDRESS, { c: { pub: fakeTokenPub({ code: "0x" }) } }));
   assert.ok(msgs.length >= 5);
   for (const m of msgs) for (const word of ["safe", "secure", "trusted", "guaranteed", "scam", "honeypot", "malicious"]) assert.doesNotMatch(m, new RegExp(`\\b${word}\\b`, "i"), m);

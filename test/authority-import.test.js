@@ -105,7 +105,7 @@ test("40 histories with old unresolved spends: the ledger and the authority coun
   assert.ok(cases >= 10, `only ${cases} histories had an old unresolved spend`);
 });
 
-test("the pause, the waiting raises and the open items carry over; a second import and a frozen folder are refused", () => {
+test("an old waiting raise and the open items carry over; a second import and a frozen folder are refused", () => {
   const now = Date.now();
   freshHome();
   writeOldPolicy({ schema: "sato-agent.policy/v2", set_at: new Date(now).toISOString(), max_usd_per_tx: 5, max_usd_per_day: 50, allow_recipients: null, chains: ["base"], approval: "ask", pending: { per_tx: { values: { max_usd_per_tx: 40 }, requested_at: new Date(now).toISOString(), effective_at: new Date(now + DAY_PLUS).toISOString() } } });
@@ -117,10 +117,11 @@ test("the pause, the waiting raises and the open items carry over; a second impo
   assert.deepEqual(authority.importFromLedger(), { ok: true, jobs: 1, skipped: { perp: 1 } });
   const job = authority.get("ledger:open");
   assert.deepEqual([job.state, job.provider_ref, job.terms.operation], ["held", "0xfeed", "swap"]);
-  const ask = authority.reserve({ client: "cli", terms: { operation: "send", chain: "base", usd: 20, payee: "0xabc" } });
-  assert.deepEqual([ask.decision, ask.refusals.map((r) => r.rule), ask.owner_approval], ["refuse", ["max_usd_per_tx"], true]);
-  clock.t = now + DAY_PLUS + 1000;
-  assert.equal(authority.reserve({ client: "cli", terms: { operation: "send", chain: "base", usd: 20, payee: "0xabc" } }).decision, "allow", "the raise took effect at its time");
+  const spend = (usd) => authority.reserve({ client: "cli", terms: { operation: "send", chain: "base", usd, payee: "0xabc" } });
+  assert.equal(spend(20).decision, "allow", "a raise an older version left waiting is in force at once");
+  const ask = spend(45);
+  // $45 is over the raised $40, and with the $20 reserve and the open items it is over the day's limit too: both are named.
+  assert.deepEqual([ask.decision, ask.refusals.map((r) => r.rule), ask.owner_approval], ["refuse", ["max_usd_per_tx", "max_usd_per_day"], true], "and the raised limit binds");
   assert.deepEqual(authority.importFromLedger(), { ok: false, reason: "not_empty" });
 
   fs.appendFileSync(paths.ledger(), "not a ledger line\n");

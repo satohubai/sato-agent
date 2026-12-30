@@ -15,23 +15,24 @@ With the kit installed, the server's command is `sato-agent mcp`. A client can a
 }
 ```
 
-`sato-agent` there means the latest version on npm; write `sato-agent@0.7.4` to stay on one.
+`sato-agent` there means the latest version on npm; write `sato-agent@0.8.0` to stay on one.
 
-The server starts with no setup. Until it has one there is no wallet address and there are no limits, and no action tools. To give the agent its own wallet and let it act, the owner runs these in a terminal, once: `npx -y sato-agent init`, then `npx -y sato-agent policy set` with the chains and both limits (see the README), then `npx -y sato-agent mcp actions on` (below). The server and those commands use `~/.sato-agent`, unless `SATO_AGENT_HOME` names another folder: then give the same one to both.
+The server starts with no setup. Until it has one there is no wallet, so nothing can be spent. To give the agent its own wallet, the owner runs `npx -y sato-agent init` in a terminal, once. The action tools are on from the start (below). Limits are optional: `npx -y sato-agent policy set` adds any of them (see the README). The server and those commands use `~/.sato-agent`, unless `SATO_AGENT_HOME` names another folder: then give the same one to both.
 
 ## Reading is always on
 
 The host can always look things up: the account and what is left of the limits (`overview`, `mcp_status`), what works on each chain (`chains`), jobs and their outcomes (`jobs`, `job`), prices, tokens and Sato Hub's listings. These tools sign nothing and spend nothing. One of them writes: `reconcile` records what became of spends whose outcome was not known, and changes nothing else. With `sato-agent mcp --read-only` they are the only tools.
 
-## Turning on the action tools (the owner, once)
+## The action tools
 
-The owner runs this in a terminal, not through the host:
+The action tools are on from the start, and an action asks for the owner's approval until the owner automates it. The owner turns them off and on in a terminal, not through the host:
 
 ```
+sato-agent mcp actions off
 sato-agent mcp actions on
 ```
 
-It prints a code, and the same command with `--approve <code>` confirms. It takes effect 24 hours later. `sato-agent mcp actions off` stops it at once.
+`off` works at once. `on` prints a code, and the same command with `--approve <code>` confirms; it applies at once.
 
 While actions are on the server also lists:
 
@@ -44,7 +45,7 @@ While actions are on the server also lists:
 
 A tool that spends is listed only when the owner chose its module (`sato-agent policy set --modules ...`). `perps_close`, `exchange_cancel` and `auto_pause` only lower what is at risk, so they are listed whenever actions are on.
 
-Inside the owner's limits a tool acts without asking again. Outside them it is refused, and the answer names the rule. Where the owner set approval to ask, the answer says the owner is needed; it carries no code.
+A spend outside the owner's limits is refused, and the answer names the rule. Where an action needs the owner's approval first, the answer says the owner is needed; it carries no code.
 
 ## Preview, then execute
 
@@ -99,7 +100,7 @@ What a preview does outside this computer:
 
 ## Practice mode
 
-`sato-agent mcp --practice` serves the practice folder: a simulated network and play money. The owner turns actions on there as a separate step (`sato-agent mcp actions on --practice`). Every result carries `practice: true`, and the practice banner goes to standard error, never into the protocol.
+`sato-agent mcp --practice` serves the practice folder: a simulated network and play money. It has its own settings, so actions are turned off and on there separately (`sato-agent mcp actions off --practice`). Every result carries `practice: true`, and the practice banner goes to standard error, never into the protocol.
 
 Reads work, and `send`, swaps on EVM chains and `pay` to a server on this computer act on the simulation. `bridge`, `checkout`, `giftcard_buy`, the perps tools and the exchange tools answer `practice_not_available`. No transaction or order is sent to a real network.
 

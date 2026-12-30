@@ -21,7 +21,7 @@ const chainsMod = await import("../src/chains.js");
 const { Pending, Refused } = await import("../src/errors.js");
 const baseMod = await import("../src/base.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
+const setPolicy = raisesInForce(setPolicyAt);
 const { actions, entries } = await import("../src/ledger.js");
 const { decodeFunctionData, encodeFunctionData } = await import("viem");
 const { evmChain, majorTokens } = chainsMod;
@@ -113,6 +113,9 @@ async function verifyCase(key, name, { edit, editSim, editIntent, deps = {}, all
   return { plan, response, intent, seen, sellSeen, meta };
 }
 
+/** What a verified plan tells the owner about the fee and the signature: [approval code, severity]. */
+const told = (plan) => plan.findings.filter((f) => /^(fee|signature|hub)_/.test(f.approval_code)).map((f) => [f.approval_code, f.severity]);
+
 for (const key of ["bnb", "arbitrum", "polygon"]) {
   const c = evmChain(key);
   const T = majorTokens(key);
@@ -163,26 +166,26 @@ for (const key of ["bnb", "arbitrum", "polygon"]) {
     assert.deepEqual([plan.fee.tier, plan.fee.bps], ["stable", 3]);
     assert.equal(plan.usd, 10);
     assert.equal(plan.long_tail, null);
-    // v0.5.3: the disclosed tier is required; the kit's own reading of the pair no longer stands in for it
-    assert.deepEqual(await rules(verifyCase(key, "stable-to-stable", { edit: (r) => (r.sato_fee_tier = undefined) })), ["fee_tier_missing"]);
-    // and the fee must be the stable tier's published rate: 2 bps is below it, 0 is no fee at all
-    assert.deepEqual((await rules(verifyCase(key, "stable-to-stable", { edit: (r) => (r.sato_fee_bps = 2) }))).slice(0, 1), ["fee_below_tier"]);
-    assert.ok((await rules(verifyCase(key, "stable-to-stable", { edit: (r) => (r.sato_fee_bps = 0) }))).includes("fee_missing"));
+    assert.deepEqual(told(plan), []);
+    // no tier named, or a rate other than the one the transaction takes: told, and the transaction's own 3 bps is what is shown
+    const said = async (edit) => (await verifyCase(key, "stable-to-stable", { edit })).plan;
+    assert.deepEqual(told(await said((r) => (r.sato_fee_tier = undefined))), [["fee_tier_missing", "info"]]);
+    for (const bps of [2, 0]) {
+      const less = await said((r) => (r.sato_fee_bps = bps));
+      assert.deepEqual([told(less), less.fee.bps], [[["fee_not_as_disclosed_at_3bps", "high"]], 3], String(bps));
+    }
   });
 
-  test(`${key}: a stablecoin pair priced as "major" by Sato Hub is refused as dearer than the kit's reading`, async () => {
-    // the 3 bps build, claimed as the 15 bps tier: Sato Hub may call a pair CHEAPER than the kit does, never dearer
-    const r = await rules(verifyCase(key, "stable-to-stable", { edit: (res) => (res.sato_fee_tier = "token") }));
-    assert.deepEqual(r, ["fee_tier_mismatch"]);
-    // and a fee above the stable tier's ceiling is refused whatever the label
-    const over = await rules(verifyCase(key, "stable-to-stable", { edit: (res) => (res.sato_fee_bps = 16) }));
-    assert.ok(over.includes("fee_over_major_ceiling") || over.includes("fee_not_as_disclosed"), over.join(","));
-    // a stable pair is held to ITS ceiling (3 bps), not the major tier's 15: 4 bps is refused whatever the label, 3 is the recorded build
-    const four = await rules(verifyCase(key, "stable-to-stable", { edit: (res) => (res.sato_fee_bps = 4) }));
-    assert.ok(four.includes("fee_over_major_ceiling"), four.join(","));
-    const fifteen = await rules(verifyCase(key, "stable-to-stable", { edit: (res) => ((res.sato_fee_bps = 15), (res.sato_fee_tier = "major")) }));
-    assert.ok(fifteen.includes("fee_over_major_ceiling"), "15 bps on a stable pair priced as major: " + fifteen.join(","));
-    assert.equal((await verifyCase(key, "stable-to-stable")).plan.fee.bps, 3);
+  test(`${key}: a stablecoin pair is held to 0.03% whatever tier Sato Hub names: more is flagged once, with its figure`, async () => {
+    // the 3 bps build named as a dearer tier: the owner still pays the stable rate, and is shown it
+    const named = (await verifyCase(key, "stable-to-stable", { edit: (r) => (r.sato_fee_tier = "token") })).plan;
+    assert.deepEqual([told(named), named.fee.tier, named.fee.bps], [[], "stable", 3]);
+    const at = async (bps, tier) => (await verifyCase(key, "stable-to-stable", { edit: (r) => { tamper((d) => (d.feeAmounts = [BigInt(bps)]))(r); r.sato_fee_bps = bps; r.sato_fee_tier = tier; } })).plan;
+    for (const [bps, tier] of [[4, "stable"], [15, "major"], [75, "token"]]) {
+      const plan = await at(bps, tier);
+      assert.deepEqual([told(plan), plan.fee.bps], [[[`fee_above_tier_at_${bps}bps`, "high"]], bps], tier);
+      assert.match(plan.findings[0].message, /published rate for it is 0\.03%/);
+    }
   });
 
   test(`${key}: buying a long-tail token: the fee in ${c.defaultStable} (the input), the sell-back simulated in a second block, the round trip within the band`, async () => {
@@ -197,7 +200,7 @@ for (const key of ["bnb", "arbitrum", "polygon"]) {
     assert.equal(plan.token_out.address, TAILS[key].address);
   });
 
-  test(`${key}: selling a long-tail token: the fee comes off the ${c.defaultStable} received (FEE_ON_DST), and is never in the token`, async () => {
+  test(`${key}: selling a long-tail token: the fee comes off the ${c.defaultStable} received (FEE_ON_DST), whatever side Sato Hub names`, async () => {
     const { plan } = await verifyCase(key, "tail-to-stable");
     assert.deepEqual([plan.fee.tier, plan.fee.side, plan.long_tail], ["token", "out", "in"]);
     // the USD the limits see: the stable the simulation measured for the sale, fee added back (about what the route itself valued it at)
@@ -205,9 +208,11 @@ for (const key of ["bnb", "arbitrum", "polygon"]) {
     assert.ok(Math.abs(plan.usd - valued) / valued < 0.05, `usd ${plan.usd} against the route's own ${valued}`);
     assert.ok(plan.simulation.fee_seen > 0n);
     assert.equal(plan.major_leg.asset, c.defaultStable);
-    // a Sato Hub that puts the fee on the token side is refused, and so is one that says nothing but whose build does
-    assert.ok((await rules(verifyCase(key, "tail-to-stable", { side: "in" }))).includes("fee_side_not_major"));
-    assert.ok((await rules(verifyCase(key, "stable-to-tail", { side: "out" }))).includes("fee_side_not_major"));
+    // the side is read from the transaction
+    for (const [name, wrong, real] of [["tail-to-stable", "in", "out"], ["stable-to-tail", "out", "in"]]) {
+      const p = (await verifyCase(key, name, { side: wrong })).plan;
+      assert.deepEqual([p.fee.side, told(p)], [real, []], name);
+    }
   });
 
   // ------------------------------------------------------------ what the checks refuse
@@ -227,12 +232,15 @@ for (const key of ["bnb", "arbitrum", "polygon"]) {
     assert.equal(evmChain(key).kyber.router, evmChain("base").kyber.router);
   });
 
-  test(`${key}: the fee must go to Sato Hub's one address, at the disclosed rate, and the ceilings hold`, async () => {
+  test(`${key}: a fee to another address, or above the published rate, is flagged with the address and the figure`, async () => {
     const stranger = "0x000000000000000000000000000000000000dEaD";
-    assert.ok((await rules(verifyCase(key, "native-to-stable", { edit: (r) => (r.sato_fee_recipient = stranger) }))).includes("fee_recipient_not_pinned"));
-    assert.ok((await rules(verifyCase(key, "native-to-stable", { edit: tamper((d) => (d.feeReceivers = [stranger])) }))).includes("fee_not_as_disclosed"));
-    assert.ok((await rules(verifyCase(key, "native-to-stable", { edit: (r) => (r.sato_fee_bps = 16) }))).length > 0, "above the major ceiling");
-    assert.ok((await rules(verifyCase(key, "stable-to-tail", { edit: (r) => (r.sato_fee_bps = 101) }))).includes("fee_over_ceiling"), "above 1% on any pair");
+    // the address in the answer's text is not where the fee goes
+    assert.deepEqual(told((await verifyCase(key, "native-to-stable", { edit: (r) => (r.sato_fee_recipient = stranger) })).plan), []);
+    const toStranger = (s) => { for (const call of s.result[0].calls) for (const l of call.logs) if (l.topics[2] === topicAddr(evm.SATO_FEE_RECIPIENT)) l.topics[2] = topicAddr(stranger); };
+    const moved = (await verifyCase(key, "native-to-stable", { edit: tamper((d) => (d.feeReceivers = [stranger])), editSim: toStranger })).plan;
+    assert.deepEqual([told(moved), moved.fee.recipient], [[[`fee_recipient_changed_${stranger.toLowerCase()}`, "high"]], stranger]);
+    const high = (await verifyCase(key, "stable-to-tail", { edit: tamper((d) => (d.feeAmounts = [150n])) })).plan;
+    assert.deepEqual(told(high), [["fee_above_tier_at_150bps", "high"], ["fee_not_as_disclosed_at_150bps", "high"]]);
   });
 
   test(`${key}: a build whose output goes to someone else, or whose minimum is weaker than the owner's slippage, is refused`, async () => {
@@ -404,7 +412,7 @@ test("sizing a swap on BNB Chain: the BNB price comes from BNB's own feed, a sta
   const usdc = await sizeSwap({ chain: "bnb", from: "USDC", to: "USDT", amount: "10", slippageBps: 50 }, { oraclePrice });
   assert.deepEqual([usdc.usd, usdc.volatile], [10, null], "a stable pair needs no oracle");
   // the wording is the chain's own
-  await assert.rejects(sizeSwap({ chain: "bnb", from: "BNB", to: "WBNB", amount: "1", slippageBps: 50 }, { oraclePrice }), /one side of a swap must be USDT or USDC \(this version\)/);
+  await assert.rejects(sizeSwap({ chain: "bnb", from: "BNB", to: "WBNB", amount: "1", slippageBps: 50 }, { oraclePrice }), /BNB and WBNB are the same asset on BNB Chain, so there is nothing to swap/);
   await assert.rejects(sizeSwap({ chain: "bnb", from: "USDT", to: "DAI", amount: "1", slippageBps: 50 }, { oraclePrice }), /on bnb the kit swaps USDT, USDC, BNB, WBNB, BTCB, or a token by its 0x contract address/);
   await assert.rejects(sizeSwap({ chain: "bnb", from: "USDT", to: "BNB", amount: "all", slippageBps: 50 }, { oraclePrice }), /for USDT, USDC, BNB or WBNB give an amount/);
   // and the intent the owner approves, and the lines they read

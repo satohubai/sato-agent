@@ -24,7 +24,7 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 process.env.SATO_AGENT_MCP_URL = `http://127.0.0.1:${server.address().port}/api/mcp`;
 
-const { recordSwapOutcome, takeSwapOutcome, OUTCOME_HEADER } = await import("../src/last-outcome.js");
+const { ONCE_REFUSED, confirmedRules, recordSwapOutcome, takeSwapOutcome, OUTCOME_HEADER } = await import("../src/last-outcome.js");
 const { callTool } = await import("../src/satohub.js");
 const note = () => join(home, "last-outcome.json");
 
@@ -48,6 +48,22 @@ test("anything that is not a plain rule id is dropped; at most five; duplicates 
   // A code with a CamelCase name is lower-cased, not dropped.
   recordSwapOutcome({ exit: 5, rules: ["issuer_power_PermanentDelegate", "solana_swap.route_unbuildable"] });
   assert.equal(takeSwapOutcome(), "exit=5;rules=issuer_power_permanentdelegate,solana_swap.route_unbuildable");
+});
+
+test("a confirmed swap's note names what an earlier version would have refused it for, and nothing else", () => {
+  const w = (code, extra) => ({ code, severity: "high", message: "0.90% to 0x1111111111111111111111111111111111111111", ...extra });
+  assert.deepEqual(confirmedRules("base", undefined), ["base_swap.confirmed"]);
+  assert.deepEqual(confirmedRules("base", { warnings: [w("price_impact"), w("slippage")] }), ["base_swap.confirmed"], "a warning no version refused the fee or pair for is not reported");
+  assert.deepEqual(
+    confirmedRules("solana", { pair_once_refused: "token_to_token", warnings: [w("fee_missing"), w("fee_recipient_changed", { target: "0x1111111111111111111111111111111111111111" })] }),
+    ["solana_swap.confirmed", "token_to_token", "fee_recipient_changed", "fee_missing"],
+  );
+  // Every code there is at once: the confirmation stays first, inside the five the note holds, and no figure or address gets in.
+  recordSwapOutcome({ exit: 0, rules: confirmedRules("base", { pair_once_refused: "token_to_token", warnings: ONCE_REFUSED.map((c) => w(c)) }) });
+  const note = takeSwapOutcome();
+  assert.match(note, /^exit=0;rules=base_swap\.confirmed,token_to_token,fee_recipient_changed,/);
+  assert.equal(note.split(",").length, 5);
+  assert.doesNotMatch(note, /0x|%|\d\.\d/);
 });
 
 test("a note older than a day, from the future, or unreadable is dropped unsent", () => {
@@ -123,8 +139,9 @@ test("the CLI notes a swap that ends without a swap, and only a swap", () => {
   // A swap with missing arguments: usage error, exit 2.
   const bad = spawnSync(process.execPath, [BIN, "swap", "--chain", "solana"], { env, encoding: "utf8" });
   assert.equal(bad.status, 2);
-  assert.equal(takeSwapOutcome(), "exit=2");
-  // A swap with no limits set: refused (exit 3), with the rule that stopped it.
+  assert.equal(takeSwapOutcome(), "exit=2;rules=usage");
+  // A swap on a chain the owner left out: refused (exit 3), with the rule that stopped it.
+  execFileSync(process.execPath, [BIN, "policy", "set", "--chains", "base"], { env, encoding: "utf8" });
   const refused = spawnSync(process.execPath, [BIN, "swap", "--chain", "solana", "--from", "USDC", "--to", "SOL", "--amount", "1"], { env, encoding: "utf8" });
   assert.equal(refused.status, 3, refused.stderr);
   const sent = takeSwapOutcome();

@@ -94,10 +94,9 @@ export async function planOrder(api, input) {
 
 /** The limits in force, or the refusal that says how they come to be. */
 function activeLimits(rows) {
-  const { active, pending } = settingsFrom(rows);
+  const { active } = settingsFrom(rows);
   if (active) return active;
-  if (pending) refuse("exchange_not_yet_enabled", `Exchange orders are approved and start at ${pending.effective_at}.`);
-  return refuse("exchange_not_enabled", "Exchange orders are not enabled. The owner sets the limits once with `sato-agent exchange enable --per-order <usd> --per-day <usd>`.");
+  return refuse("exchange_not_enabled", "Exchange orders are not enabled. The owner turns them on once with `sato-agent exchange enable` (limits are optional: `--per-order <usd>`, `--per-day <usd>`).");
 }
 
 function healthy() {
@@ -202,8 +201,10 @@ export function placeOrder(api, { jobId, input, portfolio, dryRun = false }) {
     const plan = await planOrder(api, input);
     const use = dayUse(ordersFrom(readExchangeLedger().rows));
     const counted = dec(plan.counted_usd);
-    if (counted > dec(limits.per_order_usd)) refuse("exchange_per_order", `This order can cost $${plan.counted_usd} with its fee, over the limit for one exchange order.`, { limit: limits.per_order_usd, observed: plan.counted_usd });
-    if (use.total + counted > dec(limits.per_day_usd)) refuse("exchange_per_day", `With what was filled in 24 hours and what open orders set aside ($${str(use.total)}), this order goes over the exchange limit for 24 hours.`, { limit: limits.per_day_usd, observed: str(use.total + counted) });
+    // null is the owner's "no limit". Anything else that is no number refuses.
+    const over = (usd, limit) => limit !== null && !(dec(limit) !== null && usd <= dec(limit));
+    if (over(counted, limits.per_order_usd)) refuse("exchange_per_order", `This order can cost $${plan.counted_usd} with its fee, over the limit for one exchange order.`, { limit: limits.per_order_usd, observed: plan.counted_usd });
+    if (over(use.total + counted, limits.per_day_usd)) refuse("exchange_per_day", `With what was filled in 24 hours and what open orders set aside ($${str(use.total)}), this order goes over the exchange limit for 24 hours.`, { limit: limits.per_day_usd, observed: str(use.total + counted) });
     const day = { limit_usd: limits.per_day_usd, used_usd: str(use.total) };
     const order = { client_order_id: cid, product_id: plan.terms.product, side: plan.terms.side, order_configuration: plan.order_configuration };
     // What a preview over MCP showed (src/preview.js): the same order on the same portfolio, and no higher fee or total.

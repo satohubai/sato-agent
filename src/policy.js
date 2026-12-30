@@ -1,52 +1,37 @@
 // The owner's choices: spending limits, which chain(s) this agent works on,
 // whether a Sato Hub check can stop a spend, and whether the agent asks first.
-// There are NO defaults for limits or chains: how much the agent may spend, and
-// where, is the owner's call. Until they are set, every spend is refused with
-// the command that sets them.
+// Every one of them is optional. A limit nobody set is no limit: the kit spends
+// what it is asked to spend, on any chain it supports, and it has no cap of its
+// own. A limit the owner sets applies from that moment.
 //
-// A limit of `null` means "no limit", chosen explicitly.
+// A limit of `null` means "no limit", and so does one that was never set.
 //
-// What these choices are, honestly: they are enforced by this program, on the
+// What these choices are, honestly: settings, enforced by this program, on the
 // same computer that holds the key. They stop mistakes, loops, bad quotes and an
-// agent that follows its rules. Since v0.6.0 a change that lets the agent do MORE
-// (a raise) waits RAISE_DELAY_MS before it takes effect, is shown as pending in
-// `status` and can be cancelled (`policy cancel`); a change that tightens takes
-// effect at once. The files are sealed (src/integrity.js), so a hand edit freezes
-// spending instead of slipping past the raise log. None of this stops a program
-// that takes full control of this computer: it can read the key and sign without
-// the kit. The hard bound is what the owner funds the wallet with.
+// agent that follows its rules. Every change takes effect at once, up or down,
+// and a change that lets the agent do MORE (a raise) is recorded as one in the
+// ledger, so the owner can see it. The files are sealed (src/integrity.js), so a
+// hand edit freezes spending instead of slipping past that record. An agent that
+// can run the kit's commands can also raise a limit, and a program that takes
+// full control of this computer can sign without the kit. The hard bound is what
+// the owner funds the wallet with: fund it like a spending account.
 
 import { isAddress as isEvmAddress } from "viem";
 import { isAddress as isSolanaAddress } from "@solana/kit";
 import { randomUUID } from "node:crypto";
-import { isPractice, paths, readJson } from "./store.js";
-import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChainKeys, hasFeature, isEvm, labelList, labelOf, orList, pipeList } from "./chains.js";
-import { PlainError, Refused } from "./errors.js";
+import { paths, readJson } from "./store.js";
+import { DEFAULT_EVM_CHAIN, chainKeys, chainsWith, evmChainKeys, hasFeature, isEvm, labelList, labelOf, orList } from "./chains.js";
+import { Refused } from "./errors.js";
 import { capabilityOfFeature, reasonFor } from "./coverage/chains.js";
-import { RAISE_DELAY_MS } from "./facts.js";
 import { KIT_MODULES, modulesOf, parseModules, speaksOfModules, validModules } from "./modules.js";
-import { PAUSE_ENDED, appendRow, commitPolicy, folderHasHistory, lastLedgerRepair, lastRecordedPolicy, pauseRefusal, policyFileText, sealedWallet, sha256, snapshot, withLedgerLock } from "./integrity.js";
+import { commitPolicy, lastRecordedPolicy, policyFileText, snapshot, withLedgerLock } from "./integrity.js";
 
 export { Refused } from "./errors.js";
-
-/**
- * How long a raise waits before it takes effect: 24 hours. It matches the rolling 24-hour limit, so a raise asked for by
- * anyone but the owner cannot take effect before the owner's next daily look at the chat or `status`, and before it does,
- * the agent can spend at most one more day under the limits the owner set. Shorter would land while the owner sleeps;
- * longer makes a real raise slow without adding a check. There is no way to skip it from this computer: anything the owner
- * could type to skip it, the agent could type too. (`unpause` ends a 24-hour integrity pause, never this wait: it only brings
- * forward the limits the upgrade itself queued from the owner's older policy; see unpausePlan.)
- */
-export { RAISE_DELAY_MS };
 
 export const POLICY_SCHEMA = "sato-agent.policy/v2";
 // The chains an owner can choose: every chain in the registry (src/chains.js).
 export const CHAINS = chainKeys();
 /** How `--chains` is written in a message: one chain of the registry, or a comma-separated list ("base|bnb|...|base,bnb,..."). */
-export const CHAINS_USAGE = `${pipeList(CHAINS)}|${CHAINS.join(",")}`;
-// What a v0.1 policy (no `chains` field) meant: both chains that existed then. Pinned, so a chain added to the registry later
-// never becomes allowed by a policy that never chose it.
-const LEGACY_CHAINS = Object.freeze(["base", "solana"]);
 // How strictly a Sato Hub check gates a spend (owner's choice; unset = it only informs).
 export const CHECK_GATES = ["off", "no", "caution"]; // "no": refuse on a `no` verdict; "caution": refuse on `caution` or `no`
 export const APPROVAL_MODES = ["auto", "ask"]; // "ask": every spend needs the owner's approval of that exact intent
@@ -59,7 +44,32 @@ export const PURCHASE_MODES = ["ask", "auto"];
  * True unless BOTH choices are "auto": the stricter of `approval` and `purchase_approval` wins. An unset purchase choice
  * asks, and an owner who chose "ask before every payment" is asked before every purchase too.
  */
-export const purchasesAsk = (p) => p?.purchase_approval !== "auto" || p?.approval === "ask";
+export const purchasesAsk = (p) => p?.purchase_approval !== "auto" || (p?.approval === "ask" && p.approval_from !== "mcp");
+// A trade the kit flagged (a price off its reference, a wide slippage limit, a thin market): "ask" (the default, also when unset)
+// shows what was found and waits for the owner's yes; "auto" goes ahead and records the same warnings with the trade.
+export const TRADE_WARNING_MODES = ["ask", "auto"];
+
+/** True when a flagged trade waits for the owner's yes: unless they chose "auto" here, and always when they are asked before every spend. */
+export const tradeWarningsAsk = (p) => p?.trade_warnings !== "auto" || p?.approval === "ask";
+
+/**
+ * The action tools of `sato-agent mcp` (src/mcp/actions.js) are offered unless the owner turned them off. A stored `false` is always an
+ * owner's choice: no version of the kit wrote the field before the owner used `mcp actions on|off`.
+ */
+export const mcpActionsOn = (p) => p?.mcp_actions !== false;
+
+/**
+ * True when a spend through an action tool waits for the owner's yes because the owner has not chosen: neither `approval`, nor to turn
+ * the action tools on themselves (`mcp actions on`, approved by them: a stored `true`, which acts inside the limits as it always did).
+ * Practice is play money, so it does not ask on this default.
+ */
+export const mcpAsks = (p) => (p?.approval ?? null) === null && p?.mcp_actions !== true && process.env.SATO_AGENT_PRACTICE !== "1";
+
+/**
+ * The policy a command the MCP server started goes by (src/mcp/invoke.js sets the variable): the owner's, asking first where mcpAsks()
+ * says so. `approval_from` marks that the "ask" is this default, so a purchase the owner automated stays automated. Never written.
+ */
+const throughMcp = (p) => (process.env.SATO_AGENT_MCP === "1" && mcpAsks(p) ? { ...(p ?? {}), approval: "ask", approval_from: "mcp" } : p);
 
 /** Parse a limit: a plain positive decimal number of USD, or "none". */
 export function parseLimit(raw, flag) {
@@ -77,10 +87,12 @@ function parseChoice(raw, allowed, flag) {
   return raw.toLowerCase();
 }
 
+/** `--chains base,solana`: only these. `--chains all`: every chain the kit supports (null), as when it was never set. */
 export function parseChains(raw) {
   if (raw === undefined) return undefined;
   const list = [...new Set(String(raw).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean))];
-  if (!list.length || list.some((c) => !CHAINS.includes(c))) throw new Error(`--chains must be one or more of: ${CHAINS.join(", ")} (comma-separated)`);
+  if (list.length === 1 && list[0] === "all") return null;
+  if (!list.length || list.some((c) => !CHAINS.includes(c))) throw new Error(`--chains must be one or more of: ${CHAINS.join(", ")} (comma-separated), or "all"`);
   return list.sort();
 }
 
@@ -94,19 +106,16 @@ export function parseAllowlist(list) {
   return [...new Set(list)];
 }
 
-/**
- * The policy in force now: policy.json with every queued raise whose time has come applied. Raises still waiting stay in
- * `pending` ({ part: { values, requested_at, effective_at } }), for `status` to show.
- */
-export function loadPolicy({ now = Date.now(), unverified = false } = {}) {
+/** The policy in force now, or null when the owner has set nothing (no limits: the agent may spend). */
+export function loadPolicy({ unverified = false } = {}) {
   // For display only (status, policy show, address): the file as it is, even when it no longer matches its seal.
-  if (unverified) return fold(readJson(paths.policy()), now);
+  if (unverified) return fold(readJson(paths.policy()));
   // Everything that decides a spend reads policy.json once, under the ledger lock, and only if it matches its seal: a file
   // swapped in for a moment (approval: auto, the gate off) is refused, never acted on.
   const s = snapshot();
   const bad = s.problems.filter((p) => p.rule === "policy_tampered");
   if (bad.length) throw new Refused(bad);
-  return s.policyText === null ? null : fold(parsePolicyText(s.policyText), now);
+  return throughMcp(s.policyText === null ? null : fold(parsePolicyText(s.policyText)));
 }
 
 function parsePolicyText(text) {
@@ -118,50 +127,16 @@ function parsePolicyText(text) {
 }
 
 /**
- * What a folder with no limits but a history starts from: nothing allowed. The first `policy set` there (after a repair that
- * removed the limits, a restore, or the upgrade that sealed the folder) is compared with it, so every part of it waits 24 hours
- * like any raise, instead of taking effect at once as in a brand-new folder.
+ * A policy file from before v0.8 can hold raises the owner asked for that were still waiting (`pending`). Nothing waits any more, so
+ * they are in force as soon as the file is read. An entry that is not one the kit writes is dropped.
  */
-/** The first line of `raises` on a policy set in a folder with a history and no limits. */
-export const FROM_NOTHING_RAISE = "no limits were in force; this folder has a history (a repair, a restore or the upgrade), so they wait like a raise";
-
-const NOTHING_ALLOWED = Object.freeze({
-  max_usd_per_tx: 0,
-  max_usd_per_day: 0,
-  allow_recipients: [],
-  chains: [],
-  check_gate: "caution",
-  on_check_unavailable: "refuse",
-  approval: "ask",
-  purchase_approval: "ask",
-  swaps_off: true,
-  bridges_off: true,
-  max_slippage_bps: 1,
-  max_trades_per_day: 0,
-  // Perps (Hyperliquid): off, no market, and every cap at 0, a value no owner can type (each counts as "not set").
-  perps_off: true,
-  perp_markets: Object.freeze([]),
-  max_perp_notional_per_order: 0,
-  max_perp_notional_per_day: 0,
-  max_perp_leverage: 0,
-  max_perp_orders_per_day: 0,
-  // Action tools on `sato-agent mcp`: off.
-  mcp_actions: false,
-});
-
-/** Apply the queued raises that are due at `now`. An entry whose time cannot be read never takes effect. */
-export function fold(p, now = Date.now()) {
-  if (!p || !p.pending || typeof p.pending !== "object") return p;
-  const out = { ...p };
-  const left = {};
-  for (const [key, e] of Object.entries(p.pending)) {
+export function fold(p) {
+  if (!p || typeof p !== "object" || !Object.hasOwn(p, "pending")) return p;
+  const { pending, ...out } = p;
+  for (const [key, e] of Object.entries(pending && typeof pending === "object" ? pending : {})) {
     const part = PARTS.find((x) => x.key === key);
-    if (part && e && e.values && typeof e.values === "object" && Date.parse(e.effective_at) <= now) {
-      for (const f of part.fields) if (Object.hasOwn(e.values, f)) out[f] = e.values[f];
-    } else left[key] = e;
+    if (part && e && e.values && typeof e.values === "object") for (const f of part.fields) if (Object.hasOwn(e.values, f)) out[f] = e.values[f];
   }
-  if (Object.keys(left).length) out.pending = left;
-  else delete out.pending;
   return out;
 }
 
@@ -181,7 +156,6 @@ const validUnitCap = (c) => Boolean(c) && typeof c.chain === "string" && typeof 
 const sameToken = (a, b) => a.chain === b.chain && String(a.asset).toLowerCase() === String(b.asset).toLowerCase() && (!String(a.asset).startsWith("0x") ? a.asset === b.asset : true);
 const atMost = (a, b) => b === null || (a !== null && BigInt(a) <= BigInt(b));
 const withinCap = (cap, caps) => (caps ?? []).some((p) => sameToken(cap, p) && atMost(cap.per_24h_units, p.per_24h_units) && atMost(cap.per_tx_units, p.per_tx_units));
-const smaller = (a, b) => (a === null ? b : b === null ? a : BigInt(a) <= BigInt(b) ? a : b);
 
 /** `--unit-cap chain:asset:per_tx_units:per_24h_units` (repeatable; "none" for no per-send part, or alone to remove every cap). */
 export function parseUnitCaps(list) {
@@ -225,12 +199,12 @@ export function policyShapeProblems(p) {
   if (!oneOf(n.approval, APPROVAL_MODES)) bad.push("approval");
   if (!oneOf(n.on_check_unavailable, UNAVAILABLE_MODES)) bad.push("on_check_unavailable");
   if (!oneOf(n.purchase_approval, PURCHASE_MODES)) bad.push("purchase_approval");
+  if (!oneOf(n.trade_warnings, TRADE_WARNING_MODES)) bad.push("trade_warnings");
   for (const k of ["swaps_off", "bridges_off", "perps_off"]) if (!(n[k] === undefined || typeof n[k] === "boolean")) bad.push(k);
-  // Perps: a missing part is "not set" (never "no limit"); null ("none") is allowed for the USD caps and the order count only.
-  if (!(n.perp_markets === undefined || (stringList(n.perp_markets) && n.perp_markets.every((m) => PERP_MARKET.test(m))))) bad.push("perp_markets");
+  // Perps: a part that is missing or null is no limit, as everywhere else in this file.
+  if (!(n.perp_markets === undefined || n.perp_markets === null || (stringList(n.perp_markets) && n.perp_markets.every((m) => PERP_MARKET.test(m))))) bad.push("perp_markets");
   for (const k of ["max_perp_notional_per_order", "max_perp_notional_per_day"]) if (!(n[k] === undefined || isLimit(n[k]))) bad.push(k);
-  if (!(n.max_perp_leverage === undefined || (Number.isInteger(n.max_perp_leverage) && n.max_perp_leverage >= 0 && n.max_perp_leverage <= PERP_MAX_LEVERAGE_INPUT))) bad.push("max_perp_leverage");
-  if (!isCount(n.max_perp_orders_per_day)) bad.push("max_perp_orders_per_day");
+  for (const k of ["max_perp_leverage", "max_perp_orders_per_day"]) if (!isCount(n[k])) bad.push(k);
   if (!(n.mcp_actions === undefined || typeof n.mcp_actions === "boolean")) bad.push("mcp_actions");
   if (!(n.pending === undefined || (n.pending && typeof n.pending === "object" && !Array.isArray(n.pending)))) bad.push("pending");
   return bad;
@@ -249,7 +223,7 @@ export function raisesBetween(prev, next) {
     else if (next.allow_recipients.some((a) => !prev.allow_recipients.map(norm).includes(norm(a)))) r.push("allow_recipients widened");
   }
   if ((next.unit_caps ?? []).some((c) => !withinCap(c, prev.unit_caps))) r.push("unit_caps widened");
-  if (Array.isArray(prev.chains) && (next.chains ?? LEGACY_CHAINS).some((c) => !prev.chains.includes(c))) r.push("chains widened");
+  if (Array.isArray(prev.chains) && (next.chains ?? CHAINS).some((c) => !prev.chains.includes(c))) r.push("chains widened");
   // Modules (src/modules.js): never chosen means all of them, so a first choice is a tightening and another module after it is a raise.
   if (modulesOf(next).some((m) => !modulesOf(prev).includes(m))) r.push("modules widened");
   // Gates order strictest-last; a move toward "off" (or unset) loosens.
@@ -257,6 +231,7 @@ export function raisesBetween(prev, next) {
   if (prev.approval === "ask" && next.approval !== "ask") r.push("approval: ask -> auto");
   // Unset means "ask", so unset -> auto is a raise too.
   if (purchasesAsk(prev) && !purchasesAsk(next)) r.push("purchases: ask -> auto");
+  if (tradeWarningsAsk(prev) && !tradeWarningsAsk(next)) r.push("trade warnings: ask -> auto");
   // Unset counts as "refuse" (gateRefusals fails closed), so unset -> allow is a raise too. It only means something while a
   // gate is on before and after: turning a gate on from "off" never lets the agent do more, whatever it does when a check can't run.
   const gateOn = (p) => p.check_gate === "no" || p.check_gate === "caution";
@@ -265,118 +240,118 @@ export function raisesBetween(prev, next) {
   if (swapsEnabled(next) && !swapsEnabled(prev)) r.push("swaps turned on");
   // Bridges (v0.5): turning them on lets the agent do more.
   if (bridgesEnabled(next) && !bridgesEnabled(prev)) r.push("bridges turned on");
-  // The optional cap on one transaction's network fee: setting or lowering it applies at once; raising or removing it waits.
+  // The optional cap on one transaction's network fee: raising or removing it is a raise.
   if (typeof prev.max_gas_usd_per_tx === "number" && !(typeof next.max_gas_usd_per_tx === "number" && next.max_gas_usd_per_tx <= prev.max_gas_usd_per_tx)) r.push("max_gas_usd_per_tx");
   // Action tools on `sato-agent mcp`: an MCP host can then ask for spends, inside every other limit.
-  if (next.mcp_actions === true && prev.mcp_actions !== true) r.push("mcp actions turned on");
-  if (swapsEnabled(prev) && swapsEnabled(next)) {
-    if (Number.isInteger(prev.max_slippage_bps) && !(Number.isInteger(next.max_slippage_bps) && next.max_slippage_bps <= prev.max_slippage_bps)) r.push("max_slippage_bps");
-    if (Number.isInteger(prev.max_trades_per_day) && !(Number.isInteger(next.max_trades_per_day) && next.max_trades_per_day <= prev.max_trades_per_day)) r.push("max_trades_per_day");
-  }
-  // Perps (Hyperliquid): turning them on, a new market, and any higher cap let the agent do more, whether perps are on yet or not
-  // (limits chosen while perps are off still wait, so the owner meets every one of them as pending). A part never set reads as
-  // "nothing allowed", so setting it the first time is a raise too.
+  if (mcpActionsOn(next) && !mcpActionsOn(prev)) r.push("mcp actions turned on");
+  // Whether swaps are on or not: the slippage cap also bounds a perps order, and a cap loosened while swaps are off is loose once they are on.
+  if (Number.isInteger(prev.max_slippage_bps) && !(Number.isInteger(next.max_slippage_bps) && next.max_slippage_bps <= prev.max_slippage_bps)) r.push("max_slippage_bps");
+  if (Number.isInteger(prev.max_trades_per_day) && !(Number.isInteger(next.max_trades_per_day) && next.max_trades_per_day <= prev.max_trades_per_day)) r.push("max_trades_per_day");
+  // Perps (Hyperliquid): turning them on, another market, and a higher or removed limit let the agent do more, whether perps are on yet
+  // or not. A limit never set is no limit, so setting one for the first time is no raise.
   if (perpsOn(next) && !perpsOn(prev)) r.push("perps turned on");
-  const prevMarkets = Array.isArray(prev.perp_markets) ? prev.perp_markets : [];
-  if (Array.isArray(next.perp_markets) && next.perp_markets.some((m) => !prevMarkets.includes(m))) r.push("perp_markets widened");
-  for (const k of ["max_perp_notional_per_order", "max_perp_notional_per_day", "max_perp_leverage", "max_perp_orders_per_day"]) if (perpRank(next[k]) > perpRank(prev[k])) r.push(k);
+  if (Array.isArray(prev.perp_markets) && !(Array.isArray(next.perp_markets) && next.perp_markets.every((m) => prev.perp_markets.includes(m)))) r.push("perp_markets widened");
+  for (const k of ["max_perp_notional_per_order", "max_perp_notional_per_day", "max_perp_leverage", "max_perp_orders_per_day"]) if ((next[k] ?? Infinity) > (prev[k] ?? Infinity)) r.push(k);
   return r;
 }
-
-/** A perps cap as "how much it allows": never set (or 0) allows nothing, null ("none") allows anything. */
-const perpRank = (v) => (v === null ? Infinity : typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
 
 // ---------- perps (Hyperliquid) ----------
 /** A Hyperliquid perp market name on the main perp DEX, as Hyperliquid writes it (BTC, ETH, kPEPE): letters and digits only. */
 export const PERP_MARKET = /^[A-Za-z0-9]{1,20}$/;
-/** The highest leverage `--perp-max-leverage` takes: the signer's own bound (src/perps/signer.js updateLeverage). Not a kit ceiling. */
-export const PERP_MAX_LEVERAGE_INPUT = 100;
-/** Each perps part, its policy field and the flag that sets it. All are required before perps can be turned on. */
+/** Each perps limit, its policy field and how the flag that sets it is written. Every one is optional. */
 export const PERP_PARTS = Object.freeze([
-  { field: "perp_markets", flag: "--perp-markets" },
-  { field: "max_perp_notional_per_order", flag: "--perp-max-order" },
-  { field: "max_perp_notional_per_day", flag: "--perp-max-day" },
-  { field: "max_perp_leverage", flag: "--perp-max-leverage" },
-  { field: "max_perp_orders_per_day", flag: "--perp-max-orders-per-day" },
+  { field: "perp_markets", flag: "--perp-markets", form: "<BTC,ETH,...|any>" },
+  { field: "max_perp_notional_per_order", flag: "--perp-max-order", form: "<usd|none>" },
+  { field: "max_perp_notional_per_day", flag: "--perp-max-day", form: "<usd|none>" },
+  { field: "max_perp_leverage", flag: "--perp-max-leverage", form: "<n|none>" },
+  { field: "max_perp_orders_per_day", flag: "--perp-max-orders-per-day", form: "<n|none>" },
 ]);
 
-/** Perps are switched on in this policy (`perps_off: false`). Absent, or anything else, is off: perps are off unless set. */
-export const perpsOn = (p) => Boolean(p) && p.perps_off === false;
+/** Perps (Hyperliquid) are on unless the owner turned them off, also with no policy yet. Trading needs the owner's setup on Hyperliquid first (`perps enable`). */
+export const perpsOn = (p) => p?.perps_off !== true;
 
-/** The flags of the perps parts this policy has not set. A cap of 0 (the "nothing allowed" value) counts as not set. */
-export function perpPartsMissing(p) {
-  const set = {
-    perp_markets: (v) => Array.isArray(v),
-    max_perp_notional_per_order: (v) => v === null || (typeof v === "number" && Number.isFinite(v) && v > 0),
-    max_perp_notional_per_day: (v) => v === null || (typeof v === "number" && Number.isFinite(v) && v > 0),
-    max_perp_leverage: (v) => Number.isInteger(v) && v >= 1,
-    max_perp_orders_per_day: (v) => v === null || (Number.isInteger(v) && v >= 1),
-  };
-  return PERP_PARTS.filter(({ field }) => !set[field](p?.[field])).map(({ flag }) => flag);
-}
+/** Perps can be used under this policy: they are on. No limit is needed first. */
+export const perpsEnabled = perpsOn;
 
-/** Perps are on AND every perps part is set, in this policy (pass the policy in force for "now"). */
-export const perpsEnabled = (p) => perpsOn(p) && perpPartsMissing(p).length === 0;
+/** The flags of the perps limits this policy does not have: never set, or "none". */
+export const perpPartsMissing = (p) => PERP_PARTS.filter(({ field }) => (p?.[field] ?? null) === null).map(({ flag }) => flag);
 
-/** The owner's perps limits command, with placeholders only (BTC and ETH are examples of the form): the kit never picks a market or a limit. */
-export const PERPS_SET_COMMAND = "sato-agent policy set --perps on --perp-markets <BTC,ETH,...> --perp-max-order <usd|none> --perp-max-day <usd|none> --perp-max-leverage <n> --perp-max-orders-per-day <n|none>";
-const PERPS_SET_LINE = `\`${PERPS_SET_COMMAND}\``;
-/** How a refusal says to set perps up: the one command first, the two steps as the other way. */
-const PERPS_HOW = `The owner runs \`sato-agent perps setup …\` once (\`sato-agent help\` lists its values), or sets the limits with ${PERPS_SET_LINE} and then runs \`sato-agent perps enable\`. Turning perps on takes effect 24 hours later.`;
+/** The one command that sets perps up (and turns them on again), and the one that adds, changes or removes a perps limit (BTC and ETH show the form; the kit picks nothing). */
+export const PERPS_ON_COMMAND = "sato-agent perps enable";
+export const PERPS_SET_COMMAND = `sato-agent policy set ${PERP_PARTS.map((x) => `${x.flag} ${x.form}`).join(" ")}`;
 
 /**
- * Why perps cannot be used under this policy, as refusals (empty = they can): `perps_not_enabled` (off, or still waiting) and
- * `perp_limits_not_set` (a part missing). `requested: true` reads every queued raise as if it were in force: what the owner has ASKED
- * for, used by `perps enable` (setup may run while the 24-hour wait runs; opening a position never does).
+ * Every limit an owner can set, in one list, so a refusal and the notice after an upgrade name the same commands: the policy field, the
+ * limit in words, the flags that change it and the ones that remove it. A `<...>` in `change` is for the owner to fill in.
  */
-export function perpsRefusals(p, { now = Date.now(), requested = false } = {}) {
-  const pol = p ? fold(p, requested ? Infinity : now) : p;
-  const out = [];
-  if (!perpsOn(pol)) {
-    const waiting = !requested && p?.pending?.perps ? ` Turning them on was asked for and takes effect at ${p.pending.perps.effective_at}.` : "";
-    out.push({ rule: "perps_not_enabled", limit: null, observed: null, message: `perps are off for this agent.${waiting || ` ${PERPS_HOW}`}` });
-  }
-  const missing = perpPartsMissing(pol);
-  if (missing.length) out.push({ rule: "perp_limits_not_set", limit: PERP_PARTS.map((x) => x.flag), observed: missing, message: `every perps limit must be set by the owner first (no defaults); missing: ${missing.join(", ")}. ${PERPS_HOW}` });
-  return out;
+export const OWNER_LIMITS = Object.freeze([
+  { field: "max_usd_per_tx", say: (v) => `$${v} per transaction`, change: "--per-tx <usd>", remove: "--per-tx none" },
+  { field: "max_usd_per_day", say: (v) => `$${v} per 24 hours`, change: "--per-day <usd>", remove: "--per-day none" },
+  { field: "allow_recipients", say: (v) => `pays only these addresses: ${v.join(", ") || "none"}`, change: "--allow <every address on it, comma-separated>", remove: "--allow any" },
+  { field: "chains", say: (v) => `works only on ${v.join(", ") || "no chain"}`, change: "--chains <every chain on it, comma-separated>", remove: "--chains all" },
+  { field: "modules", say: (v) => `uses only these modules: ${v.join(", ")}`, change: "--modules <every module on it, comma-separated>", remove: `--modules ${KIT_MODULES.join(",")}` },
+  { field: "unit_caps", say: (v) => `caps in token units: ${unitCapsText(v)}`, change: "--unit-cap <chain>:<token>:<per send|none>:<per 24 hours>", remove: "--unit-cap none" },
+  { field: "max_gas_usd_per_tx", say: (v) => `$${v} of network fee per transaction`, change: "--max-gas-usd-per-tx <usd>", remove: "--max-gas-usd-per-tx none" },
+  { field: "max_slippage_bps", say: (v) => `${v} bps of slippage, on swaps and perp orders`, change: "--swap-slippage-bps <1-9999>", remove: "--swap-slippage-bps none" },
+  { field: "max_trades_per_day", say: (v) => `${v} swaps per 24 hours`, change: "--max-trades-per-day <n>", remove: "--max-trades-per-day none" },
+  { field: "perp_markets", say: (v) => `perps only on ${v.join(", ") || "no market"}`, change: "--perp-markets <BTC,ETH,...>", remove: "--perp-markets any" },
+  { field: "max_perp_notional_per_order", say: (v) => `$${v} per perp order`, change: "--perp-max-order <usd>", remove: "--perp-max-order none" },
+  { field: "max_perp_notional_per_day", say: (v) => `$${v} of perps opened per 24 hours`, change: "--perp-max-day <usd>", remove: "--perp-max-day none" },
+  { field: "max_perp_leverage", say: (v) => `${v}x perp leverage`, change: "--perp-max-leverage <n>", remove: "--perp-max-leverage none" },
+  { field: "max_perp_orders_per_day", say: (v) => `${v} perp orders per 24 hours`, change: "--perp-max-orders-per-day <n>", remove: "--perp-max-orders-per-day none" },
+].map((x) => Object.freeze({ ...x, change: `sato-agent policy set ${x.change}`, remove: `sato-agent policy set ${x.remove}` })));
+
+/** The end of every refusal by a limit of the owner's: whose limit it is, and the commands that change it and remove it. */
+export function limitHelp(field) {
+  const l = OWNER_LIMITS.find((x) => x.field === field);
+  return `The owner set this limit, and only the owner decides whether it changes. To change it: \`${l.change}\`. To remove it: \`${l.remove}\``;
+}
+
+/** Which perps limits the owner set, and how to add one, in one or two sentences. */
+export function perpsLimitsText(p) {
+  const how = `The owner can add, change or remove any of them at any time, each on its own: \`${PERPS_SET_COMMAND}\``;
+  const set = PERP_PARTS.filter(({ field }) => (p?.[field] ?? null) !== null);
+  if (!set.length) return `Limits are optional, and no perps limits are set: the agent may open any market, size and leverage Hyperliquid allows. ${how}`;
+  const text = { perp_markets: (v) => `markets ${v.join(", ") || "none"}`, max_perp_notional_per_order: (v) => `$${v} an order`, max_perp_notional_per_day: (v) => `$${v} opened in 24 hours`, max_perp_leverage: (v) => `${v}x leverage`, max_perp_orders_per_day: (v) => `${v} orders in 24 hours` };
+  return `Perps limits: ${set.map(({ field }) => text[field](p[field])).join("; ")}. ${how}`;
+}
+
+/** Why perps cannot be used under this policy, as refusals (empty = they can): the owner turned them off. */
+export function perpsRefusals(p) {
+  if (perpsOn(fold(p))) return [];
+  return [{ rule: "perps_not_enabled", limit: null, observed: null, message: `the owner turned perps off for this agent. Only the owner can ask to turn them on again: \`${PERPS_ON_COMMAND}\`` }];
 }
 
 /**
- * For `perps setup`, which hands the owner's perps values to setPolicy: what of them the policy does not already have, read with the
- * same parsers and against what the owner has ASKED for (in force, or waiting its 24 hours). `changed`: there is something to write.
- * `missing`: the flags of the values neither typed now nor set before (perps need the price band too, or nothing can be opened).
+ * For `perps setup`, which hands the owner's perps values to setPolicy: whether they change anything the policy does not already have,
+ * read with the same parsers.
  */
-export function perpsChoices({ perpMarkets, perpMaxOrder, perpMaxDay, perpMaxLeverage, perpMaxOrdersPerDay, swapSlippageBps }, p) {
-  const asked = fold(p ?? {}, Infinity);
+export function perpsChange({ perpMarkets, perpMaxOrder, perpMaxDay, perpMaxLeverage, perpMaxOrdersPerDay, swapSlippageBps }, p) {
+  const now = fold(p ?? {});
   const given = {
     perp_markets: parsePerpsMarkets(perpMarkets),
     max_perp_notional_per_order: perpMaxOrder === undefined ? undefined : parseLimit(perpMaxOrder, "--perp-max-order"),
     max_perp_notional_per_day: perpMaxDay === undefined ? undefined : parseLimit(perpMaxDay, "--perp-max-day"),
     max_perp_leverage: parsePerpLeverage(perpMaxLeverage),
     max_perp_orders_per_day: parsePerpOrders(perpMaxOrdersPerDay),
+    max_slippage_bps: parseBps(swapSlippageBps),
   };
-  const band = parseBps(swapSlippageBps);
-  if (band !== undefined && typeof band !== "number") throw new Error("perps setup takes --swap-slippage-bps as a number from 1 to 500: it is the price band of every perp order");
-  if (band !== undefined) given.max_slippage_bps = band;
-  const merged = { ...asked };
-  for (const [k, v] of Object.entries(given)) if (v !== undefined) merged[k] = v;
-  const missing = perpPartsMissing(merged);
-  if (!Number.isInteger(merged.max_slippage_bps)) missing.push("--swap-slippage-bps");
-  const changed = !perpsOn(asked) || Object.entries(given).some(([k, v]) => v !== undefined && canon(v) !== canon(asked[k]));
-  return { changed, missing };
+  if (given.max_slippage_bps === "off") throw new Error("perps setup takes --swap-slippage-bps as a number from 1 to 9999, or \"none\": it is also the cap on how far a perp order may move from the price");
+  return Object.entries(given).some(([k, v]) => v !== undefined && canon(v) !== canon(now[k] ?? null));
 }
 
 function parsePerpsMarkets(raw) {
   if (raw === undefined) return undefined;
+  if (/^(any|none)$/i.test(String(raw).trim())) return null; // no list: any market Hyperliquid has
   const list = [...new Set(String(raw).split(",").map((s) => s.trim()).filter(Boolean))];
-  if (!list.length || list.some((m) => !PERP_MARKET.test(m))) throw new Error("--perp-markets must be one or more Hyperliquid perp market names as Hyperliquid writes them, comma-separated (like BTC,ETH)");
+  if (!list.length || list.some((m) => !PERP_MARKET.test(m))) throw new Error("--perp-markets must be one or more Hyperliquid perp market names as Hyperliquid writes them, comma-separated (like BTC,ETH), or \"any\"");
   return list.sort();
 }
 
 function parsePerpLeverage(raw) {
   if (raw === undefined) return undefined;
-  if (typeof raw === "string" && raw.toLowerCase() === "none") throw new Error("--perp-max-leverage can never be \"none\": choose a whole number (1 = no leverage)");
-  if (typeof raw !== "string" || !/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > PERP_MAX_LEVERAGE_INPUT) throw new Error(`--perp-max-leverage must be a whole number from 1 to ${PERP_MAX_LEVERAGE_INPUT} (each market also has its own maximum)`);
+  if (typeof raw === "string" && raw.toLowerCase() === "none") return null;
+  if (typeof raw !== "string" || !/^\d{1,6}$/.test(raw) || Number(raw) < 1) throw new Error("--perp-max-leverage must be a whole number (1 = no leverage), or \"none\" for no limit of yours; each market also has Hyperliquid's own maximum");
   return Number(raw);
 }
 
@@ -388,39 +363,23 @@ function parsePerpOrders(raw) {
 }
 
 /**
- * Swaps are on once the owner's spending limits exist (owner decision 2026-10-09: the
- * owner is told they can trade any token; slippage and price impact come up per trade,
- * not at setup). `--swaps off` turns them off. The slippage and trades-per-24h caps are
- * optional, and enforced when set.
+ * Swaps are on unless the owner turned them off (`policy set --swaps off`). The slippage and trades-per-24h caps are optional, and
+ * enforced when set.
  */
-export const swapsEnabled = (p) => Boolean(p) && p.swaps_off !== true && !isLegacySwapsOff(p);
+export const swapsEnabled = (p) => p?.swaps_off !== true;
 
 /**
- * A policy written before v0.3 that had swaps OFF. v0.2's "off" deleted the caps and left no marker, and v0.2 only
- * turned swaps on by setting a slippage cap, so a policy with neither a `swaps_off` key nor a slippage cap is one the
- * owner never turned swaps on for. It stays off until the owner runs `policy set --swaps on` (which is then a raise).
- * From v0.3 on, setPolicy always writes an explicit `swaps_off` boolean.
+ * Bridges (a move of the agent's own funds from one of its chains to another, through deBridge) are on unless the owner turned them
+ * off (`policy set --bridges off`). The same limits (per transaction, per 24 hours) apply as for a swap.
  */
-export const isLegacySwapsOff = (p) => Boolean(p) && !Object.hasOwn(p, "swaps_off") && !Number.isInteger(p.max_slippage_bps);
-
-/**
- * Bridges (a move of the agent's own funds from one of its chains to another, through deBridge) are on once the owner's policy says so:
- * a policy written by v0.5 or later always carries an explicit `bridges_off` (false for a new policy), and `policy set --bridges
- * off|on` changes it. A policy written BEFORE v0.5 has no such key and reads as OFF, like swaps for a pre-v0.3 policy: the owner has
- * never been told bridging exists, so it stays off until they say `policy set --bridges on` (which is then a raise). The same limits
- * (per transaction, per 24 hours) apply as for a swap.
- */
-export const bridgesEnabled = (p) => Boolean(p) && p.bridges_off !== true && !isLegacyBridgesOff(p);
-
-/** A policy written before v0.5: it has no `bridges_off` key, so bridging was never offered to its owner and stays off. */
-export const isLegacyBridgesOff = (p) => Boolean(p) && !Object.hasOwn(p, "bridges_off");
+export const bridgesEnabled = (p) => p?.bridges_off !== true;
 
 function parseBps(raw) {
   if (raw === undefined) return undefined;
   if (raw === "off") return "off";
   if (raw === "none") return null;
-  // 500 bps (5%) is the most either chain's swap path accepts.
-  if (typeof raw !== "string" || !/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > 500) throw new Error("--swap-slippage-bps must be a whole number from 1 to 500 (basis points; 50 = 0.5%), \"none\" for no cap, or \"off\" to turn swaps off");
+  // Any figure under 100%: how much slippage is too much is the owner's to say.
+  if (typeof raw !== "string" || !/^\d{1,4}$/.test(raw) || Number(raw) < 1) throw new Error("--swap-slippage-bps must be a whole number from 1 to 9999 (basis points; 50 = 0.5%), \"none\" for no cap, or \"off\" to turn swaps off");
   return Number(raw);
 }
 
@@ -435,19 +394,11 @@ const limitText = (v) => (v === null || v === undefined ? "no limit" : `$${v}`);
 const gateText = (p) => (p.check_gate === "no" || p.check_gate === "caution" ? `stop on "${p.check_gate === "caution" ? "caution or no" : "no"}"${p.on_check_unavailable ? ` (if a check can't run: ${p.on_check_unavailable})` : ""}` : "inform only");
 const listText = (l) => (Array.isArray(l) ? (l.length ? l.join(", ") : "none") : "any");
 export const unitCapsText = (l) => (l?.length ? l.map((c) => `${c.chain}:${c.asset}:${c.per_tx_units ?? "none"}:${c.per_24h_units}`).join(", ") : "none");
-// Perps parts: an unset part is "not set", never "any" or "no limit".
-const marketsText = (l) => (Array.isArray(l) ? (l.length ? l.join(", ") : "none") : "not set");
-const perpUsdText = (v) => (v === undefined ? "not set" : v === null ? "no limit" : `$${v}`);
-const leverageText = (v) => (Number.isInteger(v) && v >= 1 ? `${v}x` : "not set");
-const countText = (v) => (v === undefined ? "not set" : v === null ? "no cap" : String(v));
-/** While a raise of this field waits, the old value stays in force (a field never set stays unset: its key is dropped). */
-const keepOld = (field) => (_n, c) => ({ [field]: c?.[field] });
-
+const leverageText = (v) => (Number.isInteger(v) ? `${v}x` : "no limit");
+const countText = (v) => (Number.isInteger(v) ? String(v) : "no limit");
 /**
- * The parts of the policy a raise can loosen, with the fields each covers. A change that loosens a part is queued for
- * RAISE_DELAY_MS in `pending`; until then the part keeps its old value (for a list, only what stays on it: removing an address
- * or a chain is a tightening and applies at once). A change that tightens a part, or sets it again, applies at once and drops
- * anything queued for that part: the owner's latest word on it wins. `raise` names the raisesBetween() lines that belong to it.
+ * The parts of the policy a raise can loosen, with the fields each covers. `raise` names the raisesBetween() lines that belong to it,
+ * and `text` says the change in the owner's words.
  */
 export const PARTS = [
   { key: "per_tx", fields: ["max_usd_per_tx"], opts: ["perTx"], raise: ["max_usd_per_tx"], text: (c, n) => `per transaction: ${limitText(c.max_usd_per_tx)} → ${limitText(n.max_usd_per_tx)}` },
@@ -457,7 +408,6 @@ export const PARTS = [
     fields: ["allow_recipients"],
     opts: ["allowRecipients"],
     raise: ["allow_recipients removed", "allow_recipients widened"],
-    meet: (n, c) => ({ allow_recipients: n.allow_recipients === null ? c.allow_recipients : c.allow_recipients.filter((a) => n.allow_recipients.map(norm).includes(norm(a))) }),
     text: (c, n) => `recipients: ${listText(c.allow_recipients)} → ${listText(n.allow_recipients)}`,
   },
   {
@@ -465,13 +415,6 @@ export const PARTS = [
     fields: ["unit_caps"],
     opts: ["unitCaps"],
     raise: ["unit_caps widened"],
-    // While a raise waits, a token keeps the smaller of the old cap and the new one, and a new token has none.
-    meet: (n, c) => ({
-      unit_caps: (c.unit_caps ?? []).flatMap((old) => {
-        const now = (n.unit_caps ?? []).find((x) => sameToken(x, old));
-        return now ? [{ ...old, per_tx_units: smaller(old.per_tx_units, now.per_tx_units), per_24h_units: smaller(old.per_24h_units, now.per_24h_units) }] : [];
-      }),
-    }),
     text: (c, n) => `unit caps: ${unitCapsText(c.unit_caps)} → ${unitCapsText(n.unit_caps)}`,
   },
   {
@@ -479,7 +422,6 @@ export const PARTS = [
     fields: ["chains"],
     opts: ["chains"],
     raise: ["chains widened"],
-    meet: (n, c) => ({ chains: c.chains.filter((x) => (n.chains ?? LEGACY_CHAINS).includes(x)) }),
     text: (c, n) => `chains: ${listText(c.chains)} → ${listText(n.chains)}`,
   },
   {
@@ -487,50 +429,51 @@ export const PARTS = [
     fields: ["modules"],
     opts: ["modules"],
     raise: ["modules widened"],
-    meet: (n, c) => ({ modules: modulesOf(c).filter((m) => modulesOf(n).includes(m)) }),
     text: (c, n) => `modules: ${listText(modulesOf(c))} → ${listText(modulesOf(n))}`,
   },
   { key: "check_gate", fields: ["check_gate", "on_check_unavailable"], opts: ["checkGate", "onCheckUnavailable"], raise: ["check_gate loosened", "on_check_unavailable: refuse -> allow"], text: (c, n) => `Sato Hub checks: ${gateText(c)} → ${gateText(n)}` },
   { key: "approval", fields: ["approval"], opts: ["approval"], raise: ["approval: ask -> auto"], text: (c, n) => `approval: ${c.approval ?? "auto"} → ${n.approval ?? "auto"}` },
   { key: "purchases", fields: ["purchase_approval"], opts: ["purchases"], raise: ["purchases: ask -> auto"], text: (c, n) => `purchases: ${c.purchase_approval ?? "ask"} → ${n.purchase_approval ?? "ask"}` },
-  { key: "swaps", fields: ["swaps_off"], opts: ["swaps"], raise: ["swaps turned on"], meet: (_n, c) => ({ swaps_off: !swapsEnabled(c) }), text: () => "swaps: off → on" },
+  { key: "trade_warnings", fields: ["trade_warnings"], opts: ["tradeWarnings"], raise: ["trade warnings: ask -> auto"], text: (c, n) => `trade warnings: ${c.trade_warnings ?? "ask"} → ${n.trade_warnings ?? "ask"}` },
+  { key: "swaps", fields: ["swaps_off"], opts: ["swaps"], raise: ["swaps turned on"], text: () => "swaps: off → on" },
   { key: "slippage", fields: ["max_slippage_bps"], opts: ["swapSlippageBps"], raise: ["max_slippage_bps"], text: (c, n) => `swap slippage cap: ${c.max_slippage_bps ?? "none"} bps → ${Number.isInteger(n.max_slippage_bps) ? `${n.max_slippage_bps} bps` : "no cap"}` },
   { key: "trades", fields: ["max_trades_per_day"], opts: ["maxTradesPerDay"], raise: ["max_trades_per_day"], text: (c, n) => `swaps per 24 hours: ${c.max_trades_per_day ?? "no cap"} → ${Number.isInteger(n.max_trades_per_day) ? n.max_trades_per_day : "no cap"}` },
   { key: "gas", fields: ["max_gas_usd_per_tx"], opts: ["maxGasUsdPerTx"], raise: ["max_gas_usd_per_tx"], text: (c, n) => `network fee cap per transaction: ${typeof c.max_gas_usd_per_tx === "number" ? `$${c.max_gas_usd_per_tx}` : "no cap"} → ${typeof n.max_gas_usd_per_tx === "number" ? `$${n.max_gas_usd_per_tx}` : "no cap"}` },
-  { key: "bridges", fields: ["bridges_off"], opts: ["bridges"], raise: ["bridges turned on"], meet: (_n, c) => ({ bridges_off: !bridgesEnabled(c) }), text: () => "bridges: off → on" },
-  { key: "mcp_actions", fields: ["mcp_actions"], opts: ["mcpActions"], raise: ["mcp actions turned on"], meet: () => ({ mcp_actions: false }), text: () => "MCP action tools: off → on" },
-  // Perps (Hyperliquid). While a raise waits, a part keeps its old value, and a part never set stays unset (never "no limit").
-  { key: "perps", fields: ["perps_off"], opts: ["perps"], raise: ["perps turned on"], meet: (_n, c) => ({ perps_off: !perpsOn(c) }), text: () => "perps: off → on" },
+  { key: "bridges", fields: ["bridges_off"], opts: ["bridges"], raise: ["bridges turned on"], text: () => "bridges: off → on" },
+  { key: "mcp_actions", fields: ["mcp_actions"], opts: ["mcpActions"], raise: ["mcp actions turned on"], text: () => "MCP action tools: off → on" },
+  { key: "perps", fields: ["perps_off"], opts: ["perps"], raise: ["perps turned on"], text: () => "perps: off → on" },
   {
     key: "perp_markets",
     fields: ["perp_markets"],
     opts: ["perpMarkets"],
     raise: ["perp_markets widened"],
-    meet: (n, c) => ({ perp_markets: Array.isArray(c.perp_markets) ? c.perp_markets.filter((m) => (n.perp_markets ?? []).includes(m)) : c.perp_markets }),
-    text: (c, n) => `perp markets: ${marketsText(c.perp_markets)} → ${marketsText(n.perp_markets)}`,
+    text: (c, n) => `perp markets: ${listText(c.perp_markets)} → ${listText(n.perp_markets)}`,
   },
-  { key: "perp_order", fields: ["max_perp_notional_per_order"], opts: ["perpMaxOrder"], raise: ["max_perp_notional_per_order"], meet: keepOld("max_perp_notional_per_order"), text: (c, n) => `perp notional per order: ${perpUsdText(c.max_perp_notional_per_order)} → ${perpUsdText(n.max_perp_notional_per_order)}` },
-  { key: "perp_day", fields: ["max_perp_notional_per_day"], opts: ["perpMaxDay"], raise: ["max_perp_notional_per_day"], meet: keepOld("max_perp_notional_per_day"), text: (c, n) => `perp notional opened per 24 hours: ${perpUsdText(c.max_perp_notional_per_day)} → ${perpUsdText(n.max_perp_notional_per_day)}` },
-  { key: "perp_leverage", fields: ["max_perp_leverage"], opts: ["perpMaxLeverage"], raise: ["max_perp_leverage"], meet: keepOld("max_perp_leverage"), text: (c, n) => `perp leverage: ${leverageText(c.max_perp_leverage)} → ${leverageText(n.max_perp_leverage)}` },
-  { key: "perp_orders", fields: ["max_perp_orders_per_day"], opts: ["perpMaxOrdersPerDay"], raise: ["max_perp_orders_per_day"], meet: keepOld("max_perp_orders_per_day"), text: (c, n) => `perp orders per 24 hours: ${countText(c.max_perp_orders_per_day)} → ${countText(n.max_perp_orders_per_day)}` },
+  { key: "perp_order", fields: ["max_perp_notional_per_order"], opts: ["perpMaxOrder"], raise: ["max_perp_notional_per_order"], text: (c, n) => `perp notional per order: ${limitText(c.max_perp_notional_per_order)} → ${limitText(n.max_perp_notional_per_order)}` },
+  { key: "perp_day", fields: ["max_perp_notional_per_day"], opts: ["perpMaxDay"], raise: ["max_perp_notional_per_day"], text: (c, n) => `perp notional opened per 24 hours: ${limitText(c.max_perp_notional_per_day)} → ${limitText(n.max_perp_notional_per_day)}` },
+  { key: "perp_leverage", fields: ["max_perp_leverage"], opts: ["perpMaxLeverage"], raise: ["max_perp_leverage"], text: (c, n) => `perp leverage: ${leverageText(c.max_perp_leverage)} → ${leverageText(n.max_perp_leverage)}` },
+  { key: "perp_orders", fields: ["max_perp_orders_per_day"], opts: ["perpMaxOrdersPerDay"], raise: ["max_perp_orders_per_day"], text: (c, n) => `perp orders per 24 hours: ${countText(c.max_perp_orders_per_day)} → ${countText(n.max_perp_orders_per_day)}` },
 ];
 
-const pickFields = (p, fields) => Object.fromEntries(fields.map((f) => [f, p?.[f] ?? null]));
+/**
+ * `base` with every part that `other` only tightens taken from `other`: `{ policy, parts }`, `parts` naming what was taken. For a repair
+ * with two copies of the owner's limits and no way to tell which is the later one. A part that is tighter in one way and looser in
+ * another (another address in the recipient list, another chain) stays as `base` has it: the result allows nothing `base` does not.
+ */
+export function stricterPolicy(base, other) {
+  const [a, b] = [fold(base), fold(other)];
+  const [tighter, wider] = [new Set(raisesBetween(b, a)), new Set(raisesBetween(a, b))];
+  const taken = PARTS.filter((part) => part.raise.some((line) => tighter.has(line)) && !part.raise.some((line) => wider.has(line)));
+  const policy = { ...a };
+  for (const field of taken.flatMap((part) => part.fields)) {
+    if (Object.hasOwn(b, field)) policy[field] = b[field];
+    else delete policy[field];
+  }
+  return { policy, parts: taken.map((part) => part.key) };
+}
+
 const canon = (v) => JSON.stringify(v, (_k, x) => (Array.isArray(x) ? [...x].map((a) => (typeof a === "string" ? norm(a) : a)).sort() : x));
 const iso = (ms) => new Date(ms).toISOString();
-
-/**
- * Each raise still waiting in `p.pending`, described against the policy in force now:
- * [{ part, change: "per 24 hours: $10 → $100", requested_at, effective_at }].
- */
-export function pendingRaises(p) {
-  if (!p?.pending) return [];
-  return Object.entries(p.pending).map(([key, e]) => {
-    const part = PARTS.find((x) => x.key === key);
-    const change = part && e?.values ? part.text(p, { ...p, ...e.values }) : key;
-    return { part: key, change, requested_at: e?.requested_at ?? null, effective_at: e?.effective_at ?? null };
-  });
-}
 
 /** The policy file as verified, under the ledger lock: refused while anything is frozen (the owner repairs first). */
 function verifiedStored() {
@@ -540,11 +483,9 @@ function verifiedStored() {
 }
 
 /**
- * Set or change the owner's choices. The first time, both limits and the chains
- * are required (no defaults). Later calls may change any one. A change that lets
- * the agent do more (a raise) is queued for RAISE_DELAY_MS and returned in
- * `queued`, for the agent to tell the owner; the rest applies at once. Returns the
- * policy in force, what (if anything) the change loosened, and what was queued.
+ * Set or change the owner's choices: any one of them, or several. What is not given stays as it was, and a limit never set
+ * stays "no limit". Everything takes effect at once. Returns the policy in force and what (if anything) the change loosened:
+ * `raises` holds the raisesBetween() lines, `changes` the same in the owner's words.
  */
 export function setPolicy(opts, o = {}) {
   // One step under the ledger lock: the policy it starts from is the one it verified, and nothing changes underneath it.
@@ -552,49 +493,37 @@ export function setPolicy(opts, o = {}) {
 }
 
 function setPolicyLocked(opts, { now = Date.now() } = {}) {
-  const { perTx, perDay, allowRecipients, chains, checkGate, approval, onCheckUnavailable, swapSlippageBps, maxTradesPerDay, maxGasUsdPerTx, swaps, purchases, bridges, perps, perpMarkets, perpMaxOrder, perpMaxDay, perpMaxLeverage, perpMaxOrdersPerDay, modules, unitCaps, mcpActions } = opts;
+  const { perTx, perDay, allowRecipients, chains, checkGate, approval, onCheckUnavailable, swapSlippageBps, maxTradesPerDay, maxGasUsdPerTx, swaps, purchases, tradeWarnings, bridges, perps, perpMarkets, perpMaxOrder, perpMaxDay, perpMaxLeverage, perpMaxOrdersPerDay, modules, unitCaps, mcpActions } = opts;
   const { stored, rows, modulesChosen } = verifiedStored();
-  // If policy.json is gone (removed by a repair, or never written after a crash) but the
-  // ledger recorded one, compare against that: starting over must still show up as a raise,
-  // and wait like one. With none recorded, a folder with a history starts from "nothing allowed".
+  // If policy.json is gone (removed, or never written after a crash) but the ledger recorded one, that is what the change is
+  // made to and compared with: the owner's other choices are kept, and a raise still shows up as one.
   const recorded = stored ? null : lastRecordedPolicy(rows);
   const base = stored ?? recorded;
-  const prev = base ? fold(base, now) : null;
-  // What the change is measured against: the policy in force, or "nothing allowed" in a folder with no limits but a history.
-  const fromNothing = !prev && folderHasHistory(rows);
-  // A folder that lost its limits (a repair) also lost its choice of modules. If one was ever made here, or nothing can rule it out (the
-  // seal says so, src/integrity.js), it starts again from "research" alone: every other module waits 24 hours too, and the owner says which.
-  const choseBefore = !speaksOfModules(base) && (modulesChosen || (fromNothing && rows.some((r) => r?.kind === "policy" && (speaksOfModules(r.to) || speaksOfModules(r.from)))));
-  const start = prev ?? (fromNothing || choseBefore ? NOTHING_ALLOWED : null);
-  const lost = () => new Error(`which modules the owner chose for this agent, if any, was lost: also set --modules to what the owner wants now (${KIT_MODULES.join(", ")}; each one but research starts 24 hours later)`);
-  if (!prev && (perTx === undefined || perDay === undefined)) {
-    throw new Error("first time: set both --per-tx and --per-day (a USD amount, or \"none\")");
-  }
-  const nextChains = parseChains(chains);
-  if (!prev && nextChains === undefined) throw new Error(`first time: set --chains (${CHAINS.join(", ")}): which chain(s) this agent may spend on`);
+  const prev = base ? fold(base) : null;
   const nextModules = parseModules(modules);
-  // Limits that a repair kept can still be tightened without --modules: `modules` stays unwritten, so the choice stays lost and nothing under
-  // a module opens. Anything that loosens, and new limits, wait for the owner to say which modules.
-  const tightens = choseBefore && nextModules === undefined;
-  if (tightens && !prev) throw lost();
-  const cmp = choseBefore && !tightens ? { ...start, modules: ["research"] } : start;
+  // What the change is measured against. No policy = no limits, and purchases and flagged trades asking.
+  // When the owner's choice of modules was lost (the seal says one was made), a new one is measured from "research" alone.
+  const cmp = { ...(prev ?? {}), ...(modulesChosen && !speaksOfModules(base) && nextModules !== undefined ? { modules: ["research"] } : {}) };
   const pick = (v, key, fallback = null) => (v === undefined ? (prev?.[key] ?? fallback) : v);
   const next = {
     schema: POLICY_SCHEMA,
     set_at: iso(now),
-    max_usd_per_tx: perTx === undefined ? prev.max_usd_per_tx : parseLimit(perTx, "--per-tx"),
+    max_usd_per_tx: perTx === undefined ? (prev?.max_usd_per_tx ?? null) : parseLimit(perTx, "--per-tx"),
     // Rolling 24 hours, not a calendar day.
-    max_usd_per_day: perDay === undefined ? prev.max_usd_per_day : parseLimit(perDay, "--per-day"),
+    max_usd_per_day: perDay === undefined ? (prev?.max_usd_per_day ?? null) : parseLimit(perDay, "--per-day"),
     // null = any recipient; a list = only these (lower-cased EVM, exact Solana).
     allow_recipients: allowRecipients === undefined ? (prev?.allow_recipients ?? null) : parseAllowlist(allowRecipients),
-    // A v1 policy (no chains) keeps working on both chains; `status` says so.
-    chains: pick(nextChains, "chains"),
+    // null = every chain the kit supports; a list = only these.
+    chains: pick(parseChains(chains), "chains"),
     check_gate: pick(parseChoice(checkGate, CHECK_GATES, "--check-gate"), "check_gate"),
     approval: pick(parseChoice(approval, APPROVAL_MODES, "--approval"), "approval"),
     on_check_unavailable: pick(parseChoice(onCheckUnavailable, UNAVAILABLE_MODES, "--on-check-unavailable"), "on_check_unavailable"),
     // null = never chosen, which asks (purchasesAsk).
     purchase_approval: pick(parseChoice(purchases, PURCHASE_MODES, "--purchases"), "purchase_approval"),
   };
+  // Written only once the owner chose: absent asks (tradeWarningsAsk).
+  const warnings = parseChoice(tradeWarnings, TRADE_WARNING_MODES, "--trade-warnings") ?? prev?.trade_warnings;
+  if (warnings !== undefined) next.trade_warnings = warnings;
   // Written only once the owner set one.
   const caps = parseUnitCaps(unitCaps) ?? prev?.unit_caps;
   if (caps !== undefined) next.unit_caps = caps;
@@ -605,23 +534,21 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
   const swapsChoice = parseChoice(swaps, ["on", "off"], "--swaps");
   const bps = parseBps(swapSlippageBps);
   const trades = parseTrades(maxTradesPerDay);
-  // Unchanged by a change to something else: a policy that had swaps off (explicitly, or a pre-v0.3 one that never had them on)
-  // keeps them off until `--swaps on`. A first policy has them on. The key is always written, so "off" is never implied by absence.
-  const before = prev;
-  const off = swapsChoice === "off" || bps === "off" ? true : swapsChoice === "on" ? false : before ? !swapsEnabled(before) : false;
-  next.swaps_off = off;
-  // Bridges: on for a new policy, off for one written before v0.5 until the owner says so. The key is always written, so "off" is never implied by absence.
+  // Unchanged by a change to something else: swaps the owner turned off stay off until `--swaps on`.
+  next.swaps_off = swapsChoice === "off" || bps === "off" ? true : swapsChoice === "on" ? false : !swapsEnabled(prev);
+  // Bridges: the same.
   const bridgesChoice = parseChoice(bridges, ["on", "off"], "--bridges");
-  next.bridges_off = bridgesChoice === "off" ? true : bridgesChoice === "on" ? false : before ? !bridgesEnabled(before) : false;
-  const nextBps = bps === "off" ? undefined : bps !== undefined ? bps : prev?.max_slippage_bps;
+  next.bridges_off = bridgesChoice === "off" ? true : bridgesChoice === "on" ? false : !bridgesEnabled(prev);
+  // "off" turns swaps off and keeps the cap, which a perps order also follows. "none" removes it.
+  const nextBps = bps !== undefined && bps !== "off" ? bps : prev?.max_slippage_bps;
   const nextTrades = trades !== undefined ? trades : prev?.max_trades_per_day;
   if (Number.isInteger(nextBps)) next.max_slippage_bps = nextBps;
   if (Number.isInteger(nextTrades)) next.max_trades_per_day = nextTrades;
   // The optional network fee cap: written only while one is set, on every EVM chain.
   const gasCap = maxGasUsdPerTx === undefined ? prev?.max_gas_usd_per_tx : parseLimit(maxGasUsdPerTx, "--max-gas-usd-per-tx");
   if (typeof gasCap === "number") next.max_gas_usd_per_tx = gasCap;
-  // Perps (Hyperliquid): off unless the owner turns them on, and no part has a default. A part is written only once the owner sets
-  // it (absent = not set), and `perps_off` only once perps were ever mentioned, so a policy that never touched perps is unchanged.
+  // Perps (Hyperliquid): on unless the owner turns them off. Every limit is optional, and absent or null is no limit. A part is written
+  // only once the owner mentions it, and `perps_off` only once perps were, so a policy that never touched perps is unchanged.
   const perpsChoice = parseChoice(perps, ["on", "off"], "--perps");
   if (perpsChoice !== undefined || (prev && Object.hasOwn(prev, "perps_off"))) next.perps_off = perpsChoice === "on" ? false : perpsChoice === "off" ? true : !perpsOn(prev);
   const perpValues = {
@@ -635,16 +562,9 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
     const value = v !== undefined ? v : prev?.[k];
     if (value !== undefined) next[k] = value;
   }
-  // Turning perps on needs every part chosen first (counting a value still waiting for its 24 hours): no defaults.
-  if (perpsChoice === "on") {
-    const asked = { ...fold(prev ?? {}, Infinity) };
-    for (const [k, v] of Object.entries(perpValues)) if (v !== undefined) asked[k] = v;
-    const missing = perpPartsMissing(asked);
-    if (missing.length) throw new Error(`--perps on needs every perps limit set first (no defaults); also set: ${missing.join(" ")}. ${PERPS_SET_LINE.replaceAll("`", "")}`);
-  }
-  // Action tools on the kit's own MCP server (`mcp actions on|off`): off unless the owner turns them on; written only once mentioned.
+  // Action tools on the kit's own MCP server (`mcp actions on|off`): on unless the owner turns them off; written only once mentioned.
   const mcpChoice = parseChoice(mcpActions, ["on", "off"], "mcp actions");
-  if (mcpChoice !== undefined || (prev && Object.hasOwn(prev, "mcp_actions"))) next.mcp_actions = mcpChoice === undefined ? prev.mcp_actions === true : mcpChoice === "on";
+  if (mcpChoice !== undefined || (prev && Object.hasOwn(prev, "mcp_actions"))) next.mcp_actions = mcpChoice === undefined ? mcpActionsOn(prev) : mcpChoice === "on";
   // "If a check can't run" only means something while a check can stop a spend. With the gate
   // off it is cleared, so status never shows a choice that does nothing (live test, 2026-10-09),
   // and turning the gate back on asks for it again (no default).
@@ -653,239 +573,43 @@ function setPolicyLocked(opts, { now = Date.now() } = {}) {
     throw new Error(`with --check-gate on, also choose --on-check-unavailable allow|refuse: what to do when the check can't run (no default). Add it to the same command, for example: sato-agent policy set --check-gate ${next.check_gate} --on-check-unavailable refuse (or --on-check-unavailable allow).`);
   }
   const raises = raisesBetween(cmp, next);
-  if (tightens && raises.length) throw lost();
-  // A first policy takes effect at once, except perps: turning them on and each perps part wait 24 hours even in a new folder.
-  const perpRaises = PARTS.filter((x) => x.key.startsWith("perp")).flatMap((x) => x.raise);
-  if (!cmp) for (const r of raisesBetween(NOTHING_ALLOWED, next)) if (perpRaises.includes(r)) raises.push(r);
-  // Which parts loosen. "purchases: ask -> auto" with no change to the purchase choice itself is the approval part's doing.
+  // Each raise in the owner's words, one line a part. "purchases: ask -> auto" with no change to the purchase choice itself is the
+  // approval part's doing, and so it is for trade warnings.
   const loosened = new Set();
+  const byApproval = { purchases: "purchase_approval", trade_warnings: "trade_warnings" };
   for (const r of raises) {
     const part = PARTS.find((x) => x.raise.includes(r));
-    if (!part) continue;
-    if (part.key === "purchases" && next.purchase_approval === cmp.purchase_approval) loosened.add("approval");
-    else loosened.add(part.key);
+    const own = byApproval[part?.key];
+    if (part) loosened.add(own && (next[own] ?? null) === (cmp[own] ?? null) ? "approval" : part.key);
   }
-  // In a practice folder nothing is real, so turning the MCP action tools on there does not wait. Both marks are needed: the folder
-  // says practice and so does the wallet sealed into it, so a real folder run with --practice keeps the wait.
-  if (loosened.has("mcp_actions") && isPractice() && sealedWallet()?.practice === true) loosened.delete("mcp_actions");
-  if (fromNothing) raises.unshift(FROM_NOTHING_RAISE);
-  else if (!stored && recorded) raises.unshift("policy file was missing; compared with the last recorded policy");
-  const touched = new Set(PARTS.filter((x) => x.opts.some((o) => opts[o] !== undefined)).map((x) => x.key));
-  if (swapSlippageBps === "off") touched.add("swaps");
-  const pending = { ...(prev?.pending ?? {}) };
-  const out = { ...next };
-  for (const part of PARTS) {
-    if (loosened.has(part.key)) {
-      const values = pickFields(next, part.fields);
-      // Asking again for the same raise keeps its clock; anything else starts a new one.
-      if (!(pending[part.key] && canon(pending[part.key].values) === canon(values))) pending[part.key] = { values, requested_at: iso(now), effective_at: iso(now + RAISE_DELAY_MS) };
-      // (With no policy before, only a perps part can loosen, and it starts from "nothing allowed".)
-      const from = cmp ?? NOTHING_ALLOWED;
-      Object.assign(out, part.meet ? part.meet(next, from) : pickFields(from, part.fields));
-    } else if (touched.has(part.key)) delete pending[part.key];
-  }
-  if (Object.keys(pending).length) out.pending = pending;
-  else delete out.pending;
-  const queued = pendingRaises(out).filter((q) => loosened.has(q.part));
-  commitPolicy(policyFileText(out), {
+  const changes = PARTS.filter((x) => loosened.has(x.key)).map((x) => x.text(cmp, next));
+  if (!stored && recorded) raises.unshift("policy file was missing; compared with the last recorded policy");
+  commitPolicy(policyFileText(next), {
     id: randomUUID(),
     ts: iso(now),
     kind: "policy",
     status: raises.length ? "raised" : "changed",
     raises,
-    ...(queued.length ? { queued: queued.map(({ part, change, effective_at }) => ({ part, change, effective_at })) } : {}),
     from: base,
-    to: out,
+    to: next,
   });
-  // The policy in force when this returns (a raise queued just now is not in it yet).
-  return { policy: fold(out, Date.now()), raised: raises.length > 0, raises, queued, first: !cmp };
+  return { policy: next, raised: raises.length > 0, raises, changes, first: !prev };
 }
 
-/**
- * A policy from before v0.6.0, as the upgrade seals it: nothing allowed now, and each part of the old policy queued for
- * `effectiveAt` (the end of the upgrade's pause). The owner gets the same limits when the pause ends, and `status` shows each one
- * as pending until then: no one can hand-write an older folder whose limits come back larger without being seen.
- */
-export function queuedFromNothing(p, now, effectiveAt) {
-  p = normalizePolicy(p);
-  const raises = raisesBetween(NOTHING_ALLOWED, p);
-  const parts = new Set(raises.map((r) => PARTS.find((x) => x.raise.includes(r))?.key).filter(Boolean));
-  const out = { ...p, schema: p.schema ?? POLICY_SCHEMA };
-  delete out.pending;
-  const pending = {};
-  for (const part of PARTS) {
-    if (!parts.has(part.key)) continue;
-    pending[part.key] = { values: pickFields(p, part.fields), requested_at: iso(now), effective_at: iso(effectiveAt) };
-    Object.assign(out, part.meet ? part.meet(p, NOTHING_ALLOWED) : pickFields(NOTHING_ALLOWED, part.fields));
-  }
-  if (Object.keys(pending).length) out.pending = pending;
-  return out;
-}
+/** The chains this policy allows: the owner's list, or every chain the kit supports when they chose none. */
+export const allowedChains = (policy) => (policy && Array.isArray(policy.chains) ? policy.chains : CHAINS);
 
-/** Cancel every raise still waiting. Raises already in effect stay; tighten them with `policy set`. */
-export function cancelPending({ now = Date.now() } = {}) {
-  return withLedgerLock(() => cancelLocked(now));
-}
-
-function cancelLocked(now) {
-  const { stored } = verifiedStored();
-  const cur = fold(stored, now);
-  const cancelled = pendingRaises(cur);
-  if (!cancelled.length) return { policy: cur, cancelled };
-  const out = { ...cur };
-  delete out.pending;
-  commitPolicy(policyFileText(out), { id: randomUUID(), ts: iso(now), kind: "policy", status: "cancelled", cancelled: cancelled.map(({ part, change, effective_at }) => ({ part, change, effective_at })), from: stored, to: out });
-  return { policy: out, cancelled };
-}
+const chainNotAllowed = (chains, observed) => ({
+  rule: "chain_not_allowed",
+  limit: chains,
+  observed,
+  message: `the owner set this agent to work on ${chains.join(" and ")} only; to add ${observed}: \`sato-agent policy set --chains ${[...chains, observed].sort().join(",")}\`. To remove this limit: \`sato-agent policy set --chains all\`. Only the owner decides whether it changes`,
+});
 
 /**
- * The line that says which limits a pause was holding back: after the upgrade, the line (after the one that started the pause) that
- * queued the owner's older policy, written by the kit itself from a policy the owner had already set. After a restore or a repair,
- * none: any limits there were set during the pause, by whoever ran `policy set`, so they keep their 24 hours like any raise; unpause
- * then only ends the pause. Null when there is none.
- */
-function heldBackLine(rows, pauseAt, cause) {
-  if (cause !== "upgrade") return null;
-  const from = Math.max(pauseAt, lastLedgerRepair(rows));
-  for (let i = rows.length - 1; i > from; i--) {
-    const r = rows[i];
-    if (r?.kind === "policy" && r.status === "queued_at_upgrade" && r.to && typeof r.to === "object") return r;
-  }
-  return null;
-}
-
-/**
- * The most an approved `unpause` brings into force before its time, after the upgrade (owner ruling 2026-12-11, "Cap it C"). The kit
- * cannot prove the older record was written by the owner, so a limit above these (or `none`) comes in at the cap and the rest keeps
- * its own time. A per-day cap of $100 matches the per-day limits most owners set at init.
- */
-export const UNPAUSE_MAX_USD_PER_TX = 25;
-export const UNPAUSE_MAX_USD_PER_DAY = 100;
-const UNPAUSE_CAPS = { per_tx: ["max_usd_per_tx", UNPAUSE_MAX_USD_PER_TX], per_day: ["max_usd_per_day", UNPAUSE_MAX_USD_PER_DAY] };
-/**
- * Parts `unpause` never brings forward: who approves and how checks gate a spend keep their 24 hours. The recorded allowlist (even
- * "any") does come in, inside the USD cap (owner ruling 2026-12-11, "Yes, within the cap"). Nor do the perps parts: turning perps on
- * and each perps limit wait 24 hours even in a new folder, and no kit before v0.6.0 (the only older record an upgrade queues) had
- * perps, so a perps part in that record was not written by one; the perps notional is not under the USD cap either.
- */
-const UNPAUSE_NEVER_EARLY = new Set(["unit_caps", "approval", "purchases", "check_gate", "modules", "mcp_actions", ...PARTS.filter((x) => x.key.startsWith("perp")).map((x) => x.key)]);
-
-/**
- * What `unpause` would do now: end the pause in force and, after the upgrade, put in force at once the raises the pause was holding
- * back, as long as the policy that results is no looser than the older policy the upgrade queued: the USD limits only up to
- * UNPAUSE_MAX_USD_PER_TX / UNPAUSE_MAX_USD_PER_DAY (the rest stays pending at its own time), and never the parts in
- * UNPAUSE_NEVER_EARLY. After a restore or a repair nothing is brought forward. Any other waiting raise keeps its own clock. The
- * 24-hour total is never touched. Refused while anything is frozen (repair first). `{ paused: false }` when there is no pause.
- * `intent` is what the owner's approval binds: the wallet, the pause it ends and the exact policy that results.
- */
-export function unpausePlan({ now = Date.now() } = {}) {
-  return withLedgerLock(() => {
-    const s = snapshot();
-    if (s.problems.length) {
-      throw new Refused([
-        ...s.problems,
-        { rule: "repair_first", limit: null, observed: null, message: "`unpause` ends a pause, never a freeze. Show the owner the message above; only the owner can ask for `sato-agent repair`. If the repair pauses spending, `unpause` can then end that pause, with the owner's approval." },
-      ]);
-    }
-    const until = s.paused_until === null ? null : Date.parse(s.paused_until);
-    if (until === null || now >= until) return { paused: false, now };
-    const stored = s.policyText === null ? null : parsePolicyText(s.policyText);
-    const before = stored ? fold(stored, now) : null;
-    const line = heldBackLine(s.rows, s.pause_at, s.pause_cause);
-    // Never looser than this: the limits the pause was holding back, every queued part in force. A v0.1 policy that never chose
-    // its chains works on the two chains of that time, so that is what it is held to (null would let any chain through).
-    const ceiling = line ? normalizePolicy(fold(line.to, Infinity)) : null;
-    if (ceiling && !Array.isArray(ceiling.chains)) ceiling.chains = [...LEGACY_CHAINS];
-    const applied = [];
-    let after = before;
-    if (before?.pending && ceiling) {
-      after = { ...before };
-      const pending = { ...before.pending };
-      for (const part of PARTS) {
-        const e = pending[part.key];
-        if (!e?.values || typeof e.values !== "object" || UNPAUSE_NEVER_EARLY.has(part.key)) continue;
-        let values = Object.fromEntries(part.fields.filter((f) => Object.hasOwn(e.values, f)).map((f) => [f, e.values[f]]));
-        // A USD limit comes in at most at its cap; above it (or no limit), the full limit stays pending at its own time.
-        let capped = null;
-        if (UNPAUSE_CAPS[part.key]) {
-          const [f, max] = UNPAUSE_CAPS[part.key];
-          const want = values[f] ?? null;
-          if (want === null || want > max) {
-            values = { [f]: max };
-            capped = max;
-          }
-          if (!higher(values[f], normalizePolicy(after)[f])) continue; // nothing to bring forward under the cap
-        }
-        // Looser than recorded, on its own or together with what is in force now (swaps on while a cap was removed): it keeps its own clock.
-        if (raisesBetween(ceiling, { ...ceiling, ...values }).length) continue;
-        const already = new Set(raisesBetween(ceiling, after));
-        if (raisesBetween(ceiling, { ...after, ...values }).some((r) => !already.has(r))) continue;
-        applied.push({ part: part.key, change: part.text(after, { ...after, ...values }), was_effective_at: e.effective_at ?? null, ...(capped === null ? {} : { capped_at: capped }) });
-        Object.assign(after, values);
-        if (capped === null) delete pending[part.key];
-      }
-      if (Object.keys(pending).length) after.pending = pending;
-      else delete after.pending;
-    }
-    const intent = {
-      cmd: "unpause",
-      wallet: s.wallet ? `${s.wallet.evm} / ${s.wallet.solana}` : null,
-      paused_until: s.paused_until,
-      in_force_at_once: applied.map((a) => a.part),
-      policy_sha256: after ? sha256(policyFileText(after)) : null,
-    };
-    return { paused: true, now, paused_until: s.paused_until, cause: s.pause_cause, paused_at: s.rows[s.pause_at]?.ts ?? null, wallet: s.wallet, before, after, applied, still_pending: pendingRaises(after), held_back_line: line ? { ts: line.ts ?? null, status: line.status ?? null } : null, stored, intent };
-  });
-}
-
-/**
- * End the pause as `plan` (from unpausePlan) said, once the owner approved it with `code`: one step under the ledger lock. The plan is
- * worked out again first and must be the same, so nothing that changed in between is put in force unseen. Writes the policy (when a
- * part comes into force) and a chained `integrity` line, `status: "pause_ended"`, with what it ended, when, and the code it was
- * approved with. The 24-hour total is read from the ledger as before: nothing here changes it.
- */
-export function endPause(plan, { code = null } = {}) {
-  return withLedgerLock(() => {
-    const again = unpausePlan({ now: plan.now });
-    if (!again.paused) throw new PlainError("Spending is no longer paused. Nothing was changed.");
-    if (JSON.stringify(again.intent) !== JSON.stringify(plan.intent)) {
-      throw new PlainError("What `unpause` would do changed after the owner saw it (a limit or the pause changed). Nothing was changed. Run `sato-agent unpause` again and show the owner the new plan.");
-    }
-    const ts = iso(Date.now());
-    if (again.applied.length) {
-      commitPolicy(policyFileText(again.after), {
-        id: randomUUID(),
-        ts,
-        kind: "policy",
-        status: "unpaused",
-        applied: again.applied.map(({ part, change, capped_at }) => ({ part, change, ...(capped_at === undefined ? {} : { capped_at }) })),
-        from: again.stored,
-        to: again.after,
-      });
-    }
-    const row = appendRow({
-      id: randomUUID(),
-      ts,
-      kind: "integrity",
-      status: PAUSE_ENDED,
-      ended_pause_until: again.paused_until,
-      cause: again.cause,
-      by: "owner approval",
-      approved_with: code,
-      ...(again.wallet ? { wallet: again.wallet } : {}),
-      in_force_at_once: again.applied.map(({ part, change, capped_at }) => ({ part, change, ...(capped_at === undefined ? {} : { capped_at }) })),
-    });
-    return { ended: true, ended_at: ts, ...again, row };
-  });
-}
-
-/** The chains this policy allows (a v1 policy with no `chains` allows both). */
-export const allowedChains = (policy) => (policy && Array.isArray(policy.chains) ? policy.chains : LEGACY_CHAINS);
-
-/**
- * Which EVM chain a command is about when the owner may have chosen several: `requested` (`--chain`) if given, else the owner's one
- * EVM chain that has `feature` (a registry feature: "register", "swap", ...; none = any EVM chain). A bot that works on two EVM
- * chains must say which; one that works on no EVM chain, or has no policy yet, gets the default (Base), as in v0.3.
+ * Which EVM chain a command is about: `requested` (`--chain`) if given, else the owner's one EVM chain that has `feature` (a registry
+ * feature: "register", "swap", ...; none = any EVM chain). A bot the owner set to work on two EVM chains must say which; one that
+ * works on no EVM chain, or whose owner chose no chains, gets the default (Base), as in v0.3.
  * Throws a plain Error (a usage problem) or Refused (the owner's choices, or the chain, rule it out).
  */
 export function evmChainFor(requested, feature, policy = loadPolicy()) {
@@ -895,7 +619,7 @@ export function evmChainFor(requested, feature, policy = loadPolicy()) {
   if (wanted !== undefined) {
     if (!isEvm(wanted)) throw new Error(`--chain must be ${orList(evmChainKeys())} here`);
     if (!has(wanted)) throw new Refused([{ rule: "chain_no_feature", limit: chainsWith(feature), observed: wanted, message: `${reasonFor(wanted, capabilityOfFeature(feature))}; ${feature} works on ${labelList(chainsWith(feature).filter(isEvm))}` }]);
-    if (chains && !chains.includes(wanted)) throw new Refused([{ rule: "chain_not_allowed", limit: chains, observed: wanted, message: `this agent is set to work on ${chains.join(" and ")} only` }]);
+    if (chains && !chains.includes(wanted)) throw new Refused([chainNotAllowed(chains, wanted)]);
     return wanted;
   }
   if (!chains) return DEFAULT_EVM_CHAIN;
@@ -908,8 +632,24 @@ export function evmChainFor(requested, feature, policy = loadPolicy()) {
 }
 
 /**
- * Check one spend against the limits. Returns the refusals (empty = allowed).
- * Each refusal names the rule, the limit and what was observed.
+ * When enough of the last 24 hours rolls off for one more spend to fit, as an ISO time, or null when that is not known (it is over the
+ * whole limit by itself, or what fills the limit has no known outcome yet and counts until it does). `rows`: [{ at, amount }], the
+ * counted spends of the last 24 hours, oldest first; `over`: how much must roll off.
+ */
+function roomAt(rows, over) {
+  let gone = 0;
+  for (const r of rows ?? []) {
+    gone += r.amount;
+    if (gone >= over) return iso(r.at + DAY_MS);
+  }
+  return null;
+}
+const DAY_MS = 24 * 60 * 60 * 1000;
+const roomText = (at) => (at ? `. Room frees up at ${at}` : "");
+
+/**
+ * Check one spend against the limits the owner set. Returns the refusals (empty = allowed). No policy, or a limit never set, refuses
+ * nothing. Each refusal names the rule, the limit, what was observed and the command that changes it.
  */
 export function evaluate(policy, spend, spent) {
   const { to, chain, kind, slippage_bps } = spend;
@@ -918,60 +658,55 @@ export function evaluate(policy, spend, spent) {
   const usd = spend.unpriced === true ? 0 : spend.usd;
   const s = typeof spent === "number" ? { usd: spent, unreadable: [] } : spent;
   // An unreadable ledger line, or a ledger, policy or wallet that does not match its seal, stops everything before any other
-  // rule (a deleted policy.json is "tampered", not "not set yet"); so does a pause after a repair or a restore.
+  // rule (a deleted policy.json is "tampered", not "no limits").
   const stops = [
     ...(s.unreadable.length ? [{ rule: "ledger_unreadable", limit: null, observed: s.unreadable, message: `the spend ledger has unreadable line(s) ${s.unreadable.join(", ")}; spending is stopped until the owner looks at ${paths.ledger()}` }] : []),
     ...(s.frozen ?? []),
   ];
   if (stops.length) return stops;
-  if (s.paused_until) return [pauseRefusal({ paused_until: s.paused_until, pause_cause: s.pause_cause }, 0)];
-  if (!policy) {
-    return [{ rule: "limits_not_set", limit: null, observed: null, message: "no spending limits are set yet: the owner runs `sato-agent policy set --chains <" + CHAINS_USAGE + "> --per-tx <usd|none> --per-day <usd|none>`" }];
-  }
   // A field of a shape the kit never writes (a limit as text, a list that is not a list) is refused, never read as "no limit".
-  const malformed = policyShapeProblems(policy);
+  const malformed = policy ? policyShapeProblems(policy) : [];
   if (malformed.length) return [{ rule: "policy_invalid", limit: null, observed: malformed, message: `the limits file has fields the kit never writes (${malformed.join(", ")}); nothing is spent until the owner asks for \`sato-agent repair\`` }];
+  policy = normalizePolicy(policy ?? {});
   const out = [];
-  if (!Array.isArray(policy.chains)) {
-    // A v0.1.0 policy never chose its chains. No default: choose before spending.
-    return [{ rule: "chains_not_set", limit: null, observed: null, message: "choose which chain(s) this agent may spend on: `sato-agent policy set --chains <" + CHAINS_USAGE + ">`" }];
-  }
-  if (chain && !allowedChains(policy).includes(chain)) {
-    out.push({ rule: "chain_not_allowed", limit: allowedChains(policy), observed: chain, message: `this agent is set to work on ${allowedChains(policy).join(" and ")} only` });
-  }
+  if (chain && Array.isArray(policy.chains) && !policy.chains.includes(chain)) out.push(chainNotAllowed(policy.chains, chain));
   if (!(usd > 0) && spend.unpriced !== true) out.push({ rule: "amount", limit: ">0", observed: usd, message: "amount must be positive" });
   if (policy.max_usd_per_tx !== null && usd > policy.max_usd_per_tx) {
-    out.push({ rule: "max_usd_per_tx", limit: policy.max_usd_per_tx, observed: usd, message: `over the per-transaction limit of $${policy.max_usd_per_tx}` });
+    out.push({ rule: "max_usd_per_tx", limit: policy.max_usd_per_tx, observed: usd, message: `$${round(usd)} is over the owner's limit of $${policy.max_usd_per_tx} per transaction. ${limitHelp("max_usd_per_tx")}` });
   }
   // Compared in whole micro-dollars, so a spend that exactly reaches the limit is allowed.
   // The limit is rounded DOWN (a hand-edited policy with more decimals can only get stricter).
-  if (policy.max_usd_per_day !== null && micro(s.usd) + micro(usd) > Math.floor(policy.max_usd_per_day * 1e6 + 1e-7)) {
+  const dayMicro = policy.max_usd_per_day === null ? Infinity : Math.floor(policy.max_usd_per_day * 1e6 + 1e-7);
+  if (micro(s.usd) + micro(usd) > dayMicro) {
+    const at = roomAt(s.recent, micro(s.usd) + micro(usd) - dayMicro);
     out.push({
       rule: "max_usd_per_day",
       limit: policy.max_usd_per_day,
       observed: round(s.usd + usd),
-      message: `would bring the last 24 hours to $${round(s.usd + usd)}, over the limit of $${policy.max_usd_per_day} ($${round(s.usd)} already spent)${s.older_unfinished_usd > 0 ? `; $${round(Math.min(s.older_unfinished_usd, s.usd))} of that is from spends more than 24 hours old whose outcome is not known, which count until resolved (\`sato-agent reconcile\`, or see \`sato-agent holds\`)` : ""}`,
+      ...(at ? { room_at: at } : {}),
+      message: `would bring the last 24 hours to $${round(s.usd + usd)}, over the owner's limit of $${policy.max_usd_per_day} ($${round(s.usd)} already spent)${s.older_unfinished_usd > 0 ? `; $${round(Math.min(s.older_unfinished_usd, s.usd))} of that is from spends more than 24 hours old whose outcome is not known, which count until resolved (\`sato-agent reconcile\`, or see \`sato-agent holds\`)` : ""}${roomText(at)}. ${limitHelp("max_usd_per_day")}`,
     });
   }
   // A swap pays a pinned router and the output comes back to the agent itself, and a bridge pays a pinned contract and the funds go to
   // the agent's own address on its other chain, so the payee allowlist does not apply to either; their own caps below do.
   if (kind !== "swap" && kind !== "bridge" && Array.isArray(policy.allow_recipients) && to && !policy.allow_recipients.map(norm).includes(norm(to))) {
-    out.push({ rule: "allow_recipients", limit: policy.allow_recipients, observed: to, message: "recipient is not on the allowlist" });
+    out.push({ rule: "allow_recipients", limit: policy.allow_recipients, observed: to, message: `recipient ${to} is not on the owner's list of addresses this agent may pay (${policy.allow_recipients.length} on it). ${limitHelp("allow_recipients")}` });
   }
   if (kind === "swap") {
     if (!swapsEnabled(policy)) {
       out.push({ rule: "swaps_not_enabled", limit: null, observed: null, message: "the owner turned swaps off; they turn them back on with `sato-agent policy set --swaps on`" });
     } else {
       if (slippage_bps !== undefined && Number.isInteger(policy.max_slippage_bps) && slippage_bps > policy.max_slippage_bps) {
-        out.push({ rule: "max_slippage_bps", limit: policy.max_slippage_bps, observed: slippage_bps, message: `slippage of ${slippage_bps} bps is over the owner's cap of ${policy.max_slippage_bps} bps` });
+        out.push({ rule: "max_slippage_bps", limit: policy.max_slippage_bps, observed: slippage_bps, message: `slippage of ${slippage_bps} bps is over the owner's cap of ${policy.max_slippage_bps} bps. ${limitHelp("max_slippage_bps")}` });
       }
       if (Number.isInteger(policy.max_trades_per_day) && (s.swaps ?? 0) + 1 > policy.max_trades_per_day) {
-        out.push({ rule: "max_trades_per_day", limit: policy.max_trades_per_day, observed: (s.swaps ?? 0) + 1, message: `would be swap number ${(s.swaps ?? 0) + 1} in the last 24 hours; the owner's cap is ${policy.max_trades_per_day}${s.older_unfinished_swaps > 0 ? `. Swaps in that count that are older than 24 hours, with an unknown outcome: ${s.older_unfinished_swaps}. They count until resolved (\`sato-agent holds\`)` : ""}` });
+        const at = roomAt(s.recent_swaps, (s.swaps ?? 0) + 1 - policy.max_trades_per_day);
+        out.push({ rule: "max_trades_per_day", limit: policy.max_trades_per_day, observed: (s.swaps ?? 0) + 1, ...(at ? { room_at: at } : {}), message: `would be swap number ${(s.swaps ?? 0) + 1} in the last 24 hours; the owner's cap is ${policy.max_trades_per_day}${s.older_unfinished_swaps > 0 ? `. Swaps in that count that are older than 24 hours, with an unknown outcome: ${s.older_unfinished_swaps}. They count until resolved (\`sato-agent holds\`)` : ""}${roomText(at)}. ${limitHelp("max_trades_per_day")}` });
       }
     }
   }
   if (kind === "bridge" && !bridgesEnabled(policy)) {
-    out.push({ rule: "bridges_not_enabled", limit: null, observed: null, message: "bridges are off for this agent; the owner turns them on with `sato-agent policy set --bridges on`" });
+    out.push({ rule: "bridges_not_enabled", limit: null, observed: null, message: "the owner turned bridges off; they turn them back on with `sato-agent policy set --bridges on`" });
   }
   return out;
 }

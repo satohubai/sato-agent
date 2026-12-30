@@ -82,13 +82,13 @@ test("happy path: balances, prices only where there is a feed, limits, the total
   assert.deepEqual([usdc.amount, usdc.amount_units, usdc.decimals, usdc.usd, usdc.price, usdc.spendable], ["25.5", "25500000", 6, null, null, "25.5"]);
   assert.equal(v.stablecoins_total.amount, "32.75");
   assert.deepEqual([v.spending.max_usd_per_tx, v.spending.max_usd_per_day, v.spending.used_24h_usd, v.spending.remaining_24h_usd], [50, 100, 0, 100]);
-  assert.deepEqual([v.spending.stopped, v.spending.frozen, v.spending.paused_until], [null, [], null]);
-  assert.deepEqual(v.perps, { enabled: false });
+  assert.deepEqual([v.spending.stopped, v.spending.frozen], [null, []]);
+  assert.deepEqual(v.perps, { enabled: true, set_up: false, status: "not_set_up" });
   assert.deepEqual(v.notes, []);
   for (const figure of [base.native, usdc, v.spending, v.stablecoins_total]) assert.ok(figure.read_at);
   const human = run(dir, ["overview"]);
   assert.equal(human.status, 0, human.stderr);
-  for (const want of [addresses().base, addresses().solana, "25.5 USDC: 25.5 spendable", "Perps: not enabled"]) assert.ok(human.stdout.includes(want), `${want}\n${human.stdout}`);
+  for (const want of [addresses().base, addresses().solana, "25.5 USDC: 25.5 spendable", "Perps: not set up yet"]) assert.ok(human.stdout.includes(want), `${want}\n${human.stdout}`);
 });
 
 test("a chain whose RPC fails is unread, the rest still prints, and the total is unknown", async () => {
@@ -169,8 +169,24 @@ test("a policy.json changed outside the kit shows as frozen", async () => {
   assert.ok(v.spending.frozen.some((p) => p.rule === "policy_tampered"), JSON.stringify(v.spending.frozen));
 });
 
+/** Perps set up here, as the seal records it. The file's content does not matter: a look never opens it. */
+async function perpsSetUp() {
+  const { commitPerps } = await import("../src/integrity.js");
+  commitPerps("{}\n", { kind: "test", status: "perps_written_by_hand" });
+}
+
+test("perps on but never set up: Hyperliquid is not asked, so this wallet's address is not sent there", async () => {
+  const dir = await home();
+  for (const args of [["overview"], ["overview", "--json"], ["report", "--json"]]) {
+    const r = run(dir, args);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.requests.filter((l) => /hyperliquid/i.test(l)), [], args.join(" "));
+  }
+  assert.match(run(dir, ["overview"]).stdout, /Perps: not set up yet .*Hyperliquid was not asked about this wallet/);
+});
+
 test("perps enabled on testnet: that network's account, positions and resting orders, labelled", async () => {
-  const dir = await home({ perps: "on", perpMarkets: "BTC", perpMaxOrder: "100", perpMaxDay: "300", perpMaxLeverage: "3", perpMaxOrdersPerDay: "10" });
+  const dir = await home({ perps: "on", perpMarkets: "BTC", perpMaxOrder: "100", perpMaxDay: "300", perpMaxLeverage: "3", perpMaxOrdersPerDay: "10" }, perpsSetUp);
   const r = run(dir, ["overview", "--json"], { env: { SATO_AGENT_HL_TESTNET: "1" } });
   const p = json(r).perps;
   assert.deepEqual([p.enabled, p.network, p.status, p.account_value, p.margin_used], [true, "testnet", "read", 150.5, 20]);
@@ -185,6 +201,7 @@ test("perps enabled on testnet: that network's account, positions and resting or
 
 test("it only looks: no wallet or key file opened, nothing written, only reading requests, no key in the output", async () => {
   const dir = await home({ perps: "on", perpMarkets: "BTC", perpMaxOrder: "100", perpMaxDay: "300", perpMaxLeverage: "3", perpMaxOrdersPerDay: "10" }, async () => {
+    await perpsSetUp();
     const e = await spend({ usd: 2 });
     record({ id: e.id, status: "signed", tx: `0x${"ab".repeat(32)}` });
   });

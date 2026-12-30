@@ -13,8 +13,7 @@ import { freshHome, raisesInForce } from "./helpers.js";
 freshHome();
 const { initWallet } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
-const setPolicy = raisesInForce(setPolicyAt); // raises take effect at once here; the 24-hour wait is tested in test/hardening.test.js
-const { Pending, Refused } = await import("../src/errors.js");
+const setPolicy = raisesInForce(setPolicyAt);const { Pending, Refused } = await import("../src/errors.js");
 const { pay, MAX_AUTH_WINDOW_S, GIFTCARD_AUTH_WINDOW_S } = await import("../src/x402.js");
 const { spentLast24h, entries } = await import("../src/ledger.js");
 const { USDC_BASE } = await import("../src/base.js");
@@ -110,9 +109,10 @@ before(async () => {
 });
 after(() => server.close());
 
-test("no limits set: nothing is signed", async () => {
-  await assert.rejects(pay(`${origin}/cheap`), (e) => e instanceof Refused && e.refusals[0].rule === "limits_not_set");
-  assert.equal(seen.length, 0);
+test("over the owner's limit: nothing is signed", async () => {
+  setPolicy({ chains: "base", perTx: "0.000001" });
+  await assert.rejects(pay(`${origin}/cheap`), (e) => e instanceof Refused && e.refusals[0].rule === "max_usd_per_tx");
+  assert.equal(seen.length, 0, "no signed payment was sent");
 });
 
 test("under the limits: pays with a valid EIP-3009 signature from the agent's own key", async () => {

@@ -16,13 +16,12 @@ const home = freshHome();
 const { initWallet } = await import("../src/wallet.js");
 const { setPolicy: setPolicyAt } = await import("../src/policy.js");
 const setPolicy = raisesInForce(setPolicyAt);
-const { Refused } = await import("../src/errors.js");
 const { WSOL_MINT } = await import("../src/swap/solana.js");
 const { USDC_MINT } = await import("../src/solana.js");
 const { prepareSwap, swapLines } = await import("../src/swap/run.js");
 const evm = await import("../src/swap/evm.js");
 const { readKitUpdate, isAllowedUpdateUrl, compareVersions, lastKitUpdate } = await import("../src/kit-update.js");
-const { kitUpdateLine } = await import("../src/text.js");
+const { KIT_UPDATE_LINE_MAX, kitUpdateLine } =await import("../src/text.js");
 const { VERSION } = await import("../src/version.js");
 const { recordSwapOutcome } = await import("../src/last-outcome.js");
 const { doctorReport, doctorLines } = await import("../src/doctor.js");
@@ -32,6 +31,8 @@ setPolicy({ chains: "base,solana", perTx: "100", perDay: "300", swapSlippageBps:
 
 // A version above any real release, so the notice applies to this kit whatever its version.
 const FUTURE = "99.0.0";
+// A swap can also go ahead with this line shown, so it says to send one again only if it did not go through: a finished swap is never sent twice.
+const UPDATE_START = `Please update Sato Agent to the latest version: \`npm install --ignore-scripts --prefix ~/.sato-agent-cli sato-agent@${FUTURE}\`. If this swap did not go through, send it again after the update.`;
 const NOTICE = {
   min_version: FUTURE,
   your_version: "0.6.2",
@@ -61,7 +62,7 @@ function solDeps(body, { verify = async () => ({ ok: true }) } = {}) {
   };
 }
 
-const lineOf = (display) => swapLines(display).find((l) => l.startsWith("A newer Sato Agent kit is available"));
+const lineOf = (display) => swapLines(display).find((l) => l.startsWith("Please update Sato Agent to the latest version"));
 
 // ------------------------------------------------------------------ the notice
 
@@ -71,17 +72,37 @@ test("a verified Solana answer with kit_update prints the one plain line", async
   assert.equal(p.display.kit_update.min_version, FUTURE);
   const line = lineOf(p.display);
   assert.ok(line, "the line is shown");
-  assert.match(line, new RegExp(`you run ${VERSION.replace(/\./g, "\\.")}, this route needs 99\\.0\\.0 or later`));
+  assert.match(line, new RegExp(`You have ${VERSION.replace(/\./g, "\\.")}; the update is 99\\.0\\.0\\.`));
   assert.match(line, /refuses Solana routes through venues Jupiter added since October\./);
-  assert.match(line, /Update: npm install --ignore-scripts --prefix ~\/\.sato-agent-cli sato-agent@99\.0\.0 /);
-  assert.match(line, /\(from GitHub instead: the same command ending in github:satohubai\/sato-agent#v99\.0\.0\)/);
-  assert.match(line, /details: https:\/\/github\.com\/satohubai\/sato-agent\)/);
+  assert.ok(line.startsWith(UPDATE_START), line);
+  assert.doesNotMatch(line, /out of date|outdated/i);
+  assert.match(line, /To install from GitHub instead, end the command in github:satohubai\/sato-agent#v99\.0\.0\./);
+  assert.match(line, /Details: https:\/\/github\.com\/satohubai\/sato-agent$/);
   assert.deepEqual(lastKitUpdate(), p.display.kit_update, "remembered for a later refusal in this run");
+});
+
+test("however long Sato Hub's reason or link is, the line fits where it is printed and starts with the command and what to do next", () => {
+  for (const [reason, url] of [
+    ["x".repeat(50_000), null],
+    ["very long words ".repeat(5_000), `https://satohub.ai/${"y".repeat(250)}`],
+    [`Old kits cannot read this route\u001b[2J\n${"z ".repeat(400)}`, `https://satohub.ai/${"y".repeat(180)}`],
+  ]) {
+    for (const version of [FUTURE, `99.0.0-${"r".repeat(20)}`]) {
+      const line = kitUpdateLine({ installed: VERSION, min_version: version, reason, url });
+      assert.ok(line.length <= KIT_UPDATE_LINE_MAX, String(line.length));
+      assert.ok(line.startsWith(UPDATE_START.replaceAll(FUTURE, version)), line.slice(0, 250));
+      assert.match(line, /Sato Hub says: \S/, "what fits of the reason is still there");
+      assert.doesNotMatch(line, /[\u0000-\u001f]/);
+    }
+  }
+  assert.ok(kitUpdateLine({ installed: VERSION, min_version: FUTURE, reason: "", url: null }).startsWith(UPDATE_START));
 });
 
 test("an unverified answer never prints it (and nothing is remembered)", async () => {
   const { deps } = solDeps(satoSol({ kit_update: NOTICE }), { verify: async () => { throw new Error("bad_signature"); } });
-  await assert.rejects(prepareSwap(REQ, deps), (e) => e instanceof Refused && e.refusals[0].rule === "signature_unverified");
+  const { display } = await prepareSwap(REQ, deps);
+  assert.ok(display.warnings.some((w) => w.code === "signature_unverified" && w.severity === "high"));
+  assert.equal(display.kit_update, undefined);
   assert.equal(lastKitUpdate(), null);
 });
 
@@ -97,11 +118,13 @@ test("Base: the notice is read only after the signature check passes", async () 
   assert.equal(plan.kit_update.min_version, FUTURE);
   assert.equal(evm.summarizeBaseSwapPlan(plan).kit_update.min_version, FUTURE);
   assert.ok(kitUpdateLine(evm.summarizeBaseSwapPlan(plan).kit_update));
-  // Unsigned, or a signature that does not verify: refused before the notice is ever read.
+  // Unsigned, or a signature that does not verify: the owner is asked about the swap, and the notice is not read.
   for (const [edit, deps] of [[(r) => { r.kit_update = NOTICE; r.meta.signature = null; }, {}], [(r) => (r.kit_update = NOTICE), { verifySignature: async () => ({ ok: false, why: "bad" }) }]]) {
     const { noteKitUpdate } = await import("../src/kit-update.js");
     noteKitUpdate(null);
-    await assert.rejects(verify(edit, deps), (e) => e instanceof Refused && e.refusals[0].rule === "signature_unverified");
+    const unsure = await verify(edit, deps);
+    assert.ok(unsure.findings.some((f) => f.code === "signature_unverified" && f.severity === "high"));
+    assert.equal(unsure.kit_update, null);
     assert.equal(lastKitUpdate(), null);
   }
 });
@@ -219,15 +242,16 @@ test("doctor: version, pause, chains, the last swap note and perps; changes no r
   const text = doctorLines(r).join("\n");
   assert.equal(r.version, VERSION);
   assert.equal(r.latest.checked, false, "no update check exists in the kit, so none is made");
-  assert.equal(r.pause.paused, false);
+  assert.equal(r.seal.sealed, true);
+  assert.equal("pause" in r, false);
   assert.deepEqual(r.chains, ["base", "solana"]);
-  assert.equal(r.perps, "off");
+  assert.equal(r.perps, "on", "the owner never turned them off");
   assert.equal(r.last_swap.exit, 3);
   assert.deepEqual(r.last_swap.rules.map((x) => x.rule), ["max_usd_per_tx", "solana_swap.jupiter_instruction_unrecognized", "made_up_rule"]);
   assert.match(text, /kit version: +\d+\.\d+\.\d+/);
-  assert.match(text, /pause: +none/);
+  assert.doesNotMatch(text, /pause: /);
   assert.match(text, /chains: +Base, Solana/);
-  assert.match(text, /perps: +off/);
+  assert.match(text, /perps: +on/);
   assert.match(text, /last swap: +refused by a check \(exit 3, .*\): max_usd_per_tx: the swap was above the owner's per-trade limit; solana_swap\.jupiter_instruction_unrecognized: .*; made_up_rule/);
 
   // The wallet's secrets (read here only to prove they are absent) and the fixture key never appear, in text or JSON.
@@ -281,20 +305,20 @@ test("doctor: a chain this kit does not know (a hand-edited policy) is shown as 
   assert.match(doctorLines(r).join("\n"), /chains: +Base, avalanche/);
   const text = runDoctor(dir);
   assert.equal(text.status, 0, text.stderr);
-  for (const part of ["kit version:", "pause:", "chains:       Base, avalanche", "perps:", "last swap:"]) assert.ok(text.stdout.includes(part), part);
+  for (const part of ["kit version:", "chains:       Base, avalanche", "perps:", "last swap:"]) assert.ok(text.stdout.includes(part), part);
   const json = runDoctor(dir, ["--json"]);
   assert.equal(json.status, 0, json.stderr);
   const j = JSON.parse(json.stdout);
   assert.deepEqual(j.chains, ["base", "avalanche"]);
   assert.equal(j.version, VERSION);
-  assert.ok("pause" in j && "perps" in j && "last_swap" in j);
+  assert.ok("seal" in j && "perps" in j && "last_swap" in j);
 });
 
-test("doctor: a v0.1 policy with no `chains` shows chains as not set, never the legacy default", () => {
+test("doctor: a v0.1 policy with no `chains` shows every chain, none of them named by the owner", () => {
   const dir = folderWithPolicy(({ chains: _c, ...rest }) => rest);
   const r = doctorReport();
   assert.equal(r.chains, null);
-  assert.match(doctorLines(r).join("\n"), /chains: +not set/);
+  assert.match(doctorLines(r).join("\n"), /chains: +every chain \(the owner named none\)/);
   const json = runDoctor(dir, ["--json"]);
   assert.equal(json.status, 0, json.stderr);
   assert.equal(JSON.parse(json.stdout).chains, null);
@@ -315,9 +339,10 @@ test("doctor on a pre-v0.6 (unsealed) folder seals nothing: no integrity.json, t
   const ledgerBefore = readFileSync(join(dir, "ledger.jsonl"));
 
   const r = doctorReport();
-  assert.equal(r.pause.not_sealed_yet, true);
-  assert.equal(r.pause.paused, false);
-  assert.match(doctorLines(r).join("\n"), /will be sealed \(with a 24-hour pause\) by the next command that reads it/);
+  assert.equal(r.seal.not_sealed_yet, true);
+  assert.equal(r.seal.sealed, false);
+  assert.match(doctorLines(r).join("\n"), /seal: +none yet; this folder is from before v0\.6 and will be sealed by the next command that reads it/);
+  assert.doesNotMatch(doctorLines(r).join("\n"), /pause(d)?: |24-hour/);
   const cli = runDoctor(dir);
   assert.equal(cli.status, 0, cli.stderr);
 
@@ -334,14 +359,14 @@ const runSwapCli = (mode, extra = []) => {
   const dir = freshHome();
   return spawnSync(process.execPath, [BIN, ...SWAP, ...extra], { env: { ...process.env, NODE_OPTIONS: STUB, SATO_STUB_KIT: mode, SATO_AGENT_HOME: dir, SATO_AGENT_MCP_URL: "http://127.0.0.1:9/unreachable" }, encoding: "utf8" });
 };
-const NOTICE_START = "A newer Sato Agent kit is available";
+const NOTICE_START = "Please update Sato Agent to the latest version: ";
 const count = (s, sub) => s.split(sub).length - 1;
 
 test("CLI: a swap refused after a verified answer with kit_update prints the notice on stderr; --json puts kit_update next to refused", () => {
   const r = runSwapCli("before_display");
   assert.equal(r.status, 3, r.stderr);
   assert.equal(count(r.stderr, NOTICE_START), 1, "once, on stderr");
-  assert.match(r.stderr, /this route needs 99\.0\.0 or later/);
+  assert.match(r.stderr, /the update is 99\.0\.0\./);
   assert.match(r.stderr, /does not recognise \(stub\)/, "the refusal itself is still printed");
   assert.equal(count(r.stdout, NOTICE_START), 0);
 

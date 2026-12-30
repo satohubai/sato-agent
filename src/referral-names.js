@@ -12,7 +12,7 @@
 // stays here. Swap-time behaviour (the referrer on a swap, the settlement report) stays in src/swap/referral.js.
 
 import { MCP_URL } from "./satohub.js";
-import { userAgent } from "./version.js";
+import { hubHeaders } from "./version.js";
 import { assertNotStoppedBeforeSending } from "./stop.js";
 import { clean } from "./text.js";
 import { PlainError, unknownOutcome } from "./errors.js";
@@ -153,7 +153,7 @@ export function declineOffer(now = new Date()) {
 // ---------------------------------------------------------------- talking to Sato Hub
 
 const originOf = (deps) => deps.origin ?? new URL(MCP_URL).origin;
-const headers = () => ({ "content-type": "application/json", accept: "application/json", "user-agent": userAgent() });
+const headers = () => ({ "content-type": "application/json", accept: "application/json", ...hubHeaders() });
 
 /** Sato Hub's body as a plain object, or null. */
 const parse = (text) => {
@@ -186,7 +186,7 @@ export async function lookupReferralName(name, deps = {}) {
   try {
     res = await (deps.fetchImpl ?? fetch)(`${originOf(deps)}${NAME_PATH}/${encodeURIComponent(name)}`, {
       method: "GET",
-      headers: { accept: "application/json", "user-agent": userAgent() },
+      headers: { accept: "application/json", ...hubHeaders() },
       signal: AbortSignal.timeout(deps.timeoutMs ?? LOOKUP_TIMEOUT_MS),
     });
     text = await res.text();

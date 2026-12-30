@@ -53,7 +53,7 @@ export function preparePracticeSwap(sized) {
     const entry = await reserve(loadPolicy(), {
       kind: "swap",
       chain,
-      usd,
+      ...(usd > 0 ? { usd } : { usd: null, unpriced: true }), // no price is "not known", as on a real swap (src/swap/evm.js), never $0
       to: router,
       venue: "practice",
       asset_in: sized.from,
@@ -66,6 +66,7 @@ export function preparePracticeSwap(sized) {
       token_in: srcToken,
       token_out: dstToken,
       practice: true,
+      ...(sized.warnings?.length ? { warnings: sized.warnings } : {}),
     });
     const send = async (tx, step, purpose, expect) => {
       let receipt;

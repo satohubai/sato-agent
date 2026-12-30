@@ -47,8 +47,8 @@ export const FEEDS = {
 // reason to stop and look, not proof that the quote is wrong.
 //   BTC 3 (src/chains.js, every chain): as ETH (deep markets, a 0.05-0.1%
 //          deviation threshold). The pinned wrapped BTC is taken at the BTC
-//          price: one that trades more than this away from BTC is not swapped
-//          (quote_off_market).
+//          price: a swap of one that trades more than this away from BTC is
+//          flagged to the owner (quote_off_market), not refused.
 export const ORACLE_TOLERANCE_PCT = { ETH: chainlinkFeed("base", "ETH").tolerancePct, SOL: chainlinkFeed("base", "SOL").tolerancePct };
 
 /** The tolerance (percent) for `asset` priced through chain `chain`'s feeds; null if that chain has no such feed. */

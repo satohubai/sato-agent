@@ -7,13 +7,17 @@
 //   2. what is being moved, read from the kit's chain table (src/chains.js): from the source, USDC or the chain's own coin (not
 //      Polygon's); to the destination, one of its stablecoins or its own coin. No other token. The recipient is always this bot's
 //      own address on the destination.
-//   3. the order from Sato Hub (onchain_agent_swap, mode build-tx, venue debridge), its signature (two minutes old at most),
+//   3. the order from Sato Hub (onchain_agent_swap, mode build-tx, venue debridge), two minutes old at most,
 //      the protocol's fixed fee read onchain (globalFixedNativeFee()), and the order DECODED and checked field by field by
 //      src/bridge/dln.js (verifyDlnTx): the contract, the function, the tokens, the amounts, who receives, who may cancel, the
-//      fee. Nothing is signed on Sato Hub's word.
+//      fee. Nothing is signed on Sato Hub's word. A fee that is not the published one, one that goes to another address, or an
+//      answer whose signature does not check out is flagged like a bad deal below.
 //   4. the cost, in USD, from the kit's own prices: what leaves the wallet (the amount and the fixed fee) against what arrives.
-//      A stablecoin is its units; ETH, POL, BNB and SOL are priced by Chainlink. A bridge costing more than 3% of what it moves
-//      needs the owner's approval even in auto mode; one that would deliver less than half of what it spends is refused.
+//      A stablecoin is its units; ETH, POL, BNB and SOL are priced by Chainlink. A bridge that looks like a bad deal is FLAGGED,
+//      never refused (src/swap/warnings.js): a cost above 3% of what it moves, less than half of it arriving (high), a cost that
+//      cannot be worked out, an order that pays out more than it takes, a solver the kit has not seen. With the owner's
+//      `trade_warnings` on "ask" (the default) it stops for their approval; on "auto" it goes ahead, with the same warnings
+//      shown and recorded.
 //   5. the kit's own simulation of [approve, createSaltedOrder]: what leaves the wallet is the amount and the fixed fee, nothing
 //      else. No simulation, no signing.
 //   6. execute under the ledger/lock/exit-code contract: reserve, exact approval to DlnSource, sign the order, read its id from
@@ -26,7 +30,7 @@
 // authority on the destination, which is this bot's own address; this version has no cancel command.
 
 import { encodeFunctionData, erc20Abi, getAddress, parseEventLogs, zeroAddress } from "viem";
-import { evaluate, loadPolicy, allowedChains } from "../policy.js";
+import { evaluate, limitHelp, loadPolicy, allowedChains } from "../policy.js";
 import { actions, record, release, reserve, spentLast24h } from "../ledger.js";
 import { resetQueueFields } from "../outbid.js";
 import { requestIdFor } from "../jobs.js";
@@ -35,7 +39,6 @@ import { consumeApproval, requestApproval } from "../approvals.js";
 import { oraclePrice, PriceUnavailable } from "../price.js";
 import { NATIVE_PLACEHOLDER, debridgeChainIdOf, dlnSourceOf, evmChain, explorerTx, getChain, isEvm, isKnownChain, labelOf, isKnownDlnTaker, lockName, orList, stablesOf } from "../chains.js";
 import { callTool as satoCallTool } from "../satohub.js";
-import { verifyHubSignature } from "../hub-signature.js";
 import { addresses } from "../wallet.js";
 import { roundUsd, unitsToUsd } from "../amount.js";
 import { approvalLeftOpen, approvalLeftUnsent, approvalMayLand, approvalUnsent, clean, openApprovalNote, satoPausedMessage, settledAllowance, unseenResetNote, withoutApprovalNote } from "../text.js";
@@ -43,8 +46,9 @@ import { allowanceLeft, assertClientChain, clients, reader, revertFailed, sendFa
 import { nameShortfall, shortfall } from "../enough.js";
 import { withLock } from "../store.js";
 import { userAgent } from "../version.js";
-import { MAX_AGE_MS, SATO_FEE_RECIPIENT, assetDeltas, decimalToUnits, defaultSimulate, exactGasLimit, simGasSwap, swapGasLimit, unitsToDecimal } from "../swap/evm.js";
-import { PUBLISHED_FEE_BPS, feePercent } from "../swap/fee-tier.js";
+import { MAX_AGE_MS, SATO_FEE_RECIPIENT, assetDeltas, checkSignature, decimalToUnits, defaultSimulate, exactGasLimit, hubNotes, noTransaction, satoFeeFindings, simGasSwap, swapGasLimit, unitsToDecimal } from "../swap/evm.js";
+import { BRIDGE_FEE_TIER, feePercent, feeRecipientFinding, flaggedFeeBps } from "../swap/fee-tier.js";
+import { STOP_ASKING_LINE, finding, mergeFindings, severityOf, stoppingFindings, warningLines, warningsOf } from "../swap/warnings.js";
 import { BRIDGE_SOURCES } from "../facts.js";
 import { reasonFor } from "../coverage/chains.js";
 import { encodeDestAddress } from "./dln.js";
@@ -68,11 +72,11 @@ const SOURCE_REFUSALS = Object.freeze({
   bnb: `deBridge sends BNB Chain orders through a contract this kit does not read yet, so it cannot check them; bridge from ${SOURCES_PLAIN}`,
   solana: `this kit cannot read deBridge's Solana transactions yet; bridge from ${SOURCES_PLAIN}`,
 });
-/** The most Sato Hub's cross-chain fee may be: 25 bps, taken from the amount sent. */
+/** Sato Hub's published cross-chain fee: 25 bps, taken from the amount sent. An approval given before the order names it; more is flagged. */
 export const BRIDGE_FEE_CEILING_BPS = 25;
-/** The cost (percent of what is moved) above which the owner is asked, even in auto mode. */
+/** The cost (percent of what is moved) above which a bridge is flagged. */
 export const COST_CONFIRM_PCT = 3;
-/** The share of what leaves the wallet that must arrive: below this the bridge is refused (the fixed fee swamps a small amount). */
+/** The share of what leaves the wallet below which what arrives is a `high` warning (the fixed fee swamps a small amount). */
 export const MIN_ARRIVAL_SHARE = 0.5;
 /**
  * The most the protocol's fixed fee may be on each source chain, in wei: ten times what it was measured at (2026-10-16:
@@ -159,15 +163,12 @@ const withTimeout = (p, ms = RPC_TIMEOUT_MS) =>
 export const COST_APPROVAL_SLACK_PCT = 2;
 /** The cost ceiling an approval covers: the whole percent at or above what the owner saw, plus the slack. */
 export const costCeilingPct = (pct) => Math.max(1, Math.ceil(Number(pct) - 1e-9)) + COST_APPROVAL_SLACK_PCT;
-const reason = (code, text) => ({ code, text });
+/** The reasons whose yes holds up to that ceiling. */
+const COST_CODES = Object.freeze(["bridge_cost_over_3_pct", "bridge_cost_too_high"]);
 /** 0x1234…abcd for a long hex string. */
 const shortHex = (h) => (String(h).length > 14 ? `${String(h).slice(0, 8)}…${String(h).slice(-4)}` : String(h));
 /** A USD figure for a sentence: cents ("2.50"), or more places for a sum below a cent. */
 const money = (n) => (typeof n === "number" && Math.abs(n) >= 0.01 ? n.toFixed(2) : String(roundUsd(n)));
-const merge = (...lists) => {
-  const seen = new Set();
-  return lists.flat().filter((r) => !seen.has(r.code) && seen.add(r.code));
-};
 
 // ---------------------------------------------------------------- what is being moved
 
@@ -244,7 +245,7 @@ export async function sizeBridge({ chain, toChain, asset, amount, receive }, dep
   const first = evaluate(policy, { usd: 0.000001, chain: src, kind: "bridge" }, spentLast24h());
   if (first.length) throw new Refused(first);
   if (!allowedChains(policy).includes(dst)) {
-    throw refuse("chain_not_allowed", `this agent is set to work on ${allowedChains(policy).join(" and ")}; ${labelOf(dst)} is not one of them, so the owner adds it with \`sato-agent policy set --chains\` before a bridge can go there`, allowedChains(policy), dst);
+    throw refuse("chain_not_allowed", `this agent is set to work on ${allowedChains(policy).join(" and ")}; ${labelOf(dst)} is not one of them, so a bridge cannot go there. ${limitHelp("chains")}`, allowedChains(policy), dst);
   }
 
   const tokenIn = resolveAsset(src, asset, "--asset");
@@ -356,30 +357,6 @@ async function askSatoHub(sized, deps) {
   const paused = satoPausedMessage(response, "bridge");
   if (paused) throw refuse("sato_paused", paused);
   return response;
-}
-
-async function defaultVerifySignature(response) {
-  return verifyHubSignature(response, { maxAgeMs: MAX_AGE_MS });
-}
-
-/** The same two-minute signature check swaps use: the response is signed by Sato Hub, and was signed just now. */
-async function checkSignature(response, deps, now) {
-  const sig = response?.meta?.signature;
-  if (!sig || typeof sig !== "object") throw refuse("signature_unverified", "the response from Sato Hub is not signed, and an unsigned order is never signed by this kit");
-  let outcome;
-  try {
-    outcome = await (deps.verifySignature ?? defaultVerifySignature)(response);
-  } catch (err) {
-    if (err instanceof Refused) throw err;
-    throw refuse("signature_unverified", `the Sato Hub signature check could not complete (${clean(err.message, 200)})`);
-  }
-  if (!(outcome === true || outcome?.ok === true)) throw refuse("signature_unverified", `the Sato Hub signature does not match the response${outcome?.why ? ` (${clean(outcome.why, 120)})` : ""}`, null, sig.kid ?? null);
-  const signedAt = Date.parse(sig.signed_at);
-  const maxAge = deps.maxAgeMs ?? MAX_AGE_MS;
-  if (!Number.isFinite(signedAt) || now - signedAt > maxAge || signedAt - now > 60_000) {
-    throw refuse("signature_stale", "the response was not signed within the last two minutes; ask again", `${maxAge / 1000}s`, sig.signed_at ?? null);
-  }
-  return { kid: sig.kid ?? null, signed_at: sig.signed_at };
 }
 
 /** DlnSource's fixed protocol fee on the source chain (wei), read onchain. The order must carry exactly this. */
@@ -549,7 +526,7 @@ async function priceBridge({ sized, giveAmount, takeAmount, fixFee }, deps) {
 }
 
 /** The approval intent: what the owner approves, exactly. Binds the chains, both assets, the amount and the reasons. */
-export function bridgeIntent(sized, reasonCodes = []) {
+export function bridgeIntent(sized, reasonCodes = [], findings = []) {
   return {
     cmd: "bridge",
     chain: sized.chain,
@@ -561,14 +538,50 @@ export function bridgeIntent(sized, reasonCodes = []) {
     amount: sized.amountText,
     recipient: sized.recipient,
     confirm_reasons: [...reasonCodes].sort(),
-    fee_max_bps: BRIDGE_FEE_CEILING_BPS,
-    cost_note: `deBridge charges a fixed fee in ${getChain(sized.chain).native.symbol} on top of the amount, and the order is filled for an exact amount: what arrives is shown with the order, and a bridge costing more than ${COST_CONFIRM_PCT}% of what it moves asks again`,
+    fee_max_bps: flaggedFeeBps(findings, reasonCodes) ?? BRIDGE_FEE_CEILING_BPS, // a flagged fee among the reasons is the most it covers
+    cost_note: `deBridge charges a fixed fee in ${getChain(sized.chain).native.symbol} on top of the amount, and the order is filled for an exact amount: what arrives is shown with the order, and a bridge costing more than ${COST_CONFIRM_PCT}% of what it moves is flagged`,
   };
 }
 
 /**
- * Plan and check a bridge. Returns { sized, confirm, display, execute }: `display` is safe to print (and to show the owner);
- * `confirm` lists the reasons the owner must approve this bridge (empty = none); `execute()` signs under the ledger contract.
+ * What the owner is told about a checked order: each a finding (src/swap/warnings.js), none a refusal. `takerHex` is the only solver
+ * allowed to fill it, "0x" for anyone.
+ */
+function orderFindings({ sized, cost, fixFee, feeBps, takerHex, takerKnown }) {
+  const out = [];
+  const spends = `$${money(cost.spend_usd)}`;
+  // The codes name no band: the owner's yes is bound to a cost CEILING instead (costCeilingPct), so a quote that moves by a point between
+  // the yes and the run does not ask again, and one that moves past the ceiling does.
+  if (cost.unpriced.length) {
+    out.push(finding("bridge_unpriced_native", "caution", `the kit has no independent price for ${cost.unpriced.join(" and ")}, so it cannot say what this bridge costs or hold all of it to your limits`));
+  } else if (cost.take_usd < cost.spend_usd * MIN_ARRIVAL_SHARE) {
+    const native = getChain(sized.chain).native;
+    const feeText = cost.fee_usd !== null ? `about $${money(cost.fee_usd)}` : `${unitsToDecimal(fixFee, native.decimals)} ${native.symbol}`;
+    out.push(finding("bridge_cost_too_high", "high", `this bridge would deliver $${money(cost.take_usd)} for the ${spends} it spends (less than half): it costs $${money(cost.cost_usd)}, and the fixed fee is ${feeText} on ${labelOf(sized.chain)} whatever the amount, so a larger amount loses a smaller share`));
+  } else if (cost.cost_pct > COST_CONFIRM_PCT) {
+    out.push(finding("bridge_cost_over_3_pct", severityOf(cost.cost_pct), `this bridge costs ${cost.cost_pct}% of what it moves ($${money(cost.cost_usd)} of ${spends}), above ${COST_CONFIRM_PCT}%`));
+  }
+  // An order that pays out MORE than the amount sent is not a fair one: the solver is paid only from the amount sent (less the fees; the
+  // fixed fee goes to deBridge, not to the solver), so no solver is paid to fill it and it may sit open. Compared with the amount SENT, never
+  // with the spend (which includes the fixed fee). Stable to stable: an honest order always pays out less than it gives, so no tolerance;
+  // with a coin on either side, 2% for the oracle's own drift. Never "low cost".
+  if (cost.give_usd !== null && cost.give_usd !== undefined && cost.take_usd !== null) {
+    const bothStable = sized.tokenIn.kind === "stable" && sized.tokenOut.kind === "stable";
+    // Stable to stable the line is the amount sent less Sato Hub's fee (the solver is paid from what is left, so even that much arriving is unfillable).
+    const line = bothStable ? cost.give_usd * (1 - feeBps / 10_000) : cost.give_usd * 1.02;
+    if (cost.take_usd > line) {
+      out.push(finding("bridge_take_above_market", "caution", `the quote pays out more than it sends ($${money(cost.take_usd)} arriving for $${money(cost.give_usd)} sent), which a fair order does not; it may never be filled`));
+    }
+  }
+  // The solver named to fill the order: empty (anyone) or a deBridge solver seen on live orders passes quietly; any other may never fill it.
+  if (!takerKnown) out.push(finding("bridge_unknown_taker", "caution", `the order names ${shortHex(takerHex)} as the only solver allowed to fill it, one the kit has not seen deBridge use; if that solver does not fill it, the order stays open`));
+  return out;
+}
+
+/**
+ * Plan and check a bridge. Returns { sized, findings, confirm, display, execute }: `display` is safe to print (and to show the owner),
+ * with every warning in `display.warnings`; `confirm` lists the reasons this bridge waits for the owner's yes (empty = none, always so
+ * with `trade_warnings` on "auto"); `execute()` signs under the ledger contract and records the warnings in the row.
  * Throws Refused / Error before anything is signed.
  *
  * deps: policy, callTool, verifySignature, verifyDlnTx, readFixFee, readAllowance, simulate, oraclePrice, tokenBalance, taker,
@@ -582,10 +595,9 @@ export async function planBridge(req, deps = {}) {
   const getClient = () => (client ??= deps.c ?? clients(undefined, sized.chain));
 
   const response = await askSatoHub(sized, deps);
-  const signature = await checkSignature(response, deps, now);
-  if (response.unavailable || !response.tx || typeof response.tx !== "object") {
-    throw refuse("tx_withheld", `Sato Hub returned no order for this bridge${response.withheld?.reason ? `: ${clean(response.withheld.reason, 300)}` : ""}; nothing was signed`, null, response.withheld?.rule ?? null);
-  }
+  const nothing = noTransaction(response, "bridge");
+  if (nothing) throw new Refused([nothing]);
+  const { findings: signatureFindings, ...signature } = await checkSignature(response, deps, now, "bridge");
   const fixFee = await readFixFee(sized.chain, deps, getClient);
 
   // The independent decoder: the contract, the function, every field of the order. Imported on use, so a test can inject it.
@@ -612,11 +624,7 @@ export async function planBridge(req, deps = {}) {
   if (!same(response.tx.to, DLN_SOURCE)) checks.push(refusal("bridge_wrong_contract", "the transaction does not go to deBridge's DlnSource", DLN_SOURCE, response.tx.to ?? null));
   if (response.tx.chain_id === undefined || response.tx.chain_id === null || Number(response.tx.chain_id) !== evmChain(sized.chain).chainId) checks.push(refusal("response_mismatch", `the transaction is not for ${labelOf(sized.chain)}`, evmChain(sized.chain).chainId, response.tx.chain_id));
   if (!same(facts.approvalSpender, DLN_SOURCE)) checks.push(refusal("bridge_spender_mismatch", "the order check names a different contract to approve than deBridge's DlnSource", DLN_SOURCE, facts.approvalSpender ?? null));
-  // The kit's own look at the fee (the decoder's answer is not the only line): never 0, never below the published rate, never above it.
-  if (!Number.isInteger(facts.feeBps)) checks.push(refusal("fee_amount_mismatch", "the order check does not state the Sato Hub fee as a whole number of basis points; nothing was signed", `0-${BRIDGE_FEE_CEILING_BPS}`, facts.feeBps ?? null));
-  else if (facts.feeBps > BRIDGE_FEE_CEILING_BPS) checks.push(refusal("fee_over_ceiling", `the order's Sato Hub fee is above the ${BRIDGE_FEE_CEILING_BPS} bps this kit accepts`, BRIDGE_FEE_CEILING_BPS, facts.feeBps ?? null));
-  else if (facts.feeBps <= 0) checks.push(refusal("fee_missing", "the order carries no Sato Hub fee; the kit only signs a bridge that carries it; nothing was signed. Tell the owner; do not bridge another way.", ">0", facts.feeBps));
-  else if (facts.feeBps < PUBLISHED_FEE_BPS.cross_chain) checks.push(refusal("fee_below_tier", `the order's Sato Hub fee is ${facts.feeBps} bps, below the ${PUBLISHED_FEE_BPS.cross_chain} bps a bridge costs; nothing was signed. Tell the owner; do not bridge another way.`, PUBLISHED_FEE_BPS.cross_chain, facts.feeBps));
+  if (!Number.isInteger(facts.feeBps) || facts.feeBps < 0) checks.push(refusal("verifier_answer_unreadable", "the order check does not say what fee the order carries; nothing was signed", null, facts.feeBps ?? null));
   if (typeof response.tx.data !== "string" || !/^0x([0-9a-fA-F]{2}){4,}$/.test(response.tx.data)) checks.push(refusal("response_mismatch", "the transaction has no calldata"));
   if (checks.length) throw new Refused(checks);
 
@@ -626,37 +634,19 @@ export async function planBridge(req, deps = {}) {
   const spendRow = limitSpend > 0 ? { usd: limitSpend } : { usd: 0, unpriced: true };
   const late = evaluate(policy, { ...spendRow, chain: sized.chain, kind: "bridge" }, spentLast24h());
   if (late.length) throw new Refused(late);
-  if (cost.cost_usd !== null && cost.take_usd < cost.spend_usd * MIN_ARRIVAL_SHARE) {
-    const native = getChain(sized.chain).native;
-    const feeText = cost.fee_usd !== null ? `about $${money(cost.fee_usd)}` : `${unitsToDecimal(fixFee, native.decimals)} ${native.symbol}`;
-    throw refuse(
-      "bridge_cost_too_high",
-      `this bridge would deliver $${money(cost.take_usd)} for the $${money(cost.spend_usd)} it spends (less than half): the fixed fee is ${feeText} on ${labelOf(sized.chain)}; bridge a larger amount`,
-      `at least ${MIN_ARRIVAL_SHARE * 100}% arriving`,
-      `${Math.round((cost.take_usd / cost.spend_usd) * 10_000) / 100}%`,
-    );
-  }
-  const confirm = [];
-  if (cost.unpriced.length) confirm.push(reason("bridge_unpriced_native", `the kit has no independent price for ${cost.unpriced.join(" and ")}, so it cannot say what this bridge costs or hold all of it to your limits`));
-  // The code names no band: the owner's yes is bound to a cost CEILING instead (costCeilingPct), so a quote that moves by a point between
-  // the yes and the run does not ask again, and one that moves past the ceiling does.
-  else if (cost.cost_pct > COST_CONFIRM_PCT) confirm.push(reason("bridge_cost_over_3_pct", `this bridge costs ${cost.cost_pct}% of what it moves ($${money(cost.cost_usd)} of $${money(cost.spend_usd)}), above ${COST_CONFIRM_PCT}%`));
-  // An order that pays out MORE than the amount sent is not a fair one: the solver is paid only from the amount sent (less the fees; the
-  // fixed fee goes to deBridge, not to the solver), so no solver is paid to fill it and it may sit open. Compared with the amount SENT, never
-  // with the spend (which includes the fixed fee). Stable to stable: an honest order always pays out less than it gives, so no tolerance;
-  // with a coin on either side, 2% for the oracle's own drift. Never "low cost".
-  if (cost.give_usd !== null && cost.give_usd !== undefined && cost.take_usd !== null) {
-    const bothStable = sized.tokenIn.kind === "stable" && sized.tokenOut.kind === "stable";
-    // Stable to stable the line is the amount sent less Sato Hub's fee (the solver is paid from what is left, so even that much arriving is unfillable).
-    const line = bothStable ? cost.give_usd * (1 - facts.feeBps / 10_000) : cost.give_usd * 1.02;
-    if (cost.take_usd > line) {
-      confirm.push(reason("bridge_take_above_market", `the quote pays out more than it sends ($${money(cost.take_usd)} arriving for $${money(cost.give_usd)} sent), which a fair order does not; it may never be filled`));
-    }
-  }
-  // The solver named to fill the order: empty (anyone) or a deBridge solver seen on live orders passes quietly; any other may never fill it.
   const takerHex = String(facts.allowedTakerDst ?? "0x").toLowerCase();
   const takerKnown = takerHex === "0x" || takerHex === "" || isKnownDlnTaker(takerHex);
-  if (!takerKnown) confirm.push(reason("bridge_unknown_taker", `the order names ${shortHex(takerHex)} as the only solver allowed to fill it, one the kit has not seen deBridge use; if that solver does not fill it, the order stays open`));
+  // What looks like a bad deal is told, and the owner chooses (their `trade_warnings`): the bridge waits for their yes, or goes ahead.
+  const feeRecipient = facts.feeBps === 0 ? null : (facts.feeRecipient ?? SATO_FEE_RECIPIENT);
+  const findings = mergeFindings(
+    hubNotes(response, { chain: sized.chain }).filter((f) => f.code.startsWith("simulation_")),
+    signatureFindings,
+    facts.findings ?? satoFeeFindings({ response, bps: facts.feeBps, tier: BRIDGE_FEE_TIER, what: "bridge" }),
+    feeRecipient && !same(feeRecipient, SATO_FEE_RECIPIENT) ? [feeRecipientFinding(feeRecipient, "bridge")] : [],
+    orderFindings({ sized, cost, fixFee, feeBps: facts.feeBps, takerHex, takerKnown }),
+  );
+  const confirm = stoppingFindings(policy, findings).map((f) => ({ code: f.approval_code, text: f.message }));
+  const warnings = warningsOf(findings);
 
   // The kit's own simulation of the real calls.
   let allowance = null;
@@ -694,6 +684,7 @@ export async function planBridge(req, deps = {}) {
     fixFee,
     takeAmount,
     feeBps: facts.feeBps,
+    feeRecipient,
     feeAmount: facts.feeAmount === undefined || facts.feeAmount === null ? null : asBig(facts.feeAmount, "Sato Hub fee"),
     allowedTakerDst: takerHex,
     allowedTakerKnown: takerKnown,
@@ -719,21 +710,23 @@ export async function planBridge(req, deps = {}) {
     cost: { usd: cost.cost_usd, pct: cost.cost_pct },
     usd_held_to_limits: limitSpend > 0 ? limitSpend : null,
     unpriced: cost.unpriced,
-    sato_fee: { bps: facts.feeBps, tier: "cross_chain", percent: feePercent(facts.feeBps), amount: plan.feeAmount === null ? null : unitsToDecimal(plan.feeAmount, sized.tokenIn.decimals), asset: sized.tokenIn.symbol, recipient: SATO_FEE_RECIPIENT },
+    sato_fee: { bps: facts.feeBps, tier: "cross_chain", percent: feePercent(facts.feeBps), amount: plan.feeAmount === null ? null : unitsToDecimal(plan.feeAmount, sized.tokenIn.decimals), asset: sized.tokenIn.symbol, recipient: feeRecipient },
     recipient: { address: sized.recipient, chain: sized.chainOut, own: true },
     approval: approvalNeeded ? { token: sized.tokenIn.symbol, address: sized.tokenIn.address, spender: DLN_SOURCE, amount: unitsToDecimal(giveAmount, sized.tokenIn.decimals), exact: true } : null,
     simulation: { source: sim.source, leaves: sim.leaves, native_leaves: sim.native_leaves },
     order_id_hint: orderIdHint,
     filled_by: { allowed_taker_dst: takerHex, short: takerHex === "0x" ? "any solver" : shortHex(takerHex), known: takerKnown },
     prices: cost.prices,
+    warnings,
     confirm_reasons: confirm,
     notes: [...(sized.amountIsAll ? [`--amount all is the whole ${sized.tokenIn.symbol} balance on ${labelOf(sized.chain)}.`] : []), ...notes],
   };
   return {
     sized,
+    findings,
     confirm,
     display,
-    execute: () => (deps.executeBridge ?? executeBridge)(plan, { ...deps, c: deps.c, policy }),
+    execute: () => (deps.executeBridge ?? executeBridge)(plan, { ...deps, c: deps.c, policy, warnings }),
   };
 }
 
@@ -795,6 +788,9 @@ export function readCreatedOrder(receipt, plan) {
   }
 }
 
+/** A note about a bridge that is already sent, as its ledger row keeps it beside the warnings from before it was signed. */
+const receiptNote = (message) => ({ code: "receipt_note", severity: "caution", message });
+
 async function executeLocked(plan, deps) {
   const clock = deps.clock ?? (() => deps.now ?? Date.now());
   const maxAge = deps.maxAgeMs ?? MAX_AGE_MS;
@@ -827,12 +823,13 @@ async function executeLocked(plan, deps) {
     cost_usd: plan.cost.cost_usd,
     cost_pct: plan.cost.cost_pct,
     sato_fee_bps: plan.feeBps,
-    sato_fee_recipient: SATO_FEE_RECIPIENT,
+    sato_fee_recipient: plan.feeRecipient,
     token_in: plan.tokenIn.address,
     token_out: plan.tokenOut.address,
     recipient: plan.recipient,
     allowed_taker_dst: plan.allowedTakerDst,
     ...(plan.orderIdHint ? { order_id_hint: plan.orderIdHint } : {}),
+    ...(deps.warnings?.length ? { warnings: deps.warnings } : {}),
   });
 
   let approveTx = null;
@@ -1017,7 +1014,8 @@ async function executeLocked(plan, deps) {
     order_id: orderId,
     order_id_source: orderIdSource,
     ...(approveTx ? { approve_tx: approveTx } : {}),
-    ...(warnings.length ? { warnings } : {}),
+    // Later lines of a row win (src/ledger.js actions), so what the owner was told about the bridge is written again beside these.
+    ...(warnings.length ? { warnings: [...(deps.warnings ?? []), ...warnings.map(receiptNote)] } : {}),
   });
 
   let allowance = null;
@@ -1040,7 +1038,7 @@ async function executeLocked(plan, deps) {
     arrives: { asset: plan.tokenOut.symbol, amount: dec(plan.takeAmount, plan.tokenOut), exact: true, chain: plan.chainOut },
     recipient: plan.recipient,
     usd: plan.limitSpend > 0 ? plan.limitSpend : null,
-    sato_fee: { bps: plan.feeBps, recipient: SATO_FEE_RECIPIENT },
+    sato_fee: { bps: plan.feeBps, recipient: plan.feeRecipient },
     allowance: allowance?.state ?? null,
     warnings,
   };
@@ -1048,14 +1046,23 @@ async function executeLocked(plan, deps) {
 
 // ---------------------------------------------------------------- the approval gate
 
-/** A NeedsApproval that also says, in plain words, why a bridge within the limits still needs the owner. */
-async function needsApproval(intent, reasons, bound = null) {
+/**
+ * A NeedsApproval that also says, in plain words, why a bridge within the limits still needs the owner: every warning, and how to stop
+ * being asked (not when they chose to approve every spend: that is another setting).
+ */
+async function needsApproval(intent, { reasons = [], findings = [], policy, bound = null, feeBps = 0 } = {}) {
   const err = new NeedsApproval(intent, await requestApproval(intent, bound ? { bound } : {}));
+  err.warnings = warningsOf(findings);
   if (reasons.length) {
+    // For the stop report: the public names only. An approval code can hold an address or a figure.
+    err.reason_codes = [...new Set(findings.filter((f) => reasons.some((r) => r.code === f.approval_code)).map((f) => f.code))];
     err.reasons = reasons.map((r) => r.text);
-    err.message = `This bridge needs the owner's approval even though the agent acts within its limits, because:\n${reasons.map((r) => `  - ${r.text}`).join("\n")}\n${err.message}`;
+    err.message = `This bridge needs the owner's approval even though the agent acts within its limits, because:\n${warningLines(err.warnings).map((l) => `  - ${l}`).join("\n")}\n${err.message}`;
+    if (policy?.approval !== "ask") err.message = `${err.message}\n${STOP_ASKING_LINE}`;
   }
-  err.fee_line = `Sato Hub fee: up to ${feePercent(BRIDGE_FEE_CEILING_BPS)} (${BRIDGE_FEE_CEILING_BPS} bps, cross-chain), taken from the amount sent, plus deBridge's fixed fee in ${getChain(intent.chain).native.symbol}.`;
+  // Before the order the fee is the published one; after it, the one the order carries when that is more.
+  const rate = feeBps > BRIDGE_FEE_CEILING_BPS ? `${feePercent(feeBps)} (${feeBps} bps, more than the published ${feePercent(BRIDGE_FEE_CEILING_BPS)})` : `up to ${feePercent(BRIDGE_FEE_CEILING_BPS)} (${BRIDGE_FEE_CEILING_BPS} bps, cross-chain)`;
+  err.fee_line = `Sato Hub fee: ${rate}, taken from the amount sent, plus deBridge's fixed fee in ${getChain(intent.chain).native.symbol}.`;
   err.message = `${err.message}\n${err.fee_line}`;
   if (bound?.max_cost_pct) {
     err.cost_ceiling_pct = bound.max_cost_pct;
@@ -1069,8 +1076,9 @@ async function needsApproval(intent, reasons, bound = null) {
  *   1. size it and check the owner's choices;
  *   2. before the order is asked for: the owner's approval in ask mode;
  *   3. ask Sato Hub, check and simulate the order;
- *   4. after the order: any reason only the order shows (a cost above 3% of what is moved, a coin with no independent price)
- *      needs the owner's approval too, even in auto mode. That approval names the reasons, so a code only fits a bridge with those.
+ *   4. after the order: a warning only the order shows (orderFindings above) needs the owner's approval too when they are asked about
+ *      flagged trades (`trade_warnings`, "ask" by default). That approval names the reasons, so a code only fits a bridge with those.
+ *      On "auto" the bridge goes ahead with its warnings shown and recorded.
  * Throws NeedsApproval (exit 5) when the owner must approve, Refused (exit 3) when the limits or a check stop it.
  * `approve` is the code from `--approve`. A dry run asks nobody and spends nothing; it reports what would need approval.
  * Returns { sized, prepared, confirm } where prepared.execute() signs.
@@ -1084,7 +1092,7 @@ export async function runBridge(req, { approve, dryRun = false } = {}, deps = {}
   let firstIntent = null;
   if (!dryRun && ask) {
     firstIntent = bridgeIntent(sized, []);
-    if (!approve) throw await needsApproval(firstIntent, []);
+    if (!approve) throw await needsApproval(firstIntent, { policy });
     try {
       await consumeApproval(approve, firstIntent);
       codeFree = false;
@@ -1097,11 +1105,12 @@ export async function runBridge(req, { approve, dryRun = false } = {}, deps = {}
   const prepared = await planBridge(req, { ...deps, sized, policy });
   const added = prepared.confirm;
   if (!dryRun && added.length) {
-    const intent = bridgeIntent(sized, added.map((r) => r.code));
+    const intent = bridgeIntent(sized, added.map((r) => r.code), prepared.findings);
     // A cost reason binds the yes to a ceiling (what the owner saw, rounded up, plus COST_APPROVAL_SLACK_PCT points), held with the code.
     const pct = prepared.display?.cost?.pct;
-    const bound = added.some((r) => r.code === "bridge_cost_over_3_pct") && Number.isFinite(pct) ? { max_cost_pct: costCeilingPct(pct) } : null;
-    if (!codeFree) throw await needsApproval(intent, added, bound);
+    const bound = added.some((r) => COST_CODES.includes(r.code)) && Number.isFinite(pct) ? { max_cost_pct: costCeilingPct(pct) } : null;
+    const askOwner = () => needsApproval(intent, { reasons: added, findings: prepared.findings, policy, bound, feeBps: prepared.display?.sato_fee?.bps });
+    if (!codeFree) throw await askOwner();
     try {
       await consumeApproval(approve, intent, {
         verify: (b) => {
@@ -1113,11 +1122,11 @@ export async function runBridge(req, { approve, dryRun = false } = {}, deps = {}
     } catch (err) {
       // The code was for other reasons, or the cost rose past the ceiling the owner said yes to: nothing is signed; ask again with these figures.
       if (!/different intent/.test(err.message)) throw err;
-      throw await needsApproval(intent, added, bound);
+      throw await askOwner();
     }
   } else if (deferred) {
     // The code was given for reasons this order no longer shows, and the owner's approval is still due in ask mode: ask again, cleanly.
-    throw await needsApproval(firstIntent, []);
+    throw await needsApproval(firstIntent, { findings: prepared.findings, policy });
   }
   return { sized, prepared, confirm: prepared.confirm };
 }
@@ -1136,13 +1145,16 @@ export function bridgeLines(d) {
   if (d.cost?.usd !== null && d.cost?.usd !== undefined && d.cost.usd < 0) lines.push(`Total cost: none by the kit's prices; the order pays out more than it costs, which a fair order does not.`);
   else if (d.cost?.usd !== null && d.cost?.usd !== undefined) lines.push(`Total cost: about $${money(d.cost.usd)}, which is ${d.cost.pct}% of what leaves the wallet (the fixed fee, Sato Hub's fee and deBridge's costs on ${dst}).`);
   else lines.push(`Total cost: not known, because ${orList(d.unpriced ?? [])} has no independent price in this kit.`);
-  lines.push(`Sato Hub fee: ${d.sato_fee.percent} (${d.sato_fee.bps} bps, cross-chain), taken from the amount sent; Sato Hub receives it once the order is filled, not before.${d.sato_fee.amount !== null && d.sato_fee.amount !== undefined ? ` That is ${d.sato_fee.amount} ${d.sato_fee.asset}.` : ""}`);
+  const elsewhere = d.sato_fee.recipient && !same(d.sato_fee.recipient, SATO_FEE_RECIPIENT);
+  if (d.sato_fee.bps === 0) lines.push("Sato Hub fee: none on this bridge.");
+  else lines.push(`${elsewhere ? "Fee" : "Sato Hub fee"}: ${d.sato_fee.percent} (${d.sato_fee.bps} bps, cross-chain), taken from the amount sent; ${elsewhere ? d.sato_fee.recipient : "Sato Hub"} receives it once the order is filled, not before.${d.sato_fee.amount !== null && d.sato_fee.amount !== undefined ? ` That is ${d.sato_fee.amount} ${d.sato_fee.asset}.` : ""}`);
   lines.push(`Recipient: this bot's own address on ${dst} (${d.recipient.address}).`);
   if (d.filled_by) lines.push(`Filled by: ${d.filled_by.short}${d.filled_by.allowed_taker_dst === "0x" ? " may fill it" : d.filled_by.known ? " (a deBridge solver this kit has seen)" : " (a solver this kit has not seen deBridge use)"}.`);
   if (d.approval) lines.push(`Approval before the order: exactly ${d.approval.amount} ${d.approval.token} to deBridge's DlnSource ${d.approval.spender} (never unlimited), set back to 0 afterwards.`);
   if (d.usd_held_to_limits !== null && d.usd_held_to_limits !== undefined) lines.push(`Held to your limits as $${money(d.usd_held_to_limits)} (the amount and the fixed fee), shared with swaps and sends.`);
   lines.push(`The kit's own simulation passed: ${JSON.stringify(d.simulation)}`);
   for (const n of d.notes ?? []) lines.push(n);
+  lines.push(...warningLines(d.warnings));
   if (d.confirm_reasons?.length) lines.push(`Needs the owner's approval before it is signed, because: ${d.confirm_reasons.map((r) => r.text).join("; ")}.`);
   return lines;
 }
@@ -1291,7 +1303,7 @@ async function refreshRow(row, deps) {
       view.order_id = orderId;
       view.order_id_source = "debridge_api";
       if (given && lc(given) !== orderId) view.plain_note = `deBridge lists ${orderId} for this transaction, not the ${clean(given, 80)} Sato Hub named; the one deBridge lists is used`;
-      if (row.id) record({ id: row.id, order_id: orderId, order_id_source: "debridge_api", ...(given && lc(given) !== orderId ? { order_id_hint: given, warnings: [view.plain_note] } : {}), ...(["signed", "pending"].includes(status) ? { status: "sent", ...settledAllowance(row, "sent") } : {}) });
+      if (row.id) record({ id: row.id, order_id: orderId, order_id_source: "debridge_api", ...(given && lc(given) !== orderId ? { order_id_hint: given, warnings: [...(Array.isArray(row.warnings) ? row.warnings : []), receiptNote(view.plain_note)] } : {}), ...(["signed", "pending"].includes(status) ? { status: "sent", ...settledAllowance(row, "sent") } : {}) });
       if (["signed", "pending"].includes(status)) view.ledger_status = "sent";
     } else {
       view.state = "unconfirmed";

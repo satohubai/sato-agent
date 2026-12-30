@@ -129,3 +129,26 @@ test("a limit buy goes through the real `swap`: a quote that can pay less than t
   assert.equal(swaps(), 1);
   assert.equal(k.readRules().rules[0].enabled, false);
 });
+
+test("a flagged swap follows the owner's --trade-warnings: `ask` skips the run and names the setting, `auto` runs it with the warning recorded", async () => {
+  const k = await kit();
+  const swaps = () => readFileSync(SWAPS, "utf8").split("\n").filter(Boolean).length;
+  const before = swaps();
+  k.setPolicy({ swapSlippageBps: "400" });
+  raisesTakeEffect();
+  const flagged = { do: "swap", chain: "base", from: "USDC", to: "ETH", amount: "10", "slippage-bps": "400", schedule: "every 1d" };
+  const at = (r) => Date.parse(r.created_at) + 500;
+  const asks = keep(k, "recurring", flagged);
+  const [skipped] = (await k.runDue({ clock: () => at(asks) })).runs;
+  assert.equal(skipped.state, "needs_approval", JSON.stringify(skipped));
+  assert.match(skipped.message, /sato-agent policy set --trade-warnings auto/);
+  assert.deepEqual(skipped.warnings.map((w) => w.code), ["slippage_over_300_bps"]);
+  assert.equal(swaps(), before);
+
+  k.setPolicy({ tradeWarnings: "auto" });
+  const goes = keep(k, "recurring", flagged);
+  const [ran] = (await k.runDue({ clock: () => at(goes) })).runs;
+  assert.equal(ran.state, "ok", JSON.stringify(ran));
+  assert.deepEqual(ran.warnings.map((w) => w.code), ["slippage_over_300_bps"]);
+  assert.equal(swaps(), before + 1);
+});

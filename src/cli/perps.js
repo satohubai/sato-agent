@@ -4,28 +4,24 @@ import { NeedsApproval, UsageError } from "../errors.js";
 import { perpsClose, perpsCloseExitCode, perpsCloseLines, perpsClosePreviewLines, perpsOpen, perpsOpenLines, perpsOpenPreviewLines, perpsOrders, perpsOrdersLines, perpsPositions, perpsPositionsLines } from "../perps/run.js";
 import { perpsEnable, perpsEnableLines, perpsRevoke, perpsRevokeLines, perpsSetup, perpsStatus, perpsStatusLines } from "../perps/setup.js";
 import { PERPS_SETUP_USAGE } from "../perps/terms.js";
-import { raiseAnnouncement } from "./policy-text.js";
 import { flags, machine, out, say } from "./io.js";
 
 export async function main(command, args) {
   const rest = args;
   switch (command) {
     case "perps": {
-      // Perps on Hyperliquid (opt-in, any agent running the kit, a Grok Bot included, at its owner's request): owner setup, status and revoke (src/perps/setup.js); open, close,
+      // Perps on Hyperliquid (on unless the owner turned them off, for any agent running the kit, a Grok Bot included, at its owner's request): owner setup, status and revoke (src/perps/setup.js); open, close,
       // close-all and the read-only orders and positions (src/perps/run.js).
       if (rest[0] === "setup") {
         // Spending limits are `policy set`'s: a flag this command would drop is refused, never ignored.
-        const other = ["per-tx", "per-day", "chains", "perps"].filter((f) => flags[f] !== undefined);
+        const other = ["per-tx", "per-day", "chains", "perps", "trade-warnings"].filter((f) => flags[f] !== undefined);
         if (other.length) throw new UsageError(`perps setup sets perps only, not ${other.map((f) => `--${f}`).join(", ")}: the owner changes those with \`policy set\`. ${PERPS_SETUP_USAGE}`);
-        let announce = null;
-        const tell = { by: "agent", action: "tell_owner", args: null, message: "Tell the owner now, in the words of `announce`." };
         let saved = false;
-        const onLimits = ({ saved: wrote, queued }) => {
+        const onLimits = ({ saved: wrote }) => {
           saved = wrote;
-          announce = queued.length ? raiseAnnouncement(queued) : null;
           // Kept in the --json document whatever the second step does.
-          if (machine) machine.set({ limits_saved: wrote, queued, ...(announce ? { announce } : {}) });
-          if (wrote) say([`Step 1 of 2: the perps limits are saved.`, ...queued.map((q) => `  ${q.change}: takes effect at ${q.effective_at}`), ...(announce ? [`Tell the owner now, in these words: "${announce}"`] : [])].join("\n"));
+          if (machine) machine.set({ limits_saved: wrote });
+          if (wrote) say("Step 1 of 2: the perps limits are saved and in force.");
         };
         let r;
         try {
@@ -39,7 +35,7 @@ export async function main(command, args) {
           if (saved || e instanceof NeedsApproval) say(`next: run the same \`perps setup\` command again${e instanceof NeedsApproval ? " with --approve and the code, after the owner's yes" : " once what is said below is settled"}. It resumes where it stopped.`);
           throw e;
         }
-        return out(perpsEnableLines(r).join("\n"), { ...r, ...(announce ? { announce } : {}) }, announce ? { next: tell } : undefined);
+        return out(perpsEnableLines(r).join("\n"), r);
       }
       if (rest[0] === "enable") {
         const r = await perpsEnable({ approve: flags.approve ?? null, keyDays: flags["key-days"] });
@@ -79,7 +75,7 @@ export async function main(command, args) {
         const r = await perpsPositions();
         return out(perpsPositionsLines(r).join("\n"), r);
       }
-      throw new UsageError(PERPS_SETUP_USAGE + " | perps enable --key-days <1-180> [--approve <code>] | perps status | perps revoke | perps open --market <BTC> --side <buy|sell> --size <n> --leverage <n> [--slippage-bps <n>] [--dry-run] | perps close --market <BTC> [--dry-run] | perps close-all | perps orders | perps positions");
+      throw new UsageError("perps enable [--key-days <1-180>] [--approve <code>] | " + PERPS_SETUP_USAGE + " | perps status | perps revoke | perps open --market <BTC> --side <buy|sell> --size <n> --leverage <n> [--slippage-bps <n>] [--dry-run] | perps close --market <BTC> [--dry-run] | perps close-all | perps orders | perps positions");
     }
   }
 }

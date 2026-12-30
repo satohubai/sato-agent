@@ -196,7 +196,7 @@ test("the key that may move funds, the wrong portfolio, a silent answer and a vi
   assert.equal((await json(ex("status"))).doc.trading, "ready");
 });
 
-test("the owner enables with an approval code, and it starts a day later; a raise asks again, a lower limit does not", async () => {
+test("the owner enables with an approval code and it is in force at once; a raise asks again, a lower limit does not", async () => {
   assert.equal((await run(ORDER())).status, 3);
   const args = ex("enable", "--per-order", "25", "--per-day", "100");
   const asked = await run(args);
@@ -206,7 +206,11 @@ test("the owner enables with an approval code, and it starts a day later; a rais
   assert.ok(code, asked.all);
   const approved = await run([...args, "--approve", code]);
   assert.equal(approved.status, 0, approved.all);
-  assert.match((await run(ORDER())).stderr, /exchange_not_yet_enabled/);
+  // In force as soon as it is approved: the new limit is the one that binds, with no day of waiting.
+  const over = await run(ORDER({ size: "0.3" }));
+  assert.equal(over.status, 3, over.all);
+  assert.match(over.stderr, /exchange_per_order/);
+  assert.doesNotMatch(over.stderr, /exchange_not_yet_enabled/);
   assert.notEqual((await run([...args, "--approve", code])).status, 0, "a code works once");
 
   await enabled({ per_order_usd: "25" });

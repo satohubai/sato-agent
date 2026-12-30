@@ -48,7 +48,6 @@ export function createAuthority({ now = () => Date.now(), kitStopped = () => rea
       .map(([, job]) => job),
     stopped: state.stop !== null || kitStopped(),
     riskReducing,
-    paused_until: state.paused_until,
   });
 
   /** The job `job_id`, or an answer that says it is not in a state the change can start from. */
@@ -178,7 +177,7 @@ export function createAuthority({ now = () => Date.now(), kitStopped = () => rea
     },
 
     /**
-     * Once, into an empty authority: the limits, the waiting raises, the history, the open spends and the pause of the kit
+     * Once, into an empty authority: the limits, the history and the open spends of the kit
      * folder. The folder's own files are only read. Refused while the folder is frozen.
      */
     importFromLedger() {
@@ -187,7 +186,7 @@ export function createAuthority({ now = () => Date.now(), kitStopped = () => rea
       if (folder.frozen.length) return { ok: false, reason: "frozen", problems: folder.frozen };
       return locked((l, t) => {
         if (l.seq !== 0) return { ok: false, reason: "not_empty" };
-        append(l, { type: "imported", at: at(t), grant: folder.grant, revision: 1, jobs: folder.jobs, paused_until: folder.paused_until, skipped: folder.skipped });
+        append(l, { type: "imported", at: at(t), grant: folder.grant, revision: 1, jobs: folder.jobs, skipped: folder.skipped });
         return { ok: true, jobs: folder.jobs.length, skipped: folder.skipped };
       });
     },

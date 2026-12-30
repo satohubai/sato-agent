@@ -171,7 +171,8 @@ test("recorded ledger lines become events, without the approval code", async () 
   record({ kind: "stop", status: "stopped", since: new Date().toISOString() });
   record({ kind: "policy", status: "set", queued: [{ part: "max_usd_per_day", change: "raise to 100", effective_at: new Date(Date.now() + 1000).toISOString() }] });
   const types = (await gather({ now: Date.now() + 5000 })).map((e) => e.type);
-  for (const t of ["spend_completed", "needs_owner", "spend_unknown", "stopped", "raise_scheduled", "raise_effective"]) assert.ok(types.includes(t), `${t} in ${types}`);
+  for (const t of ["spend_completed", "needs_owner", "spend_unknown", "stopped", "raise_effective"]) assert.ok(types.includes(t), `${t} in ${types}`);
+  assert.ok(!types.includes("raise_scheduled"), "nothing waits, so nothing is announced as waiting");
   assert.equal((await gather({ now: Date.now() + 6000 })).length, 0, "nothing is told twice");
   await w.flush();
   const all = readFileSync(outboxFile(), "utf8") + w.got.map((g) => g.init.body).join("");
@@ -200,6 +201,10 @@ test("the CLI: approval to add a channel, a refused spend alerted, and the alert
   const keys = (run(["backup", "--reveal"], { SATO_TEST_TTY: "1" }).stdout.match(KEY_LIKE) ?? []).flatMap((k) => [k, k.replace(/^0x/, "")]);
   assert.ok(keys.length >= 2);
 
+  // A limit the owner set, under the $1 sent below.
+  const limit = run(["policy", "set", "--per-tx", "0.5"]);
+  assert.equal(limit.status, 0, limit.all);
+
   const asked = run(["notify", "set", "webhook", "--url", HOOK]);
   assert.equal(asked.status, 5, asked.all);
   assert.ok(!existsSync(join(dir, "notify", "config.json")), "nothing is saved before the approval");
@@ -209,7 +214,7 @@ test("the CLI: approval to add a channel, a refused spend alerted, and the alert
   assert.equal(saved.status, 0, saved.all);
   assert.ok(!saved.all.includes("path-token"), "only the site of a webhook is shown");
 
-  // No limits are set: the spend is refused. The receiver hangs.
+  // Over the owner's limit: the spend is refused. The receiver hangs.
   const refused = run(["send", "--to", "0x000000000000000000000000000000000000dEaD", "--amount", "1", "--chain", "base"]);
   assert.equal(refused.status, 3, refused.all);
   const first = JSON.parse(readFileSync(seen, "utf8").split("\n")[0]);

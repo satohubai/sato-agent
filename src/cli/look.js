@@ -22,9 +22,10 @@ import { describeStore } from "../keystore/index.js";
 import { describeTradingKeys, tradingKeyLine } from "../perps/agent-key.js";
 import { paths, readJson } from "../store.js";
 import { clean } from "../text.js";
+import { newerVersion, newerVersionLine } from "../update-check.js";
 import { VERSION } from "../version.js";
 import { addresses, addressFor, walletExists } from "../wallet.js";
-import { flags, kindLabel, out, usdText } from "./io.js";
+import { errLine, flags, kindLabel, out, usdText } from "./io.js";
 import { policyText } from "./policy-text.js";
 import { describeSigners } from "../signers/sign.js";
 import { signerLines } from "../signer-lines.js";
@@ -73,6 +74,7 @@ export async function main(command, args) {
     case "balance": {
       const a = addresses();
       const chains = allowedChains(loadPolicy({ unverified: true }));
+      const update = newerVersion(); // asked while the chains are read
       // Read in parallel, kept in the owner's chain order (not the order the answers come back in), so the JSON never shuffles.
       const res = Object.fromEntries(
         await Promise.all(
@@ -92,7 +94,10 @@ export async function main(command, args) {
         const held = [...stablesOf(c).map(([s]) => `${r[s.toLowerCase()]} ${s}`), `${r[gas.toLowerCase()]} ${gas}`].join(", ");
         return `${labelOf(c).padEnd(6)}  ${r.error ? `${r.address}: unavailable (${r.error})` : `${r.address}: ${held}`}`;
       };
-      return out(chains.map(line).join("\n"), res);
+      out(chains.map(line).join("\n"), res);
+      const newer = await update;
+      if (newer) errLine(newerVersionLine(newer)); // stderr, also with --json: the document stays one entry per chain
+      return;
     }
     case "history": {
       const windows = { "24h": 864e5, "7d": 7 * 864e5, "30d": 30 * 864e5, all: Infinity };

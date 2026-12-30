@@ -17,3 +17,6 @@ process.env.SATO_AGENT_KEYSTORE ??= "file";
 
 // A test cannot open a terminal, so it says it is one (test/keystore.test.js and the backup tests).
 if (process.env.SATO_TEST_TTY === "1") Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+
+// `balance` asks npm for the newest version. Tests of that turn it back on (test/update-check.test.js).
+process.env.SATO_AGENT_UPDATE_CHECK ??= "off";

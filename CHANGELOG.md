@@ -27,6 +27,8 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
   note. A fee above the published rate, or paid to an address that is not Sato Hub's, is a high warning and you choose; your yes
   covers the rate shown and nothing higher. So is an answer whose signature the kit cannot confirm. The same goes for perps: the order pays only Sato Hub's own address, and at most the
   published 0.05%. What the kit reads in the transaction itself still has to match the trade.
+- **The kit says when a newer version is out.** `balance` asks npm for the newest version and prints one line with the install
+  command. It installs nothing, and `SATO_AGENT_UPDATE_CHECK=off` turns it off. BOT.md now has a bot offer the update to its owner.
 - **Sato Hub's own simulation is no longer required.** When Sato Hub could not simulate a trade, the kit says so and goes on with its
   own simulation. Before, it refused.
 - **No slippage ceiling.** Before, the kit stopped at 5% whatever you set.

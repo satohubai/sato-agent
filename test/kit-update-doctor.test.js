@@ -241,7 +241,7 @@ test("doctor: version, pause, chains, the last swap note and perps; changes no r
   const r = doctorReport();
   const text = doctorLines(r).join("\n");
   assert.equal(r.version, VERSION);
-  assert.equal(r.latest.checked, false, "no update check exists in the kit, so none is made");
+  assert.equal(r.latest.checked, false, "doctor asks the network nothing");
   assert.equal(r.seal.sealed, true);
   assert.equal("pause" in r, false);
   assert.deepEqual(r.chains, ["base", "solana"]);

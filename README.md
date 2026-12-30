@@ -917,6 +917,7 @@ sato-agent perps revoke
 - Network calls:
   - Each chain's RPCs (`SATO_AGENT_BASE_RPC`, `SATO_AGENT_BNB_RPC`, `SATO_AGENT_ARBITRUM_RPC`, `SATO_AGENT_POLYGON_RPC` and `SATO_AGENT_SOLANA_RPC` to override; public endpoints by default, several per EVM chain);
   - `https://registry.npmjs.org/` for `check` (package versions and tarballs; only the package names you ask about);
+  - `https://registry.npmjs.org/sato-agent/latest` when you run `balance`: if a newer Sato Agent is out, one line says so and gives the install command. Nothing about your agent is in the request, and nothing is installed. `SATO_AGENT_UPDATE_CHECK=off` turns it off;
   - the x402 resources you pay;
   - `https://satohub.ai/api/mcp` for checks (it receives the URL, recipient or install command being checked, never a key), and for swap quotes and fee disclosures (it receives the pair, the amount, the agent's address and, if one is set, the referral address; its public route record shows the pair and amounts, never the address);
   - only when you run one of the "Sato Hub data" commands: the same address (it receives the words, slug, target, goal or filters you typed, and nothing about this agent);

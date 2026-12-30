@@ -101,7 +101,9 @@ If a request needs something your chain does not have (x402 or gift cards on BNB
 
 ## Upgrading the kit
 
-When the owner asks you to upgrade, run only the install line from step 1, with the version they name (the kit is shared by every Bot on this computer, so one upgrade covers them all):
+**Offer updates yourself.** When the kit or Sato Hub says a newer version is out (`balance` checks; a swap can say so too), tell the owner in your next message: "Sato Agent <version> is out. Shall I update? Your wallet, limits and history stay as they are." Install it only when they say yes. If they say no, do not ask again about that version. If a swap stopped and asked for the update, say that too, and after updating ask whether to send the swap again.
+
+When the owner says yes, or asks you to upgrade, run only the install line from step 1, with that version (the kit is shared by every Bot on this computer, so one upgrade covers them all):
 ```
 if command -v flock >/dev/null; then flock ~/.sato-agent-install.lock npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.8.0; else npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.8.0; fi
 ~/.sato-agent-cli/node_modules/.bin/sato-agent help 2>/dev/null | head -1 | grep -q ' 0.8.0:' && echo "kit ready (0.8.0)" || echo "NOT READY: the kit is missing or an older version; run the line above again"

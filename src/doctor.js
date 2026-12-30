@@ -84,8 +84,8 @@ export function doctorReport({ now = Date.now() } = {}) {
   const hasHome = fs.existsSync(home());
   const report = {
     version: VERSION,
-    // The kit has no update check of its own and doctor asks the network nothing; a Sato Hub swap answer says so when a route needs a newer kit.
-    latest: { checked: false, note: "not checked: the kit has no update check of its own; a Sato Hub swap answer says when a route needs a newer kit" },
+    // doctor asks the network nothing. `balance` looks for a newer version (src/update-check.js), and a Sato Hub swap answer can name one.
+    latest: { checked: false, note: "not checked here: `sato-agent balance` says when a newer version is out" },
     folder: hasHome ? "present" : "none",
     wallet: hasHome && fs.existsSync(paths.wallet()) ? "present" : "none",
     evm_address: null,

@@ -2,7 +2,7 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
-## v0.8.0 (unreleased)
+## v0.8.0 (2026-12-30)
 
 ### Changed
 

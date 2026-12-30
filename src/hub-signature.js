@@ -36,10 +36,10 @@ export const JWKS_URL = "https://satohub.ai/.well-known/jwks.json";
  * saying so (`isRevoked` below). A list that is down, empty, or simply lacks the key says nothing about it: the answer is then
  * checked against the pinned key (v0.8.0; an empty list used to stop every swap). A kid is only
  * 8 hex characters of the key's hash, so the key itself is pinned too. When Sato Hub rotates its key, a new kit release adds the
- * new kid here (keep the old one while answers signed with it can still be in flight); an older kit refuses, and says to upgrade.
+ * new kid here (keep the old one while answers signed with it can still be in flight); an older kit warns that it cannot confirm the answer.
  * ROTATION ORDER (Sato Hub side): 1. ship a kit release that pins the new kid (and keeps the old); 2. publish the new key in the JWKS
  * beside the old one, signing with the old; 3. switch `active_kid` to the new key only after bots have had time to upgrade (a kit that
- * does not know the new kid refuses its answers with the upgrade message). To retire a key that leaked, publish it marked as revoked;
+ * does not know the new kid asks its owner about every answer; versions before 0.8.0 refuse them). To retire a key that leaked, publish it marked as revoked;
  * taking it out of the list does not retire it. README: "Sato Hub signing-key rotation".
  * Checked 2026-10-19 against https://satohub.ai/.well-known/jwks.json (active_kid in sato-signing.json: b04bd38b).
  */

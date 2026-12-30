@@ -71,7 +71,9 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
 - **If Jupiter retires the address this version uses for Solana swaps, the kit says so** and gives the update command.
 - **Every stop has an id**, so `doctor` and Sato Hub can say what it was.
 - **A gap in Sato Hub's published key list no longer stops trades.** When the list is empty, cannot be reached or does not carry the key
-  this version was released with, the kit checks the signature with its own copy of that key. A key Sato Hub marks as revoked is not used.
+  this version was released with, the kit checks the signature with its own copy of that key.
+- **A swap or bridge answer signed with a key Sato Hub has revoked is refused**, also with warnings on automatic. Someone else may hold that
+  key, so the answer may not be from Sato Hub.
 - **`repair` keeps the limits you set.** After an earlier repair or an upgrade, it could miss them if the limits file was gone too. It
   now finds them, and says so when there are none to put back.
 - `policy show` and `status` say spending is frozen when the limits file is missing.

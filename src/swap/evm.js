@@ -626,7 +626,6 @@ const SIGNATURE_WHY = Object.freeze({
   missing_signature: "it carries no signature",
   unknown_kid: "it is signed with a key this kit does not know",
   bad_signature: "the signature does not match it",
-  key_revoked: "it is signed with a key Sato Hub has revoked",
   jwks_unavailable: "Sato Hub's published signing key could not be read",
 });
 
@@ -637,6 +636,9 @@ const SIGNATURE_WHY = Object.freeze({
  * says who built the transaction, and the kit checks the transaction itself. An answer whose date is too old, or in the future, is still
  * refused (`signature_stale`), signed or not: its price is not today's, and the caller asks again. An answer with neither a signature
  * nor a date goes ahead with the warning: its age is not known, and the kit's own simulation and the minimum are what hold its price.
+ *
+ * One thing about the signature is a refusal, whatever the owner chose for warnings: a key Sato Hub has said is revoked
+ * (`signing_key_revoked`). Someone else may hold that key, so the answer may be theirs.
  *
  * deps: { verifySignature, maxAgeMs }. `what`: "swap" | "bridge".
  */
@@ -654,6 +656,9 @@ export async function checkSignature(response, deps = {}, now = Date.now(), what
     } catch (err) {
       if (err?.code === "stale") throw stale();
       if (err?.code === "future") throw stale("the response is dated in the future; check this machine's clock, then ask again");
+      if (err?.code === "key_revoked") {
+        throw new Refused([refusal("signing_key_revoked", `this answer was signed with a key Sato Hub no longer uses, so it may not come from Sato Hub. Nothing was signed. Please update Sato Agent to the latest version, then send this same ${what} again. If you already have it, try again later.`)]);
+      }
       if (err instanceof Refused && !err.refusals.every((r) => r.rule === "signature_unverified")) throw err;
       why = SIGNATURE_WHY[err?.code] ?? `the check did not finish (${clean(errText(err), 120)})`;
     }

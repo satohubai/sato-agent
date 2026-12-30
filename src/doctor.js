@@ -34,6 +34,7 @@ const RULE_TEXT = {
   spending_paused: "an older version had paused spending after an upgrade, a repair or a restore; this version never does",
   kit_stopped: "the kit was stopped (`stop`)",
   signature_unverified: "Sato Hub's signature on the answer could not be confirmed (older versions stopped there; this version asks the owner)",
+  signing_key_revoked: "Sato Hub's answer was signed with a key Sato Hub no longer uses; update Sato Agent, then send the swap again",
   signature_stale: "Sato Hub's signed answer was too old",
   sato_paused: "Sato Hub had paused swaps",
   sato_quote_unavailable: "Sato Hub did not return a quote",

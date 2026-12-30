@@ -259,6 +259,16 @@ test("`--min-out` holds on the rebuilt quote, also on \"auto\"", async () => {
 
 // ---------------------------------------------------------------- what stays a refusal
 
+test("Solana: an answer signed with a revoked key is refused on \"ask\" and on \"auto\", and nothing is signed", async () => {
+  const revoked = { verifySignature: () => Promise.reject(Object.assign(new Error("revoked"), { code: "key_revoked" })), body: { meta: { signature: { kid: "x", signed_at: new Date().toISOString() } } } };
+  for (const choice of [ASK, AUTO]) {
+    const rig = solRig(choice, revoked);
+    const err = await caught(runSwap(BUY_SOL, {}, rig.deps));
+    assert.deepEqual(err.refusals?.map((r) => r.rule), ["signing_key_revoked"], String(err?.stack ?? err));
+    assert.equal(rig.signed.length, 0);
+  }
+});
+
 test("Solana: an answer whose signature cannot be checked goes ahead on \"auto\", shown and recorded; \"ask\" asks once, and its code does not cover a worse find", async () => {
   const bad = { verifySignature: () => Promise.reject(new Error("bad_signature")) };
   const auto = solRig(AUTO, bad);

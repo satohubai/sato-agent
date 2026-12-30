@@ -233,6 +233,9 @@ test("an answer whose signature is missing, wrong or cannot be checked is told o
     assert.deepEqual(await rules(verifyCase("usdc-to-eth", { ...o, edit: (r) => ((r.tx.to = STRANGER), o.edit?.(r)) })), ["router_not_pinned"], name);
   }
   assert.equal((await verifyCase("usdc-to-eth")).plan.signature.verified, true);
+  // A revoked key is the exception: someone else may hold it, so the answer is refused.
+  const revoked = { deps: { verifySignature: async () => { throw Object.assign(new Error("revoked"), { code: "key_revoked" }); } } };
+  assert.deepEqual(await rules(verifyCase("usdc-to-eth", revoked)), ["signing_key_revoked"]);
   // An old answer is still refused: the caller asks for a fresh one.
   const old = new Date(Date.now() - 10 * 60_000).toISOString();
   assert.deepEqual(await rules(verifyCase("usdc-to-eth", { edit: (r) => (r.meta.signature.signed_at = old) })), ["signature_stale"]);

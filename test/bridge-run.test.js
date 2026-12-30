@@ -855,6 +855,22 @@ test("an answer that is not signed, or whose signature does not check out, asks 
   await asksOnce(() => small({ verifySignature: async () => { throw new Error("bad_signature"); } }), ["signature_unverified"]);
 });
 
+test("a bridge answer signed with a revoked key is refused, also with warnings on auto", async () => {
+  const revoked = { verifySignature: async () => { throw Object.assign(new Error("revoked"), { code: "key_revoked" }); } };
+  try {
+    for (const tradeWarnings of ["ask", "auto"]) {
+      setup({ tradeWarnings });
+      const w = small(revoked);
+      const err = await B.runBridge(SMALL, {}, w.deps).then(() => null, (e) => e);
+      assert.deepEqual(err?.refusals?.map((r) => r.rule), ["signing_key_revoked"], tradeWarnings);
+      assert.equal(w.state.sent.length, 0, tradeWarnings);
+      assert.match(err.message, /Nothing was signed\. Please update Sato Agent to the latest version, then send this same bridge again/);
+    }
+  } finally {
+    setup({ tradeWarnings: "ask" });
+  }
+});
+
 test("a bridge fee above the rate, or to another address, asks once; the approval binds the figure and the address", async () => {
   const high = await asksOnce(() => small({ take: usdcUnits(9.85), factsExtra: { feeBps: 90 } }), ["fee_above_tier_at_90bps", "fee_not_as_disclosed_at_90bps"]);
   assert.equal(high.intent.fee_max_bps, 90, "the approval states the fee it covers");

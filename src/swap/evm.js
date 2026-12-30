@@ -1530,6 +1530,10 @@ const sellBackProblem = (code, message, observed = null) => ({ checked: false, p
 const cannotSellBack = (message, observed) => sellBackProblem("cannot_sell_back", message, observed);
 const sellBackUnavailable = (intent, why) => sellBackProblem("sell_back_unavailable", `the kit could not check that ${intent.to} can be sold back (${why})`);
 
+/** How often the sell-back test runs when the price moves under it, and the room a retry leaves: 1/200 of what was bought (0.5%). */
+const SELL_BACK_TRIES = 3;
+const SELL_BACK_ROOM_DIVISOR = 200n;
+
 /**
  * Sell back what a purchase of a long-tail token delivers, in ONE more eth_simulateV1 that repeats the buy and then sells
  * the amount the buy delivered (measured in the first simulation) back for the token it was paid with, through a live KyberSwap route
@@ -1554,7 +1558,7 @@ async function sellBackCheck({ intent, facts, tx, approvalNeeded, zeroFirst, sim
   const minReturn = allowedLossBps >= 10_000n ? 0n : (intent.amountIn * (10_000n - allowedLossBps)) / 10_000n;
 
   let units = sim.out_delta;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < SELL_BACK_TRIES; attempt++) {
     if (units <= 0n) return cannotSellBack(`the swap delivers no ${token.symbol} to sell back`);
     let built;
     try {
@@ -1588,10 +1592,13 @@ async function sellBackCheck({ intent, facts, tx, approvalNeeded, zeroFirst, sim
     const bought = assetDeltas(got.slice(0, n), intent.taker).deltas.get(tokenKey) ?? 0n;
     if (!callOk(got[n])) return cannotSellBack(`${intent.to} cannot be sold back: it will not let the router spend it (the approval would fail: ${revertNote(got[n])})`, "approve_reverts");
     if (!callOk(got[n + 1])) {
-      // The second run bought a little less than the first and the sell asked for more than it holds: measure again, once.
-      if (attempt === 0 && bought > 0n && bought < units) {
-        units = bought;
-        continue;
+      // The price moved between two runs: this one bought less than the sale asks for, so the sale fails on the balance and says
+      // nothing about the token. Sell what this run bought, less some room for the next move. A price that never holds still long
+      // enough is a test that could not run, not a token that cannot be sold.
+      if (bought > 0n && bought < units) {
+        units = bought - bought / SELL_BACK_ROOM_DIVISOR;
+        if (attempt + 1 < SELL_BACK_TRIES) continue;
+        return sellBackUnavailable(intent, "its price kept moving while the kit was checking");
       }
       return cannotSellBack(
         `${intent.to} cannot be sold back: selling what this swap delivers would fail (${revertNote(got[n + 1])}). A token that blocks selling in the same block it was bought in looks the same to this check.`,
@@ -1609,7 +1616,9 @@ async function sellBackCheck({ intent, facts, tx, approvalNeeded, zeroFirst, sim
     if (tokenSold > units) out.push(refusal("outflow_exceeds_amount_in", `the sell-back would take more ${token.symbol} than it was asked to sell`, units.toString(), tokenSold.toString()));
     if (out.length) return sellBackUnavailable(intent, out[0].message);
 
-    const returned = leg.deltas.get(paidKey) ?? 0n;
+    // A retry sells a little less than the buy delivered: what came back is counted for all of it, so the room is not read as a loss.
+    const sold = leg.deltas.get(paidKey) ?? 0n;
+    const returned = attempt > 0 && bought > units ? (sold * bought) / units : sold;
     const lossBps = Number(((intent.amountIn - returned) * 10_000n) / intent.amountIn);
     // A large loss is flagged with its figure (run.js baseConfirm); what an ordinary token stays under is kept beside it.
     return {

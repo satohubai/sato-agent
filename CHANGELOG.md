@@ -71,6 +71,8 @@ Earlier releases are described in README.md under "Upgrading to v0.x".
   times. When Jupiter asks it to slow down, it waits, up to about 30 seconds for the whole swap.
 - **No route, or an answer with nothing to sign, is one plain stop.** Before, it could show as several unrelated errors.
 - **If Jupiter retires the address this version uses for Solana swaps, the kit says so** and gives the update command.
+- **A token is no longer called unsellable because its price moved during the check.** On the EVM chains, the test that sells a purchase
+  straight back now leaves a little room and tries again. If the price keeps moving, the kit says it could not check.
 - **Every stop has an id**, so `doctor` and Sato Hub can say what it was.
 - **A gap in Sato Hub's published key list no longer stops trades.** When the list is empty, cannot be reached or does not carry the key
   this version was released with, the kit checks the signature with its own copy of that key.

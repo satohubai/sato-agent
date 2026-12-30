@@ -951,7 +951,7 @@ test("a token sale Sato Hub warns about: \"ask\" asks and the code finishes it, 
   }
 });
 
-test("when the sell does not fit because the second run bought a little less, the amount is measured again once", async () => {
+test("when the sell does not fit because the second run bought a little less, what that run bought is sold, with 0.5% of room", async () => {
   const builds = [];
   const sim1 = recordedSimulation("usdc-to-degen");
   const sell = recordedSimulation("usdc-to-degen-sellback");
@@ -964,17 +964,38 @@ test("when the sell does not fit because the second run bought a little less, th
   const secondBought = BigInt(first.result[0].calls[1].logs.find(toTaker(DEGEN_ADDRESS)).data); // what run 2's buy delivered
   assert.ok(secondBought < firstBought);
   // run 3 (the second attempt): the recorded success, for the smaller amount. The builder is asked for it, so serve a build that matches.
+  const roomy = secondBought - secondBought / 200n;
   const second = clone(sell);
-  rewrite([second.result[0].calls.at(-1)], fromTaker(DEGEN_ADDRESS), () => secondBought);
+  rewrite([second.result[0].calls.at(-1)], fromTaker(DEGEN_ADDRESS), () => roomy);
   rewrite(second.result[0].calls.slice(0, 2), toTaker(DEGEN_ADDRESS), () => secondBought);
   const rebuilt = async (args) => (builds.push(args.amountIn), adaptiveSellBack("usdc-to-degen")(args));
   const intent = { ...evm.parseIntent({ from: "USDC", to: DEGEN, amount: "20", slippageBps: 50 }), taker: SENDER };
   const plan = await evm.verifyBaseSwapPlan(satoResponse("usdc-to-degen", { feeSide: "in" }), intent, { verifySignature: passes, simulate: sequence([sim1, first, second]), readAllowance: async () => 0n, buildSellBack: rebuilt });
   assert.equal(builds.length, 2);
   assert.equal(builds[0], firstBought, "first the amount the first simulation showed");
-  assert.equal(builds[1], secondBought, "then what the second run really delivered");
+  assert.equal(builds[1], roomy, "then what the second run really delivered, less the room");
   assert.equal(plan.sell_back.attempts, 2);
-  assert.equal(plan.sell_back.sold_units, secondBought);
+  assert.equal(plan.sell_back.sold_units, roomy);
+  // the room is not a loss: what came back is counted for everything the run bought
+  const cameBack = BigInt(second.result[0].calls.at(-1).logs.find(toTaker(USDC)).data);
+  assert.equal(plan.sell_back.returned_units, (cameBack * secondBought) / roomy);
+  // a price that moves under every try: the test could not run, and the token is not called unsellable
+  const falling = [98n, 96n, 94n].map((pct) => {
+    const s = clone(first);
+    rewrite(s.result[0].calls.slice(0, 2), toTaker(DEGEN_ADDRESS), () => (firstBought * pct) / 100n);
+    return s;
+  });
+  const tries = [];
+  const moving = await evm.verifyBaseSwapPlan(satoResponse("usdc-to-degen", { feeSide: "in" }), intent, { verifySignature: passes, simulate: sequence([sim1, ...falling]), readAllowance: async () => 0n, buildSellBack: async (a) => (tries.push(a.amountIn), adaptiveSellBack("usdc-to-degen")(a)) });
+  assert.equal(tries.length, 3);
+  assert.equal(moving.sell_back.problem.code, "sell_back_unavailable");
+  assert.match(moving.sell_back.problem.message, /could not check that DEGEN .* \(its price kept moving/);
+  // a token that lets nobody sell is still found out when the price moved first
+  const locked = clone(second);
+  locked.result[0].calls.at(-1).status = "0x0";
+  locked.result[0].calls.at(-1).error = { message: "execution reverted: trading disabled" };
+  const trap = await evm.verifyBaseSwapPlan(satoResponse("usdc-to-degen", { feeSide: "in" }), intent, { verifySignature: passes, simulate: sequence([sim1, first, locked]), readAllowance: async () => 0n, buildSellBack: adaptiveSellBack("usdc-to-degen") });
+  assert.equal(trap.sell_back.problem.code, "cannot_sell_back");
   // a sell that reverts although the buy delivered enough is the answer, not a retry
   const stuck = clone(sell);
   stuck.result[0].calls.at(-1).status = "0x0";

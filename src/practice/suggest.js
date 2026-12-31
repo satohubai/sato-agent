@@ -26,7 +26,7 @@ export const lookAtFolder = (yes) => {
 };
 /** Is this a practice run? */
 export const practising = () => process.env.SATO_AGENT_PRACTICE === "1" || (mayLook && isPractice());
-/** For the few sentences that name a command without `sato-agent` (src/cli/payments.js). */
+/** For the few sentences that name a command without `sato-agent` (src/cli/payments.js, src/cli/policy-text.js, src/doctor.js). */
 export const practiceFlag = () => (practising() ? " --practice" : "");
 
 /** The positions in `text` that are inside something somebody else wrote. */
@@ -83,7 +83,7 @@ export function argsInPractice(args, on) {
 }
 
 /** The fields of a `--json` document that hold what this kit itself says went wrong, and what to do next. */
-const OURS = new Set(["refused", "error", "sato_agent"]);
+const OURS = new Set(["refused", "error", "sato_agent", "needs_approval"]);
 
 /** A finished `--json` document: every string in it, and the two places that give a command as a list of words. */
 export function documentInPractice(document, on) {

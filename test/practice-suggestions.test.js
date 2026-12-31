@@ -346,6 +346,34 @@ test("a payment refusal that names `policy set` alone still points at the practi
   assert.ok(r.text.includes("`policy set --per-tx <usd> --practice`"), r.text);
 });
 
+/** Every backticked `policy set ...` or `mcp actions ...` without --practice, `sato-agent` in front or not. */
+const bare = (text) => [...text.matchAll(/`(?:sato-agent )?((?:policy set|mcp actions)[^`]*)`/g)].map((m) => m[1]).filter((c) => !c.includes("--practice"));
+
+test("`policy show`, `status` and `doctor` name the practice limits in practice, and the real ones outside it", async () => {
+  const base = join(scratch, "shown");
+  assert.equal((await cli(base, ["practice", "start", "--practice"])).code, 0);
+  const none = join(scratch, "shown-live");
+  assert.equal((await cli(none, ["init"])).code, 0);
+  const settings = [
+    [],
+    ["--per-tx", "none", "--per-day", "none", "--max-gas-usd-per-tx", "3"],
+    ["--swaps", "off", "--bridges", "off", "--perps", "off"],
+  ];
+  let named = 0;
+  for (const set of settings) {
+    if (set.length) assert.equal((await cli(base, ["policy", "set", ...set, "--practice"])).code, 0, set.join(" "));
+    if (set.length) assert.equal((await cli(none, ["policy", "set", ...set])).code, 0, set.join(" "));
+    for (const command of [["policy", "show"], ["status"], ["doctor"]]) {
+      const practice = await cli(base, [...command, "--practice"]);
+      assert.deepEqual(bare(practice.text), [], `${command.join(" ")} after ${set.join(" ") || "the defaults"}`);
+      named += (practice.text.match(/`(?:policy set|mcp actions)[^`]*--practice`/g) ?? []).length;
+      const real = await cli(none, command);
+      assert.ok(!real.text.includes("--practice"), `${command.join(" ")} outside practice`);
+    }
+  }
+  assert.ok(named >= 9, String(named));
+});
+
 test("words with nothing around them are not taken for somebody else's, and our errors never are", async () => {
   const { inPractice } = await import("../src/practice/suggest.js");
   const { asWritten, writtenByOthers } = await import("../src/text.js");

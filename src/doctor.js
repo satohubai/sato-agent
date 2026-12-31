@@ -10,6 +10,7 @@
 import fs from "node:fs";
 import { VERSION } from "./version.js";
 import { home, paths, readJson } from "./store.js";
+import { practiceFlag } from "./practice/suggest.js";
 import { describeStore, newStoreNote } from "./keystore/index.js";
 import { describeTradingKeys, tradingKeyLine } from "./perps/agent-key.js";
 import { limitsMissing, peekIntegrity, peekSeal } from "./integrity.js";
@@ -173,7 +174,7 @@ export function doctorLines(r) {
   else if (r.seal.not_sealed_yet) lines.push("seal:         none yet; this folder is from before v0.6 and will be sealed by the next command that reads it");
   const unread = r.choices === "unreadable" ? "not known: the owner's choices could not be read" : null;
   lines.push(`chains:       ${unread ?? (r.chains === null ? "every chain (the owner named none)" : r.chains.length ? r.chains.map(chainLabel).join(", ") : "none")}`);
-  lines.push(`perps:        ${unread ?? (r.perps === "on" ? "on (`perps status` says whether they are set up)" : "off (the owner turned them off; `policy set --perps on` turns them on again)")}`);
+  lines.push(`perps:        ${unread ?? (r.perps === "on" ? "on (`perps status` says whether they are set up)" : `off (the owner turned them off; \`policy set --perps on${practiceFlag()}\` turns them on again)`)}`);
   if (!r.last_swap) lines.push("last swap:    no note (none in the last day, or it was already sent with the next quote)");
   else {
     const s = r.last_swap;

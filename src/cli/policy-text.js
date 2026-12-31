@@ -3,6 +3,7 @@
 import { OWNER_LIMITS, bridgesEnabled, fold, mcpActionsOn, perpsOn, policyShapeProblems, purchasesAsk, swapsEnabled, unitCapsText } from "../policy.js";
 import { KIT_MODULES, modulesOf } from "../modules.js";
 import { limitText } from "./io.js";
+import { practiceFlag } from "../practice/suggest.js";
 
 export const perpsLine = (p) => {
   // Every perps limit is optional: one that was never set is no limit.
@@ -39,11 +40,11 @@ export function carriedLimitLines(policy) {
 /** What happens to a trade the kit has a warning about (a wide price, a large price impact, a token with an issuer power). */
 function warningsText(p) {
   if (p.trade_warnings === "auto") return `${p.approval === "ask" ? "every trade is asked anyway (approval is ask)" : "a flagged trade goes ahead"}; the warnings are shown and recorded`;
-  return `ask the owner before a flagged trade${p.trade_warnings ? "" : " (the default)"}; \`policy set --trade-warnings auto\` lets it go ahead, with the warnings shown and recorded`;
+  return `ask the owner before a flagged trade${p.trade_warnings ? "" : " (the default)"}; \`policy set --trade-warnings auto${practiceFlag()}\` lets it go ahead, with the warnings shown and recorded`;
 }
 
 /** The first line of `status` and `policy show` when the owner set no limits. */
-export const NO_LIMITS = "limits:          none set. The agent can spend everything in its wallet; `policy set` adds a limit whenever the owner wants one.";
+const noLimits = () => `limits:          none set. The agent can spend everything in its wallet; \`policy set${practiceFlag()}\` adds a limit whenever the owner wants one.`;
 
 /** Instead of all the lines, when no limits file is there and the folder is frozen: the owner may have set some, so "none set" would be wrong. */
 export const LIMITS_UNKNOWN = "limits:          not readable. Spending is frozen until the owner asks for `repair`, which puts back the last recorded limits if there are any.";
@@ -52,7 +53,7 @@ export function policyText(policy, { frozen = false } = {}) {
   if (!policy && frozen) return LIMITS_UNKNOWN;
   const p = policy ?? {};
   return [
-    ...(policy ? [] : [NO_LIMITS]),
+    ...(policy ? [] : [noLimits()]),
     `chains:          ${p.chains ? p.chains.join(", ") || "none" : "every chain"}`,
     ...(Object.hasOwn(p, "modules") ? [`modules:         ${modulesOf(p).join(", ")} (what belongs to another module is refused; \`help\` lists it)`] : []),
     `per transaction: ${limitText(p.max_usd_per_tx ?? null)}`,
@@ -61,12 +62,12 @@ export function policyText(policy, { frozen = false } = {}) {
     ...(p.unit_caps?.length ? [`unit caps:       ${unitCapsText(p.unit_caps)} (sends of a token with no price, read by the spending authority when it is on)`] : []),
     `Sato Hub checks: ${p.check_gate && p.check_gate !== "off" ? `stop a spend on "${p.check_gate === "caution" ? "caution or no" : "no"}"${p.on_check_unavailable ? ` · if a check can't run: ${p.on_check_unavailable}` : ""}` : "inform only"}`,
     `approval:        ${p.approval === "ask" ? "ask the owner before every spend" : "act within the limits"}`,
-    `purchases:       ${purchasesAsk(p) ? `ask the owner first${p.purchase_approval === "auto" ? " (because approval is ask: purchases buy on their own only when both are auto)" : `${p.purchase_approval ? "" : " (the default)"}; \`policy set --purchases auto\` lets them go through on their own`}` : "buy within the limits"} (gift cards, checkouts, and links paid through buy)`,
+    `purchases:       ${purchasesAsk(p) ? `ask the owner first${p.purchase_approval === "auto" ? " (because approval is ask: purchases buy on their own only when both are auto)" : `${p.purchase_approval ? "" : " (the default)"}; \`policy set --purchases auto${practiceFlag()}\` lets them go through on their own`}` : "buy within the limits"} (gift cards, checkouts, and links paid through buy)`,
     `trade warnings:  ${warningsText(p)}`,
-    `bridges:         ${bridgesEnabled(p) ? "on (the agent's own funds, between its own chains; shares the spending limits)" : "off (`policy set --bridges on` turns them on)"}`,
-    `mcp actions:     ${mcpActionsOn(p) ? "on (`sato-agent mcp` offers action tools, inside these choices; `mcp actions off` turns them off)" : "off (`mcp actions on` turns them on)"}`,
+    `bridges:         ${bridgesEnabled(p) ? "on (the agent's own funds, between its own chains; shares the spending limits)" : `off (\`policy set --bridges on${practiceFlag()}\` turns them on)`}`,
+    `mcp actions:     ${mcpActionsOn(p) ? `on (\`sato-agent mcp\` offers action tools, inside these choices; \`mcp actions off${practiceFlag()}\` turns them off)` : `off (\`mcp actions on${practiceFlag()}\` turns them on)`}`,
     perpsLine(p),
-    ...(typeof p.max_gas_usd_per_tx === "number" ? [`network fee cap: $${p.max_gas_usd_per_tx} per EVM transaction (\`policy set --max-gas-usd-per-tx\`); network fees are not in the USD limits`] : []),
-    `swaps:           ${!swapsEnabled(p) ? "off (`policy set --swaps on` turns them on)" : `on · ${Number.isInteger(p.max_slippage_bps) ? `slippage up to ${p.max_slippage_bps} bps` : "slippage chosen per trade"} · ${Number.isInteger(p.max_trades_per_day) ? `${p.max_trades_per_day} per 24 hours` : "no trade cap"}`}`,
+    ...(typeof p.max_gas_usd_per_tx === "number" ? [`network fee cap: $${p.max_gas_usd_per_tx} per EVM transaction (\`policy set --max-gas-usd-per-tx${practiceFlag()}\`); network fees are not in the USD limits`] : []),
+    `swaps:           ${!swapsEnabled(p) ? `off (\`policy set --swaps on${practiceFlag()}\` turns them on)` : `on · ${Number.isInteger(p.max_slippage_bps) ? `slippage up to ${p.max_slippage_bps} bps` : "slippage chosen per trade"} · ${Number.isInteger(p.max_trades_per_day) ? `${p.max_trades_per_day} per 24 hours` : "no trade cap"}`}`,
   ].join("\n");
 }

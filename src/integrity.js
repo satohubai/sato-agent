@@ -38,6 +38,7 @@ import { speaksOfModules } from "./modules.js";
 import { policyShapeProblems, raisesBetween, stricterPolicy } from "./policy.js";
 import { PlainError } from "./errors.js";
 import { hideRpcInRow } from "./rpc-redact.js";
+import { practiceFlag } from "./practice/suggest.js";
 
 export const ZERO_HASH = "0".repeat(64);
 export const INTEGRITY_SCHEMA = "sato-agent.integrity/v1";
@@ -270,7 +271,7 @@ const policyProblem = (detail) => ({
   rule: "policy_tampered",
   limit: null,
   observed: detail,
-  message: `spending is frozen: the limits file (policy.json) ${detail}. Limits change only through \`policy set\`. Tell the owner. Only the owner can ask for \`sato-agent repair\`, which puts back the limits from the last recorded change.`,
+  message: `spending is frozen: the limits file (policy.json) ${detail}. Limits change only through \`policy set${practiceFlag()}\`. Tell the owner. Only the owner can ask for \`sato-agent repair\`, which puts back the limits from the last recorded change.`,
 });
 
 const walletProblem = (wallet, expected) => {

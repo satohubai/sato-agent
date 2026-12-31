@@ -9,6 +9,7 @@
 // Pure: it reads no file and imports nothing that can, so asking which module a command needs loads no wallet, signer or ledger.
 
 import { COMMANDS, findCommand } from "./commands.js";
+import { practiceFlag } from "./practice/suggest.js";
 
 export const KIT_MODULES = Object.freeze(["research", "trading", "payments", "identity", "automation"]);
 
@@ -297,7 +298,7 @@ export const unreadableRefusal = (file) => ({
   rule: "modules_unreadable",
   limit: null,
   observed: null,
-  message: `which modules the owner chose for this agent, if any, cannot be told: ${file}, or the seal or ledger beside it, is missing, damaged or was changed outside the kit. Nothing that pays, trades or signs is done until that is settled. Change nothing and tell the owner; only the owner can ask for \`sato-agent repair\`. If a repair removed the limits, the owner sets them again with \`policy set\`, --modules included.`,
+  message: `which modules the owner chose for this agent, if any, cannot be told: ${file}, or the seal or ledger beside it, is missing, damaged or was changed outside the kit. Nothing that pays, trades or signs is done until that is settled. Change nothing and tell the owner; only the owner can ask for \`sato-agent repair\`. If a repair removed the limits, the owner sets them again with \`policy set${practiceFlag()}\`, --modules included.`,
 });
 
 // ---------- what `help` shows when modules are chosen ----------

@@ -12,6 +12,7 @@ import { describeStore, PREVIEW } from "../keystore/index.js";
 import { backupTarget, writeBackupFile } from "../keystore/backup-file.js";
 import { moveTradingKeys } from "../perps/setup.js";
 import { home, paths, readJson, withLock } from "../store.js";
+import { practiceFlag } from "../practice/suggest.js";
 import { clean } from "../text.js";
 import { ownAddresses as addresses, backupKeys, initWallet, moveKeys, restoreWallet, walletExists } from "../wallet.js";
 import { flags, out } from "./io.js";
@@ -264,7 +265,7 @@ export async function main(command, args) {
       }
       if (rest[0] === "cancel") {
         // Kept so an agent that learned it from an older version gets an answer: a change no longer waits, so there is nothing to cancel.
-        return out("No change is waiting: every change to the limits takes effect at once. To undo one, set the value the owner wants with `policy set`.", { cancelled: [] });
+        return out(`No change is waiting: every change to the limits takes effect at once. To undo one, set the value the owner wants with \`policy set${practiceFlag()}\`.`, { cancelled: [] });
       }
       if (rest[0] !== undefined && rest[0] !== "show") throw new UsageError("policy show | policy set ...");
       const { problems } = inspect(); // an older folder is sealed by the first read

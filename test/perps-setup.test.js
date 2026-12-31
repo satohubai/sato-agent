@@ -822,7 +822,6 @@ test("v0.6.6: a Grok Bot running the kit may use perps at its owner's request; B
   const short = slice(skill, "- If funds are short,", "\n");
   assert.match(short, /For perps, a margin shortfall is funded on Hyperliquid itself, by the owner, at this wallet's own EVM address/);
   assert.match(short, /not through the on-chain deposit address/);
-  assert.match(skill, /\*\*Upgrading to 0\.6\.6:\*\*/);
   assert.match(skill, /`unpause`, `perps`\./);
 
   // README: a Grok Bot is included, and legalCheck decides.

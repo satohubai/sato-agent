@@ -25,7 +25,7 @@ The kit is on npm as `sato-agent`; the [Quickstart](#quickstart) has the install
 | How | What you get |
 |---|---|
 | Command line | Every command prints JSON with `--json`, so an agent that can run commands can drive it. |
-| Local MCP server | `sato-agent mcp` gives an MCP host read tools and tools that act. The tools that act are on from the start and ask for your approval until you automate them; `sato-agent mcp actions off` turns them off. An MCP host can also start it with `npx -y sato-agent mcp`. See [docs/mcp.md](docs/mcp.md). |
+| Local MCP server | `sato-agent mcp` gives an MCP host read tools and tools that act. The tools that act are on from the start and ask for your approval until you automate them; `sato-agent mcp actions off` turns them off. To look around with no tool that can spend, a host can start `npx -y sato-agent@0.8.0 mcp --read-only`: [MCP quickstart](docs/mcp.md#quickstart). |
 | Python | [`python/`](https://github.com/satohubai/sato-agent/blob/v0.8.0/python/README.md) starts the kit from a Python agent, with examples for LangChain, the OpenAI Agents SDK, Pydantic AI and CrewAI. |
 | Docker and hosts | [`deploy/`](https://github.com/satohubai/sato-agent/blob/v0.8.0/deploy/README.md) has a Dockerfile, a compose file and notes for a home computer, a VPS, a Grok Bot computer, Fly.io and Railway. |
 | Grok Bot | One message sets it up. See [On a Grok Bot](#on-a-grok-bot). |
@@ -33,6 +33,13 @@ The kit is on npm as `sato-agent`; the [Quickstart](#quickstart) has the install
 [docs/coverage.md](docs/coverage.md) says what has been tested on which chain, wallet and host, and what has not.
 
 ## Quickstart
+
+Pick your first step:
+
+- **Try it with no funds** (play money, simulated network): [First task, no funds](docs/practice.md#first-task-no-funds). Five commands with `npx`, no install first.
+- **Your agent already exists** and needs a wallet: the install below. If it speaks MCP, use the [MCP quickstart](docs/mcp.md#quickstart).
+- **You are starting a new app:** `npx create-sato-agent@0.1 "<what it should do>" --framework plain-ts` writes a new repository from a template. It is a separate package, [create-sato-agent](https://www.npmjs.com/package/create-sato-agent); `--dry-run` shows the plan and writes nothing.
+- **Python:** [`python/`](https://github.com/satohubai/sato-agent/blob/v0.8.0/python/README.md) starts the kit from a Python agent.
 
 ```sh
 npm install --ignore-scripts --prefix ~/.sato-agent-cli sato-agent@0.8.0
@@ -48,11 +55,13 @@ Your agent now has a wallet. Fund the address `balance` prints and it can trade.
 
 Limits are optional. Add any of them at any time, for example `sato-agent policy set --per-tx <usd> --per-day <usd>` or `--chains base,solana`.
 
+Guides: [swaps under one set of limits](docs/chains.md#swaps-under-one-set-of-limits) · [Solana, what works and what does not](docs/chains.md#solana) · [MCP hosts](docs/mcp.md#quickstart) · [Hyperliquid perps: setup and fees](#perps-on-hyperliquid) · paying an x402 endpoint from Python (`python/README.md` in the repository)
+
 ### More examples
 
 ```sh
 # Optional: limits and chains, when the owner wants them.
-sato-agent policy set --chains <base|bnb|arbitrum|polygon|solana, or a comma-separated list> --per-tx <owner's amount> --per-day <owner's amount>
+sato-agent policy set --chains <base|bnb|arbitrum|polygon|ethereum|optimism|solana, or a comma-separated list> --per-tx <owner's amount> --per-day <owner's amount>
 # Optional: ask first; let a `no` check stop a spend; if the check can't run, refuse (or allow): the owner's choice, required with the gate on.
 sato-agent policy set --approval ask --check-gate no --on-check-unavailable refuse
 sato-agent backup --to ~/sato-backup.txt            # writes the backup to a file and prints no key: copy the file off this computer
@@ -110,7 +119,7 @@ A Grok Bot already has its own always-on computer, so the kit can live there.
 
 Tell your Bot:
 
-> Read https://github.com/satohubai/sato-agent/blob/main/BOT.md and follow the setup. NAME = bot, CHAIN = several.
+> Read https://github.com/satohubai/sato-agent/blob/v0.8.0/BOT.md and follow the setup. NAME = bot, CHAIN = several.
 
 That sets up **Sato Bot**: one Bot on every chain you choose. It asks which chains, installs the kit, creates its wallet and asks you to fund it on each chain. Limits are optional. You fund it with what you are willing to let it spend: fund it like a spending account (see "What the limits protect against"). It then offers a backup of the wallet, once: it writes it to a file (`backup --to <file>`), and you copy that file off the computer yourself. If someone shared this bot with you, tell the Bot their referral name (like `sunny-otter`) when it asks: they get 30% of Sato Hub's swap fee on your agent's swaps, at no cost to you. See "Referral share" below.
 
@@ -135,7 +144,7 @@ Each Bot keeps its own wallet, limits and ledger, even on the same Grok Bot comp
 
 | Command | What it does |
 |---|---|
-| `init` | Creates the agent's EVM key (one address on Base, BNB Chain, Arbitrum and Polygon) and Solana key in its folder (`~/.sato-agent/`, or `SATO_AGENT_HOME`). Never replaces an existing one. |
+| `init` | Creates the agent's EVM key (one address on Base, BNB Chain, Arbitrum, Polygon, Ethereum and Optimism) and Solana key in its folder (`~/.sato-agent/`, or `SATO_AGENT_HOME`). Never replaces an existing one. |
 | `backup [--to <file> \| --reveal]` | Without a flag, explains the backup and prints no key. `--to <file>` writes the backup to a new file (mode 600) and prints the path and the two addresses; it refuses a path that already exists or is inside a git repository. `--reveal` prints the keys on screen, only to a person at a terminal. Every backup is recorded in the ledger and `status` counts it. See "Backup and restore". |
 | `restore [--from <file>]` / `init --import` | Puts a wallet back from the owner's backup. The backup is read from a file (`restore --from <file>`) or on **standard input** (`sato-agent restore <<'BACKUP'`, the pasted lines, then `BACKUP`), never from the command line. It accepts the file `backup --to` wrote, the lines `backup --reveal` printed, or just the two private keys. The same wallet into its own folder (its wallet file was lost): the file is put back and the history carries on. Into a new folder (for example after a Grok Reset wiped `~/.sato-agent`): the wallet comes in and can spend at once. That folder has no limits until the owner sets them. A folder that holds or held a different wallet never takes another one (refused: use a new NAME), and a wallet another bot folder on this computer already uses is refused. It never prints a key; it prints the restored addresses. Every restore is in the ledger. |
 | `keys migrate --to keychain\|file` | Moves the wallet's two private keys, and the Hyperliquid trading key, into the operating system's keychain (preview) or back into `wallet.json`. Same addresses, no key printed. See "Where the keys are kept". |
@@ -171,7 +180,7 @@ Each Bot keeps its own wallet, limits and ledger, even on the same Grok Bot comp
 | `research <market\|token\|economy\|trend\|chain\|contracts\|number\|compare>` | Public figures from Sato Hub, each with its unit, date, source and gaps. Needs no wallet and no `init` (see "Research without a wallet") |
 | `mcp [--read-only]` | A local MCP server, started by an MCP host. It looks things up, and has tools that sign or pay unless the owner turned them off (see "As a local MCP server") |
 | `mcp actions [on\|off]` | The action tools of `mcp`, on from the start. `off` turns them off; `on` turns them back on and needs the owner's approval. Both take effect at once. Without a word, it says which it is |
-| `status` | Limits, spend in the last 24 hours, limit changes, recent spends. Also the wallet line (`wallet: <EVM address> (Base, BNB Chain, Arbitrum, Polygon) · Solana <address>`, with "(restored from a backup <time>)" if so), `⛔ FROZEN (<rule>): ...` when it applies, `⛔ STOPPED: ...` after a `stop`, "backup: shown N times, last <time>" or "never shown", and the latest 5 approvals used (each as "<time> code <c>, N s after it was asked"), so the owner can spot an approval they never gave. When a spend has no known outcome, a `not finished:` line gives how many, their dollar total and the command to run. |
+| `status` | Limits, spend in the last 24 hours, limit changes, recent spends. Also the wallet line (`wallet: <EVM address> (Base, BNB Chain, Arbitrum, Polygon, Ethereum, Optimism) · Solana <address>`, with "(restored from a backup <time>)" if so), `⛔ FROZEN (<rule>): ...` when it applies, `⛔ STOPPED: ...` after a `stop`, "backup: shown N times, last <time>" or "never shown", and the latest 5 approvals used (each as "<time> code <c>, N s after it was asked"), so the owner can spot an approval they never gave. When a spend has no known outcome, a `not finished:` line gives how many, their dollar total and the command to run. |
 | `reconcile` | Looks up what became of each unfinished spend (a run that was cut off, a dropped connection) and records what the chain or Hyperliquid proves. It only reads: it signs, sends, retries and cancels nothing, and uses no key. At most 20 seconds for each spend and 2 minutes in all. See "Unfinished spends" below. |
 
 ### More commands
@@ -388,6 +397,8 @@ Nine commands read Sato Hub's library and checks. They need no wallet and no `in
 ### As a local MCP server
 
 `sato-agent mcp` lets an MCP host look things up and act through this kit. The host starts it on this computer and speaks to it over standard input and output; it listens on no port. Starting it needs no wallet and no `init`, opens no wallet file, and creates no file. It takes one option, `--read-only`, and runs until the host leaves.
+
+[docs/mcp.md](docs/mcp.md#quickstart) has a config to copy for each host, read-only first. Every one of them needs `mcp`: without it `sato-agent` prints its help and closes, and the host reports that the server stopped ([what to check](docs/mcp.md#it-prints-help-and-closes)).
 
 #### Action tools
 
@@ -617,7 +628,7 @@ sato-agent restore <<'BACKUP'
 BACKUP
 ```
 
-- **`backup --to <file>`** writes the EVM address (the same on Base, BNB Chain, Arbitrum and Polygon), the EVM private key (0x hex: MetaMask "Import account"), the Solana address and the Solana private key (base58 of 64 bytes: Phantom or Solflare "Import private key") to a file only its owner can read (mode 600). It never replaces a file, and refuses a path inside a git repository, where a commit could send the keys off the computer. What it prints holds no key, so an agent may run it; the agent's program can still open the file, so move it off the computer and delete it there.
+- **`backup --to <file>`** writes the EVM address (the same on Base, BNB Chain, Arbitrum, Polygon, Ethereum and Optimism), the EVM private key (0x hex: MetaMask "Import account"), the Solana address and the Solana private key (base58 of 64 bytes: Phantom or Solflare "Import private key") to a file only its owner can read (mode 600). It never replaces a file, and refuses a path inside a git repository, where a commit could send the keys off the computer. What it prints holds no key, so an agent may run it; the agent's program can still open the file, so move it off the computer and delete it there.
 - **`backup --reveal`** prints the same on screen. It refuses (exit 3, `backup_reveal_needs_terminal`) when its output is not a terminal and when `sato-agent mcp` runs it, so it is for a person typing it. A program that gives its commands a terminal of their own would pass that check.
 - **Never in `--json`.** `backup --reveal --json` is refused (exit 3, `backup_keys_not_in_json`): nothing is shown or recorded, and the refusal's `command` is the command for the owner to run in their own terminal. `backup --json` gives the two addresses and `keys_in_json: false`.
 - **Every backup is recorded** in the ledger (`kind: wallet`, `status: backup_written` or `backup_shown`), and `status` shows "backup: written to a file N times, last <time>", "shown N times", or "never shown". BOT.md has the agent offer a backup once, right after funding, and write one again only if the owner asks.

@@ -3,21 +3,95 @@
 `sato-agent mcp` gives an AI host (an MCP client) tools for this agent's folder. When the host closes the server's input, requests it
 had already sent are still answered, for up to 10 seconds, and then the server ends. A stop signal ends it at once.
 
-## Adding it to an MCP client
+## Quickstart
 
-With the kit installed, the server's command is `sato-agent mcp`. A client can also start it from npm without installing it first:
+Start read-only. The host can look things up, and no tool that spends is served. You need Node 20.18 or newer and no setup:
+
+```
+npx -y sato-agent@0.8.0 mcp --read-only
+```
+
+A host runs that command itself, so put it in the host's configuration. `mcp` is required, and each word is its own entry in
+`args`. Pick your host:
+
+Claude Desktop (`claude_desktop_config.json`, opened from Settings > Developer > Edit Config; quit and reopen the app after
+saving) and Cursor (`~/.cursor/mcp.json`, or `.cursor/mcp.json` in a project):
 
 ```json
 {
   "mcpServers": {
-    "sato-agent": { "command": "npx", "args": ["-y", "sato-agent", "mcp"] }
+    "sato-agent": { "command": "npx", "args": ["-y", "sato-agent@0.8.0", "mcp", "--read-only"] }
   }
 }
 ```
 
-`sato-agent` there means the latest version on npm; write `sato-agent@0.8.0` to stay on one.
+Claude Code:
 
-The server starts with no setup. Until it has one there is no wallet, so nothing can be spent. To give the agent its own wallet, the owner runs `npx -y sato-agent init` in a terminal, once. The action tools are on from the start (below). Limits are optional: `npx -y sato-agent policy set` adds any of them (see the README). The server and those commands use `~/.sato-agent`, unless `SATO_AGENT_HOME` names another folder: then give the same one to both.
+```
+claude mcp add --transport stdio sato-agent -- npx -y sato-agent@0.8.0 mcp --read-only
+```
+
+VS Code with GitHub Copilot (`.mcp.json` at the workspace root, or `~/.copilot/mcp-config.json`):
+
+```json
+{
+  "mcpServers": {
+    "sato-agent": { "type": "stdio", "command": "npx", "args": ["-y", "sato-agent@0.8.0", "mcp", "--read-only"], "tools": ["*"] }
+  }
+}
+```
+
+An older `.vscode/mcp.json` uses the key `servers` in place of `mcpServers`, with the same `command` and `args`.
+
+Codex:
+
+```
+codex mcp add sato-agent -- npx -y sato-agent@0.8.0 mcp --read-only
+```
+
+or in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.sato-agent]
+command = "npx"
+args = ["-y", "sato-agent@0.8.0", "mcp", "--read-only"]
+```
+
+OpenClaw:
+
+```
+openclaw mcp set sato-agent '{"command":"npx","args":["-y","sato-agent@0.8.0","mcp","--read-only"]}'
+```
+
+Hermes (`~/.hermes/config.yaml`):
+
+```yaml
+mcp_servers:
+  sato-agent:
+    command: "npx"
+    args: ["-y", "sato-agent@0.8.0", "mcp", "--read-only"]
+```
+
+Any other host that starts a stdio server takes the same command and `args`. These entries follow each host's own
+documentation. The kit's server has been run with the client of the official MCP SDK, not inside these hosts.
+
+### Let it act
+
+1. Give the agent its own wallet, once, in a terminal: `npx -y sato-agent@0.8.0 init`.
+2. Take `"--read-only"` out of the entry and restart the host.
+
+The action tools are on from the start, and an action asks for the owner's approval until the owner automates it (below). Limits
+are optional: `npx -y sato-agent@0.8.0 policy set` adds any of them (see the README). The server and the terminal commands use
+`~/.sato-agent`, unless `SATO_AGENT_HOME` names another folder: then give the same one to both (in most configs,
+`"env": { "SATO_AGENT_HOME": "/that/folder" }`). With the kit installed, the command can be the full path of `sato-agent`
+in place of `npx`, with `"args": ["mcp"]`.
+
+### It prints help and closes
+
+If the host's log shows the list of commands and then the server disconnects, the entry starts `sato-agent` without `mcp`. Add it:
+`"args": ["-y", "sato-agent@0.8.0", "mcp"]`, not `["-y", "sato-agent@0.8.0"]`. If the log says `unknown command "mcp --read-only"`,
+two words were written as one: each goes in its own entry. If the host cannot find `npx`, give its full path (`command -v npx`
+prints it).
 
 ## Reading is always on
 

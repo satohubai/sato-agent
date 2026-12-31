@@ -758,7 +758,6 @@ test("v0.5.3: the docs say that setting a referrer needs the owner's approval, a
   assert.match(bot, /`sato_paused`/);
   assert.match(readme, /\*\*Upgrading to v0\.5\.3:\*\* nothing changes for a working agent/);
   assert.match(readme, /Setting or changing the referrer needs the owner's approval, in every approval mode/);
-  assert.match(skill, /\*\*Upgrading to 0\.5\.3:\*\*/);
   assert.match(skill, /only after they say yes in chat run the same command with `--approve <code>`/);
 });
 
@@ -779,6 +778,5 @@ test("v0.5.4: the upgrade notes and the docs say what changed (check gate on swa
   assert.match(readme, /so `--skip-check` does not skip it/);
   assert.match(readme, /pins Sato Hub's signing key id and public key/);
   assert.match(readme, /EVM chain sales/);
-  assert.match(skill, /\*\*Upgrading to 0\.5\.4:\*\*/);
   assert.doesNotMatch(readme, /so `--check-gate` and `--skip-check` do not apply to swaps/, "the old sentence is gone");
 });

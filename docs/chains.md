@@ -30,6 +30,50 @@ Why a capability is off is part of the matrix, and a command that refuses says i
 - **A bridge from them sends USDC or ETH**, as from the other EVM chains (ETH not from Polygon). To move USDT, swap it to USDC first.
 - **x402, payment links, gift cards, Amazon orders, ERC-8004.** Not supported in this version.
 
+## Swaps under one set of limits
+
+A limit is counted across all your chains together, not per chain. Set any of them, or none:
+
+```
+sato-agent policy set --chains base,arbitrum --per-tx <usd> --per-day <usd>
+sato-agent swap --chain base --from USDC --to ETH --amount <n> --dry-run
+sato-agent swap --chain base --from USDC --to ETH --amount <n>
+sato-agent status
+```
+
+- `--per-day` is the last 24 hours. A swap on Base and a swap on Arbitrum draw on the same figure; `status` shows what was spent.
+- A swap over a limit is refused (exit 3) with the rule, what was already spent and, for the daily limit, when room frees up. A
+  chain that is not in `--chains` is refused too.
+- `--per-tx none`, `--per-day none` and `--chains all` remove them. Every change takes effect at once.
+- A trade between two tokens with no known price cannot be counted in dollars; with a dollar limit set, the kit asks first.
+
+To watch it refuse with play money, run the same commands with `--practice` after `sato-agent practice start --practice`
+([First task, no funds](practice.md#first-task-no-funds)). With `--per-day 30`, a $20 swap on Base goes through and a second $20
+swap on Arbitrum is refused.
+
+## Solana
+
+Solana has its own address and key, separate from the one EVM address. Fund it with USDC on Solana and a little SOL for fees.
+
+```
+sato-agent init
+sato-agent balance --chain solana
+sato-agent swap --chain solana --from USDC --to SOL --amount <n> --dry-run
+sato-agent send --chain solana --to <wallet address> --amount <n> --dry-run
+sato-agent pay <url> --chain solana --dry-run
+```
+
+- **Works:** balances, `send` (SOL, USDC or any token, to wallet addresses only), swaps through Jupiter, x402 payments in USDC,
+  Solana Pay requests, receiving a bridge from another chain, and Amazon orders when Sato Hub has switched orders on.
+- **Does not:** a bridge out of Solana (move funds off it with `send`, to a Solana address), gift cards, ERC-8004 registration,
+  price preview.
+- **Practice mode** simulates sends, and x402 payments to a server on your own computer. It does not simulate Solana swaps: they
+  are refused with `practice_not_available`, so a Solana swap cannot be tried without real funds.
+- A swap that buys a token, or sells it for USDC, can carry a one-time cost in SOL; the preview shows it.
+- The kit uses a public RPC. Set your own with `SATO_AGENT_SOLANA_RPC`.
+- "Yes" in these tables means the kit has the code and its tests run it against stand-ins. [coverage.md](coverage.md) says what
+  has been run live.
+
 ## Tokens
 
 Read on 2026-12-23. Every symbol and number of decimals was also read from the chain (`eth_call`).

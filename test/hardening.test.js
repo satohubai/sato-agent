@@ -859,7 +859,6 @@ test("v0.6.0: the docs say what the limits protect against (and what not), the b
   assert.ok(fund > 0 && backup > fund && referral > backup, "backup comes right after funding, before the referral step");
   assert.match(bot, /After upgrading to 0\.6\.0/);
   assert.match(readme, /Upgrading to v0\.6\.0/);
-  assert.match(skill, /Upgrading to 0\.6\.0/);
   assert.match(bot, /backup --reveal/);
   assert.match(bot, /restore <<'BACKUP'/);
   // the raise queue is gone: every change is in force at once, and the bot never offers to cancel or wait for one

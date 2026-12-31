@@ -81,6 +81,94 @@ except Refused as error:
 
 The package adds no approval step of its own. What the owner's limits allow runs without a prompt.
 
+## Pay an x402 endpoint with practice money
+
+No funds needed: the seller is a small server in the same script, on your own computer, and the kit runs in
+[practice mode](https://github.com/satohubai/sato-agent/blob/v0.8.0/docs/practice.md). Install the kit and the package
+as above, save this as `pay_practice.py` and run `python pay_practice.py`.
+
+```python
+"""Pay an x402 endpoint from Python with play money: a test seller on this computer, the kit in practice mode."""
+
+import base64
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from sato_agent import Refused, SatoAgent
+
+USDC_ON_BASE = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+
+
+def header(document):
+    return base64.b64encode(json.dumps(document).encode()).decode()
+
+
+class Seller(BaseHTTPRequestHandler):
+    """Asks 0.01 USDC on Base, then serves. It checks nothing, so use it only for practice."""
+
+    def do_GET(self):
+        if "payment-signature" not in self.headers:
+            offer = {
+                "scheme": "exact",
+                "network": "eip155:8453",
+                "asset": USDC_ON_BASE,
+                "amount": "10000",  # 0.01 USDC
+                "payTo": "0x" + "1" * 40,
+                "maxTimeoutSeconds": 60,
+                "extra": {"name": "USD Coin", "version": "2"},
+            }
+            url = f"http://127.0.0.1:{self.server.server_port}{self.path}"
+            required = {"x402Version": 2, "resource": {"url": url}, "accepts": [offer]}
+            self.reply(402, "PAYMENT-REQUIRED", header(required), b"{}")
+        else:
+            paid = {"success": True, "network": "eip155:8453", "transaction": "0x" + "ab" * 32}
+            self.reply(200, "PAYMENT-RESPONSE", header(paid), b'{"joke": "paid for"}')
+
+    def reply(self, status, name, value, body):
+        self.send_response(status)
+        self.send_header(name, value)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Seller)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+url = f"http://127.0.0.1:{server.server_port}/joke"
+
+agent = SatoAgent()  # "sato-agent" on PATH
+agent.run("practice start", "--practice")
+
+paid = agent.run("pay", "--practice", "--chain=base", "--max-price=0.05", "--", url)
+print("paid:", json.dumps(paid, indent=2))
+
+try:
+    agent.run("pay", "--practice", "--chain=base", "--max-price=0.001", "--", url)
+except Refused as error:
+    print("refused:", [reason["rule"] for reason in error.refused])
+
+server.shutdown()
+```
+
+The first call pays: `paid` is the command's `--json` document. Some of its fields, from a run with sato-agent 0.8.0:
+
+```json
+{ "status": 200, "usd": 0.01, "payment": "settled", "payment_basis": "the server's receipt",
+  "delivery": "delivered", "body": "{\"joke\": \"paid for\"}", "practice": true }
+```
+
+The second call allows less than the seller asks, so it prints `refused: ['price_over_max']` and nothing is paid.
+
+- Keep `--practice` on every call. In practice mode the kit does not pay a server on another computer (`practice_no_real_network`),
+  and it never falls back to a real network.
+- This seller checks no signature and settles nothing. It shows the buyer's side only.
+- **Not tested here:** paying a real seller with real USDC. Look at the price first with `--dry-run`, without `--practice`.
+
 ## The local MCP server
 
 ```python

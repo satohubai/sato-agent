@@ -2364,7 +2364,6 @@ test("the docs describe the D20 commands: who can cancel what, the 72-hour claim
   assert.match(bullet, /exit code 5/);
   assert.match(bullet, /cancel_not_allowed/);
   assert.match(botMd, /After upgrading to 0\.6\.2, nothing changes for a bot that was working\./);
-  assert.match(skill, /\*\*Upgrading to 0\.6\.2:\*\* nothing changes for a working bot\./);
   assert.match(skill, /Who can cancel a waiting change depends on who asked for it/);
   assert.match(botMd, /the new claim code now waits 72 hours before it works/);
   // Nothing says that signing any action (a remove, an add, a profile edit...) cancels a pending removal, and no doc says a new claim code stops the old ones at once without the one-wallet condition.

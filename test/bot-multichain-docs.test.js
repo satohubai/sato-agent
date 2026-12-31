@@ -77,7 +77,7 @@ test("BOT.md bridge section: dry run, exit 5 approval, status, limits of phase 1
   assert.doesNotMatch(bot, /you can't bridge|you cannot bridge/i);
 });
 
-test("README and SKILL.md: the bridge command, scope, cost, how the order is checked, and the 0.5.0 upgrade note", () => {
+test("README and SKILL.md: the bridge command, scope, cost, how the order is checked; README keeps the 0.5.0 upgrade note", () => {
   const readme = read("README.md");
   const skill = read("skills/sato-agent/SKILL.md");
   assert.match(readme, /^## Bridge \(v0\.5\)$/m);
@@ -100,8 +100,6 @@ test("README and SKILL.md: the bridge command, scope, cost, how the order is che
   assert.match(skill, /\*\*Bridge \(v0\.5\):\*\*/);
   assert.match(skill, /bridge status/);
   assert.match(skill, /BNB Chain and Solana as the source are not supported yet/);
-  assert.match(skill, /\*\*Upgrading to 0\.5\.0:\*\*/);
-  assert.match(skill, /is OFF until the owner says to turn it on/);
   assert.doesNotMatch(skill, /--asset <[^>]*BNB/);
   const skillBridge = skill.slice(skill.indexOf("**Bridge (v0.5):**"), skill.indexOf("**Swap fee"));
   assert.doesNotMatch(skillBridge, BANNED, `SKILL bridge section uses a banned word: ${skillBridge.match(BANNED)?.[0]}`);

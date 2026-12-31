@@ -73,7 +73,10 @@ mcp_servers:
 ```
 
 Any other host that starts a stdio server takes the same command and `args`. These entries follow each host's own
-documentation. The kit's server has been run with the client of the official MCP SDK, not inside these hosts.
+documentation. The kit's server has been run with the client of the official MCP SDK. The read-only entry
+for 0.8.0 was also run from an empty config on 2026-12-30: Claude Code 2.1.347 and Codex CLI 0.179.0 connect and list 41 tools,
+`chains` among them, and in Claude Code the same entry without `mcp` shows as failed. The kit has not been run inside the other
+hosts here.
 
 ### Let it act
 
@@ -92,6 +95,9 @@ If the host's log shows the list of commands and then the server disconnects, th
 `"args": ["-y", "sato-agent@0.8.0", "mcp"]`, not `["-y", "sato-agent@0.8.0"]`. If the log says `unknown command "mcp --read-only"`,
 two words were written as one: each goes in its own entry. If the host cannot find `npx`, give its full path (`command -v npx`
 prints it).
+
+If the log shows `npm error enoent` with a path under `_npx`, the first download was cut off: delete that one folder under
+`_npx` and start the server again.
 
 ## Reading is always on
 

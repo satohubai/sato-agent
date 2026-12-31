@@ -28,9 +28,9 @@ npm install --ignore-scripts --prefix ~/.sato-agent-cli sato-agent@0.8.0
 **Practice first, no funds needed.** Every command carries `--practice`; nothing real is read or sent:
 
 ```sh
-sato-agent practice start --practice
-sato-agent swap --practice --chain base --from USDC --to ETH --amount 20
-sato-agent report --practice
+npx -y sato-agent@0.8.0 practice start --practice
+npx -y sato-agent@0.8.0 swap --practice --chain base --from USDC --to ETH --amount 20
+npx -y sato-agent@0.8.0 report --practice
 ```
 
 Practice does not simulate Solana swaps or perps (`practice_not_available`).

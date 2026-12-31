@@ -869,6 +869,11 @@ test("v0.6.0: the docs say what the limits protect against (and what not), the b
   for (const [name, text] of [["BOT.md", bot], ["SKILL.md", skill], ["README.md", readme]]) {
     assert.doesNotMatch(text, /<<'BACKUP'|only (with|from) a backup the owner (pasted|gives) in this chat/, name);
   }
+  // the messages the kit prints say the same: a file, or the owner's own terminal
+  const owner = fs.readFileSync(ROOT("src/cli/owner.js"), "utf8");
+  assert.match(owner, /run `restore` in your own terminal and paste these four lines there.*Never paste them in a chat/);
+  const seal = fs.readFileSync(ROOT("src/integrity.js"), "utf8");
+  assert.equal((seal.match(/sato-agent restore/g) ?? []).length, (seal.match(/sato-agent restore --from <file>/g) ?? []).length);
   // the raise queue is gone: every change is in force at once, and the bot never offers to cancel or wait for one
   assert.match(bot, /takes effect at once/);
   assert.doesNotMatch(bot, /policy cancel|24 hours later/);

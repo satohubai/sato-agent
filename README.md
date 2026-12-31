@@ -625,9 +625,8 @@ sato-agent backup --to ~/sato-backup.txt
 sato-agent backup --reveal
 # The backup comes from a file or on standard input, never on the command line.
 sato-agent restore --from ~/sato-backup.txt
-sato-agent restore <<'BACKUP'
-<the lines you saved>
-BACKUP
+# Or at your own terminal: run this, paste the lines, then press Enter and Ctrl-D (it shows no prompt).
+sato-agent restore
 ```
 
 - **`backup --to <file>`** writes the EVM address (the same on Base, BNB Chain, Arbitrum, Polygon, Ethereum and Optimism), the EVM private key (0x hex: MetaMask "Import account"), the Solana address and the Solana private key (base58 of 64 bytes: Phantom or Solflare "Import private key") to a file only its owner can read (mode 600). It never replaces a file, and refuses a path inside a git repository, where a commit could send the keys off the computer. What it prints holds no key, so an agent may run it; the agent's program can still open the file, so move it off the computer and delete it there.

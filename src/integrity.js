@@ -276,8 +276,8 @@ const policyProblem = (detail) => ({
 
 const walletProblem = (wallet, expected) => {
   if (wallet === UNREADABLE) return { rule: "wallet_tampered", limit: expected?.evm ?? null, observed: "unreadable", message: "spending is frozen: the wallet file (wallet.json) cannot be read. Tell the owner." };
-  if (expected && wallet === null) return { rule: "wallet_missing", limit: expected.evm, observed: null, message: `the wallet file is missing (this folder's wallet is ${expected.evm} / ${expected.solana}). Nothing can be signed. If the owner kept the backup, \`sato-agent restore\` puts it back.` };
-  if (expected && !sameWallet(wallet, expected)) return { rule: "wallet_tampered", limit: expected.evm, observed: wallet.evm, message: `spending is frozen: the wallet file holds ${wallet.evm} / ${wallet.solana}, but this folder's wallet is ${expected.evm} / ${expected.solana}. A wallet is never replaced. Tell the owner, and never ask anyone to fund the other address. To use this folder's wallet again, the owner restores it from their backup (\`sato-agent restore\`).` };
+  if (expected && wallet === null) return { rule: "wallet_missing", limit: expected.evm, observed: null, message: `the wallet file is missing (this folder's wallet is ${expected.evm} / ${expected.solana}). Nothing can be signed. If the owner kept the backup, \`sato-agent restore --from <file>\` puts it back.` };
+  if (expected && !sameWallet(wallet, expected)) return { rule: "wallet_tampered", limit: expected.evm, observed: wallet.evm, message: `spending is frozen: the wallet file holds ${wallet.evm} / ${wallet.solana}, but this folder's wallet is ${expected.evm} / ${expected.solana}. A wallet is never replaced. Tell the owner, and never ask anyone to fund the other address. To use this folder's wallet again, the owner restores it from their backup (\`sato-agent restore --from <file>\`).` };
   return null;
 };
 
@@ -728,7 +728,7 @@ export function repair({ now = Date.now() } = {}) {
     const integ = s.integ;
     // The wallet this folder holds or held: its seal, or (without a readable seal) its ledger's wallet lines.
     const sealed = s.expected;
-    if (wallet === UNREADABLE) throw new PlainError("The wallet file (wallet.json) cannot be read, and repair never touches a wallet. If the owner kept the backup, move nothing and ask them: `sato-agent restore` needs the wallet file gone first, so this needs a new NAME (a new launcher and folder) and a restore there.");
+    if (wallet === UNREADABLE) throw new PlainError("The wallet file (wallet.json) cannot be read, and repair never touches a wallet. If the owner kept the backup, move nothing and ask them: `sato-agent restore --from <file>` needs the wallet file gone first, so this needs a new NAME (a new launcher and folder) and a restore there.");
     if (sealed && wallet === null) throw new PlainError(`This folder's wallet file is missing (it was ${sealed.evm} / ${sealed.solana}). Repair never makes or replaces a wallet. If the owner kept the backup, put the backup file on this computer and run \`sato-agent restore --from <file>\`; otherwise this folder cannot sign again (use a new NAME).`);
     if (sealed && !sameWallet(wallet, sealed)) throw new PlainError(`The wallet file holds ${wallet.evm} / ${wallet.solana}, but this folder's wallet is ${sealed.evm} / ${sealed.solana}. Repair never accepts a different wallet. Tell the owner, and never ask anyone to fund the other address. If the owner kept the backup of this folder's wallet, a new NAME and \`restore\` there brings it back.`);
     const L = s.L;

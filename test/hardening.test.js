@@ -860,7 +860,15 @@ test("v0.6.0: the docs say what the limits protect against (and what not), the b
   assert.match(bot, /After upgrading to 0\.6\.0/);
   assert.match(readme, /Upgrading to v0\.6\.0/);
   assert.match(bot, /backup --reveal/);
-  assert.match(bot, /restore <<'BACKUP'/);
+  // a backup holds the keys: every guide has the owner restore from a file or their own terminal, and never asks for it in chat
+  for (const [name, text] of [["BOT.md", bot], ["SKILL.md", skill]]) {
+    assert.match(text, /restore --from <file>/, name);
+    assert.match(text, /Never ask for a backup or a key in chat/, name);
+  }
+  assert.match(readme, /Do not paste a backup into a chat with an agent/);
+  for (const [name, text] of [["BOT.md", bot], ["SKILL.md", skill], ["README.md", readme]]) {
+    assert.doesNotMatch(text, /<<'BACKUP'|only (with|from) a backup the owner (pasted|gives) in this chat/, name);
+  }
   // the raise queue is gone: every change is in force at once, and the bot never offers to cancel or wait for one
   assert.match(bot, /takes effect at once/);
   assert.doesNotMatch(bot, /policy cancel|24 hours later/);

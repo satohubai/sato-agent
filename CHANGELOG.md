@@ -13,6 +13,10 @@ No change to trading. Nothing to do after upgrading.
   wallet. It now names `policy set ... --practice` and `practice start`. The command an MCP tool gives you to approve a practice
   action is one the terminal accepts, and a practice server's tool list says which tools practice does not have.
 
+- **The guides no longer have an owner paste a backup into chat.** A backup holds the wallet's keys, and a chat keeps what is typed in
+  it. The skill, BOT.md and README.md now say to restore from a file (`restore --from <file>`) or in the owner's own terminal. The
+  command itself has not changed.
+
 ### Added
 
 - **A server started without `mcp` says so.** If a host's config runs `sato-agent` with no command, one line on stderr says to add

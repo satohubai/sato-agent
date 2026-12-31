@@ -49,7 +49,7 @@ const backupText = (k, { name, how, after }) =>
   ].join("\n");
 
 const RESTORE_FILE = "To recover this wallet on a new computer: `restore --from <this file>`.";
-const RESTORE_PASTE = "To recover this wallet on a new computer: run `restore` and paste these four lines on standard input.";
+const RESTORE_PASTE = "To recover this wallet on a new computer: run `restore` in your own terminal and paste these four lines there, then press Enter and Ctrl-D. Never paste them in a chat.";
 
 /** The backup file `restore --from` names. The error says which file and why, never what is in it. */
 function readBackupFile(from) {

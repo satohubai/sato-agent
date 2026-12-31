@@ -729,7 +729,7 @@ export function repair({ now = Date.now() } = {}) {
     // The wallet this folder holds or held: its seal, or (without a readable seal) its ledger's wallet lines.
     const sealed = s.expected;
     if (wallet === UNREADABLE) throw new PlainError("The wallet file (wallet.json) cannot be read, and repair never touches a wallet. If the owner kept the backup, move nothing and ask them: `sato-agent restore` needs the wallet file gone first, so this needs a new NAME (a new launcher and folder) and a restore there.");
-    if (sealed && wallet === null) throw new PlainError(`This folder's wallet file is missing (it was ${sealed.evm} / ${sealed.solana}). Repair never makes or replaces a wallet. If the owner kept the backup, run \`sato-agent restore\` and paste it; otherwise this folder cannot sign again (use a new NAME).`);
+    if (sealed && wallet === null) throw new PlainError(`This folder's wallet file is missing (it was ${sealed.evm} / ${sealed.solana}). Repair never makes or replaces a wallet. If the owner kept the backup, put the backup file on this computer and run \`sato-agent restore --from <file>\`; otherwise this folder cannot sign again (use a new NAME).`);
     if (sealed && !sameWallet(wallet, sealed)) throw new PlainError(`The wallet file holds ${wallet.evm} / ${wallet.solana}, but this folder's wallet is ${sealed.evm} / ${sealed.solana}. Repair never accepts a different wallet. Tell the owner, and never ask anyone to fund the other address. If the owner kept the backup of this folder's wallet, a new NAME and \`restore\` there brings it back.`);
     const L = s.L;
     const ledgerBroken = found.some((p) => p.rule === "ledger_tampered");

@@ -27,15 +27,15 @@ newer. `npx` downloads the kit from npm the first time.
 Run these in order, each with `--practice`:
 
 ```
-npx -y sato-agent@0.8.0 practice start --practice
-npx -y sato-agent@0.8.0 swap --practice --chain base --from USDC --to ETH --amount 20
-npx -y sato-agent@0.8.0 swap --practice --chain arbitrum --from USDC --to ETH --amount 20
-npx -y sato-agent@0.8.0 swap --practice --chain base --from USDC --to ETH --amount 120
-npx -y sato-agent@0.8.0 report --practice
+npx -y sato-agent@0.8.1 practice start --practice
+npx -y sato-agent@0.8.1 swap --practice --chain base --from USDC --to ETH --amount 20
+npx -y sato-agent@0.8.1 swap --practice --chain arbitrum --from USDC --to ETH --amount 20
+npx -y sato-agent@0.8.1 swap --practice --chain base --from USDC --to ETH --amount 120
+npx -y sato-agent@0.8.1 report --practice
 ```
 
-`practice start` comes first. Without it, `swap --practice` stops with `no wallet yet: run `sato-agent init` first`: do not run
-`init` for this, run `practice start`.
+`practice start` comes first. Without it, `swap --practice` shows the quote and then stops: there is no wallet yet, and the
+message names `sato-agent practice start`.
 
 The third swap is meant to fail. Practice starts with a limit of $100 per transaction (a practice setting only; a real folder has
 no limit until you set one), so $120 is refused and the command ends with exit code 3.
@@ -46,11 +46,11 @@ refused; it never falls back to a real network. If you leave `--practice` off, t
 
 ### What you see
 
-Output of the published 0.8.0 package from an empty profile. Addresses, transaction ids, job ids, times and the folder path are
+Output of version 0.8.1 from an empty profile. Addresses, transaction ids, job ids, times and the folder path are
 shortened or replaced.
 
 ```
-$ npx -y sato-agent@0.8.0 practice start --practice
+$ npx -y sato-agent@0.8.1 practice start --practice
 Practice folder ready.
 Folder: ~/.sato-agent/practice
 Play money on a simulated network. Never send real money to these addresses.
@@ -68,7 +68,7 @@ Play balances:
 Practice prices are fixed, not market prices: ETH $2500, BNB $600, POL $0.25, SOL $150, BTC $90000.
 Add --practice to any command to use this folder.
 
-$ npx -y sato-agent@0.8.0 swap --practice --chain base --from USDC --to ETH --amount 20
+$ npx -y sato-agent@0.8.1 swap --practice --chain base --from USDC --to ETH --amount 20
 PRACTICE MODE: simulated network and play money. Nothing here is real. Never send real funds to these addresses.
 Base swap via practice: sell 20 USDC for about 0.008 ETH (at least 0.00796, slippage 50 bps)
 Slippage used: 50 bps (picked for this trade: 50 bps between major assets). Add --slippage-bps <n> to choose another (1 to 9999).
@@ -81,7 +81,7 @@ Swapped. practice://base/tx/0x<transaction id>
 Received 0.008 ETH.
 Job: job_<id>
 
-$ npx -y sato-agent@0.8.0 swap --practice --chain arbitrum --from USDC --to ETH --amount 20
+$ npx -y sato-agent@0.8.1 swap --practice --chain arbitrum --from USDC --to ETH --amount 20
 PRACTICE MODE: simulated network and play money. Nothing here is real. Never send real funds to these addresses.
 Arbitrum swap via practice: sell 20 USDC for about 0.008 ETH (at least 0.00796, slippage 50 bps)
 Slippage used: 50 bps (picked for this trade: 50 bps between major assets). Add --slippage-bps <n> to choose another (1 to 9999).
@@ -94,13 +94,13 @@ Swapped. practice://arbitrum/tx/0x<transaction id>
 Received 0.008 ETH.
 Job: job_<id>
 
-$ npx -y sato-agent@0.8.0 swap --practice --chain base --from USDC --to ETH --amount 120
+$ npx -y sato-agent@0.8.1 swap --practice --chain base --from USDC --to ETH --amount 120
 PRACTICE MODE: simulated network and play money. Nothing here is real. Never send real funds to these addresses.
-REFUSED max_usd_per_tx: $120 is over the owner's limit of $100 per transaction. The owner set this limit, and only the owner decides whether it changes. To change it: `sato-agent policy set --per-tx <usd>`. To remove it: `sato-agent policy set --per-tx none`
+REFUSED max_usd_per_tx: $120 is over the owner's limit of $100 per transaction. The owner set this limit, and only the owner decides whether it changes. To change it: `sato-agent policy set --per-tx <usd> --practice`. To remove it: `sato-agent policy set --per-tx none --practice`
 $ echo $?
 3
 
-$ npx -y sato-agent@0.8.0 report --practice
+$ npx -y sato-agent@0.8.1 report --practice
 PRACTICE MODE: simulated network and play money. Nothing here is real. Never send real funds to these addresses.
 PRACTICE (simulated network, play money). Sato Agent report, made <time>, covering from <time>
 
@@ -162,10 +162,10 @@ Fees by chain
   2 of them have no Sato Hub fee rate on their ledger line, so this report cannot say what was charged on them.
 ```
 
-Two things to know about this output. The `To change it` line leaves out `--practice`: add it, or the command changes your real
-limits. The report does not list the refused $120 under `Refused`; the refusal is what the third command printed.
+One thing to know about this output: the report does not list the refused $120 under `Refused`; the refusal is what the third
+command printed.
 
-Start again with `npx -y sato-agent@0.8.0 practice reset --practice`, or remove the folder with `practice stop --practice`.
+Start again with `npx -y sato-agent@0.8.1 practice reset --practice`, or remove the folder with `practice stop --practice`.
 
 ## What you get
 

@@ -9,16 +9,16 @@ signature stay in the kit, so they work the same way from Python as from a termi
 1. Install the kit first (Node 20.18 or newer). This package does not contain it.
 
    ```sh
-   npm install -g --ignore-scripts sato-agent@0.8.0
+   npm install -g --ignore-scripts sato-agent@0.8.1
    # Or from GitHub, pinned, in a folder of its own:
-   #   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.8.0
+   #   npm install --ignore-scripts --prefix ~/.sato-agent-cli github:satohubai/sato-agent#v0.8.1
    ```
 
 2. Install this package. It is on PyPI as `sato-agent`.
 
    ```sh
-   python -m pip install sato-agent==0.8.0            # no dependencies
-   python -m pip install "sato-agent[mcp]==0.8.0"     # adds the official MCP SDK, for SatoAgentMCP
+   python -m pip install sato-agent==0.8.1            # no dependencies
+   python -m pip install "sato-agent[mcp]==0.8.1"     # adds the official MCP SDK, for SatoAgentMCP
    ```
 
 Python 3.10 or newer.
@@ -84,7 +84,7 @@ The package adds no approval step of its own. What the owner's limits allow runs
 ## Pay an x402 endpoint with practice money
 
 No funds needed: the seller is a small server in the same script, on your own computer, and the kit runs in
-[practice mode](https://github.com/satohubai/sato-agent/blob/v0.8.0/docs/practice.md). Install the kit and the package
+[practice mode](https://github.com/satohubai/sato-agent/blob/v0.8.1/docs/practice.md). Install the kit and the package
 as above, save this as `pay_practice.py` and run `python pay_practice.py`.
 
 ```python
@@ -191,7 +191,7 @@ provider's key is not passed to it.
 
 ## Frameworks
 
-In [`examples/`](https://github.com/satohubai/sato-agent/tree/v0.8.0/python/examples). Each hands a model lookups only, so none of them signs or spends.
+In [`examples/`](https://github.com/satohubai/sato-agent/tree/v0.8.1/python/examples). Each hands a model lookups only, so none of them signs or spends.
 
 | File | For |
 |---|---|

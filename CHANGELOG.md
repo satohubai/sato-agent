@@ -2,6 +2,24 @@
 
 Earlier releases are described in README.md under "Upgrading to v0.x".
 
+## v0.8.1 (2026-12-31)
+
+No change to trading. Nothing to do after upgrading.
+
+### Fixed
+
+- **In practice mode, the commands the kit suggests keep `--practice`.** A refusal over a limit named `sato-agent policy set` without
+  the flag, which changes your real limits, and with no practice folder yet the kit said to run `sato-agent init`, which makes a real
+  wallet. It now names `policy set ... --practice` and `practice start`. The command an MCP tool gives you to approve a practice
+  action is one the terminal accepts, and a practice server's tool list says which tools practice does not have.
+
+### Added
+
+- **A server started without `mcp` says so.** If a host's config runs `sato-agent` with no command, one line on stderr says to add
+  `mcp`.
+- **The skill file covers all seven chains**, with practice commands you can run as written.
+- **A first task with no funds and an MCP quickstart**: [docs/practice.md](docs/practice.md) and [docs/mcp.md](docs/mcp.md).
+
 ## v0.8.0 (2026-12-30)
 
 ### Changed

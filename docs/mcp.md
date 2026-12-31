@@ -8,7 +8,7 @@ had already sent are still answered, for up to 10 seconds, and then the server e
 Start read-only. The host can look things up, and no tool that spends is served. You need Node 20.18 or newer and no setup:
 
 ```
-npx -y sato-agent@0.8.0 mcp --read-only
+npx -y sato-agent@0.8.1 mcp --read-only
 ```
 
 A host runs that command itself, so put it in the host's configuration. `mcp` is required, and each word is its own entry in
@@ -20,7 +20,7 @@ saving) and Cursor (`~/.cursor/mcp.json`, or `.cursor/mcp.json` in a project):
 ```json
 {
   "mcpServers": {
-    "sato-agent": { "command": "npx", "args": ["-y", "sato-agent@0.8.0", "mcp", "--read-only"] }
+    "sato-agent": { "command": "npx", "args": ["-y", "sato-agent@0.8.1", "mcp", "--read-only"] }
   }
 }
 ```
@@ -28,7 +28,7 @@ saving) and Cursor (`~/.cursor/mcp.json`, or `.cursor/mcp.json` in a project):
 Claude Code:
 
 ```
-claude mcp add --transport stdio sato-agent -- npx -y sato-agent@0.8.0 mcp --read-only
+claude mcp add --transport stdio sato-agent -- npx -y sato-agent@0.8.1 mcp --read-only
 ```
 
 VS Code with GitHub Copilot (`.mcp.json` at the workspace root, or `~/.copilot/mcp-config.json`):
@@ -36,7 +36,7 @@ VS Code with GitHub Copilot (`.mcp.json` at the workspace root, or `~/.copilot/m
 ```json
 {
   "mcpServers": {
-    "sato-agent": { "type": "stdio", "command": "npx", "args": ["-y", "sato-agent@0.8.0", "mcp", "--read-only"], "tools": ["*"] }
+    "sato-agent": { "type": "stdio", "command": "npx", "args": ["-y", "sato-agent@0.8.1", "mcp", "--read-only"], "tools": ["*"] }
   }
 }
 ```
@@ -46,7 +46,7 @@ An older `.vscode/mcp.json` uses the key `servers` in place of `mcpServers`, wit
 Codex:
 
 ```
-codex mcp add sato-agent -- npx -y sato-agent@0.8.0 mcp --read-only
+codex mcp add sato-agent -- npx -y sato-agent@0.8.1 mcp --read-only
 ```
 
 or in `~/.codex/config.toml`:
@@ -54,13 +54,13 @@ or in `~/.codex/config.toml`:
 ```toml
 [mcp_servers.sato-agent]
 command = "npx"
-args = ["-y", "sato-agent@0.8.0", "mcp", "--read-only"]
+args = ["-y", "sato-agent@0.8.1", "mcp", "--read-only"]
 ```
 
 OpenClaw:
 
 ```
-openclaw mcp set sato-agent '{"command":"npx","args":["-y","sato-agent@0.8.0","mcp","--read-only"]}'
+openclaw mcp set sato-agent '{"command":"npx","args":["-y","sato-agent@0.8.1","mcp","--read-only"]}'
 ```
 
 Hermes (`~/.hermes/config.yaml`):
@@ -69,7 +69,7 @@ Hermes (`~/.hermes/config.yaml`):
 mcp_servers:
   sato-agent:
     command: "npx"
-    args: ["-y", "sato-agent@0.8.0", "mcp", "--read-only"]
+    args: ["-y", "sato-agent@0.8.1", "mcp", "--read-only"]
 ```
 
 Any other host that starts a stdio server takes the same command and `args`. These entries follow each host's own
@@ -80,11 +80,11 @@ hosts here.
 
 ### Let it act
 
-1. Give the agent its own wallet, once, in a terminal: `npx -y sato-agent@0.8.0 init`.
+1. Give the agent its own wallet, once, in a terminal: `npx -y sato-agent@0.8.1 init`.
 2. Take `"--read-only"` out of the entry and restart the host.
 
 The action tools are on from the start, and an action asks for the owner's approval until the owner automates it (below). Limits
-are optional: `npx -y sato-agent@0.8.0 policy set` adds any of them (see the README). The server and the terminal commands use
+are optional: `npx -y sato-agent@0.8.1 policy set` adds any of them (see the README). The server and the terminal commands use
 `~/.sato-agent`, unless `SATO_AGENT_HOME` names another folder: then give the same one to both (in most configs,
 `"env": { "SATO_AGENT_HOME": "/that/folder" }`). With the kit installed, the command can be the full path of `sato-agent`
 in place of `npx`, with `"args": ["mcp"]`.
@@ -92,7 +92,7 @@ in place of `npx`, with `"args": ["mcp"]`.
 ### It prints help and closes
 
 If the host's log shows the list of commands and then the server disconnects, the entry starts `sato-agent` without `mcp`. Add it:
-`"args": ["-y", "sato-agent@0.8.0", "mcp"]`, not `["-y", "sato-agent@0.8.0"]`. If the log says `unknown command "mcp --read-only"`,
+`"args": ["-y", "sato-agent@0.8.1", "mcp"]`, not `["-y", "sato-agent@0.8.1"]`. If the log says `unknown command "mcp --read-only"`,
 two words were written as one: each goes in its own entry. If the host cannot find `npx`, give its full path (`command -v npx`
 prints it).
 

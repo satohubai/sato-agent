@@ -14,6 +14,7 @@
 import { COMMANDS, HISTORY, LEDGER_GONE, findCommand, isDryRun, lookAt, onlyLooks } from "./commands.js";
 import { EXIT_CODES, errorShape } from "./errors.js";
 import { PASSPORT_UNDECIDED } from "./facts.js";
+import { documentInPractice } from "./practice/suggest.js";
 import { hideRpc } from "./rpc-redact.js";
 
 export const SCHEMA = 1;
@@ -215,7 +216,7 @@ export function machineMode({ words = [], version, write, dryRun: asked = false,
         next: next ? mapStrings(next, clean) : null,
       },
     };
-    return JSON.stringify(doc, null, 2);
+    return JSON.stringify(documentInPractice(doc, practice || undefined), null, 2);
   }
 
   const emit = (shape, options) => {

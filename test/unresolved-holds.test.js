@@ -101,9 +101,9 @@ test("an unfinished payment keeps counting at 23, 24, 25 and 49 hours, from the 
     const [hold] = holds.holds;
     assert.deepEqual([hold.job_id, hold.usd, hold.kind, hold.chain], ["floating", 60, "x402", "base"]);
     assert.equal(typeof hold.ledger_id, "string");
-    assert.ok(hold.resolve_with.includes("sato-agent reconcile"), hold.resolve_with.join());
+    assert.ok(hold.resolve_with.includes("sato-agent reconcile --practice"), hold.resolve_with.join());
     // Signed moments ago, the payment can still be used: `holds clear` is offered only once it cannot.
-    assert.equal(hold.resolve_with.includes("sato-agent holds clear floating"), h === 25, hold.resolve_with.join());
+    assert.equal(hold.resolve_with.includes("sato-agent holds clear --practice floating"), h === 25, hold.resolve_with.join());
     assert.equal(hold.clearable_after === null, h === 25);
   }
   const text = await cli(["holds", "--practice"], 25);

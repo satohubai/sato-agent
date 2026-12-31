@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { flags, out } from "../cli/io.js";
 import { PlainError, UsageError } from "../errors.js";
+import { inPractice } from "../practice/suggest.js";
 import { cleanStrings } from "../text.js";
 import { readReport } from "./data.js";
 import { RENDERERS } from "./render.js";
@@ -36,7 +37,7 @@ async function report() {
   const text = format === "json" ? JSON.stringify(data, null, 2) + "\n" : RENDERERS[format](data);
   if (flags.out === undefined) return out(text.trimEnd(), flags.format && format !== "json" ? { format, text, report: data } : { report: data });
   const path = resolve(flags.out);
-  writeNew(path, text);
+  writeNew(path, inPractice(text));
   return out(`Report written to ${path}`, { written: path, format, open_items: data.open_items });
 }
 

@@ -30,13 +30,35 @@ export function cleanStrings(value) {
   return value;
 }
 
+/** Places in other people's text, or in what was typed, that name a `sato-agent` command: each with the words around it. */
+const notOurs = new Set();
+
+/** Notes such text, so a practice run leaves the command in it as it was written (src/practice/suggest.js). Returns it unchanged. */
+export function asWritten(value) {
+  for (const line of String(value).split(/[\r\n]+/)) {
+    for (let i = line.indexOf("sato-agent "); i !== -1; i = line.indexOf("sato-agent ", i + 1)) notOurs.add(line.slice(Math.max(0, i - 12), i + 32));
+  }
+  return value;
+}
+
+/** `asWritten` for every string in another server's answer, as it came and as `clean` will show it. */
+export function answerAsWritten(value) {
+  if (typeof value === "string") {
+    asWritten(value);
+    asWritten(clean(value, value.length));
+  } else if (value && typeof value === "object") for (const v of Object.values(value)) answerAsWritten(v);
+}
+
+/** What `asWritten` noted. */
+export const writtenByOthers = () => notOurs;
+
 /**
  * A response body for the terminal: keeps its lines and tabs, drops every other
  * control or format character (so no terminal escape sequence or bidi trick
  * survives). It is still untrusted content, framed as such by the caller.
  */
 export function cleanBody(value) {
-  return String(value).replace(/\r\n?/g, "\n").replace(/(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "");
+  return asWritten(String(value).replace(/\r\n?/g, "\n").replace(/(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ""));
 }
 
 /**

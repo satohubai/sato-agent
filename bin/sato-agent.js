@@ -11,7 +11,7 @@ import { NeedsApproval, Pending, PlainError, Refused, UsageError, refusalsOf, te
 import { findCommand, formOf, isDryRun, refusesWhileStopped } from "../src/commands.js";
 import { machineMode, wantsJson } from "../src/machine.js";
 import { VERSION } from "../src/version.js";
-import { clean, kitUpdateLine } from "../src/text.js";
+import { asWritten, clean, kitUpdateLine } from "../src/text.js";
 import { recordSwapOutcome } from "../src/last-outcome.js";
 import { fallbackRule, reportStop } from "../src/stop-report.js";
 import { kitUpdateShown, lastKitUpdate } from "../src/kit-update.js";
@@ -21,6 +21,7 @@ import { grantProblem } from "../src/grants.js";
 import { modulesFor } from "../src/modules.js";
 import { hideRpc } from "../src/rpc-redact.js";
 import { PRACTICE_BANNER, armPracticeGuard, practiceUnavailable } from "../src/practice/guard.js";
+import { inPractice, lookAtFolder } from "../src/practice/suggest.js";
 import { home, isPractice } from "../src/store.js";
 import { HUB_FLAGS } from "../src/hub/flags.js";
 import { JOB_COMMANDS, jobRefusals, notedSpend, reachedReserve, requestDigests, startJob, validJobId, wroteRow } from "../src/jobs.js";
@@ -65,9 +66,12 @@ const READS_NOTHING = [...LOADERS[0][0], ...HUB_WORDS, "mcp", "stop", "add", "ex
 
 // Every line this process prints passes here, on both outputs: an RPC address the owner set is shown as its host only, because the rest
 // of it often holds an access key and error texts repeat it (src/rpc-redact.js). With --json the lines go to stderr by way of `machine`.
+// In practice, a command a line suggests gets --practice here too (src/practice/suggest.js).
 const printed = { log: console.log.bind(console), error: console.error.bind(console) };
-console.log = console.info = console.debug = (...args) => printed.log(hideRpc(format(...args)));
-console.error = console.warn = (...args) => printed.error(hideRpc(format(...args)));
+const shown = (args) => inPractice(hideRpc(format(...args)));
+lookAtFolder(false); // until the command line is accepted
+console.log = console.info = console.debug = (...args) => printed.log(shown(args));
+console.error = console.warn = (...args) => printed.error(shown(args));
 
 let flags;
 let positionals;
@@ -260,6 +264,8 @@ const [cmd = "help"] = positionals;
 if (process.argv.length === 2 && !isatty(0) && !isatty(1)) console.error("sato-agent: this is the help text. To start the MCP server for a host, add `mcp`: sato-agent mcp");
 // Set before any file is read, so that every path this run opens is the practice folder's, and a child it starts inherits it.
 if (flags.practice || cmd === "practice") process.env.SATO_AGENT_PRACTICE = "1";
+// What was typed is repeated as it was typed.
+for (const word of process.argv.slice(2)) asWritten(word.replace(/^--[a-z-]+=/, ""));
 const load = LOADERS.find(([commands]) => commands.includes(cmd))?.[1];
 const problem = commandLineProblem(positionals, flags, tokens);
 if (problem) usageExit(clean(problem.message, 500), `usage: ${clean(problem.message, 500)}`, load ? problem.code : "unknown_command");
@@ -289,6 +295,7 @@ for (const flag of ["command", "allow-local", "tools", "all-listed", "test"]) if
 // A webhook's address and an alert program's arguments are `notify`'s, a server's address and a program's arguments `ext`'s.
 for (const flag of ["url", "arg"]) if (!["notify", "ext"].includes(cmd) && !(flag === "url" && cmd === "auto") && flags[flag] !== undefined) usageExit(`--${flag} is for \`notify\` and \`ext\` only`, undefined, "unsupported_flag");
 for (const flag of ["dir", "template"]) if (cmd !== "create" && flags[flag] !== undefined) usageExit(`--${flag} is for \`create\` only`, undefined, "unsupported_flag");
+lookAtFolder(!["help", "version", "price", "research", "chains"].includes(cmd));
 // In practice (asked for, or the folder pointed at says it is one) the request guard is up before anything can ask a server.
 const practiceRun = process.env.SATO_AGENT_PRACTICE === "1" || (!READS_NOTHING.includes(cmd) && isPractice());
 if (practiceRun) {
@@ -490,7 +497,7 @@ async function sayAlertSettingsChanged(error = null) {
   if (!typed || notGranted || error instanceof UsageError || ["help", "version", "price", "research", "chains", "mcp"].includes(cmd)) return;
   try {
     const { loadConfig } = await import("../src/notify/config.js");
-    if (loadConfig().tampered) process.stderr.write("sato-agent: the alert settings (notify/config.json) were changed outside the kit. Nothing is sent to the destinations saved in them until the owner approves them again (`sato-agent notify status`).\n");
+    if (loadConfig().tampered) process.stderr.write(inPractice("sato-agent: the alert settings (notify/config.json) were changed outside the kit. Nothing is sent to the destinations saved in them until the owner approves them again (`sato-agent notify status`).\n"));
   } catch {
     /* a check that cannot run is never a reason for a command to fail */
   }

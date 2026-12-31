@@ -2,7 +2,7 @@
 // builds field by field. It has its own small caller because src/satohub.js reads this agent's files (the last swap's note), and nothing
 // in this folder may: test/research-imports.test.js walks what it imports.
 
-import { clean } from "../text.js";
+import { answerAsWritten, clean } from "../text.js";
 import { hubHeaders } from "../version.js";
 
 /** Every tool `research` can call. All of them only read; none saves, registers, quotes a trade or makes a receipt. */
@@ -141,6 +141,7 @@ async function post(name, args, deps, maxBytes = MAX_ANSWER_BYTES) {
 /** The structured answer of a tool's result, or a ResearchStop. `none` starts the sentence for a tool that says it failed. */
 function structured(result, none) {
   const body = isObject(result?.structuredContent) ? result.structuredContent : null;
+  answerAsWritten(body); // a command named in it is its writer's, and is shown as written
 
   // The fact tools ask back, or name an error, inside the structured answer.
   if (body?.needs_input === true) {

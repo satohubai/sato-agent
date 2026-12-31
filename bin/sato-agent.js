@@ -5,6 +5,7 @@
 // 5 needs the owner's approval (nothing spent).
 
 import { existsSync } from "node:fs";
+import { isatty } from "node:tty";
 import { format, parseArgs } from "node:util";
 import { NeedsApproval, Pending, PlainError, Refused, UsageError, refusalsOf, textOf } from "../src/errors.js";
 import { findCommand, formOf, isDryRun, refusesWhileStopped } from "../src/commands.js";
@@ -254,6 +255,9 @@ if (flags.version) {
 // Refused here, before a file is read or a request made (src/dry-run.js): --dry-run on a command with no dry run, a word nobody reads,
 // and --market on `perps close-all`.
 const [cmd = "help"] = positionals;
+// An MCP host that was given no `mcp` gets the help text and sees its server stop. One line on stderr says why; a terminal never
+// sees it, and stdout and the exit code are as before.
+if (process.argv.length === 2 && !isatty(0) && !isatty(1)) console.error("sato-agent: this is the help text. To start the MCP server for a host, add `mcp`: sato-agent mcp");
 // Set before any file is read, so that every path this run opens is the practice folder's, and a child it starts inherits it.
 if (flags.practice || cmd === "practice") process.env.SATO_AGENT_PRACTICE = "1";
 const load = LOADERS.find(([commands]) => commands.includes(cmd))?.[1];

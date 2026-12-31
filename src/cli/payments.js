@@ -14,6 +14,7 @@ import { evaluate, loadPolicy } from "../policy.js";
 import { purchaseChain } from "../purchase.js";
 import { authorityMode, noteSendTerms, standingCapCovers } from "../authority/send.js";
 import { noteSpend } from "../jobs.js";
+import { practiceFlag } from "../practice/suggest.js";
 import { digestOf, holdPreview, urlTerms } from "../preview.js";
 import { approvalBound, executeSend, isAll, planSend, sendFields, sendIntent, sendLines, verifyBound } from "../send/index.js";
 import * as solana from "../solana.js";
@@ -86,7 +87,7 @@ function runCap() {
 const sendTerms = (cmd, chain, to, asset, units) => ({ eq: { cmd, chain, to, asset }, max: { units: String(units) } });
 
 /** Why the authority waits for the owner on a send with no price (docs/authority.md, `unit_caps`). */
-const NO_UNIT_CAP = "it has no known price, and the spending authority has no standing cap in the token's own units that covers it (`policy set --unit-cap`).";
+const noUnitCap = () => `it has no known price, and the spending authority has no standing cap in the token's own units that covers it (\`policy set --unit-cap${practiceFlag()}\`).`;
 
 export async function main(command, args) {
   const rest = args;
@@ -124,7 +125,7 @@ export async function main(command, args) {
         const byAuthority = plan.unpriced && authorityMode() === "on";
         const flagged = byAuthority ? !standingCapCovers(policy, plan, read().rows) : stoppingFindings(policy, plan.warnings).length > 0;
         const needsYes = policy?.approval === "ask" || flagged;
-        const whyAsked = policy?.approval === "ask" || !flagged ? null : byAuthority ? NO_UNIT_CAP : plan.warnings.map((w) => w.message).join(" ");
+        const whyAsked = policy?.approval === "ask" || !flagged ? null : byAuthority ? noUnitCap() : plan.warnings.map((w) => w.message).join(" ");
         noteSendTerms({ amount_units: plan.units.toString(), decimals: plan.asset.decimals });
         holdPreview(sendTerms("send", chain, plan.to, plan.asset.address ?? plan.asset.mint ?? plan.asset.label, plan.units), { dryRun: Boolean(flags["dry-run"]) });
         if (flags["dry-run"]) {
@@ -142,7 +143,7 @@ export async function main(command, args) {
             if (whyAsked) {
               err.reasons = [whyAsked];
               // The setting is no way out of the authority's own rule, so that rule is named instead.
-              err.message = `${err.message}\n${byAuthority ? `Why it asks: ${NO_UNIT_CAP}` : STOP_ASKING_LINE}`;
+              err.message = `${err.message}\n${byAuthority ? `Why it asks: ${noUnitCap()}` : STOP_ASKING_LINE}`;
             }
             throw err;
           }
@@ -220,7 +221,7 @@ export async function main(command, args) {
         return out(`DRY RUN: nothing was sent. The price of a ${method} request is not known until it is executed, because sending it can act on the server. It is checked against your limits then, before anything is paid.${needs} Nothing was asked of the server or of Sato Hub.`, { dry_run: true, request_made: false, price_usd: null, url, terms: null, sato_hub_check: null });
       }
       if (!reading && perTx === null && cap === null) {
-        throw new Refused([{ rule: "max_price_required", limit: "a per-transaction limit or --max-price", observed: null, message: `the price of a ${method} request is not known before it is sent, and there is no per-transaction limit to cap it; nothing was sent or paid. Give the most this one may pay with --max-price <usd>, or the owner sets \`policy set --per-tx <usd>\`.` }]);
+        throw new Refused([{ rule: "max_price_required", limit: "a per-transaction limit or --max-price", observed: null, message: `the price of a ${method} request is not known before it is sent, and there is no per-transaction limit to cap it; nothing was sent or paid. Give the most this one may pay with --max-price <usd>, or the owner sets \`policy set --per-tx <usd>${practiceFlag()}\`.` }]);
       }
       // Ask the server what it charges FIRST: one unpaid request, nothing reserved or
       // signed. The owner is then asked about a real price and payee, and a server that
@@ -244,7 +245,7 @@ export async function main(command, args) {
       holdPreview(chosen ? { eq: { ...asked, pay_to: chosen.pay_to, network: chosen.network }, max: { usd: chosen.usd } } : { eq: asked }, { dryRun: Boolean(flags["dry-run"]) });
       // An unknown price needs a cap: with neither it could be anything.
       if (!chosen && perTx === null && cap === null) {
-        throw new Refused([{ rule: "price_unknown_no_limit", limit: "a per-transaction limit", observed: null, message: "the server did not state its price before the real request, and there is no per-transaction limit to cap it; nothing was sent or paid. The owner can set one with `policy set --per-tx <usd>`." }]);
+        throw new Refused([{ rule: "price_unknown_no_limit", limit: "a per-transaction limit", observed: null, message: `the server did not state its price before the real request, and there is no per-transaction limit to cap it; nothing was sent or paid. The owner can set one with \`policy set --per-tx <usd>${practiceFlag()}\`.` }]);
       }
       const capText = cap !== null && (perTx === null || cap < perTx) ? `$${cap} (the max price given)` : `$${perTx} (the per-transaction limit)`;
       const check = await beforeSpend({

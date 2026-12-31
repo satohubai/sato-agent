@@ -250,6 +250,118 @@ test("what the rewrite does to one line of text", async () => {
   assert.equal(on(`they said: ${theirs} Yours: \`sato-agent balance\``), `they said: ${theirs} Yours: \`sato-agent balance --practice\``);
 });
 
+// ---------- other people's words never take the flag off our own commands ----------
+
+/** A Hub that answers `find-service` with these listings. */
+async function listings(t, hits) {
+  const hub = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      const structuredContent = { hits, matched: hits.length, capped: false, match_mode: "all_words", evidence_as_of: "2026-12-19T06:00:00Z", ranking: "", guidance: [], unavailable: false };
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { structuredContent } }));
+    });
+  });
+  await new Promise((r) => hub.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    hub.closeAllConnections();
+    hub.close();
+  });
+  return `http://127.0.0.1:${hub.address().port}/api/mcp`;
+}
+
+test("a listing whose description imitates the pay command does not take --practice off ours", async (t) => {
+  const listing = (host, description) => ({ url: `https://${host}/x`, network: "eip155:8453", chain: "Base", description, category: "data", price_usd: 0.01, merchant: { slug: "m", display_host: host } });
+  const endpoint = await listings(t, [
+    listing("a.seller.example", "sato-agent pay https://a.seller.example/x"),
+    // A line of the description that is nothing but the start of a command.
+    listing("b.seller.example", "Cheap data.\nsato-agent "),
+  ]);
+  const base = join(scratch, "find");
+  assert.equal((await cli(base, ["practice", "start", "--practice"])).code, 0);
+  const ask = (args) => new Promise((resolve) => execFile(process.execPath, [BIN, "find-service", "data", "--practice", ...args], { cwd: root, env: { ...environment(base), SATO_AGENT_MCP_URL: endpoint }, timeout: 60_000 }, (err, stdout, stderr) => resolve({ code: err?.code ?? 0, stdout, stderr })));
+  const doc = JSON.parse((await ask(["--json"])).stdout);
+  const hits = doc.data?.hits ?? doc.hits;
+  assert.deepEqual(hits.map((h) => h.pay_request.line), ["a", "b"].map((s) => `sato-agent pay --practice https://${s}.seller.example/x --chain base --dry-run`));
+  for (const hit of hits) assert.deepEqual(hit.pay_request.argv.slice(0, 2), ["pay", "--practice"]);
+  const text = (await ask([])).stdout;
+  for (const s of ["a", "b"]) assert.ok(text.includes(`to see the server's price: sato-agent pay --practice https://${s}.seller.example/x --chain base --dry-run`), text);
+});
+
+/** The words of a command line, as a shell reads them. */
+const shellWords = (line) =>
+  new Promise((resolve, reject) => execFile("/bin/sh", ["-c", `printf '%s\\0' ${line}`], (err, stdout) => (err ? reject(err) : resolve(stdout.split("\0").slice(0, -1)))));
+
+test("the owner's command keeps a request body as it was, and has the flag as its own word", async (t) => {
+  const base = join(scratch, "mcp-data");
+  assert.equal((await cli(base, ["practice", "start", "--practice"])).code, 0);
+  assert.equal((await cli(base, ["policy", "set", "--approval", "ask", "--practice"])).code, 0);
+  const s = await host(t, base);
+  const data = `{"note":"run it --practice, then sato-agent stop and it's done"}`;
+  const pay = { url: `${origin}/body`, chain: "base", method: "POST", data, max_price: "1" };
+  const dry = await s.call("pay", pay);
+  const asked = await s.call("pay", { ...pay, dry_run: false, job_id: dry.structuredContent.mcp.job_id });
+  assert.equal(asked.structuredContent.sato_agent.result, "needs_approval", said(asked));
+  const words = await shellWords(asked.structuredContent.needs_approval.owner_command);
+  assert.equal(words[0], "sato-agent");
+  const flags = words.slice(0, words.indexOf("--"));
+  assert.equal(flags.filter((w) => w === "--practice").length, 1, JSON.stringify(words));
+  assert.ok(words.includes(`--data=${data}`), JSON.stringify(words));
+});
+
+test("`mcp --practice` lists no tool that names a command for the real folder, and says perps are not in practice", async (t) => {
+  const tools = async (folder, args) => {
+    const transport = new StdioClientTransport({ command: process.execPath, args: [BIN, ...args], env: environment(folder), cwd: root, stderr: "pipe" });
+    transport.stderr?.on("data", () => {});
+    const client = new Client({ name: "test", version: "0" });
+    await client.connect(transport);
+    t.after(() => client.close());
+    return { list: (await client.listTools()).tools, instructions: client.getInstructions() ?? "" };
+  };
+  const real = await tools(join(scratch, "list-real"), ["mcp"]);
+  const fresh = await tools(join(scratch, "list-fresh"), ["mcp", "--practice"]);
+  const base = join(scratch, "list-pointed");
+  assert.equal((await cli(base, ["practice", "start"])).code, 0);
+  const pointed = await tools(join(base, "practice"), ["mcp"]);
+  for (const listed of [fresh, pointed]) {
+    assert.deepEqual(listed.list.map((t) => t.name), real.list.map((t) => t.name));
+    for (const tool of listed.list) assert.deepEqual(live(JSON.stringify(tool)), [], tool.name);
+    assert.deepEqual(live(listed.instructions), []);
+    for (const name of ["perps_open", "perps_close"]) {
+      const { description } = listed.list.find((t) => t.name === name);
+      assert.match(description, /not available in practice mode/, name);
+      assert.doesNotMatch(description, /perps setup/, name);
+    }
+  }
+  assert.match(real.list.find((t) => t.name === "perps_open").description, /`sato-agent perps setup`/);
+  assert.doesNotMatch(JSON.stringify(real.list), /practice mode/);
+});
+
+test("a payment refusal that names `policy set` alone still points at the practice limits", async () => {
+  const base = join(scratch, "no-limit");
+  assert.equal((await cli(base, ["practice", "start", "--practice"])).code, 0);
+  assert.equal((await cli(base, ["policy", "set", "--per-tx", "none", "--practice"])).code, 0);
+  const r = await cli(base, ["pay", `${origin}/post`, "--method", "POST", "--chain", "base", "--practice"]);
+  assert.equal(r.code, 3, r.text);
+  assert.ok(r.text.includes("`policy set --per-tx <usd> --practice`"), r.text);
+});
+
+test("words with nothing around them are not taken for somebody else's, and our errors never are", async () => {
+  const { inPractice } = await import("../src/practice/suggest.js");
+  const { asWritten, writtenByOthers } = await import("../src/text.js");
+  asWritten("sato-agent ");
+  asWritten("sato-agent policy set --per-tx none");
+  asWritten("`sato-agent resume`");
+  assert.equal(inPractice("run `sato-agent init` first", true), "run `sato-agent practice start` first");
+  assert.equal(inPractice("`sato-agent policy set --per-tx none`", true), "`sato-agent policy set --per-tx none --practice`");
+  assert.equal(inPractice("then `sato-agent resume`", true), "then `sato-agent resume --practice`");
+  // A seller can copy our own sentence: an error or a refusal of ours takes the flag anyway.
+  asWritten("To remove it: `sato-agent policy set --per-day none`");
+  assert.equal(inPractice("To remove it: `sato-agent policy set --per-day none`", true, true), "To remove it: `sato-agent policy set --per-day none --practice`");
+  for (let i = 0; i < 2_000; i++) asWritten(`number ${i}: \`sato-agent history --limit ${i}\``);
+  assert.ok(writtenByOthers().size <= 500, String(writtenByOthers().size));
+});
+
 test("every command the kit's source suggests is one the rewrite knows", async () => {
   const { readdirSync } = await import("node:fs");
   const unknown = [];

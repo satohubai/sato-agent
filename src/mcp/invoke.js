@@ -20,7 +20,7 @@ import { grantProblem, moduleState } from "../grants.js";
 import { HELD_ENV, PREVIEW_ENV } from "../facts.js";
 import { USAGE_HINT, machineMode } from "../machine.js";
 import { COMMAND_MODULES, KIT_MODULES, modulesFor } from "../modules.js";
-import { inPractice } from "../practice/suggest.js";
+import { argsInPractice, inPractice } from "../practice/suggest.js";
 import { keyMaterial } from "../research/typed.js";
 import { paths } from "../store.js";
 import { VERSION } from "../version.js";
@@ -429,7 +429,7 @@ async function status(tools, now) {
 const shellWord = (w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`);
 
 /** The command the owner runs to look at the same request and approve it there. It holds no code: the command prints one, to them. */
-const ownersCommand = (tool, terms) => ["sato-agent", ...commandLine(tool, terms).filter((w) => w !== "--json")].map(shellWord).join(" ");
+const ownersCommand = (tool, terms, practice) => ["sato-agent", ...argsInPractice(commandLine(tool, terms).filter((w) => w !== "--json"), practice)].map(shellWord).join(" ");
 
 const HOW_TO_AUTOMATE = "To stop being asked, the owner can choose `sato-agent policy set --approval auto` (every spend), `--purchases auto` (purchases) or `--trade-warnings auto` (trades with a warning).";
 
@@ -439,14 +439,15 @@ const HOW_TO_AUTOMATE = "To stop being asked, the owner can choose `sato-agent p
  */
 function needsOwner(document, tool, terms) {
   if (document.sato_agent.result !== "needs_approval" || document.needs_approval?.signer) return document;
-  // This is written after the document is finished, so a practice run's --practice is put in here (src/practice/suggest.js).
+  // This is written after the document is finished, so a practice run's --practice is put in here (src/practice/suggest.js). The
+  // owner's command takes it as a word, before it is quoted: a value that holds the same letters stays as it was.
   const practice = document.practice === true || undefined;
-  document.needs_approval = { ...document.needs_approval, owner_command: inPractice(ownersCommand(tool, terms), practice) };
+  document.needs_approval = { ...document.needs_approval, owner_command: ownersCommand(tool, terms, practice) };
   document.sato_agent.next = {
     by: "owner",
     action: "approve_or_decline",
     args: null,
-    message: inPractice(`This waits for the owner's yes; nothing was spent and nothing failed. Tell the owner what is asked and how much (\`needs_approval\`). To approve it they run \`needs_approval.owner_command\` themselves, on this agent's computer: running it is their yes, and where the command line asks too it shows them how to confirm. Once they have, do not call this tool for it again. ${HOW_TO_AUTOMATE} Do not ask them for a code, and do not try another way.`, practice),
+    message: inPractice(`This waits for the owner's yes; nothing was spent and nothing failed. Tell the owner what is asked and how much (\`needs_approval\`). To approve it they run \`needs_approval.owner_command\` themselves, on this agent's computer: running it is their yes, and where the command line asks too it shows them how to confirm. Once they have, do not call this tool for it again. ${HOW_TO_AUTOMATE} Do not ask them for a code, and do not try another way.`, practice, true),
   };
   return document;
 }

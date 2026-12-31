@@ -40,8 +40,9 @@ npx -y sato-agent@0.8.0 report --practice
 The third swap is meant to fail. Practice starts with a limit of $100 per transaction (a practice setting only; a real folder has
 no limit until you set one), so $120 is refused and the command ends with exit code 3.
 
-What practice does not cover: swaps on Solana and perps. Both are refused with `practice_not_available`. It never falls back to
-a real network. If you leave `--practice` off, the command is for your real folder.
+Practice covers part of the kit only: swaps on Solana, perps, bridges, gift cards and registration are among what it leaves
+out, and the whole list is in [What works and what does not](#what-works-and-what-does-not). A command practice does not have is
+refused; it never falls back to a real network. If you leave `--practice` off, the command is for your real folder.
 
 ### What you see
 

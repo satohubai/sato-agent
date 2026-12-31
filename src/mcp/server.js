@@ -8,6 +8,8 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { EXTENSION_INSTRUCTIONS, extensions } from "../extend/mcp.js";
+import { whyNotInPractice } from "../practice/guard.js";
+import { documentInPractice, practising } from "../practice/suggest.js";
 import { VERSION } from "../version.js";
 import { createInvoker } from "./invoke.js";
 import { INSTRUCTIONS } from "./tools.js";
@@ -40,6 +42,15 @@ const toTool = (t) => ({
   annotations: { title: t.title, readOnlyHint: !t.action && !t.records, destructiveHint: Boolean(t.action && !t.action.lowers), idempotentHint: !t.action || t.action.jobId || t.action.lowers, openWorldHint: t.command !== null },
 });
 
+/**
+ * A tool as a practice server lists it: a command its description names acts on the practice folder, and a tool whose command has no
+ * practice version says that in place of how to set it up.
+ */
+function toPracticeTool(t) {
+  const why = t.command && whyNotInPractice(t.command[0]);
+  return documentInPractice({ ...toTool(t), ...(why ? { description: `${t.title}. ${why[0].toUpperCase()}${why.slice(1)}. A call is refused.` } : {}) }, true);
+}
+
 /** A request that waits for the owner's yes is an answer, not an error: a host that sees an error may drop it or try again. */
 const answered = ({ ok, result }) => ok || result === "needs_approval";
 
@@ -54,7 +65,7 @@ export function buildServer(options = {}) {
   const invoker = createInvoker(options);
   const added = extensions(); // tools of the extensions the owner added (src/extend/mcp.js)
   const server = new Server({ name: SERVER_NAME, title: "Sato Agent", version: VERSION }, { capabilities: { tools: { listChanged: false } }, instructions: `${INSTRUCTIONS}\n${EXTENSION_INSTRUCTIONS}` });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...(await invoker.offered()).map(toTool), ...(await added.tools())] }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...(await invoker.offered()).map(practising() ? toPracticeTool : (t) => toTool(t)), ...(await added.tools())] }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => toResult(added.handles(params.name) ? await added.call(params.name, params.arguments) : await invoker.call(params.name, params.arguments, { signal })));
   // What could not be read is not repeated.
   server.onerror = () => console.error("sato-agent mcp: a message from the client could not be handled");

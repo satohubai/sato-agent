@@ -68,10 +68,10 @@ const READS_NOTHING = [...LOADERS[0][0], ...HUB_WORDS, "mcp", "stop", "add", "ex
 // of it often holds an access key and error texts repeat it (src/rpc-redact.js). With --json the lines go to stderr by way of `machine`.
 // In practice, a command a line suggests gets --practice here too (src/practice/suggest.js).
 const printed = { log: console.log.bind(console), error: console.error.bind(console) };
-const shown = (args) => inPractice(hideRpc(format(...args)));
+const shown = (args, ours) => inPractice(hideRpc(format(...args)), undefined, ours);
 lookAtFolder(false); // until the command line is accepted
 console.log = console.info = console.debug = (...args) => printed.log(shown(args));
-console.error = console.warn = (...args) => printed.error(shown(args));
+console.error = console.warn = (...args) => printed.error(shown(args, true)); // stderr is this kit's own words
 
 let flags;
 let positionals;

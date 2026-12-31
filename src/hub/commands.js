@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { chainsWith, getChain } from "../chains.js";
 import { ResearchStop } from "../research/client.js";
+import { argsInPractice } from "../practice/suggest.js";
 import { keyMaterial } from "../research/typed.js";
 import { clean, shellWord } from "../text.js";
 import { HubStop, otherHost, read, scrubbed, sourceOf, usage } from "./client.js";
@@ -100,13 +101,15 @@ function payRequest(raw, max) {
   const cap = payCap(max);
   if (cap !== undefined && !(Number(cap) > 0)) return no("your price ceiling is below the smallest amount `pay --max-price` takes");
   const capped = cap === undefined ? [] : ["--max-price", cap];
+  // The listing's own words are printed beside this command, so a practice run's flag goes in here, not where it is printed.
+  const argv = argsInPractice(["pay", url, "--chain", chain, ...capped, "--dry-run"]);
   return {
     pay_request: {
       command: "pay",
       url,
       chain,
-      argv: ["pay", url, "--chain", chain, ...capped, "--dry-run"],
-      line: ["sato-agent", "pay", shellWord(url), "--chain", chain, ...capped, "--dry-run"].join(" "),
+      argv,
+      line: ["sato-agent", ...argv.map(shellWord)].join(" "),
       ran: false,
       note: "Not run. With --dry-run, `pay` asks the server for its price and signs nothing. The HTTP method the service expects is not in the catalog.",
     },

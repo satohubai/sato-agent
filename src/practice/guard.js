@@ -117,9 +117,12 @@ const NOT_IN_PRACTICE = Object.freeze({
   wallet: "only the practice wallet signs in practice mode",
 });
 
+/** Why a command has no practice version, or null when it has one. */
+export const whyNotInPractice = (cmd) => (Object.hasOwn(NOT_IN_PRACTICE, cmd) ? NOT_IN_PRACTICE[cmd] : null);
+
 /** The refusal for a command that does not run in a practice folder, or null. */
 export function practiceUnavailable(cmd) {
-  const why = Object.hasOwn(NOT_IN_PRACTICE, cmd) ? NOT_IN_PRACTICE[cmd] : null;
+  const why = whyNotInPractice(cmd);
   if (!why) return null;
   return new Refused([{ rule: "practice_not_available", limit: null, observed: cmd, message: `${why}. Nothing was sent.` }]);
 }

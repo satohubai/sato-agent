@@ -32,11 +32,19 @@ export function cleanStrings(value) {
 
 /** Places in other people's text, or in what was typed, that name a `sato-agent` command: each with the words around it. */
 const notOurs = new Set();
+const MOST_NOTED = 500; // past this, a command takes the flag like any other
 
-/** Notes such text, so a practice run leaves the command in it as it was written (src/practice/suggest.js). Returns it unchanged. */
+/**
+ * Notes such text, so a practice run leaves the command in it as it was written (src/practice/suggest.js). Returns it unchanged.
+ * Only with a word of theirs before the command: a command with nothing around it reads the same as one of this kit's own.
+ */
 export function asWritten(value) {
   for (const line of String(value).split(/[\r\n]+/)) {
-    for (let i = line.indexOf("sato-agent "); i !== -1; i = line.indexOf("sato-agent ", i + 1)) notOurs.add(line.slice(Math.max(0, i - 12), i + 32));
+    for (let i = line.indexOf("sato-agent "); i !== -1 && notOurs.size < MOST_NOTED; i = line.indexOf("sato-agent ", i + 1)) {
+      const before = line.slice(Math.max(0, i - 12), i);
+      const command = line.slice(i, i + 32);
+      if (/[A-Za-z0-9]{2}/.test(before) && /^sato-agent [a-z]/.test(command)) notOurs.add(before + command);
+    }
   }
   return value;
 }

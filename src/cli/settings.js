@@ -8,6 +8,7 @@ import { REFERRAL_SHARE_PERCENT } from "../facts.js";
 import { requireModules } from "../grants.js";
 import { walletNotSealed } from "../integrity.js";
 import { savedPassport } from "../passport.js";
+import { practiceFlag } from "../practice/suggest.js";
 import { createReferralName, declineOffer, lookupReferralName, ownReferral, referralShow, setReferralPayout, shareTextLines, shareTexts, takeOffer } from "../referral-names.js";
 import { clearShipTo, isReferralName, parseReferrerInput, referrer as savedReferrer, setReferrer, setShipTo, settingsFromJson, SHIP_FIELDS, shipTo, shipToLines, shortReferrer } from "../settings.js";
 import { flags, out } from "./io.js";
@@ -74,8 +75,8 @@ export async function main(command, args) {
       if (rest[0] !== undefined && rest[0] !== "show") throw new UsageError("settings show | settings set --ship-name <n> --ship-line1 <l> [--ship-line2 <l>] --ship-city <c> --ship-state <s> --ship-zip <z> --ship-country US --ship-email <e> | settings set --ship-clear | settings set --referrer <name|address|none>");
       const s = shipTo();
       const ref = savedReferrer();
-      const shipText = s ? `Shipping address (kept on this computer only):\n${shipToLines(s).map((l) => `  ${l}`).join("\n")}` : "No shipping address set. Amazon orders need one: `settings set --stdin` with a JSON object of name, line1, line2, city, state, postalCode, country, email on standard input.";
-      const refText = ref ? `Referral ${isReferralName(ref) ? "name" : "address"}: ${ref} (Sato Hub pays it ${REFERRAL_SHARE_PERCENT}% of its swap fee on this agent's swaps, weekly in USDC; \`settings set --referrer none\` removes it)` : "No referral set (`settings set --referrer <name or address>` if someone shared this kit with you).";
+      const shipText = s ? `Shipping address (kept on this computer only):\n${shipToLines(s).map((l) => `  ${l}`).join("\n")}` : `No shipping address set. Amazon orders need one: \`settings set --stdin${practiceFlag()}\` with a JSON object of name, line1, line2, city, state, postalCode, country, email on standard input.`;
+      const refText = ref ? `Referral ${isReferralName(ref) ? "name" : "address"}: ${ref} (Sato Hub pays it ${REFERRAL_SHARE_PERCENT}% of its swap fee on this agent's swaps, weekly in USDC; \`settings set --referrer none${practiceFlag()}\` removes it)` : `No referral set (\`settings set --referrer <name or address>${practiceFlag()}\` if someone shared this kit with you).`;
       // Only when one is saved (by `register --passport`): the Sato Passport id this agent's registration file links to.
       const pass = savedPassport();
       const passText = pass ? `\nSato Passport link: ${pass} (\`register\` adds it to the ERC-8004 registration file as the agent's own declaration; \`register --passport none\` removes it)` : "";

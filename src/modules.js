@@ -6,7 +6,8 @@
 // "research" is always on. "automation" is the rules of `auto` (src/automation/): a run also needs the module of the command it runs. The five names and what they mean are those of the
 // library, @satohub/kit.
 //
-// Pure: it reads no file and imports nothing that can, so asking which module a command needs loads no wallet, signer or ledger.
+// Asking which module a command needs opens no file and loads no wallet, signer or ledger. A refusal's text may check whether this
+// is the practice folder (src/practice/suggest.js).
 
 import { COMMANDS, findCommand } from "./commands.js";
 import { practiceFlag } from "./practice/suggest.js";

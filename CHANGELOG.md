@@ -12,6 +12,7 @@ No change to trading. Nothing to do after upgrading.
   the flag, which changes your real limits, and with no practice folder yet the kit said to run `sato-agent init`, which makes a real
   wallet. It now names `policy set ... --practice` and `practice start`. The command an MCP tool gives you to approve a practice
   action is one the terminal accepts, and a practice server's tool list says which tools practice does not have.
+  `settings show --practice` printed the command that removes your real folder's referral name; it now names the practice one.
 
 - **The guides no longer have an owner paste a backup into chat.** A backup holds the wallet's keys, and a chat keeps what is typed in
   it. The skill, BOT.md and README.md now say to restore from a file (`restore --from <file>`) or in the owner's own terminal. The

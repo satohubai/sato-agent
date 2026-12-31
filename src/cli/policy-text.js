@@ -47,10 +47,10 @@ function warningsText(p) {
 const noLimits = () => `limits:          none set. The agent can spend everything in its wallet; \`policy set${practiceFlag()}\` adds a limit whenever the owner wants one.`;
 
 /** Instead of all the lines, when no limits file is there and the folder is frozen: the owner may have set some, so "none set" would be wrong. */
-export const LIMITS_UNKNOWN = "limits:          not readable. Spending is frozen until the owner asks for `repair`, which puts back the last recorded limits if there are any.";
+const limitsUnknown = () => `limits:          not readable. Spending is frozen until the owner asks for \`repair${practiceFlag()}\`, which puts back the last recorded limits if there are any.`;
 
 export function policyText(policy, { frozen = false } = {}) {
-  if (!policy && frozen) return LIMITS_UNKNOWN;
+  if (!policy && frozen) return limitsUnknown();
   const p = policy ?? {};
   return [
     ...(policy ? [] : [noLimits()]),

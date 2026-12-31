@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import { PlainError, UsageError } from "../errors.js";
 import { peekIntegrity } from "../integrity.js";
+import { practiceFlag } from "../practice/suggest.js";
 import { approvalsDamaged, assertStopCanEnd, endStop, readStop, setStop, stopShown } from "../stop.js";
 import { home, paths } from "../store.js";
 import { clean } from "../text.js";
@@ -56,7 +57,7 @@ export async function main(command, rest) {
           wallet ? null : "There is no wallet in this folder. If the agent uses another one (SATO_AGENT_HOME), that one is NOT stopped.",
           shown.recorded_in.includes("ledger.jsonl") ? null : "It is recorded in stop.json only, not in the ledger: deleting that one file would end it without a trace.",
           shown.recorded_in.includes("stop.json") ? null : "It is recorded in the ledger only: stop.json could not be written.",
-          "Still possible: lookups that need no signature, `status`, `history`, `reconcile`, `backup` and `policy set`, and closing perps positions (`perps close`, `perps close-all`, `perps revoke`). A stop closes no position by itself.",
+          `Still possible: lookups that need no signature, \`status\`, \`history\`, \`reconcile\`, \`backup\` and \`policy set${practiceFlag()}\`, and closing perps positions (\`perps close\`, \`perps close-all\`, \`perps revoke\`). A stop closes no position by itself.`,
           "Not covered: another folder or computer, a sato-agent process on a version from before `stop` existed (it does not look for the stop; end that process), and a transaction that was already sent (`sato-agent reconcile` shows what became of it).",
           "Only the owner ends it: `sato-agent resume` shows what it would do and asks for the owner's approval. The kit cannot tell who types a command, and a program that can write to this folder could take the stop away or use the key without this kit. If the agent itself is not trusted any more, move the funds out with the backup.",
         ].filter(Boolean).join("\n"),

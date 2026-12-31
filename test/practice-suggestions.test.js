@@ -374,6 +374,31 @@ test("`policy show`, `status` and `doctor` name the practice limits in practice,
   assert.ok(named >= 9, String(named));
 });
 
+test("`settings show`, `stop` and `status` after a stop name practice commands in practice, and the real ones outside it", async () => {
+  const base = join(scratch, "settings");
+  assert.equal((await cli(base, ["practice", "start", "--practice"])).code, 0);
+  const real = join(scratch, "settings-live");
+  assert.equal((await cli(real, ["init"])).code, 0);
+  const same = async (command, atLeast, named = /`(?:settings set|policy set|resume)[^`]*`/g) => {
+    const practice = (await cli(base, [...command, "--practice"])).text.match(named) ?? [];
+    const live = (await cli(real, command)).text.match(named) ?? [];
+    assert.ok(practice.length >= atLeast, `${command.join(" ")}: ${practice.length}`);
+    for (const c of practice) assert.match(c, / --practice`$/, command.join(" "));
+    assert.deepEqual(live, practice.map((c) => c.replace(" --practice`", "`")), command.join(" "));
+  };
+  await same(["settings", "show"], 2);
+  for (const [folder, flag] of [[base, ["--practice"]], [real, []]]) {
+    const set = ["settings", "set", "--referrer", TO, ...flag];
+    const code = (await cli(folder, set)).text.match(/--approve ([0-9a-f]+)/)?.[1];
+    assert.ok(code, "a referral needs an approval");
+    assert.equal((await cli(folder, [...set, "--approve", code])).code, 0);
+  }
+  await same(["settings", "show"], 2);
+  await same(["stop"], 1);
+  // the limits lines differ (a practice folder starts with limits) and have their own test above
+  await same(["status"], 1, /`resume[^`]*`/g);
+});
+
 test("words with nothing around them are not taken for somebody else's, and our errors never are", async () => {
   const { inPractice } = await import("../src/practice/suggest.js");
   const { asWritten, writtenByOthers } = await import("../src/text.js");

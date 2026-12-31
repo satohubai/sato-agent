@@ -17,6 +17,7 @@ import fs from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { Pending, PlainError, Refused } from "./errors.js";
 import { appendRow, lastLedgerRepair, ledgerLines, peekIntegrity, withLedgerLock } from "./integrity.js";
+import { practiceFlag } from "./practice/suggest.js";
 import { home, paths, withLockSync, writePrivate } from "./store.js";
 
 export const STOP_SCHEMA = "sato.kit-stop/v1";
@@ -99,7 +100,7 @@ const sinceText = (s) => (s.since ? ` since ${s.since}` : "");
 /** What `stopShown` returned, as the line `status`, `doctor`, `repair`, `restore` and `unpause` print. */
 export const stopLine = (shown) =>
   shown.reason === "owner"
-    ? `the owner's stop is on${sinceText(shown)}: this kit signs and sends nothing new from this folder. Only \`resume\` ends it, with the owner's approval; \`repair\` and \`restore\` do not.`
+    ? `the owner's stop is on${sinceText(shown)}: this kit signs and sends nothing new from this folder. Only \`resume${practiceFlag()}\` ends it, with the owner's approval; \`repair\` and \`restore\` do not.`
     : "the kit cannot read whether this folder was stopped, so it counts as stopped and nothing new is signed. Tell the owner.";
 
 /** One sentence on why it counts as stopped. */
